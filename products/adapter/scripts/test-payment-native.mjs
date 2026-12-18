@@ -26,6 +26,11 @@ const admin = new URL(await secret(options['admin-url-file']));
 assert(['postgres:', 'postgresql:'].includes(admin.protocol) && ['127.0.0.1', 'localhost', '[::1]'].includes(admin.hostname), 'owned loopback PostgreSQL is required');
 await privateFile(join(secrets, 'postgres-ca'), await readFile(options['ca-file']));
 await privateFile(join(secrets, 'registry-token'), await secret(fixture.credentials.paymentAdapter));
+// Bind and receipt each run as their own BReg client; the shared pair reads bills.
+const binderToken = await secret(fixture.credentials.paymentBinder);
+const reporterToken = await secret(fixture.credentials.paymentReporter);
+await privateFile(join(secrets, 'registry-binder-token'), binderToken);
+await privateFile(join(secrets, 'registry-reporter-token'), reporterToken);
 await privateFile(join(secrets, 'provider-token'), randomBytes(32).toString('hex'));
 await privateFile(join(secrets, 'changed-provider-token'), randomBytes(32).toString('hex'));
 for (const name of ['state-key', 'admission-key', 'audit-key']) await privateFile(join(secrets, name), randomBytes(32));
@@ -58,7 +63,9 @@ CREATE DATABASE ${name} OWNER ${migration} ENCODING 'UTF8' TEMPLATE template0;`)
   await privateFile(join(secrets, `${kind}-runtime`), url(runtime));
   return { name, migration, runtime, owner };
 }
-function ctl(args) { return command(join(binaries, 'coordinatorctl'), ['--format', 'json', ...args]); }
+// Coordinator runs in development posture like the simulator-backed Adapter: a
+// production Coordinator refuses every response a development peer marks.
+function ctl(args) { return command(join(binaries, 'coordinatorctl'), ['--format', 'json', '--posture', 'development', ...args]); }
 const simDatabase = join(root, 'simulator.sqlite');
 let simulatorPort; let adapterPort; let coordinatorPort;
 let adapterOrigin; let coordinatorOrigin; let collectionPath;
@@ -192,7 +199,9 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
       provider: { type: 'simulator', connection: { baseUrl: simulatorProxy.url, tenant: 'pilot', biller: 'ministry', billerName: 'Ministry', callbackUrl: 'https://programme.example.test/callback', payerFiBic: 'SIMBANK' } },
       registry: { baseUrl: registryProxy.url, recordType: fixture.recordType, recordRoute: fixture.recordRoute, readProfile: fixture.readProfile,
         bindProfile: fixture.bind.profile, receiptProfile: fixture.receipt.profile, bindAction: fixture.bind.action, receiptAction: fixture.receipt.action,
-        credentialRef: 'secret:file/registry-token', credentialIdentity: 'payment-adapter' } },
+        credentialRef: 'secret:file/registry-token', credentialIdentity: 'payment-adapter',
+        bindCredential: { credentialRef: 'secret:file/registry-binder-token', credentialIdentity: 'payment-binder' },
+        receiptCredential: { credentialRef: 'secret:file/registry-reporter-token', credentialIdentity: 'payment-reporter' } } },
   }] };
   const originalConfiguration = structuredClone(configuration);
   paymentsPath = join(root, 'payments.yaml'); runtimePath = join(root, 'adapter-runtime.yaml');
@@ -257,13 +266,17 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
   assert.equal(ledger().payments.length, 1);
   await issue(bill, receipt.receiptId, 'issue-once'); await issue(bill, receipt.receiptId, 'issue-twice', [412]);
   assert.equal((await readBill(bill)).paymentState, 'issued');
-  await exchange('POST', bregOrigin + fixture.receipt.path, { token: readOnlyToken, body: { input: {} }, key: 'unauthorized-report', expected: [404] });
+  await exchange('POST', bregOrigin + fixture.receipt.path, { token: readOnlyToken, body: { input: {} }, key: 'unauthorized-report', expected: [403] });
   check('exact-money correlation and lost receipt acknowledgement recover one receipt and one issuance');
+  const callers = (action) => new Set(registryProxy.records.filter((record) => record.path === `/v1/actions/${action}`).map((record) => record.bearer));
+  assert.deepEqual(callers(fixture.bind.action), new Set([hash(`Bearer ${binderToken}`)]));
+  assert.deepEqual(callers(fixture.receipt.action), new Set([hash(`Bearer ${reporterToken}`)]));
+  check('every bind runs as the binder client and every receipt as the reporter client');
 
   configuration.connections[0].binding = originalBinding; await privateFile(paymentsPath, configuration); await restartAdapter();
   coordinatorProxy = await relay(adapterOrigin); relays.push(coordinatorProxy);
   const packagePath = join(root, 'coordinator-package');
-  const packaged = ctl(['package', '--project', join(repository, 'products/coordinator/examples/payment-collections'), '--output', packagePath]);
+  const packaged = ctl(['package', join(repository, 'products/coordinator/examples/payment-collections'), '--output', packagePath]);
   const coordinatorRuntime = join(root, 'coordinator-runtime.yaml');
   await privateFile(coordinatorRuntime, { apiVersion: 'id.registrystack.org/formats/coordinator/runtime/v1', kind: 'CoordinatorRuntimeConfig',
     secretProviders: { file: { root: secrets } }, database: { runtimeUrlRef: 'secret:file/coordinator-runtime', migrationUrlRef: 'secret:file/coordinator-migration', caBundleRef: 'secret:file/postgres-ca' },
@@ -283,7 +296,7 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
   ctl(['--runtime-config', coordinatorRuntime, 'check', '--deny-warnings']);
   ctl(['--runtime-config', coordinatorRuntime, 'plan']);
   const applied = ctl(['--runtime-config', coordinatorRuntime, 'apply']); assert.equal(applied.activation.roleMode, 'split');
-  coordinator = start(join(binaries, 'coordinator'), ['--runtime-config', coordinatorRuntime], join(root, 'coordinator.log')); handles.push(coordinator);
+  coordinator = start(join(binaries, 'coordinator'), ['--runtime-config', coordinatorRuntime, '--posture', 'development'], join(root, 'coordinator.log')); handles.push(coordinator);
   await ready(`${coordinatorOrigin}/health`, coordinator);
   const caller = issuer.token('licence-service', 'urn:example:coordinator', 'coordinator:start', 'licence-service');
   const operator = issuer.token('payment-operator', 'urn:example:coordinator', 'coordinator:operate', 'payment-operator');

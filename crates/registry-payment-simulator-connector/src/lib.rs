@@ -54,6 +54,18 @@ pub struct SimulatorConnection {
         schemars(with = "registry_platform_yaml::Url", length(min = 1, max = 100))
     )]
     pub callback_url: String,
+    /// Where the simulator's hosted payment page returns the payer's browser
+    /// after Pay, Decline or Cancel. A collection sent with it waits for the
+    /// payer instead of advancing on its own. Omitted means no return
+    /// address is sent and the simulator advances the collection itself.
+    /// Only the operator sets it; it carries no query, because the simulator
+    /// appends its own.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "registry_platform_yaml::Url", length(min = 1, max = 100))
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_url: Option<String>,
     #[cfg_attr(
         feature = "schema",
         schemars(length(min = 1, max = 10), pattern(r"^[\x21-\x7e]+$"))
@@ -64,8 +76,6 @@ pub struct SimulatorConnection {
 impl SimulatorConnection {
     pub fn validate(&self) -> Result<(), ConnectorError> {
         registry_platform_yaml::Url::new(self.base_url.clone())
-            .map_err(|_| ConnectorError::Configuration)?;
-        registry_platform_yaml::Url::new(self.callback_url.clone())
             .map_err(|_| ConnectorError::Configuration)?;
         let url = Url::parse(&self.base_url).map_err(|_| ConnectorError::Configuration)?;
         // An address literal only: the name `localhost` is refused.
@@ -85,21 +95,33 @@ impl SimulatorConnection {
             || !text(&self.biller, 20)
             || !text(&self.biller_name, 10)
             || !text(&self.payer_fi_bic, 10)
-            || !text(&self.callback_url, 100)
         {
             return Err(ConnectorError::Configuration);
         }
-        let callback = Url::parse(&self.callback_url).map_err(|_| ConnectorError::Configuration)?;
-        if callback.scheme() != "https"
-            || !callback.username().is_empty()
-            || callback.password().is_some()
-            || callback.query().is_some()
-            || callback.fragment().is_some()
-        {
-            return Err(ConnectorError::Configuration);
+        browser_safe_https(&self.callback_url)?;
+        if let Some(return_url) = &self.return_url {
+            browser_safe_https(return_url)?;
         }
         Ok(())
     }
+}
+
+/// An absolute HTTPS address of at most 100 characters with no credentials,
+/// query or fragment.
+fn browser_safe_https(value: &str) -> Result<(), ConnectorError> {
+    registry_platform_yaml::Url::new(value.to_owned())
+        .map_err(|_| ConnectorError::Configuration)?;
+    let url = Url::parse(value).map_err(|_| ConnectorError::Configuration)?;
+    if !text(value, 100)
+        || url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(ConnectorError::Configuration);
+    }
+    Ok(())
 }
 
 /// Persisted identity and exact financial facts for one provider command.
@@ -340,7 +362,7 @@ impl SimulatorClient {
         token: &BearerToken,
     ) -> Result<String, ConnectorError> {
         let body = command.encode(&self.connection)?;
-        let response = self
+        let mut request = self
             .http
             .post(
                 self.base_url
@@ -351,7 +373,11 @@ impl SimulatorClient {
             .header("X-Platform-TenantId", &self.connection.tenant)
             .header("X-billerId", &self.connection.biller)
             .header("X-CorrelationID", &command.request_id)
-            .header("X-Callback-URL", &self.connection.callback_url)
+            .header("X-Callback-URL", &self.connection.callback_url);
+        if let Some(return_url) = &self.connection.return_url {
+            request = request.header("X-Return-URL", return_url);
+        }
+        let response = request
             .header("Content-Type", "application/json")
             .body(body)
             .send()

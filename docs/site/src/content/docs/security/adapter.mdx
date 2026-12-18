@@ -84,6 +84,21 @@ Review the separate PostgreSQL stores for retained payloads. The
 configured retention window. The optional [payment store](../../configure/adapter/#typed-payment-hosting)
 holds bounded payment facts for recovery.
 
+A collection connection reaches Base Registry Engine (BReg) as the identities you configure for it.
+Give attempt binding and receipt reporting their own pair (`bindCredential`, `receiptCredential`),
+then narrow the shared credential to bill reads, so no one client holds every right. A retained
+attempt acts as the credential it started with, never one configured later, and never falls back
+to the shared one. Keep that reference resolvable until the attempt completes. The log line
+`adapter.payment.registry-credential-unresolved` names the reference, never its value.
+
+{/* Evidence: crates/registry-adapter/src/payments/config.rs, RegistryBinding::credential;
+    crates/registry-adapter/src/payments/registry.rs, BregBridge::client,
+    each_registry_operation_sends_its_own_configured_credential,
+    an_unresolvable_operation_credential_never_falls_back_to_the_shared_one;
+    crates/registry-adapter/tests/payment_service.rs, binding_and_receipt_act_as_their_own_recorded_identities_across_restarts,
+    a_binding_retry_keeps_its_recorded_identity_after_the_connection_changes,
+    a_receipt_retry_keeps_its_recorded_identity_after_the_connection_changes. */}
+
 The facade's private `metricsListener` exposes `adapter_request_refusals_total` for recorded facade
 and co-hosted payment refusals. A payment-only deployment emits the rate-limited refusal log and
 serves no metrics listener.

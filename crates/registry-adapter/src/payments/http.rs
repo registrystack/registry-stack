@@ -346,10 +346,14 @@ impl PreparedPayments {
         }
         let resolver = Arc::new(resolver(runtime, development.as_ref())?);
         for connection in &config.connections {
+            let registry = &connection.binding.registry;
             for reference in [
                 &connection.binding.provider_credential_ref,
-                &connection.binding.registry.credential_ref,
-            ] {
+                &registry.credential_ref,
+            ]
+            .into_iter()
+            .chain(super::config::RegistryOperation::ALL.map(|op| registry.credential(op).0))
+            {
                 let value = resolver
                     .resolve(reference.as_str())
                     .map_err(|_| refused("a payment credential could not be resolved"))?;

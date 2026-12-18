@@ -87,6 +87,21 @@
   when it serves a project. A payment-only host
   (`adapter serve --payments-config` without `--project`) never opens it, and
   payment audit rows stay in PostgreSQL.
+- A collection connection can bind and report receipts as separate BReg
+  clients. Give `registry.bindCredential` or `registry.receiptCredential` its
+  own `credentialRef` and `credentialIdentity`. The shared
+  `registry.credentialRef` always reads bills and acts for an Action without
+  its own block, so once both have their own, narrow it to bill reads.
+  A retained attempt keeps the credential it started with. When that
+  reference no longer resolves, the attempt answers unavailable and the log
+  names the operation and the reference, never its value.
+  `adapterctl payments check` lists the identity each operation uses (#3398).
+- A simulator collection connection takes an optional `returnUrl`. The host
+  sends it as `X-Return-URL`, and the simulator then holds each collection
+  pending until the payer chooses Pay, Decline or Cancel at its hosted page.
+  A retry sends the URL the attempt started with. The outcome still comes
+  only from the provider status. Opening checkout from the typed payment API
+  is not available yet (#3399).
 
 ## 0.60.0
 

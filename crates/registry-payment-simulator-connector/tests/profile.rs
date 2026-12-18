@@ -9,6 +9,7 @@ fn connection() -> SimulatorConnection {
         biller: "ministry".into(),
         biller_name: "Ministry".into(),
         callback_url: "https://programme.example.test/callback".into(),
+        return_url: None,
         payer_fi_bic: "SIMBANK".into(),
     }
 }
@@ -255,4 +256,90 @@ async fn loopback_root_origins_with_or_without_a_slash_reach_the_same_provider_r
         );
         server.await.unwrap();
     }
+}
+
+#[test]
+fn a_return_url_is_an_operator_https_address_without_query_or_credentials() {
+    let mut config = connection();
+    config.return_url = Some("https://portal.example.test/payments/return".into());
+    assert!(config.validate().is_ok());
+    for refused in [
+        "http://portal.example.test/return",
+        "https://portal.example.test/return?status=paid",
+        "https://portal.example.test/return?",
+        "https://portal.example.test/return#done",
+        "https://user:secret@portal.example.test/return",
+        "/payments/return",
+        "",
+        " https://portal.example.test/return",
+    ] {
+        let mut config = connection();
+        config.return_url = Some(refused.into());
+        assert!(config.validate().is_err(), "{refused}");
+    }
+    let mut long = connection();
+    long.return_url = Some(format!("https://portal.example.test/{}", "a".repeat(80)));
+    assert!(long.validate().is_err(), "the 100-character bound applies");
+}
+
+#[test]
+fn a_return_url_is_an_optional_camel_case_member_of_the_connection() {
+    let value = serde_json::json!({
+        "baseUrl": "http://127.0.0.1:8099/", "tenant": "pilot", "biller": "ministry",
+        "billerName": "Ministry", "callbackUrl": "https://programme.example.test/callback",
+        "payerFiBic": "SIMBANK"
+    });
+    let omitted: SimulatorConnection = serde_json::from_value(value.clone()).unwrap();
+    assert!(omitted.return_url.is_none());
+    assert_eq!(
+        serde_json::to_value(&omitted).unwrap(),
+        value,
+        "an omitted return URL keeps the retained binding shape"
+    );
+    let mut with_return = value;
+    with_return["returnUrl"] = serde_json::json!("https://portal.example.test/payments/return");
+    let parsed: SimulatorConnection = serde_json::from_value(with_return).unwrap();
+    assert_eq!(
+        parsed.return_url.as_deref(),
+        Some("https://portal.example.test/payments/return")
+    );
+}
+
+/// Accept one collection request and return its header block.
+async fn submitted_headers(config: SimulatorConnection) -> String {
+    use registry_payment_simulator_connector::SimulatorClient;
+    use registry_platform_httputil::client::BearerToken;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = vec![0; 8192];
+        let count = socket.read(&mut request).await.unwrap();
+        let body = r#"{"responseCode":"00","responseDescription":"Accepted","requestID":"request1","rtpId":1,"transferRequestId":"tr1"}"#;
+        let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Payment-Simulator: synthetic\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        socket.write_all(response.as_bytes()).await.unwrap();
+        let text = String::from_utf8(request[..count].to_vec()).unwrap();
+        text.split("\r\n\r\n").next().unwrap().to_ascii_lowercase()
+    });
+    let mut config = config;
+    config.base_url = format!("http://{address}/");
+    let client = SimulatorClient::new(config).unwrap();
+    let token = BearerToken::new("synthetic-test-token").unwrap();
+    assert_eq!(client.submit(&command(), &token).await.unwrap(), "tr1");
+    server.await.unwrap()
+}
+
+#[tokio::test]
+async fn the_configured_return_url_is_sent_as_x_return_url_and_omitted_otherwise() {
+    let headers = submitted_headers(connection()).await;
+    assert!(headers.contains("x-callback-url: https://programme.example.test/callback"));
+    assert!(!headers.contains("x-return-url"), "{headers}");
+    let mut config = connection();
+    config.return_url = Some("https://portal.example.test/payments/return".into());
+    let headers = submitted_headers(config).await;
+    assert!(
+        headers.contains("x-return-url: https://portal.example.test/payments/return"),
+        "{headers}"
+    );
 }

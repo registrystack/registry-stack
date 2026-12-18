@@ -4,7 +4,7 @@
 use async_trait::async_trait;
 use registry_adapter::{
     payments::{
-        config::{PaymentBinding, PaymentsConfig},
+        config::{PaymentBinding, PaymentsConfig, RegistryOperation},
         model::{BillSnapshot, CollectionProviderCommand, PreparedRegistryAction},
         provider_mapping::ProviderAcceptance,
         registry::{BillState, BillView, RegistryPort},
@@ -97,8 +97,26 @@ struct Registry {
     fail_read: AtomicBool,
     lose_bind: AtomicBool,
     lose_report: AtomicBool,
+    fail_invoke: AtomicBool,
     binds: AtomicUsize,
     reports: AtomicUsize,
+    /// The logical identity each prepare and invoke acted as, by operation.
+    identities: Mutex<Vec<(&'static str, String)>>,
+}
+
+impl Registry {
+    fn act_as(&self, binding: &PaymentBinding, receipt: bool) {
+        let operation = if receipt {
+            RegistryOperation::Receipt
+        } else {
+            RegistryOperation::Bind
+        };
+        let (_, identity) = binding.registry.credential(operation);
+        self.identities
+            .lock()
+            .unwrap()
+            .push((operation.as_str(), identity.to_owned()));
+    }
 }
 #[async_trait]
 impl RegistryPort for Registry {
@@ -112,11 +130,12 @@ impl RegistryPort for Registry {
     }
     async fn prepare(
         &self,
-        _: &PaymentBinding,
+        binding: &PaymentBinding,
         receipt: bool,
         key: &str,
         inputs: Map<String, Value>,
     ) -> Result<PreparedRegistryAction, Error> {
+        self.act_as(binding, receipt);
         Ok(PreparedRegistryAction {
             action: if receipt { "report" } else { "bind" }.into(),
             key: key.into(),
@@ -126,10 +145,14 @@ impl RegistryPort for Registry {
     }
     async fn invoke(
         &self,
-        _: &PaymentBinding,
+        binding: &PaymentBinding,
         receipt: bool,
         prepared: &PreparedRegistryAction,
     ) -> Result<(), Error> {
+        self.act_as(binding, receipt);
+        if self.fail_invoke.swap(false, Ordering::SeqCst) {
+            return Err(Error::Unavailable);
+        }
         assert_eq!(
             serde_json::from_str::<Map<String, Value>>(&prepared.evidence).unwrap(),
             prepared.inputs
@@ -177,6 +200,7 @@ struct Provider {
     registry: Arc<Registry>,
     commands: Mutex<Vec<CollectionProviderCommand>>,
     tenants: Mutex<Vec<String>>,
+    return_urls: Mutex<Vec<Option<String>>>,
     lose_ack: AtomicBool,
     confirmed: AtomicBool,
     failed: AtomicBool,
@@ -196,6 +220,14 @@ impl ProviderPort for Provider {
         );
         self.sends.fetch_add(1, Ordering::SeqCst);
         self.tenants.lock().unwrap().push(provider_tenant(binding));
+        if let registry_adapter::payments::config::CollectionProvider::Simulator { connection } =
+            binding.provider(development().as_ref()).unwrap()
+        {
+            self.return_urls
+                .lock()
+                .unwrap()
+                .push(connection.return_url.clone());
+        }
         let mut commands = self.commands.lock().unwrap();
         if !commands.contains(command) {
             commands.push(command.clone());
@@ -278,13 +310,16 @@ async fn setup() -> (PaymentStore, Arc<Registry>, Arc<Provider>) {
         fail_read: AtomicBool::new(false),
         lose_bind: AtomicBool::new(false),
         lose_report: AtomicBool::new(false),
+        fail_invoke: AtomicBool::new(false),
         binds: AtomicUsize::new(0),
         reports: AtomicUsize::new(0),
+        identities: Mutex::new(Vec::new()),
     });
     let provider = Arc::new(Provider {
         registry: registry.clone(),
         commands: Mutex::new(Vec::new()),
         tenants: Mutex::new(Vec::new()),
+        return_urls: Mutex::new(Vec::new()),
         lose_ack: AtomicBool::new(false),
         confirmed: AtomicBool::new(false),
         failed: AtomicBool::new(false),
@@ -604,4 +639,497 @@ fn development() -> Option<registry_platform_config::DevelopmentWitness> {
         )
         .unwrap()
         .development
+}
+
+fn split_config(binder: &str, reporter: &str) -> PaymentsConfig {
+    let mut value = serde_json::to_value(config()).unwrap();
+    let registry = &mut value["connections"][0]["binding"]["registry"];
+    registry["bindCredential"] =
+        json!({"credentialRef": "secret:env/BINDER_TOKEN", "credentialIdentity": binder});
+    registry["receiptCredential"] =
+        json!({"credentialRef": "secret:env/RECEIPT_TOKEN", "credentialIdentity": reporter});
+    serde_json::from_value(value).unwrap()
+}
+
+fn acted(registry: &Registry) -> Vec<(&'static str, String)> {
+    registry.identities.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn binding_and_receipt_act_as_their_own_recorded_identities_across_restarts() {
+    let (store, registry, provider) = setup().await;
+    registry.lose_bind.store(true, Ordering::SeqCst);
+    registry.lose_report.store(true, Ordering::SeqCst);
+    provider.lose_ack.store(true, Ordering::SeqCst);
+    let request = RequestCollection {
+        bill_id: registry.bill.lock().unwrap().snapshot.bill_id,
+        bill_version: 1,
+    };
+    let configured = split_config("payment-binder", "payment-reporter");
+    let service = PaymentService::new(
+        configured.clone(),
+        store.clone(),
+        registry.clone(),
+        provider.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        service
+            .request("fees", &caller(), "key", &request)
+            .await
+            .unwrap_err(),
+        Error::OutcomeUnknown,
+        "the bind acknowledgement is lost"
+    );
+    drop(service);
+    // A restart whose shared pair now names another identity keeps the
+    // binder recorded in the attempt for the binding operation.
+    let mut restarted = configured.clone();
+    restarted.connections[0]
+        .binding
+        .registry
+        .credential_identity = "rotated-shared".into();
+    let service = PaymentService::new(
+        restarted.clone(),
+        store.clone(),
+        registry.clone(),
+        provider.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        service
+            .request("fees", &caller(), "key", &request)
+            .await
+            .unwrap_err(),
+        Error::OutcomeUnknown,
+        "the provider acknowledgement is lost"
+    );
+    let accepted = service
+        .request("fees", &caller(), "key", &request)
+        .await
+        .unwrap();
+    provider.confirmed.store(true, Ordering::SeqCst);
+    service
+        .read("fees", &caller(), accepted.collection_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        service
+            .record_receipt("fees", &caller(), "receipt", accepted.collection_id)
+            .await
+            .unwrap_err(),
+        Error::OutcomeUnknown,
+        "the receipt acknowledgement is lost"
+    );
+    drop(service);
+    let service =
+        PaymentService::new(restarted, store, registry.clone(), provider.clone()).unwrap();
+    let receipt = service
+        .record_receipt("fees", &caller(), "receipt", accepted.collection_id)
+        .await
+        .unwrap();
+    assert!(receipt.simulation);
+    assert_eq!(registry.binds.load(Ordering::SeqCst), 1);
+    assert_eq!(registry.reports.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        provider.commands.lock().unwrap().len(),
+        1,
+        "one provider effect"
+    );
+    assert_eq!(
+        acted(&registry),
+        [
+            ("bind", "payment-binder".to_owned()),
+            ("bind", "payment-binder".to_owned()),
+            ("receipt", "payment-reporter".to_owned()),
+            ("receipt", "payment-reporter".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_binding_retry_keeps_its_recorded_identity_after_the_connection_changes() {
+    let (store, registry, provider) = setup().await;
+    registry.fail_invoke.store(true, Ordering::SeqCst);
+    let request = RequestCollection {
+        bill_id: registry.bill.lock().unwrap().snapshot.bill_id,
+        bill_version: 1,
+    };
+    let service = PaymentService::new(
+        split_config("payment-binder", "payment-reporter"),
+        store.clone(),
+        registry.clone(),
+        provider.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        service
+            .request("fees", &caller(), "key", &request)
+            .await
+            .unwrap_err(),
+        Error::Unavailable
+    );
+    assert_eq!(registry.bill.lock().unwrap().state, BillState::DueUnbound);
+    drop(service);
+    registry.fail_invoke.store(false, Ordering::SeqCst);
+    let service = PaymentService::new(
+        split_config("another-binder", "payment-reporter"),
+        store,
+        registry.clone(),
+        provider.clone(),
+    )
+    .unwrap();
+    service
+        .request("fees", &caller(), "key", &request)
+        .await
+        .unwrap();
+    assert_eq!(registry.binds.load(Ordering::SeqCst), 1);
+    assert!(
+        acted(&registry)
+            .iter()
+            .all(|(operation, identity)| *operation == "bind" && identity == "payment-binder"),
+        "the retry runs under the identity the attempt recorded"
+    );
+}
+
+#[tokio::test]
+async fn a_receipt_retry_keeps_its_recorded_identity_after_the_connection_changes() {
+    let (store, registry, provider) = setup().await;
+    let request = RequestCollection {
+        bill_id: registry.bill.lock().unwrap().snapshot.bill_id,
+        bill_version: 1,
+    };
+    let service = PaymentService::new(
+        split_config("payment-binder", "payment-reporter"),
+        store.clone(),
+        registry.clone(),
+        provider.clone(),
+    )
+    .unwrap();
+    let accepted = service
+        .request("fees", &caller(), "key", &request)
+        .await
+        .unwrap();
+    provider.confirmed.store(true, Ordering::SeqCst);
+    service
+        .read("fees", &caller(), accepted.collection_id)
+        .await
+        .unwrap();
+    registry.fail_invoke.store(true, Ordering::SeqCst);
+    assert_eq!(
+        service
+            .record_receipt("fees", &caller(), "receipt", accepted.collection_id)
+            .await
+            .unwrap_err(),
+        Error::Unavailable
+    );
+    drop(service);
+    registry.fail_invoke.store(false, Ordering::SeqCst);
+    let service = PaymentService::new(
+        split_config("payment-binder", "another-reporter"),
+        store,
+        registry.clone(),
+        provider.clone(),
+    )
+    .unwrap();
+    service
+        .record_receipt("fees", &caller(), "receipt", accepted.collection_id)
+        .await
+        .unwrap();
+    assert_eq!(registry.reports.load(Ordering::SeqCst), 1);
+    assert!(
+        acted(&registry)
+            .iter()
+            .filter(|(operation, _)| *operation == "receipt")
+            .all(|(_, identity)| identity == "payment-reporter"),
+        "the retry runs under the identity the attempt recorded"
+    );
+}
+
+fn with_return_url(url: &str) -> PaymentsConfig {
+    let mut value = serde_json::to_value(config()).unwrap();
+    value["connections"][0]["binding"]["provider"]["connection"]["returnUrl"] = json!(url);
+    serde_json::from_value(value).unwrap()
+}
+
+#[tokio::test]
+async fn a_provider_retry_sends_the_return_url_of_the_original_configuration() {
+    let (store, registry, provider) = setup().await;
+    provider.lose_ack.store(true, Ordering::SeqCst);
+    let request = RequestCollection {
+        bill_id: registry.bill.lock().unwrap().snapshot.bill_id,
+        bill_version: 1,
+    };
+    let service = PaymentService::new(
+        with_return_url("https://portal.example.test/first"),
+        store.clone(),
+        registry.clone(),
+        provider.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        service
+            .request("fees", &caller(), "key", &request)
+            .await
+            .unwrap_err(),
+        Error::OutcomeUnknown
+    );
+    drop(service);
+    for current in [
+        with_return_url("https://portal.example.test/second"),
+        config(),
+    ] {
+        let service =
+            PaymentService::new(current, store.clone(), registry.clone(), provider.clone())
+                .unwrap();
+        service
+            .request("fees", &caller(), "key", &request)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        *provider.return_urls.lock().unwrap(),
+        [
+            Some("https://portal.example.test/first".to_owned()),
+            Some("https://portal.example.test/first".to_owned()),
+        ],
+        "the retry resends the persisted return URL; the accepted retry is not resent"
+    );
+}
+
+const RETURN_URL: &str = "https://portal.example.test/payments/return";
+
+/// One `payment-simulator serve` under uv, stopped when dropped.
+struct PythonSimulator {
+    child: std::process::Child,
+    port: u16,
+    token: String,
+    _state: tempfile::TempDir,
+}
+
+impl Drop for PythonSimulator {
+    fn drop(&mut self) {
+        if let Err(error) = self.child.kill() {
+            eprintln!("stopping the payment simulator failed: {error}");
+        }
+        if let Err(error) = self.child.wait() {
+            eprintln!("waiting for the payment simulator failed: {error}");
+        }
+    }
+}
+
+async fn start_python_simulator() -> PythonSimulator {
+    use std::os::unix::fs::PermissionsExt as _;
+    let state = tempfile::tempdir().unwrap();
+    let token = format!("synthetic-provider-{}", Uuid::new_v4().simple());
+    let token_file = state.path().join("token");
+    std::fs::write(&token_file, &token).unwrap();
+    std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let directory =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/payment-simulator");
+    // Sync the locked environment first and start its entry point directly:
+    // killing `uv run` would leave the simulator it started still running.
+    let synced = std::process::Command::new("uv")
+        .arg("--directory")
+        .arg(&directory)
+        .args(["sync", "--locked", "--quiet"])
+        .status()
+        .expect("uv syncs the locked payment simulator");
+    assert!(synced.success(), "uv sync --locked failed: {synced}");
+    let child = std::process::Command::new(directory.join(".venv/bin/payment-simulator"))
+        .args(["serve", "--database"])
+        .arg(state.path().join("payments.sqlite"))
+        .arg("--token-file")
+        .arg(&token_file)
+        .args(["--port", &port.to_string(), "--return-url", RETURN_URL])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("uv runs the locked payment simulator");
+    let simulator = PythonSimulator {
+        child,
+        port,
+        token,
+        _state: state,
+    };
+    for _ in 0..240 {
+        if let Ok((200, _, _)) = http(port, "GET", "/openapi.json", None).await {
+            return simulator;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    panic!("the payment simulator did not become ready");
+}
+
+/// One HTTP/1.1 exchange on loopback: status, raw headers and body.
+async fn http(
+    port: u16,
+    method: &str,
+    path: &str,
+    form: Option<&str>,
+) -> std::io::Result<(u16, String, String)> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+    let body = form.unwrap_or_default();
+    let content = if form.is_some() {
+        format!(
+            "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n",
+            body.len()
+        )
+    } else {
+        String::new()
+    };
+    socket
+        .write_all(
+            format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{content}Connection: close\r\n\r\n{body}")
+                .as_bytes(),
+        )
+        .await?;
+    let mut response = Vec::new();
+    socket.read_to_end(&mut response).await?;
+    let response = String::from_utf8_lossy(&response).into_owned();
+    let (head, body) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
+    let status = head
+        .split(' ')
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .unwrap_or_default();
+    Ok((status, head.to_ascii_lowercase(), body.to_owned()))
+}
+
+fn simulator_return_config(port: u16) -> PaymentsConfig {
+    let mut value = serde_json::to_value(config()).unwrap();
+    let binding = &mut value["connections"][0]["binding"];
+    binding["providerCredentialRef"] = json!("secret:file/provider-token");
+    binding["provider"]["connection"]["baseUrl"] = json!(format!("http://127.0.0.1:{port}/"));
+    binding["provider"]["connection"]["returnUrl"] = json!(RETURN_URL);
+    serde_json::from_value(value).unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs uv and the locked Python payment simulator in tools/payment-simulator"]
+async fn a_configured_return_url_waits_for_the_payer_and_the_outcome_comes_from_the_provider() {
+    use registry_adapter::payments::service::SyntheticProvider;
+    use registry_platform_config::{SecretProvider, SecretResolver};
+    use std::os::unix::fs::PermissionsExt as _;
+    let simulator = start_python_simulator().await;
+    let secrets = tempfile::tempdir().unwrap();
+    let token_file = secrets.path().join("provider-token");
+    std::fs::write(&token_file, &simulator.token).unwrap();
+    std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let resolver = Arc::new(SecretResolver::new([SecretProvider::File], secrets.path()).unwrap());
+    for (decision, status, state, failure) in [
+        ("pay", "paid", CollectionState::Confirmed, None),
+        (
+            "decline",
+            "failed",
+            CollectionState::Failed,
+            Some("payer-rejected"),
+        ),
+        (
+            "cancel",
+            "cancelled",
+            CollectionState::Failed,
+            Some("payer-cancelled"),
+        ),
+    ] {
+        let (store, registry, _) = setup().await;
+        let provider = Arc::new(
+            SyntheticProvider::new(resolver.clone(), None).with_development(development()),
+        );
+        let service = PaymentService::new(
+            simulator_return_config(simulator.port),
+            store.clone(),
+            registry.clone(),
+            provider,
+        )
+        .unwrap();
+        let request = RequestCollection {
+            bill_id: registry.bill.lock().unwrap().snapshot.bill_id,
+            bill_version: 1,
+        };
+        let accepted = service
+            .request("fees", &caller(), decision, &request)
+            .await
+            .unwrap();
+        let id = accepted.collection_id;
+        let transfer = store
+            .find_bill("ministry", "permit", request.bill_id, 1)
+            .await
+            .unwrap()
+            .unwrap()
+            .transfer_id
+            .unwrap();
+        // The simulator's own worker does not advance a collection that
+        // waits for its payer.
+        for _ in 0..2 {
+            assert_eq!(
+                service.read("fees", &caller(), id).await.unwrap().state,
+                CollectionState::Pending,
+                "{decision}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        }
+        let (code, _, page) = http(simulator.port, "GET", &format!("/pay/{transfer}"), None)
+            .await
+            .unwrap();
+        assert_eq!(code, 200, "{decision}");
+        let form_token = page
+            .split("name=\"token\" value=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .expect("the hosted page carries its form token")
+            .to_owned();
+        let (code, headers, _) = http(
+            simulator.port,
+            "POST",
+            &format!("/pay/{transfer}"),
+            Some(&format!("token={form_token}&decision={decision}")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(code, 303, "{decision}");
+        let location = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("location: "))
+            .expect("the decision redirects the browser")
+            .to_owned();
+        assert!(
+            location.starts_with(&format!("{RETURN_URL}?")),
+            "{decision}: {location}"
+        );
+        assert!(location.contains(&format!("status={status}")), "{location}");
+        assert!(
+            location.contains(&format!(
+                "transferrequestid={}",
+                transfer.to_ascii_lowercase()
+            )),
+            "{location}"
+        );
+        // The browser return is only a hint. The Adapter has no route that
+        // accepts it, so a forged `status=paid` on the return URL cannot
+        // reach its state: the collection state below comes only from the
+        // authenticated provider status read.
+        let observed = service.read("fees", &caller(), id).await.unwrap();
+        assert_eq!(observed.state, state, "{decision}");
+        assert_eq!(observed.failure_reason.as_deref(), failure, "{decision}");
+        let receipt = service
+            .record_receipt("fees", &caller(), "receipt", id)
+            .await;
+        if state == CollectionState::Confirmed {
+            let receipt = receipt.unwrap();
+            assert!(receipt.provider_reference.starts_with("SIM-"));
+            assert_eq!(registry.reports.load(Ordering::SeqCst), 1);
+        } else {
+            assert_eq!(receipt.unwrap_err(), Error::Conflict, "{decision}");
+            assert_eq!(registry.reports.load(Ordering::SeqCst), 0, "{decision}");
+            assert_eq!(registry.bill.lock().unwrap().state, BillState::AttemptBound);
+        }
+        assert_eq!(registry.binds.load(Ordering::SeqCst), 1);
+    }
 }

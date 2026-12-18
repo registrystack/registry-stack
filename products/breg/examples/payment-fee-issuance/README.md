@@ -48,8 +48,14 @@ The bill moves only through these Action-owned transitions:
 No access profile has CRUD Create or Patch authority. Only the issuance service
 can create bills and issue the service. Only the Payment Adapter can bind an
 attempt or report a receipt. One Adapter credential can carry both exact
-scopes while selecting the separate binder and reporter profiles. The
-Coordinator profile is read-only and citizens
+scopes while selecting the separate binder and reporter profiles. The Adapter
+can instead act as two clients: `payment-binder` holds only the bind scope and
+`payment-reporter` holds only the receipt scope. The binder profile admits
+only `payment-adapter` and `payment-binder`, and the reporter profile only
+`payment-adapter` and `payment-reporter`, so the binder cannot report a
+receipt and the reporter cannot bind. Both Adapter profiles read and act only
+on bills whose `institution-id` equals the caller's `registry_institution`
+claim. The Coordinator profile is read-only and citizens
 have no profile. Once an attempt is bound, Adapter outcomes `pending` and
 `unknown` both remain BReg `attempt-bound`; neither creates a route to bind a
 second attempt. An exact retry uses the original BReg idempotency key. A new
@@ -74,13 +80,14 @@ The HTTP input contracts use these authored camel-case names:
   `registry:fee-bill:create`: `institutionId`, `serviceId`, `requestId`,
   `payerId`, `payerFinancialAddress`, `billDigest`, `simulation`.
 - `bind-payment-attempt`, profile `payment-adapter-binder`, client
-  `payment-adapter`, scope `registry:payment-attempt:bind`: `billId`,
+  `payment-adapter` or `payment-binder`, scope `registry:payment-attempt:bind`: `billId`,
   `billVersion`, `billDigest`, `institutionId`, `serviceId`, `requestId`,
   `tariffId`, `tariffVersion`, `tariffDigest`, `payerId`,
   `payerFinancialAddress`, `amountMinor`, `currency`, `currencyScale`,
   `simulation`, `paymentAttemptId`, `providerBindingRevision`.
 - `record-payment-receipt`, profile `payment-adapter-reporter`, client
-  `payment-adapter`, scope `registry:payment-receipt:report`: every bind input
+  `payment-adapter` or `payment-reporter`, scope
+  `registry:payment-receipt:report`: every bind input
   plus `paymentReceiptId`, `providerReference`, and `receiptDigest`.
 - `issue-paid-service`, profile `service-issuer`, client `issuance-service`,
   scope `registry:paid-service:issue`: `billId`, `billVersion`, `requestId`,
@@ -88,7 +95,8 @@ The HTTP input contracts use these authored camel-case names:
 
 Every successful Action response exposes result `bill`, the resulting BReg
 record envelope. Exact readback uses profile `payment-adapter-reporter`, client
-`payment-adapter`, and scope `registry:payment-receipt:report`. The read-only
+`payment-adapter` or `payment-reporter`, and scope
+`registry:payment-receipt:report`. The read-only
 Coordinator profile is `coordinator-bill-reader`, client
 `service-coordinator`, scope `registry:fee-bill:read`; it receives no Action
 permission.
@@ -137,19 +145,28 @@ for this branch:
 bregctl check products/breg/examples/payment-fee-issuance
 ```
 
-The 30-step journey covers duplicate bill creation, unauthorised binding and receipt
-reporting through missing scopes, changed bill/version/amount/attempt facts,
+The 31-step journey covers duplicate bill creation, unauthorised binding and receipt
+reporting through missing scopes (refused at admission with `403
+profile.not-authorized`, the same answer for a bill that does not exist), changed bill/version/amount/attempt facts,
 simulation mismatch, exact idempotent recovery, pending or unknown guards,
-receipt readback, and single-use issuance. The journey reader intentionally
-refuses a requester client outside the selected profile even for an expected
-404, so native acceptance separately probes the Coordinator credential and an
-unauthenticated citizen against both Adapter Actions. Compiler validation does
+receipt readback, and single-use issuance. Its bind steps run as
+`payment-binder` and its receipt steps as `payment-reporter`. A second,
+four-step journey creates a bill for another institution and proves that
+neither Adapter client can read it and the binder cannot bind it. The journey
+reader intentionally refuses a requester client outside the selected profile
+even for an expected 404, so native acceptance separately probes the
+Coordinator credential and an unauthenticated citizen against both Adapter
+Actions, the binder against the receipt Action, and the reporter against the
+binding Action. Compiler validation does
 not prove PostgreSQL uniqueness, authorization, transaction atomicity, or
 idempotent replay; those require the native real-PostgreSQL fixture run.
 
 ## Native acceptance and runtime handoff
 
 [`run-native.sh`](run-native.sh) is the maintained synthetic acceptance helper.
+No CI lane runs it: a maintainer runs it, then the Adapter's
+[joined acceptance](../../../adapter/examples/payment-collections/README.md#run-the-native-acceptance),
+before a release that changes payments.
 It requires a caller-owned TLS PostgreSQL cluster and absolute paths supplied
 through these environment variables:
 
@@ -217,6 +234,10 @@ profiles, selected helper lifetime mode, and these credential references:
 - `secrets/payment-adapter-token`: client `payment-adapter`, purpose
   `payment-processing`, with only `registry:payment-attempt:bind` and
   `registry:payment-receipt:report`.
+- `secrets/payment-binder-token`: client `payment-binder`, purpose
+  `payment-processing`, with only `registry:payment-attempt:bind`.
+- `secrets/payment-reporter-token`: client `payment-reporter`, purpose
+  `payment-processing`, with only `registry:payment-receipt:report`.
 - `secrets/issuance-service-token`: client `issuance-service`, purpose
   `service-issuance`, with only `registry:fee-bill:create` and
   `registry:paid-service:issue`.
@@ -228,11 +249,17 @@ helper generates a run-local Ed25519 key and static JWKS, writes every key and
 token owner-only, and issues JWTs for at most 7,200 seconds. Tokens bind the
 configured issuer and audience plus `client_id`, `sub`, `jti`,
 `registry_actor_kind`, `registry_principal`, `registry_purpose`, and the exact
-space-separated `scope` claim. The Coordinator receives no bind or receipt
-scope. The runtime additionally probes that its credential sees both Adapter
-Action routes as `404 resource.not-found` and that an unauthenticated caller
+space-separated `scope` claim. Every Adapter token also carries
+`registry_institution: institution-a`. The Coordinator receives no bind or
+receipt scope. The issuer entry declares `actorKind: service`, because every
+client it signs for is a service; without it, a token that grants no scope is
+identity-only and the missing-scope steps cannot run. The runtime additionally
+probes that admission refuses the Coordinator credential at both Adapter
+Actions, the binder at the receipt Action and the reporter at the binding
+Action with `403 profile.not-authorized`, and that an unauthenticated caller
 receives `401`.
 
-The schema test uses additional one-scope token files for each Action profile,
-so every journey step proves its declared authority without relying on a
-broader combined runtime credential.
+The schema test uses one-scope token files for each Action profile, including
+the split `payment-binder` and `payment-reporter` tokens, so every journey
+step proves its declared authority without relying on a broader combined
+runtime credential.

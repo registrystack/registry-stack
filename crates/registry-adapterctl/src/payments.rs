@@ -2,7 +2,9 @@
 //! Offline payment configuration checks; neither command resolves credentials.
 use crate::payment_fixtures::{self, FixtureError};
 use clap::{Args, Subcommand};
-use registry_adapter::payments::config::{ConfigError, PaymentsConfig, API_VERSION, KIND};
+use registry_adapter::payments::config::{
+    ConfigError, PaymentsConfig, RegistryOperation, API_VERSION, KIND,
+};
 use registry_adapter::payments::pack::{
     ConnectorKind, PaymentCapability, PaymentProviderAuth, PaymentProviderPack, ProviderPackPin,
 };
@@ -331,6 +333,9 @@ pub fn run(
             value["connectionCount"] =
                 json!(loaded.config.connections.len() + loaded.config.disbursements.len());
             value["fixturesChecked"] = json!(fixtures.len());
+            if checking {
+                value["registryIdentities"] = registry_identities(&loaded.config);
+            }
             if matches!(command, PaymentsCommand::Contract { .. }) {
                 value["contract"] = registry_adapter::payments::http::contract(&loaded.config);
             }
@@ -347,6 +352,24 @@ pub fn run(
         unavailable: check.unavailable,
         deny_warnings,
     }
+}
+
+/// The logical BReg identity each collection operation acts as. Names only:
+/// no credential is resolved and no reference is shown.
+fn registry_identities(config: &PaymentsConfig) -> Value {
+    config
+        .connections
+        .iter()
+        .map(|connection| {
+            let mut identities = serde_json::Map::new();
+            identities.insert("connection".into(), json!(connection.id));
+            for operation in RegistryOperation::ALL {
+                let (_, identity) = connection.binding.registry.credential(operation);
+                identities.insert(operation.as_str().into(), json!(identity));
+            }
+            Value::Object(identities)
+        })
+        .collect()
 }
 
 fn check_provider_pack_bindings(

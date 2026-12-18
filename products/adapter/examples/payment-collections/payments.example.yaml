@@ -24,6 +24,12 @@ connections:
           biller: ministry
           billerName: Ministry
           callbackUrl: https://programme.example.test/callback
+          # With a return URL the simulator holds each collection pending
+          # until the payer chooses Pay, Decline or Cancel at its hosted page,
+          # then returns the browser here. Start the simulator with the same
+          # value in --return-url. The outcome still comes only from the
+          # provider status the Adapter reads.
+          # returnUrl: https://portal.example.test/payments/return
           payerFiBic: SIMBANK
       registry:
         baseUrl: http://127.0.0.1:8080/
@@ -36,3 +42,14 @@ connections:
         receiptAction: record-payment-receipt
         credentialRef: secret:env/PAYMENT_ADAPTER_BREG_TOKEN
         credentialIdentity: payment-adapter
+        # To bind and report receipts as two separate BReg clients, give each
+        # its own credential below, then narrow PAYMENT_ADAPTER_BREG_TOKEN to
+        # bill reads. An operation without its own block uses credentialRef
+        # and credentialIdentity above. A retained attempt keeps the
+        # credential it started with: keep it resolvable until it completes.
+        # bindCredential:
+        #   credentialRef: secret:env/PAYMENT_BINDER_BREG_TOKEN
+        #   credentialIdentity: payment-binder
+        # receiptCredential:
+        #   credentialRef: secret:env/PAYMENT_REPORTER_BREG_TOKEN
+        #   credentialIdentity: payment-reporter

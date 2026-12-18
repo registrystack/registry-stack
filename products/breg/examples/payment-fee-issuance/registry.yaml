@@ -799,7 +799,7 @@ accessProfiles:
   payment-adapter-binder:
     actorKind: service
     principalClaim: registry_principal
-    requesterClients: [payment-adapter]
+    requesterClients: [payment-adapter, payment-binder]
     requiredScopes: [registry:payment-attempt:bind]
     requiredPurposes: [payment-processing]
     permissions:
@@ -824,19 +824,25 @@ accessProfiles:
             - payment-state
             - payment-attempt-id
             - provider-binding-revision
-          rowBoundaries: unrestricted
+          rowBoundaries:
+            - field: institution-id
+              claim: registry_institution
+              operator: equals
       actions:
         - action: bind-payment-attempt
           operations: [invoke]
           targets:
             - recordType: service-fee-bill
-              rowBoundaries: unrestricted
+              rowBoundaries:
+                - field: institution-id
+                  claim: registry_institution
+                  operator: equals
           results: [bill]
 
   payment-adapter-reporter:
     actorKind: service
     principalClaim: registry_principal
-    requesterClients: [payment-adapter]
+    requesterClients: [payment-adapter, payment-reporter]
     requiredScopes: [registry:payment-receipt:report]
     requiredPurposes: [payment-processing]
     permissions:
@@ -864,13 +870,19 @@ accessProfiles:
             - payment-receipt-id
             - provider-reference
             - receipt-digest
-          rowBoundaries: unrestricted
+          rowBoundaries:
+            - field: institution-id
+              claim: registry_institution
+              operator: equals
       actions:
         - action: record-payment-receipt
           operations: [invoke]
           targets:
             - recordType: service-fee-bill
-              rowBoundaries: unrestricted
+              rowBoundaries:
+                - field: institution-id
+                  claim: registry_institution
+                  operator: equals
           results: [bill]
 
   coordinator-bill-reader:

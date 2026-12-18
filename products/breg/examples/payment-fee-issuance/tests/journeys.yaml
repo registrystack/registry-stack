@@ -34,11 +34,13 @@ journeys:
         action: bind-payment-attempt
         accessProfile: payment-adapter-binder
         claims:
-          principal: synthetic-payment-adapter
+          principal: synthetic-payment-binder
           scopes: [registry:payment-attempt:bind]
           purpose: payment-processing
           actorKind: service
-          requesterClient: payment-adapter
+          requesterClient: payment-binder
+          directClaims:
+            registry_institution: institution-a
         request:
           type: target-conditions
           input:
@@ -129,6 +131,8 @@ journeys:
           purpose: payment-processing
           actorKind: service
           requesterClient: payment-adapter
+          directClaims:
+            registry_institution: institution-a
         request:
           type: invoke
           idempotencyKey: unauthorized-bind
@@ -156,18 +160,60 @@ journeys:
             providerBindingRevision: synthetic-binding-v1
         expect:
           outcome: refusal
-          status: 404
-          problemCode: resource.not-found
+          status: 403
+          problemCode: profile.not-authorized
+
+      - id: missing-scope-refusal-is-the-same-for-a-missing-bill
+        action: bind-payment-attempt
+        accessProfile: payment-adapter-binder
+        claims:
+          principal: synthetic-unauthorized-adapter
+          scopes: []
+          purpose: payment-processing
+          actorKind: service
+          requesterClient: payment-adapter
+          directClaims:
+            registry_institution: institution-a
+        request:
+          type: invoke
+          idempotencyKey: unauthorized-bind-missing-bill
+          preconditions:
+            billId:
+              conditionCapture: bill-condition-after-create
+          input:
+            billId: 00000000-0000-4000-8000-0000000000ff
+            billVersion: 1
+            billDigest: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+            institutionId: institution-a
+            serviceId: licence-issuance
+            requestId: request-001
+            tariffId: synthetic-licence-fee
+            tariffVersion: 1
+            tariffDigest: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+            payerId: payer-001
+            payerFinancialAddress: "+99123456789"
+            amountMinor: 2500
+            currency: USD
+            currencyScale: 2
+            simulation: true
+            paymentAttemptId: 00000000-0000-4000-8000-000000000001
+            providerBindingRevision: synthetic-binding-v1
+        expect:
+          outcome: refusal
+          status: 403
+          problemCode: profile.not-authorized
 
       - id: changed-version-cannot-bind
         action: bind-payment-attempt
         accessProfile: payment-adapter-binder
         claims:
-          principal: synthetic-payment-adapter
+          principal: synthetic-payment-binder
           scopes: [registry:payment-attempt:bind]
           purpose: payment-processing
           actorKind: service
-          requesterClient: payment-adapter
+          requesterClient: payment-binder
+          directClaims:
+            registry_institution: institution-a
         request:
           type: invoke
           idempotencyKey: changed-version-bind
@@ -202,11 +248,13 @@ journeys:
         action: bind-payment-attempt
         accessProfile: payment-adapter-binder
         claims:
-          principal: synthetic-payment-adapter
+          principal: synthetic-payment-binder
           scopes: [registry:payment-attempt:bind]
           purpose: payment-processing
           actorKind: service
-          requesterClient: payment-adapter
+          requesterClient: payment-binder
+          directClaims:
+            registry_institution: institution-a
         request:
           type: invoke
           idempotencyKey: changed-digest-bind
@@ -241,11 +289,13 @@ journeys:
         action: bind-payment-attempt
         accessProfile: payment-adapter-binder
         claims:
-          principal: synthetic-payment-adapter
+          principal: synthetic-payment-binder
           scopes: [registry:payment-attempt:bind]
           purpose: payment-processing
           actorKind: service
-          requesterClient: payment-adapter
+          requesterClient: payment-binder
+          directClaims:
+            registry_institution: institution-a
         request:
           type: invoke
           idempotencyKey: bind-exact-payment-attempt
@@ -279,11 +329,13 @@ journeys:
         action: record-payment-receipt
         accessProfile: payment-adapter-reporter
         claims:
-          principal: synthetic-payment-adapter
+          principal: synthetic-payment-reporter
           scopes: [registry:payment-receipt:report]
           purpose: payment-processing
           actorKind: service
-          requesterClient: payment-adapter
+          requesterClient: payment-reporter
+          directClaims:
+            registry_institution: institution-a
         request:
           type: target-conditions
           input:
@@ -298,11 +350,13 @@ journeys:
         action: bind-payment-attempt
         accessProfile: payment-adapter-binder
         claims:
-          principal: synthetic-payment-adapter
+          principal: synthetic-payment-binder
           scopes: [registry:payment-attempt:bind]
           purpose: payment-processing
           actorKind: service
-          requesterClient: payment-adapter
+          requesterClient: payment-binder
+          directClaims:
+            registry_institution: institution-a
         request:
           type: invoke
           idempotencyKey: bind-exact-payment-attempt
@@ -336,11 +390,13 @@ journeys:
         action: bind-payment-attempt
         accessProfile: payment-adapter-binder
         claims:
-          principal: synthetic-payment-adapter
+          principal: synthetic-payment-binder
           scopes: [registry:payment-attempt:bind]
           purpose: payment-processing
           actorKind: service
-          requesterClient: payment-adapter
+          requesterClient: payment-binder
+          directClaims:
+            registry_institution: institution-a
         request:
           type: target-conditions
           input:
@@ -374,11 +430,13 @@ journeys:
         action: bind-payment-attempt
         accessProfile: payment-adapter-binder
         claims:
-          principal: synthetic-payment-adapter
+          principal: synthetic-payment-binder
           scopes: [registry:payment-attempt:bind]
           purpose: payment-processing
           actorKind: service
-          requesterClient: payment-adapter
+          requesterClient: payment-binder
+          directClaims:
+            registry_institution: institution-a
         request:
           type: invoke
           idempotencyKey: second-payment-attempt
@@ -445,6 +503,8 @@ journeys:
           purpose: payment-processing
           actorKind: service
           requesterClient: payment-adapter
+          directClaims:
+            registry_institution: institution-a
         request:
           type: invoke
           idempotencyKey: unauthorized-receipt
@@ -475,18 +535,20 @@ journeys:
             receiptDigest: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
         expect:
           outcome: refusal
-          status: 404
-          problemCode: resource.not-found
+          status: 403
+          problemCode: profile.not-authorized
 
       - id: changed-bill-fact-cannot-report-receipt
         action: record-payment-receipt
         accessProfile: payment-adapter-reporter
         claims:
-          principal: synthetic-payment-adapter
+          principal: synthetic-payment-reporter
           scopes: [registry:payment-receipt:report]
           purpose: payment-processing
           actorKind: service
-          requesterClient: payment-adapter
+          requesterClient: payment-reporter
+          directClaims:
+            registry_institution: institution-a
         request:
           type: invoke
           idempotencyKey: changed-bill-receipt
@@ -524,11 +586,13 @@ journeys:
         action: record-payment-receipt
         accessProfile: payment-adapter-reporter
         claims:
-          principal: synthetic-payment-adapter
+          principal: synthetic-payment-reporter
           scopes: [registry:payment-receipt:report]
           purpose: payment-processing
           actorKind: service
-          requesterClient: payment-adapter
+          requesterClient: payment-reporter
+          directClaims:
+            registry_institution: institution-a
         request:
           type: invoke
           idempotencyKey: changed-amount-receipt
@@ -566,11 +630,13 @@ journeys:
         action: record-payment-receipt
         accessProfile: payment-adapter-reporter
         claims:
-          principal: synthetic-payment-adapter
+          principal: synthetic-payment-reporter
           scopes: [registry:payment-receipt:report]
           purpose: payment-processing
           actorKind: service
-          requesterClient: payment-adapter
+          requesterClient: payment-reporter
+          directClaims:
+            registry_institution: institution-a
         request:
           type: invoke
           idempotencyKey: changed-attempt-receipt
@@ -608,11 +674,13 @@ journeys:
         action: record-payment-receipt
         accessProfile: payment-adapter-reporter
         claims:
-          principal: synthetic-payment-adapter
+          principal: synthetic-payment-reporter
           scopes: [registry:payment-receipt:report]
           purpose: payment-processing
           actorKind: service
-          requesterClient: payment-adapter
+          requesterClient: payment-reporter
+          directClaims:
+            registry_institution: institution-a
         request:
           type: invoke
           idempotencyKey: changed-provider-binding-receipt
@@ -650,11 +718,13 @@ journeys:
         action: record-payment-receipt
         accessProfile: payment-adapter-reporter
         claims:
-          principal: synthetic-payment-adapter
+          principal: synthetic-payment-reporter
           scopes: [registry:payment-receipt:report]
           purpose: payment-processing
           actorKind: service
-          requesterClient: payment-adapter
+          requesterClient: payment-reporter
+          directClaims:
+            registry_institution: institution-a
         request:
           type: invoke
           idempotencyKey: changed-simulation-receipt
@@ -692,11 +762,13 @@ journeys:
         action: record-payment-receipt
         accessProfile: payment-adapter-reporter
         claims:
-          principal: synthetic-payment-adapter
+          principal: synthetic-payment-reporter
           scopes: [registry:payment-receipt:report]
           purpose: payment-processing
           actorKind: service
-          requesterClient: payment-adapter
+          requesterClient: payment-reporter
+          directClaims:
+            registry_institution: institution-a
         request:
           type: invoke
           idempotencyKey: record-exact-synthetic-receipt
@@ -733,11 +805,13 @@ journeys:
         action: record-payment-receipt
         accessProfile: payment-adapter-reporter
         claims:
-          principal: synthetic-payment-adapter
+          principal: synthetic-payment-reporter
           scopes: [registry:payment-receipt:report]
           purpose: payment-processing
           actorKind: service
-          requesterClient: payment-adapter
+          requesterClient: payment-reporter
+          directClaims:
+            registry_institution: institution-a
         request:
           type: invoke
           idempotencyKey: record-exact-synthetic-receipt
@@ -774,11 +848,13 @@ journeys:
         recordType: service-fee-bill
         accessProfile: payment-adapter-reporter
         claims:
-          principal: synthetic-payment-adapter
+          principal: synthetic-payment-reporter
           scopes: [registry:payment-receipt:report]
           purpose: payment-processing
           actorKind: service
-          requesterClient: payment-adapter
+          requesterClient: payment-reporter
+          directClaims:
+            registry_institution: institution-a
         request:
           type: get
           recordCapture: bill
@@ -830,11 +906,13 @@ journeys:
         action: record-payment-receipt
         accessProfile: payment-adapter-reporter
         claims:
-          principal: synthetic-payment-adapter
+          principal: synthetic-payment-reporter
           scopes: [registry:payment-receipt:report]
           purpose: payment-processing
           actorKind: service
-          requesterClient: payment-adapter
+          requesterClient: payment-reporter
+          directClaims:
+            registry_institution: institution-a
         request:
           type: target-conditions
           input:
@@ -849,11 +927,13 @@ journeys:
         action: record-payment-receipt
         accessProfile: payment-adapter-reporter
         claims:
-          principal: synthetic-payment-adapter
+          principal: synthetic-payment-reporter
           scopes: [registry:payment-receipt:report]
           purpose: payment-processing
           actorKind: service
-          requesterClient: payment-adapter
+          requesterClient: payment-reporter
+          directClaims:
+            registry_institution: institution-a
         request:
           type: invoke
           idempotencyKey: replacement-receipt
@@ -958,3 +1038,90 @@ journeys:
           outcome: refusal
           status: 412
           problemCode: action.guard-failed
+
+  - id: adapter-clients-stay-inside-their-institution
+    steps:
+      - id: create-bill-for-another-institution
+        action: create-fee-bill
+        accessProfile: service-biller
+        claims:
+          principal: synthetic-issuance-service
+          scopes: [registry:fee-bill:create]
+          purpose: service-issuance
+          actorKind: service
+          requesterClient: issuance-service
+        request:
+          type: invoke
+          idempotencyKey: create-bill-for-another-institution
+          input:
+            institutionId: institution-b
+            serviceId: licence-issuance
+            requestId: request-b-001
+            payerId: payer-b-001
+            payerFinancialAddress: "+99123456780"
+            billDigest: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+            simulation: true
+        expect:
+          outcome: success
+          status: 200
+        captureResults:
+          bill: other-bill
+
+      - id: binder-cannot-read-another-institution-bill
+        recordType: service-fee-bill
+        accessProfile: payment-adapter-binder
+        claims:
+          principal: synthetic-payment-binder
+          scopes: [registry:payment-attempt:bind]
+          purpose: payment-processing
+          actorKind: service
+          requesterClient: payment-binder
+          directClaims:
+            registry_institution: institution-a
+        request:
+          type: get
+          recordCapture: other-bill
+        expect:
+          outcome: refusal
+          status: 404
+          problemCode: resource.not-found
+
+      - id: binder-cannot-bind-another-institution-bill
+        action: bind-payment-attempt
+        accessProfile: payment-adapter-binder
+        claims:
+          principal: synthetic-payment-binder
+          scopes: [registry:payment-attempt:bind]
+          purpose: payment-processing
+          actorKind: service
+          requesterClient: payment-binder
+          directClaims:
+            registry_institution: institution-a
+        request:
+          type: target-conditions
+          input:
+            billId:
+              recordCapture: other-bill
+        expect:
+          outcome: refusal
+          status: 404
+          problemCode: resource.not-found
+
+      - id: reporter-cannot-read-another-institution-bill
+        recordType: service-fee-bill
+        accessProfile: payment-adapter-reporter
+        claims:
+          principal: synthetic-payment-reporter
+          scopes: [registry:payment-receipt:report]
+          purpose: payment-processing
+          actorKind: service
+          requesterClient: payment-reporter
+          directClaims:
+            registry_institution: institution-a
+        request:
+          type: get
+          recordCapture: other-bill
+        expect:
+          outcome: refusal
+          status: 404
+          problemCode: resource.not-found

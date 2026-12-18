@@ -844,3 +844,70 @@ fn payments_check_pack_emits_pack_version_beside_cli_version_without_collision()
         "human output must not inject the JSON envelope CLI version"
     );
 }
+
+#[test]
+fn payment_check_names_the_identity_each_registry_operation_uses_without_credentials() {
+    let directory = tempfile::tempdir().unwrap();
+    let split = format!(
+        "{}        bindCredential:\n          credentialRef: secret:env/PAYMENT_BINDER_TOKEN\n          credentialIdentity: payment-binder\n        receiptCredential:\n          credentialRef: secret:env/PAYMENT_REPORTER_TOKEN\n          credentialIdentity: payment-reporter\n",
+        collection_example()
+    );
+    let file = directory.path().join("payments.yaml");
+    std::fs::write(&file, split).unwrap();
+    let report = payment_check_in(
+        directory.path(),
+        &["--posture", "development", file.to_str().unwrap()],
+        0,
+    );
+    assert_eq!(
+        report["registryIdentities"],
+        json!([{
+            "connection": "licence-fees",
+            "read": "payment-adapter",
+            "bind": "payment-binder",
+            "receipt": "payment-reporter"
+        }])
+    );
+    assert!(!report.to_string().contains("TOKEN"), "{report}");
+
+    let incomplete = format!(
+        "{}        bindCredential:\n          credentialIdentity: payment-binder\n",
+        collection_example()
+    );
+    std::fs::write(&file, incomplete).unwrap();
+    let report = payment_check_in(
+        directory.path(),
+        &["--posture", "development", file.to_str().unwrap()],
+        1,
+    );
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["path"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("/connections/0/binding/registry/bindCredential")),
+        "{report}"
+    );
+    assert!(report.get("registryIdentities").is_none());
+}
+
+#[test]
+fn payment_check_shows_one_identity_for_every_operation_of_an_unsplit_binding() {
+    let report = payment_check_in(
+        payment_example("payments.example.yaml").parent().unwrap(),
+        &[
+            "--posture",
+            "development",
+            payment_example("payments.example.yaml").to_str().unwrap(),
+        ],
+        0,
+    );
+    assert_eq!(
+        report["registryIdentities"][0],
+        json!({"connection": "licence-fees", "read": "payment-adapter",
+            "bind": "payment-adapter", "receipt": "payment-adapter"})
+    );
+}
