@@ -11,7 +11,10 @@ use registry_mcp_edge::{
     ResolvedTool, VerifiedCaller,
 };
 use registry_platform_httpsec::TraceContext;
-use registry_platform_httputil::{client::TokenProvider, PeerPolicy};
+use registry_platform_httputil::{
+    client::{ServiceBaseUrl, TokenProvider},
+    PeerPolicy,
+};
 use rmcp::model::{Tool, ToolAnnotations};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -65,12 +68,9 @@ impl CaseworkOptions {
         {
             return Err(InvalidCaseworkBinding);
         }
-        // Client construction validates the service origin before any credential acquisition.
-        CaseworkClient::new(
-            CaseworkClientConfig::new(base_url.clone(), peer_policy)
-                .with_maximum_mutation_retries(0),
-        )
-        .map_err(|_| InvalidCaseworkBinding)?;
+        // Validate the service origin before any credential acquisition without
+        // constructing a throwaway HTTP client pool.
+        ServiceBaseUrl::new(base_url.clone()).map_err(|_| InvalidCaseworkBinding)?;
         Ok(Self {
             base_url,
             peer_policy,

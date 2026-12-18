@@ -6,8 +6,8 @@ use async_trait::async_trait;
 pub use config::*;
 use registry_breg_client::{
     BRegProposalReviewBinding, BRegProposalReviewContextContract, BRegProposalReviewDocument,
-    BRegProposalReviewSubject, BRegProposalTaskContextIdentity, BRegProposalTaskContextRequest,
-    BaseRegistryClient, BaseRegistryClientError, BearerToken,
+    BRegProposalReviewSubject, BRegProposalTaskContextBinding, BRegProposalTaskContextIdentity,
+    BRegProposalTaskContextRequest, BaseRegistryClient, BaseRegistryClientError, BearerToken,
 };
 use registry_casework_core::*;
 use registry_platform_crypto::PrivateJwk;
@@ -17,11 +17,27 @@ use registry_platform_httputil::{
 };
 pub use served::{unserved_capabilities, SERVED_CAPABILITIES};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, OnceLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use url::Url;
+
+/// Bounded lifetime for cached service-identity BReg metadata bindings
+/// (`service_status` and `task_grant_context`). Any error on a cached-binding
+/// read evicts the entry immediately so the next call re-checks `/v1/registry`
+/// and `Registry-Engine-Version`, and if a proposal response carries
+/// `Registry-Engine-Version` it is verified immediately. Caller-scoped
+/// human/delegated display reads never use this cache.
+const SERVICE_BINDING_CACHE_TTL: Duration = Duration::from_secs(10);
+
+/// Maximum distinct compiled task-projection schemas retained per provider.
+const MAXIMUM_CACHED_TASK_SCHEMAS: usize = 64;
+
+struct CachedBinding<T> {
+    binding: T,
+    expires_at: Instant,
+}
 
 // Keys enter only after an exact caller-filtered metadata match. The set is
 // therefore bounded by configured ReviewPolicy IDs crossed with BReg profiles
@@ -150,10 +166,14 @@ pub struct BregContextProvider {
     id: String,
     review_policy_ids: Vec<String>,
     export: BregContextExport,
+    export_schema: OnceLock<Option<jsonschema::JSONSchema>>,
+    task_schemas: Mutex<BTreeMap<Vec<String>, Arc<jsonschema::JSONSchema>>>,
     client: BaseRegistryClient,
     session_reads: Option<(BaseRegistryClient, String)>,
     status_profile: String,
+    status_binding_cache: Mutex<Option<CachedBinding<BRegProposalReviewBinding>>>,
     task_grant_profile: Option<String>,
+    task_grant_binding_cache: Mutex<Option<CachedBinding<BRegProposalTaskContextBinding>>>,
     delegated_display_exchange: Option<DelegatedDisplayExchange>,
 }
 impl BregContextProvider {
@@ -171,10 +191,14 @@ impl BregContextProvider {
             review_policy_ids: Vec::new(),
             id,
             export,
+            export_schema: OnceLock::new(),
+            task_schemas: Mutex::new(BTreeMap::new()),
             client,
             session_reads: None,
             status_profile,
+            status_binding_cache: Mutex::new(None),
             task_grant_profile: None,
+            task_grant_binding_cache: Mutex::new(None),
             delegated_display_exchange: None,
         })
     }
@@ -520,16 +544,150 @@ impl BregContextProvider {
     }
 }
 impl BregContextProvider {
+    fn export_schema(&self) -> Result<&jsonschema::JSONSchema, ReviewContextError> {
+        self.export_schema
+            .get_or_init(|| {
+                jsonschema::JSONSchema::options()
+                    .with_draft(jsonschema::Draft::Draft202012)
+                    .compile(&self.export.schema)
+                    .ok()
+            })
+            .as_ref()
+            .ok_or(ReviewContextError::Invalid)
+    }
+
+    fn task_projection_validator(
+        &self,
+        fields: &[String],
+    ) -> Result<Arc<jsonschema::JSONSchema>, ReviewContextError> {
+        {
+            let cache = self
+                .task_schemas
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(validator) = cache.get(fields) {
+                return Ok(Arc::clone(validator));
+            }
+        }
+        let schema = self.task_projection_schema(fields)?;
+        let validator = Arc::new(
+            jsonschema::JSONSchema::options()
+                .with_draft(jsonschema::Draft::Draft202012)
+                .compile(&schema)
+                .map_err(|_| ReviewContextError::Invalid)?,
+        );
+        let mut cache = self
+            .task_schemas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.len() >= MAXIMUM_CACHED_TASK_SCHEMAS {
+            cache.clear();
+        }
+        cache.insert(fields.to_vec(), Arc::clone(&validator));
+        Ok(validator)
+    }
+
+    fn cached_status_binding(&self) -> Option<BRegProposalReviewBinding> {
+        let now = Instant::now();
+        let mut guard = self
+            .status_binding_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match guard.as_ref() {
+            Some(entry) if entry.expires_at > now => Some(entry.binding.clone()),
+            Some(_) => {
+                *guard = None;
+                None
+            }
+            None => None,
+        }
+    }
+
+    fn store_status_binding(&self, binding: BRegProposalReviewBinding) {
+        let mut guard = self
+            .status_binding_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = Some(CachedBinding {
+            binding,
+            expires_at: Instant::now() + SERVICE_BINDING_CACHE_TTL,
+        });
+    }
+
+    fn clear_status_binding(&self) {
+        *self
+            .status_binding_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    fn cached_task_grant_binding(&self) -> Option<BRegProposalTaskContextBinding> {
+        let now = Instant::now();
+        let mut guard = self
+            .task_grant_binding_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match guard.as_ref() {
+            Some(entry) if entry.expires_at > now => Some(entry.binding.clone()),
+            Some(_) => {
+                *guard = None;
+                None
+            }
+            None => None,
+        }
+    }
+
+    fn store_task_grant_binding(&self, binding: BRegProposalTaskContextBinding) {
+        let mut guard = self
+            .task_grant_binding_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = Some(CachedBinding {
+            binding,
+            expires_at: Instant::now() + SERVICE_BINDING_CACHE_TTL,
+        });
+    }
+
+    fn clear_task_grant_binding(&self) {
+        *self
+            .task_grant_binding_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    async fn read_task_grant_binding(
+        &self,
+        profile: &str,
+    ) -> Result<BRegProposalTaskContextBinding, ReviewContextError> {
+        let (version, metadata) = self
+            .client
+            .registry_contract_and_engine_version(Some(profile))
+            .await;
+        if version.is_some() || metadata.is_ok() {
+            check_peer_version(
+                version.as_deref(),
+                registry_platform_buildinfo::DISPLAY_VERSION,
+            )?;
+        } else if matches!(
+            metadata,
+            Err(BaseRegistryClientError::Protocol { status: 200, .. }
+                | BaseRegistryClientError::DevelopmentPeer)
+        ) {
+            return Err(ReviewContextError::VersionUnavailable);
+        }
+        let metadata = metadata.map_err(map_error)?.value;
+        metadata
+            .select_proposal_task_grant_context(profile, &self.export.action_id)
+            .map_err(|_| ReviewContextError::Concealed)
+    }
+
     fn display_observation(
         &self,
         identity: &ReviewContextIdentity,
         document: BRegProposalReviewDocument,
     ) -> Result<HumanDisplayObservation, ReviewContextError> {
         let fields = document.context.fields.ok_or(ReviewContextError::Invalid)?;
-        let schema = jsonschema::JSONSchema::options()
-            .with_draft(jsonschema::Draft::Draft202012)
-            .compile(&self.export.schema)
-            .map_err(|_| ReviewContextError::Invalid)?;
+        let schema = self.export_schema()?;
         if !schema
             .is_valid(&serde_json::to_value(&fields).map_err(|_| ReviewContextError::Invalid)?)
         {
@@ -701,11 +859,54 @@ impl ReviewContextProvider for BregContextProvider {
         &self,
         identity: &ReviewContextIdentity,
     ) -> Result<ServiceStatusObservation, ReviewContextError> {
-        let document = self
-            .read(&self.client, identity, &self.status_profile, false)
-            .await?;
+        self.validate_identity(identity)?;
+        let (binding, from_cache) = match self.cached_status_binding() {
+            Some(binding) => (binding, true),
+            None => {
+                let binding = self
+                    .read_binding(&self.client, &self.status_profile, false)
+                    .await?;
+                self.store_status_binding(binding.clone());
+                (binding, false)
+            }
+        };
+        let complete = match self
+            .client
+            .read_proposal_review_by_id_without_answers(&binding, &identity.subject.id)
+            .await
+        {
+            Ok(complete) => complete,
+            Err(error) => {
+                if from_cache {
+                    self.clear_status_binding();
+                }
+                return Err(map_error(error));
+            }
+        };
+        if from_cache {
+            if let Some(version) = complete.metadata.engine_version() {
+                if let Err(error) =
+                    check_peer_version(Some(version), registry_platform_buildinfo::DISPLAY_VERSION)
+                {
+                    self.clear_status_binding();
+                    return Err(error);
+                }
+            }
+        }
+        let document = match self.validate_bound(identity, complete.value) {
+            Ok(document) => document,
+            Err(error) => {
+                if from_cache {
+                    self.clear_status_binding();
+                }
+                return Err(error);
+            }
+        };
         // A status credential is never used for a display or field projection.
         if document.context.fields.is_some() {
+            if from_cache {
+                self.clear_status_binding();
+            }
             return Err(ReviewContextError::Invalid);
         }
         Ok(ServiceStatusObservation {
@@ -747,27 +948,22 @@ impl ReviewContextProvider for BregContextProvider {
         {
             return Err(ReviewContextError::ContractChanged);
         }
-        let schema = self.task_projection_schema(&request.fields)?;
-        let (version, metadata) = self
-            .client
-            .registry_contract_and_engine_version(Some(profile))
-            .await;
-        if version.is_some() || metadata.is_ok() {
-            check_peer_version(
-                version.as_deref(),
-                registry_platform_buildinfo::DISPLAY_VERSION,
-            )?;
-        } else if matches!(
-            metadata,
-            Err(BaseRegistryClientError::Protocol { status: 200, .. }
-                | BaseRegistryClientError::DevelopmentPeer)
-        ) {
-            return Err(ReviewContextError::VersionUnavailable);
-        }
-        let metadata = metadata.map_err(map_error)?.value;
-        let binding = metadata
-            .select_proposal_task_grant_context(profile, &self.export.action_id)
-            .map_err(|_| ReviewContextError::Concealed)?;
+        let validator = self.task_projection_validator(&request.fields)?;
+        let cached = self.cached_task_grant_binding().filter(|binding| {
+            request
+                .fields
+                .iter()
+                .all(|field| binding.readable_context_fields().contains(field))
+        });
+        let (binding, from_cache) = match cached {
+            Some(binding) => (binding, true),
+            None => {
+                self.clear_task_grant_binding();
+                let binding = self.read_task_grant_binding(profile).await?;
+                self.store_task_grant_binding(binding.clone());
+                (binding, false)
+            }
+        };
         if !request
             .fields
             .iter()
@@ -798,22 +994,57 @@ impl ReviewContextProvider for BregContextProvider {
             purpose: request.purpose.clone(),
             fields: request.fields.clone(),
         };
-        let document = self
+        let complete = match self
             .client
             .read_proposal_task_grant_context(&binding, &wire_request)
             .await
-            .map_err(map_error)?
-            .value
-            .proposal;
-        let document = self.validate_bound(&request.identity, document)?;
-        let fields = document.context.fields.ok_or(ReviewContextError::Invalid)?;
-        let validator = jsonschema::JSONSchema::options()
-            .with_draft(jsonschema::Draft::Draft202012)
-            .compile(&schema)
-            .map_err(|_| ReviewContextError::Invalid)?;
-        if !validator
-            .is_valid(&serde_json::to_value(&fields).map_err(|_| ReviewContextError::Invalid)?)
         {
+            Ok(complete) => complete,
+            Err(error) => {
+                if from_cache {
+                    self.clear_task_grant_binding();
+                }
+                return Err(map_error(error));
+            }
+        };
+        if from_cache {
+            if let Some(version) = complete.metadata.engine_version() {
+                if let Err(error) =
+                    check_peer_version(Some(version), registry_platform_buildinfo::DISPLAY_VERSION)
+                {
+                    self.clear_task_grant_binding();
+                    return Err(error);
+                }
+            }
+        }
+        let document = match self.validate_bound(&request.identity, complete.value.proposal) {
+            Ok(document) => document,
+            Err(error) => {
+                if from_cache {
+                    self.clear_task_grant_binding();
+                }
+                return Err(error);
+            }
+        };
+        let Some(fields) = document.context.fields else {
+            if from_cache {
+                self.clear_task_grant_binding();
+            }
+            return Err(ReviewContextError::Invalid);
+        };
+        let fields_value = match serde_json::to_value(&fields) {
+            Ok(value) => value,
+            Err(_) => {
+                if from_cache {
+                    self.clear_task_grant_binding();
+                }
+                return Err(ReviewContextError::Invalid);
+            }
+        };
+        if !validator.is_valid(&fields_value) {
+            if from_cache {
+                self.clear_task_grant_binding();
+            }
             return Err(ReviewContextError::Invalid);
         }
         let observed = ServiceContextObservation {
@@ -951,6 +1182,8 @@ mod version_tests {
                 schema,
                 schema_bytes: "{}".into(),
             },
+            export_schema: OnceLock::new(),
+            task_schemas: Mutex::new(BTreeMap::new()),
             client: BaseRegistryClient::new(
                 registry_breg_client::BaseRegistryClientConfig::new_without_peer_policy(
                     "http://127.0.0.1/".parse().unwrap(),
@@ -958,8 +1191,10 @@ mod version_tests {
             )
             .unwrap(),
             status_profile: "status".into(),
+            status_binding_cache: Mutex::new(None),
             session_reads: None,
             task_grant_profile: None,
+            task_grant_binding_cache: Mutex::new(None),
             delegated_display_exchange: None,
         }
     }
