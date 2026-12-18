@@ -44,16 +44,19 @@ impl PostgresRecordReadService {
             .access_log
             .as_ref()
             .ok_or(ReadServiceError::Unavailable)?;
-        let record_id = match &request.kind {
-            RecordReadKind::Get { id } if valid_canonical_uuid(id) => id.clone(),
+        let record_uuid = match &request.kind {
+            RecordReadKind::Get { id } if valid_canonical_uuid(id) => {
+                uuid::Uuid::parse_str(id).map_err(|_| ReadServiceError::Unavailable)?
+            }
             _ => return Err(ReadServiceError::Unavailable),
         };
-        if cursor
-            .as_deref()
-            .is_some_and(|value| !valid_canonical_uuid(value))
-        {
-            return Err(ReadServiceError::CursorInvalid);
-        }
+        let cursor_uuid = match cursor.as_deref() {
+            None => None,
+            Some(value) if valid_canonical_uuid(value) => {
+                Some(uuid::Uuid::parse_str(value).map_err(|_| ReadServiceError::CursorInvalid)?)
+            }
+            Some(_) => return Err(ReadServiceError::CursorInvalid),
+        };
         let claims = strict_claim_context(&self.registry, &request.context, &request.entity_id)?;
         let principal = claims
             .principal()
@@ -104,44 +107,41 @@ impl PostgresRecordReadService {
             // read somebody else's history, even during a change of record owner.
             // The outer join distinguishes an owned empty log from an unseen row.
             let subject_column = quote_identifier(&subject_field.physical_name);
-            let sql = format!("SELECT entry.event_id::text,
-                    to_char(accessed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
-                    requester, service_client, purpose, operation_id,
-                    to_char(visible_after AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
-                    exemption_reason, access_reason, access_kind
-                FROM (SELECT record_id FROM registry_data.{}
-                      WHERE record_id = $2::text::uuid
-                        AND {} IS NOT NULL
-                        AND {} !~ '^[[:space:]]*$'
-                        AND {} = $5
-                        AND record_lifecycle = 'active' LIMIT 1) AS owned
-                LEFT JOIN LATERAL (
-                SELECT * FROM registry_internal.registry_subject_access_log AS entry
-                WHERE entity_id = $1 AND record_id = owned.record_id
-                  AND visible_after <= transaction_timestamp() AND expires_at > transaction_timestamp()
-                  AND ($3::text IS NULL OR (accessed_at, event_id) < (
-                    SELECT accessed_at, event_id FROM registry_internal.registry_subject_access_log
-                    WHERE event_id = $3::text::uuid AND entity_id = $1 AND record_id = $2::text::uuid
-                      AND visible_after <= transaction_timestamp() AND expires_at > transaction_timestamp()))
-                ORDER BY accessed_at DESC, event_id DESC LIMIT $4
-                ) AS entry ON TRUE
-                ORDER BY accessed_at DESC, entry.event_id DESC",
-                quote_identifier(&plan.entity.physical_table), subject_column, subject_column, subject_column);
+            let sql = access_log_query_sql(
+                &plan.entity.physical_table,
+                &subject_column,
+                cursor_uuid.is_some(),
+            );
             let maximum = i64::from(limit) + 1;
-            let rows = transaction
-                .transaction()
-                .query_typed(
-                    &sql,
-                    &[
-                        (&plan.entity.id, Type::TEXT),
-                        (&record_id, Type::TEXT),
-                        (&cursor, Type::TEXT),
-                        (&maximum, Type::INT8),
-                        (&principal, Type::TEXT),
-                    ],
-                )
-                .await
-                .map_err(|_| ReadServiceError::Unavailable)?;
+            let rows = match cursor_uuid {
+                None => transaction
+                    .transaction()
+                    .query_typed(
+                        &sql,
+                        &[
+                            (&plan.entity.id, Type::TEXT),
+                            (&record_uuid, Type::UUID),
+                            (&maximum, Type::INT8),
+                            (&principal, Type::TEXT),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| ReadServiceError::Unavailable)?,
+                Some(cursor_uuid) => transaction
+                    .transaction()
+                    .query_typed(
+                        &sql,
+                        &[
+                            (&plan.entity.id, Type::TEXT),
+                            (&record_uuid, Type::UUID),
+                            (&cursor_uuid, Type::UUID),
+                            (&maximum, Type::INT8),
+                            (&principal, Type::TEXT),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| ReadServiceError::Unavailable)?,
+            };
             if rows.is_empty() {
                 transaction
                     .commit()
@@ -200,6 +200,47 @@ impl PostgresRecordReadService {
         .map_err(|_| ReadServiceError::Unavailable)?;
         Ok(held)
     }
+}
+
+/// Build the subject access-log page query for either the cursor-less first
+/// page or a cursor continuation page.
+///
+/// Splitting the two forms avoids an `($3 IS NULL OR ...)` predicate that
+/// prevents PostgreSQL from seeking directly on `(entity_id, record_id,
+/// accessed_at DESC, event_id DESC)`. The continuation form keeps the
+/// canonical UUID `event_id` wire cursor and lets PostgreSQL plan a 1-row
+/// primary-key `InitPlan` on `event_id = $3::uuid`.
+fn access_log_query_sql(physical_table: &str, subject_column: &str, has_cursor: bool) -> String {
+    let table = quote_identifier(physical_table);
+    let (principal_param, limit_param, cursor_predicate) = if has_cursor {
+        (
+            "$5",
+            "$4",
+            "\n                  AND (accessed_at, event_id) < (\n                    SELECT accessed_at, event_id FROM registry_internal.registry_subject_access_log\n                    WHERE event_id = $3::uuid AND entity_id = $1 AND record_id = $2::uuid\n                      AND visible_after <= transaction_timestamp() AND expires_at > transaction_timestamp())",
+        )
+    } else {
+        ("$4", "$3", "")
+    };
+    format!(
+        "SELECT entry.event_id::text,
+                    to_char(accessed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
+                    requester, service_client, purpose, operation_id,
+                    to_char(visible_after AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
+                    exemption_reason, access_reason, access_kind
+                FROM (SELECT record_id FROM registry_data.{table}
+                      WHERE record_id = $2::uuid
+                        AND {subject_column} IS NOT NULL
+                        AND {subject_column} !~ '^[[:space:]]*$'
+                        AND {subject_column} = {principal_param}
+                        AND record_lifecycle = 'active' LIMIT 1) AS owned
+                LEFT JOIN LATERAL (
+                SELECT * FROM registry_internal.registry_subject_access_log AS entry
+                WHERE entity_id = $1 AND record_id = owned.record_id
+                  AND visible_after <= transaction_timestamp() AND expires_at > transaction_timestamp(){cursor_predicate}
+                ORDER BY accessed_at DESC, event_id DESC LIMIT {limit_param}
+                ) AS entry ON TRUE
+                ORDER BY accessed_at DESC, entry.event_id DESC"
+    )
 }
 
 #[cfg(test)]
@@ -290,5 +331,27 @@ mod tests {
             );
             assert!(!logs.text().contains("actor-canary"));
         }
+    }
+
+    #[test]
+    fn access_log_query_splits_first_page_and_uuid_cursor_initplan() {
+        let subject_column = quote_identifier("breg_f_subject");
+        let first_page = access_log_query_sql("breg_e_person", &subject_column, false);
+        assert!(first_page.contains("WHERE record_id = $2::uuid"));
+        assert!(first_page.contains("AND \"breg_f_subject\" = $4"));
+        assert!(first_page.contains("ORDER BY accessed_at DESC, event_id DESC LIMIT $3"));
+        assert!(!first_page.contains("IS NULL OR"));
+        assert!(!first_page.contains("(accessed_at, event_id) <"));
+        assert!(!first_page.contains("event_id = $3::uuid"));
+        assert!(!first_page.contains("$5"));
+
+        let next_page = access_log_query_sql("breg_e_person", &subject_column, true);
+        assert!(next_page.contains("WHERE record_id = $2::uuid"));
+        assert!(next_page.contains("AND \"breg_f_subject\" = $5"));
+        assert!(next_page.contains("ORDER BY accessed_at DESC, event_id DESC LIMIT $4"));
+        assert!(!next_page.contains("IS NULL OR"));
+        assert!(next_page.contains("AND (accessed_at, event_id) < ("));
+        assert!(next_page
+            .contains("WHERE event_id = $3::uuid AND entity_id = $1 AND record_id = $2::uuid"));
     }
 }

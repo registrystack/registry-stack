@@ -315,7 +315,6 @@ fn compile(
     }
     let mut parameters = vec![];
     let profile_param = parameter(&mut parameters, Some(request.profile_id.to_owned()));
-    let root_param = parameter(&mut parameters, request.root_id.map(|id| id.to_string()));
     let now = parameter(&mut parameters, Some(request.now.to_string()));
     let scope = scope_predicate("s", request.scope, request.generation, &mut parameters);
     // Root fields carry the generated text collation. Reading the link key in
@@ -325,7 +324,19 @@ fn compile(
     // A link key the write path would refuse reads as no outside value, like
     // an empty one.
     let subject_key = crate::external_views::acceptable_link_key_sql("raw_key");
-    let root_sql = format!("SELECT root_id,{subject_key} AS subject_key FROM (SELECT {} AS root_id,({})::text COLLATE \"default\" AS raw_key FROM {} WHERE current_setting('registry.access_profile',true)={profile_param} AND ({root_param}::uuid IS NULL OR {}={root_param}::uuid)) AS linked",relations.id_expression,key.sql,relations.from_sql,relations.id_expression);
+    let root_sql = match request.root_id {
+        Some(root_id) => {
+            let root_param = parameter(&mut parameters, Some(root_id.to_string()));
+            format!(
+                "SELECT root_id,{subject_key} AS subject_key FROM (SELECT {} AS root_id,({})::text COLLATE \"default\" AS raw_key FROM {} WHERE current_setting('registry.access_profile',true)={profile_param} AND {}={root_param}::uuid) AS linked",
+                relations.id_expression, key.sql, relations.from_sql, relations.id_expression
+            )
+        }
+        None => format!(
+            "SELECT root_id,{subject_key} AS subject_key FROM (SELECT {} AS root_id,({})::text COLLATE \"default\" AS raw_key FROM {} WHERE current_setting('registry.access_profile',true)={profile_param}) AS linked",
+            relations.id_expression, key.sql, relations.from_sql
+        ),
+    };
     let many = projection.cardinality == ExternalCardinality::Many;
     let expected_kind = if many {
         "o.kind='complete-collection'"
@@ -333,21 +344,33 @@ fn compile(
         "o.kind IN ('one','absent')"
     };
     let selected = project_fields("data", &request.fields);
-    let filter = if let Some(filter) = &request.filter {
+    let (filter, containment_param) = if let Some(filter) = &request.filter {
         let kind = *field_types
             .get(&filter.field)
             .ok_or(ExternalQueryError::InvalidQuery)?;
         let expression = field_expression("data", &filter.field, kind);
         match scalar(&filter.value, kind)? {
-            None => format!("{expression} IS NULL"),
-            Some(value) => format!(
-                "{expression}={}::{}",
-                parameter(&mut parameters, Some(value)),
-                sql_type(kind)
-            ),
+            None => (format!("{expression} IS NULL"), None),
+            Some(value) => {
+                // Non-Decimal scalars are validated into canonical JSON on
+                // publication, so JSONB `@>` matches the exact-equality
+                // predicate and can use the GIN `jsonb_path_ops` index.
+                // Decimal is intentionally excluded because `"10.00"` and
+                // `"10.0"` compare equal as `numeric` but differ under `@>`.
+                let containment = containment_json(&filter.field, &value, kind)
+                    .map(|json| parameter(&mut parameters, Some(json)));
+                (
+                    format!(
+                        "{expression}={}::{}",
+                        parameter(&mut parameters, Some(value)),
+                        sql_type(kind)
+                    ),
+                    containment,
+                )
+            }
         }
     } else {
-        "true".to_owned()
+        ("true".to_owned(), None)
     };
     let order_type = request
         .order
@@ -391,10 +414,7 @@ fn compile(
     )?;
     let require_complete =
         request.filter.is_some() || request.order.is_some() || request.include_count || many;
-    let limit = parameter(
-        &mut parameters,
-        Some((u32::from(request.page_size) + 1).to_string()),
-    );
+    let single_root_one = request.root_id.is_some() && !many;
     let count = if request.include_count {
         "CASE WHEN coverage.complete THEN (SELECT count(*) FROM filtered) ELSE NULL END"
     } else {
@@ -457,13 +477,92 @@ fn compile(
             "NULL::bigint".to_owned(),
         )
     };
-    let membership = if many {
-        "JOIN registry_internal.registry_external_projection_values AS v ON v.projection_id=c.projection_id AND v.epoch=c.epoch AND v.subject_key=c.subject_key WHERE c.covered"
-    } else {
-        "LEFT JOIN registry_internal.registry_external_projection_values AS v ON v.projection_id=c.projection_id AND v.epoch=c.epoch AND v.subject_key=c.subject_key AND v.source_key=c.subject_key AND c.covered"
+    let membership = match (many, containment_param) {
+        (true, Some(containment)) => format!(
+            "JOIN registry_internal.registry_external_projection_values AS v ON v.projection_id=c.projection_id AND v.epoch=c.epoch AND v.subject_key=c.subject_key AND v.fields @> {containment}::jsonb WHERE c.covered"
+        ),
+        (true, None) => "JOIN registry_internal.registry_external_projection_values AS v ON v.projection_id=c.projection_id AND v.epoch=c.epoch AND v.subject_key=c.subject_key WHERE c.covered".to_owned(),
+        (false, Some(containment)) => format!(
+            "JOIN registry_internal.registry_external_projection_values AS v ON v.projection_id=c.projection_id AND v.epoch=c.epoch AND v.subject_key=c.subject_key AND v.source_key=c.subject_key AND v.fields @> {containment}::jsonb WHERE c.covered"
+        ),
+        (false, None) => "LEFT JOIN registry_internal.registry_external_projection_values AS v ON v.projection_id=c.projection_id AND v.epoch=c.epoch AND v.subject_key=c.subject_key AND v.source_key=c.subject_key AND c.covered".to_owned(),
     };
-    let sql = format!(
-        r#"WITH projection_state AS MATERIALIZED (
+    let sql = if single_root_one {
+        // A single-root cardinality-one query matches at most one root and at
+        // most one value row, so it skips the collection paging, window
+        // ordinal, and sort CTEs while keeping identical coverage, expiry,
+        // and label-join semantics.
+        if request.filter.is_none()
+            && request.order.is_none()
+            && request.after.is_none()
+            && !request.include_count
+        {
+            format!(
+                r#"WITH projection_state AS MATERIALIZED (
+            SELECT * FROM registry_internal.registry_external_projection_scopes AS s WHERE {scope}
+        ){label_state}, candidates AS MATERIALIZED (
+            SELECT r.root_id,r.subject_key,s.projection_id,s.epoch,o.kind,o.expires_at,
+                (COALESCE(r.subject_key,'')='' OR COALESCE(o.expires_at>{now}::bigint AND {expected_kind},false)) AS covered
+            FROM ({root_sql}) AS r LEFT JOIN projection_state AS s ON true
+            LEFT JOIN registry_internal.registry_external_projection_snapshots AS o
+                ON o.projection_id=s.projection_id AND o.epoch=s.epoch AND o.subject_key=r.subject_key
+        ), coverage AS MATERIALIZED (
+            SELECT COALESCE(bool_and(covered),true) AND EXISTS (SELECT 1 FROM projection_state) AS complete,
+                count(*)>0 AS root_found,min(expires_at) FILTER (WHERE covered) AS expires_at FROM candidates
+        ), matched AS (
+            SELECT c.root_id,COALESCE(v.source_key,'') AS source_key,
+                CASE WHEN c.covered AND (COALESCE(c.subject_key,'')='' OR c.kind='absent') THEN 'absent' WHEN c.covered THEN 'available' ELSE 'unavailable' END AS availability,
+                CASE WHEN c.covered THEN v.fields ELSE NULL::jsonb END AS data,
+                NULL::text AS sort_key
+            FROM candidates AS c {membership}
+        ), displayed AS (
+            SELECT {label_expiry} AS label_expires_at,
+                jsonb_build_object('root_id',matched.root_id,'source_key',matched.source_key,
+                    'availability',matched.availability,'fields',{selected},'label',{label_value},'sort_value',{sort_value}) AS payload
+            FROM matched {label_join}
+        ) SELECT EXISTS (SELECT 1 FROM projection_state){label_valid},coverage.complete,coverage.root_found,
+            LEAST(coverage.expires_at,(SELECT min(label_expires_at) FROM displayed)),NULL::bigint,
+            COALESCE((SELECT jsonb_agg(payload) FROM displayed),'[]'::jsonb)
+        FROM coverage"#
+            )
+        } else {
+            format!(
+                r#"WITH projection_state AS MATERIALIZED (
+            SELECT * FROM registry_internal.registry_external_projection_scopes AS s WHERE {scope}
+        ){label_state}, candidates AS MATERIALIZED (
+            SELECT r.root_id,r.subject_key,s.projection_id,s.epoch,o.kind,o.expires_at,
+                (COALESCE(r.subject_key,'')='' OR COALESCE(o.expires_at>{now}::bigint AND {expected_kind},false)) AS covered
+            FROM ({root_sql}) AS r LEFT JOIN projection_state AS s ON true
+            LEFT JOIN registry_internal.registry_external_projection_snapshots AS o
+                ON o.projection_id=s.projection_id AND o.epoch=s.epoch AND o.subject_key=r.subject_key
+        ), coverage AS MATERIALIZED (
+            SELECT COALESCE(bool_and(covered),true) AND EXISTS (SELECT 1 FROM projection_state) AS complete,
+                count(*)>0 AS root_found,min(expires_at) FILTER (WHERE covered) AS expires_at FROM candidates
+        ), matched AS (
+            SELECT c.root_id,COALESCE(v.source_key,'') AS source_key,
+                CASE WHEN c.covered AND (COALESCE(c.subject_key,'')='' OR c.kind='absent') THEN 'absent' WHEN c.covered THEN 'available' ELSE 'unavailable' END AS availability,
+                CASE WHEN c.covered THEN v.fields ELSE NULL::jsonb END AS data
+            FROM candidates AS c {membership}
+        ), filtered AS MATERIALIZED (
+            SELECT *,{sort_expression} AS sort_key FROM matched WHERE {filter}
+        ), displayed AS (
+            SELECT {label_expiry} AS label_expires_at,
+                jsonb_build_object('root_id',matched.root_id,'source_key',matched.source_key,
+                    'availability',matched.availability,'fields',{selected},'label',{label_value},'sort_value',{sort_value}) AS payload
+            FROM (SELECT * FROM filtered WHERE {after} AND (NOT {require_complete} OR (SELECT complete FROM coverage))) AS matched {label_join}
+        ) SELECT EXISTS (SELECT 1 FROM projection_state){label_valid},coverage.complete,coverage.root_found,
+            LEAST(coverage.expires_at,(SELECT min(label_expires_at) FROM displayed)),{count},
+            COALESCE((SELECT jsonb_agg(payload) FROM displayed),'[]'::jsonb)
+        FROM coverage"#
+            )
+        }
+    } else {
+        let limit = parameter(
+            &mut parameters,
+            Some((u32::from(request.page_size) + 1).to_string()),
+        );
+        format!(
+            r#"WITH projection_state AS MATERIALIZED (
             SELECT * FROM registry_internal.registry_external_projection_scopes AS s WHERE {scope}
         ){label_state}, authorized_roots AS MATERIALIZED ({root_sql}),
         candidates AS MATERIALIZED (
@@ -495,8 +594,31 @@ fn compile(
             LEAST(coverage.expires_at,(SELECT min(label_expires_at) FROM displayed)),{count},
             COALESCE((SELECT jsonb_agg(payload ORDER BY ordinal) FROM displayed),'[]'::jsonb)
         FROM coverage"#
-    );
+        )
+    };
     Ok(QueryStatement { sql, parameters })
+}
+
+/// Build the canonical JSONB containment object `{ field: scalar }` for
+/// exact-match predicates that can safely use `fields @> $param::jsonb`.
+/// `Decimal` is excluded because JSONB containment does not match differing
+/// numeric scales (`"10.00"` vs `"10.0"`).
+fn containment_json(
+    field: &str,
+    canonical_scalar: &str,
+    kind: ExternalFieldType,
+) -> Option<String> {
+    let value = match kind {
+        ExternalFieldType::String | ExternalFieldType::Date | ExternalFieldType::Uuid => {
+            Value::String(canonical_scalar.to_owned())
+        }
+        ExternalFieldType::Integer => Value::Number(canonical_scalar.parse::<i64>().ok()?.into()),
+        ExternalFieldType::Boolean => Value::Bool(canonical_scalar.parse::<bool>().ok()?),
+        ExternalFieldType::Decimal => return None,
+    };
+    let mut object = serde_json::Map::with_capacity(1);
+    object.insert(field.to_owned(), value);
+    serde_json::to_string(&Value::Object(object)).ok()
 }
 
 fn parameter(parameters: &mut Vec<Option<String>>, value: Option<String>) -> String {
@@ -903,6 +1025,155 @@ pub(crate) mod tests {
         .unwrap();
         assert!(desc.contains("sort_key <"));
         assert!(desc.contains("sort_key IS NULL"));
+    }
+
+    #[test]
+    fn single_root_and_collection_queries_split_root_predicate_and_paging_machinery() {
+        let registry = registry();
+        let scope =
+            ProjectionScope::new("projection", Uuid::new_v4(), "binding", "grant", 60).unwrap();
+
+        let mut single = request(&scope, 0);
+        let root_id = Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap();
+        single.root_id = Some(root_id);
+        let single_stmt = compile(&registry, &single).unwrap();
+        assert!(!single_stmt.sql.contains("::uuid IS NULL OR"));
+        assert!(single_stmt.sql.contains("=$8::text::uuid) AS linked"));
+        assert!(single_stmt.parameters.contains(&Some(root_id.to_string())));
+        assert!(!single_stmt.sql.contains("row_number() OVER"));
+        assert!(!single_stmt.sql.contains("page AS MATERIALIZED"));
+        assert!(!single_stmt.sql.contains("ORDER BY"));
+        assert!(single_stmt.sql.contains("candidates AS MATERIALIZED ("));
+
+        let mut collection = request(&scope, 0);
+        collection.after = Some(PageAfter {
+            root_id,
+            source_key: "row".into(),
+            sort_value: None,
+        });
+        let collection_stmt = compile(&registry, &collection).unwrap();
+        assert!(!collection_stmt.sql.contains("::uuid IS NULL OR"));
+        assert!(collection_stmt
+            .sql
+            .contains("authorized_roots AS MATERIALIZED ("));
+        assert!(collection_stmt.sql.contains("candidates AS MATERIALIZED ("));
+        assert!(collection_stmt.sql.contains("coverage AS MATERIALIZED ("));
+        assert!(collection_stmt.sql.contains("matched AS MATERIALIZED ("));
+        assert!(collection_stmt.sql.contains("filtered AS MATERIALIZED ("));
+        assert!(collection_stmt.sql.contains("page AS MATERIALIZED ("));
+        let authorized_section = collection_stmt
+            .sql
+            .split("authorized_roots AS MATERIALIZED (")
+            .nth(1)
+            .unwrap()
+            .split("candidates AS MATERIALIZED (")
+            .next()
+            .unwrap();
+        assert!(
+            !authorized_section.contains('>'),
+            "cursor must not be pushed into authorized_roots: {authorized_section}"
+        );
+
+        let mut many_project = project();
+        many_project["externalProjections"]["projection"]["cardinality"] = Value::from("many");
+        many_project["externalProjections"]["projection"]["selectorScheme"] =
+            Value::from("urn:test:keys");
+        let many_registry = compile_project(&many_project);
+        let mut many_single = request(&scope, 0);
+        many_single.root_id = Some(root_id);
+        let many_stmt = compile(&many_registry, &many_single).unwrap();
+        assert!(!many_stmt.sql.contains("::uuid IS NULL OR"));
+        assert!(many_stmt.sql.contains("=$8::text::uuid) AS linked"));
+        assert!(many_stmt.sql.contains("page AS MATERIALIZED ("));
+        assert!(many_stmt.sql.contains("ORDER BY"));
+    }
+
+    #[test]
+    fn exact_match_containment_applies_only_to_non_decimal_non_null_filters() {
+        let mut project = project();
+        project["externalRecordTypes"]["external-record"]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .extend([
+                json!({"id":"count","type":"integer","classification":"internal"}),
+                json!({"id":"active","type":"boolean","classification":"internal"}),
+                json!({"id":"issued","type":"date","classification":"internal"}),
+                json!({"id":"ref-id","type":"uuid","classification":"internal"}),
+                json!({"id":"amount","type":"decimal","classification":"internal"}),
+            ]);
+        for path in [
+            "/externalProjections/projection/fields",
+            "/accessProfiles/reader/permissions/externalViews/0/links/0/readableFields",
+            "/accessProfiles/reader/permissions/externalViews/0/links/0/filterableFields",
+        ] {
+            project
+                .pointer_mut(path)
+                .and_then(Value::as_array_mut)
+                .unwrap()
+                .extend([
+                    json!("count"),
+                    json!("active"),
+                    json!("issued"),
+                    json!("ref-id"),
+                    json!("amount"),
+                ]);
+        }
+        let registry = compile_project(&project);
+        let scope =
+            ProjectionScope::new("projection", Uuid::new_v4(), "binding", "grant", 60).unwrap();
+
+        for (field, value, expected_json) in [
+            ("label", json!("A"), r#"{"label":"A"}"#),
+            ("count", json!(42), r#"{"count":42}"#),
+            ("active", json!(true), r#"{"active":true}"#),
+            ("issued", json!("2026-01-02"), r#"{"issued":"2026-01-02"}"#),
+            (
+                "ref-id",
+                json!("00000000-0000-4000-8000-000000000001"),
+                r#"{"ref-id":"00000000-0000-4000-8000-000000000001"}"#,
+            ),
+        ] {
+            let mut query = request(&scope, 0);
+            query.filter = Some(ExactFilter {
+                field: field.to_owned(),
+                value,
+            });
+            let stmt = compile(&registry, &query).unwrap();
+            assert!(
+                stmt.sql.contains("AND v.fields @> "),
+                "{field} should use JSONB containment: {}",
+                stmt.sql
+            );
+            assert!(
+                stmt.parameters.contains(&Some(expected_json.to_owned())),
+                "{field} containment param missing: {:?}",
+                stmt.parameters
+            );
+        }
+
+        let mut decimal_query = request(&scope, 0);
+        decimal_query.filter = Some(ExactFilter {
+            field: "amount".to_owned(),
+            value: json!("10.00"),
+        });
+        let decimal_stmt = compile(&registry, &decimal_query).unwrap();
+        assert!(
+            !decimal_stmt.sql.contains("@>"),
+            "Decimal filter must never use JSONB @>: {}",
+            decimal_stmt.sql
+        );
+
+        let mut null_query = request(&scope, 0);
+        null_query.filter = Some(ExactFilter {
+            field: "label".to_owned(),
+            value: Value::Null,
+        });
+        let null_stmt = compile(&registry, &null_query).unwrap();
+        assert!(
+            !null_stmt.sql.contains("@>"),
+            "Null filter must keep LEFT JOIN and IS NULL semantics: {}",
+            null_stmt.sql
+        );
     }
 }
 
