@@ -9594,6 +9594,87 @@
               ],
               "constraints": [],
               "subcommands": []
+            },
+            {
+              "name": "cancel-proposal",
+              "invocation": "bregctl review-recovery cancel-proposal",
+              "about": "Cancel a blocked Proposal its requester cannot reach",
+              "long_about": "Cancel a blocked Proposal its requester cannot reach. Use the migration role, matching posture and a writable audit journal. The Proposal must be submitted and blocked, for example package-changed after an activation changed or removed its Action. Any other Proposal is refused and nothing changes. The command works from stored state only: it reads no target Record and uses no caller authority, so it works when the Action or a target Record type is gone from the active package. One transaction cancels the Proposal, withdraws its open Review, closes its application jobs and records a cancelled lifecycle event with authority kind operator.",
+              "usage": "bregctl review-recovery cancel-proposal [OPTIONS] --runtime-config <ABSOLUTE_FILE> --action-id <ACTION> --proposal-id <UUID> --operator-reference <REFERENCE>",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--runtime-config <ABSOLUTE_FILE>",
+                  "description": "Runtime configuration file. A symbolic link at any component of this path is refused.",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--action-id <ACTION>",
+                  "description": "Compiled Action identifier the Proposal was started under",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--proposal-id <UUID>",
+                  "description": "Exact Proposal UUID",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--operator-reference <REFERENCE>",
+                  "description": "Change or ticket record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Recorded only as a keyed hash",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json",
+                    "junit"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help (see a summary with '-h')",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
             }
           ]
         },
