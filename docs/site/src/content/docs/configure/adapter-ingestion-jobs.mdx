@@ -67,7 +67,7 @@ Confine the dedicated read-only SSH account to `baseDirectory` on the server (cl
 
 Accepted SSH algorithms only (weaker servers fail with `adapter.job.sftp-connection` naming algorithm negotiation):
 
-- KEX: `curve25519-sha256`, `ecdh-sha2-nistp256`, `ecdh-sha2-nistp384`
+- KEX: `mlkem768x25519-sha256` (offered first), `curve25519-sha256`, `ecdh-sha2-nistp256`, `ecdh-sha2-nistp384`
 - Ciphers: `aes256-gcm@openssh.com`, `aes128-gcm@openssh.com` (AWS-LC), `aes256-ctr`, `aes128-ctr` (RustCrypto)
 - MACs (for CTR): `hmac-sha2-256-etm@openssh.com`, `hmac-sha2-512-etm@openssh.com`
 - Host key: matches `pinnedHostKey` (no whole-session FIPS validation claim)
