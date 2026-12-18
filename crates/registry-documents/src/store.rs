@@ -24,15 +24,22 @@ const DOCUMENTS_MIGRATION: &str = include_str!("../migrations/0100_documents.sql
 const ACTIVATION_POSTURE_MIGRATION: &str =
     include_str!("../migrations/0101_activation_posture.sql");
 const DOCUMENT_PARTY_MIGRATION: &str = include_str!("../migrations/0102_document_party.sql");
+const PERFORMANCE_INDEXES_MIGRATION: &str =
+    include_str!("../migrations/0103_performance_indexes.sql");
 
 /// Every schema version, in the order it is applied. Readiness requires the
 /// applied set to be exactly this list. The 1.0 baseline is version
 /// [`BASELINE_SCHEMA_VERSION`]; each later migration takes the next number.
-pub(crate) const MIGRATIONS: [(i64, &str); 3] = [
+pub(crate) const MIGRATIONS: [(i64, &str); 4] = [
     (100, DOCUMENTS_MIGRATION),
     (101, ACTIVATION_POSTURE_MIGRATION),
     (102, DOCUMENT_PARTY_MIGRATION),
+    (103, PERFORMANCE_INDEXES_MIGRATION),
 ];
+
+const ACTIVE_PACKAGE_QUERY: &str = "SELECT database_id = $1 AND package_digest = $2 AND posture = $3
+                        AND tableoid = to_regclass(format('%I.documents_activations', current_schema()))
+                   FROM documents_activations ORDER BY apply_order DESC LIMIT 1";
 /// The 1.0 baseline schema version, shared with the other products.
 const BASELINE_SCHEMA_VERSION: i64 = 100;
 const _: () = assert!(
@@ -206,6 +213,13 @@ impl PostgresStore {
         self
     }
 
+    /// Whether this store is bound to the exact `(database_id, package_digest)` pair.
+    pub(crate) fn matches_active_package(&self, database_id: &str, package_digest: &str) -> bool {
+        self.active_package
+            .as_ref()
+            .is_some_and(|(db, digest)| db == database_id && digest == package_digest)
+    }
+
     /// The single ledger read that admits a protected read. Once admitted,
     /// an existing bounded transfer can finish even if apply commits later.
     pub(crate) async fn admit(&self) -> Result<(), StoreError> {
@@ -221,12 +235,11 @@ impl PostgresStore {
             .active_package
             .as_ref()
             .ok_or(StoreError::InactivePackage)?;
+        let posture = self.posture.as_str();
         let active = client
             .query_opt(
-                "SELECT database_id = $1 AND package_digest = $2
-                        AND tableoid = to_regclass(format('%I.documents_activations', current_schema()))
-                   FROM documents_activations ORDER BY apply_order DESC LIMIT 1",
-                &[database_id, package_digest],
+                ACTIVE_PACKAGE_QUERY,
+                &[database_id, package_digest, &posture],
             )
             .await?;
         if active.is_some_and(|row| row.get::<_, Option<bool>>(0) == Some(true)) {
@@ -526,6 +539,7 @@ fn driver_config(
     } else {
         tokio_postgres::config::SslMode::Disable
     });
+    registry_platform_postgres::set_socket_defaults(&mut postgres);
     Ok((postgres, verified_tls))
 }
 
@@ -593,5 +607,15 @@ mod driver_config_tests {
             ]
         );
         assert!(postgres.get_ports().iter().all(|port| *port == 5433));
+        assert_eq!(postgres.get_keepalives_idle(), Duration::from_secs(15));
+        assert_eq!(
+            postgres.get_keepalives_interval(),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(postgres.get_keepalives_retries(), Some(3));
+        assert_eq!(
+            postgres.get_tcp_user_timeout(),
+            Some(&Duration::from_secs(30))
+        );
     }
 }
