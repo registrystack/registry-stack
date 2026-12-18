@@ -422,6 +422,52 @@ pub fn describe_secret_reason(field: &str, error: &SecretError) -> String {
     format!("the secret reference configured at {field} could not be resolved: {reason}")
 }
 
+/// Default maximum PostgreSQL connections a runtime pool opens when
+/// `database.pool.maximumConnections` is omitted.
+pub const DEFAULT_DATABASE_POOL_MAXIMUM_CONNECTIONS: u32 = 10;
+
+/// Largest PostgreSQL runtime pool size accepted by
+/// `database.pool.maximumConnections`.
+pub const MAX_DATABASE_POOL_MAXIMUM_CONNECTIONS: u32 = 128;
+
+/// Optional connection-pool bounds under `database.pool`.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DatabasePoolConfig {
+    /// Maximum number of PostgreSQL connections the runtime pool keeps open.
+    #[serde(
+        default = "default_database_pool_maximum_connections",
+        deserialize_with = "database_pool_maximum_connections"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "BoundedU32<1, MAX_DATABASE_POOL_MAXIMUM_CONNECTIONS>")
+    )]
+    pub maximum_connections: u32,
+}
+
+impl Default for DatabasePoolConfig {
+    fn default() -> Self {
+        Self {
+            maximum_connections: DEFAULT_DATABASE_POOL_MAXIMUM_CONNECTIONS,
+        }
+    }
+}
+
+impl DatabasePoolConfig {
+    /// Effective pool size, defaulting to
+    /// [`DEFAULT_DATABASE_POOL_MAXIMUM_CONNECTIONS`] when `database.pool` is
+    /// omitted.
+    #[must_use]
+    pub fn effective_maximum_connections(pool: Option<&Self>) -> usize {
+        pool.map_or(
+            DEFAULT_DATABASE_POOL_MAXIMUM_CONNECTIONS as usize,
+            |config| config.maximum_connections as usize,
+        )
+    }
+}
+
 /// The PostgreSQL connection a stateful runtime uses. Both URLs are secret
 /// references and may name the same secret.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -2567,6 +2613,18 @@ where
     const MAX: u32 = MAX_HOOK_ATTEMPTS as u32;
     let attempts = BoundedU32::<1, MAX>::deserialize(deserializer)?.get();
     u8::try_from(attempts).map_err(|_| Invalid::out_of_range(1, MAX).into_error())
+}
+
+const fn default_database_pool_maximum_connections() -> u32 {
+    DEFAULT_DATABASE_POOL_MAXIMUM_CONNECTIONS
+}
+
+fn database_pool_maximum_connections<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    BoundedU32::<1, MAX_DATABASE_POOL_MAXIMUM_CONNECTIONS>::deserialize(deserializer)
+        .map(BoundedU32::get)
 }
 
 const fn default_hook_attempt_timeout_milliseconds() -> u32 {
