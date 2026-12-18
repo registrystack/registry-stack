@@ -213,7 +213,9 @@ The Python, Node.js and Rust clients do this for you when they verify a response
 They fetch the list once per call and keep no cache. Batch members are signed JWS answers, which
 carry no status. Set the same two choices
 on the client configuration (`statusWhenUnavailable` and `maximumStatusListBytes` in Node.js,
-`status_when_unavailable` and `maximum_status_list_bytes` in Python). Offline, `evidence verify` and `evidence verify-presentation` never fetch:
+`status_when_unavailable` and `maximum_status_list_bytes` in Python). A client built from a client
+profile always refuses an unavailable status and reads lists up to 1 MiB. Its results report the
+status as `credentialStatus` (Node.js) or `credential_status` (Python). Offline, `evidence verify` and `evidence verify-presentation` never fetch:
 pass a list you saved with `--status-list <file>`. Without it, a credential with `status` is
 unavailable. The command prints a `status:` line (`valid`, `suspended`, `revoked`, `unavailable`,
 or `none`) for every authentic credential. A status refusal exits 1 even when the credential has
