@@ -1717,6 +1717,55 @@ fn a_deferred_audit_path_is_checked_only_with_the_environment() {
     );
 }
 
+/// A v0.60.0 runtime file kept its audit block as `retentionDays` alone.
+/// Upgrading, `check` names each member to add, in the order an operator
+/// meets them: first `hashKeyRef`, then, with the key added, `path`.
+#[test]
+fn a_v060_runtime_audit_block_is_refused_naming_the_member_to_add() {
+    let (root, project) = mutated_project(|root| {
+        write_runtime(root, "90");
+    });
+    let runtime = root.path().join("minimal").join("runtime.yaml");
+    let current = std::fs::read_to_string(&runtime).unwrap();
+    let audit_block = "audit:\n  hashKeyRef: secret:env/CASE_AUDIT_KEY\n  path: /var/lib/registry-adapter/audit/audit.jsonl\n  retentionDays: 90\n";
+    assert!(current.contains(audit_block), "{current}");
+    let check = |block: &str| {
+        std::fs::write(&runtime, current.replace(audit_block, block)).unwrap();
+        let (exit, report, _) = run_json(&[
+            "check",
+            &project,
+            "--runtime-config",
+            runtime.to_str().unwrap(),
+        ]);
+        assert_ne!(exit, ExitCode::SUCCESS, "{report}");
+        let diagnostics = report["diagnostics"].as_array().unwrap().clone();
+        assert_eq!(diagnostics.len(), 1, "{report}");
+        diagnostics[0].clone()
+    };
+
+    let missing_key = check("audit:\n  retentionDays: 90\n");
+    assert_eq!(missing_key["code"], "config.missing-key");
+    assert_eq!(missing_key["path"], "/audit");
+    assert_eq!(
+        missing_key["message"],
+        "the required member `hashKeyRef` is missing"
+    );
+    assert_eq!(missing_key["suggestedAction"], "Add `hashKeyRef`.");
+
+    let missing_path =
+        check("audit:\n  hashKeyRef: secret:env/CASE_AUDIT_KEY\n  retentionDays: 90\n");
+    assert_eq!(missing_path["code"], "adapter.runtime.invalid-audit");
+    assert_eq!(missing_path["path"], "/audit/path");
+    assert_eq!(
+        missing_path["message"],
+        "audit.path is required when audit.destination is file"
+    );
+    assert_eq!(
+        missing_path["suggestedAction"],
+        "Add audit.path, the absolute path of the active audit file, or set audit.destination to stdout."
+    );
+}
+
 /// Without `--environment` an expression in a non-text member is still
 /// refused: substitution fills text values only, and the refusal's fix is
 /// to write the value or template the whole file (CFG-SEC-2).
