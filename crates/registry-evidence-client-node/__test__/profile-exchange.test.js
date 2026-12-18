@@ -9,6 +9,13 @@ const { test } = require('node:test');
 const { inspect } = require('node:util');
 const { EvidenceClient, EvidenceClientError } = require('..');
 const { startStubServer } = require('./helpers/stub-server');
+const {
+  generateSigningKey,
+  signEvidence,
+  signSdJwtVcWithStatus,
+  requestSpec,
+  evidenceFor,
+} = require('./helpers/live-signing');
 
 const GOLDEN_JWKS = JSON.parse(
   fs.readFileSync(path.join(__dirname, '..', 'tests', 'fixtures', 'jwks.json'), 'utf8'),
@@ -47,6 +54,7 @@ async function startProfileStub({ grantTypes, jwks = GOLDEN_JWKS, routes }) {
 
 function writeClientProfile(directory, {
   origin, clientId, privateKeyVariable, contracts, handle, definition, assuranceProfile, revision,
+  responseFormat = 'signed-jws',
 }) {
   const profilePath = path.join(directory, 'client.json');
   fs.writeFileSync(profilePath, JSON.stringify({
@@ -57,7 +65,7 @@ function writeClientProfile(directory, {
     oauth: { clientAssertionAudience: origin, resource: 'urn:registry:evidence', scopes: ['evidence:invoke'] },
     expected: { definitions: { [handle]: {
       configurationRevision: revision, evidenceType: definition.evidenceType,
-      purpose: definition.purpose, assuranceProfile, responseFormat: 'signed-jws',
+      purpose: definition.purpose, assuranceProfile, responseFormat,
     } } },
   }), { mode: 0o600 });
   return profilePath;
@@ -307,4 +315,122 @@ test('progressive request refuses an over-ceiling multi-field UTF-8 selector bef
     fs.rmSync(directory, { recursive: true, force: true });
     await stub.close();
   }
+});
+
+// A loopback HTTPS origin with nothing listening on it: a status list there is
+// refused at connection, so its status is unavailable.
+const CLOSED_PROVIDER = 'https://127.0.0.1:1';
+
+/** Run one progressive `request()` against a stub deployment whose evidence
+ * route answers with `answer(spec, requestNonce, signingKey)`, and return the
+ * settled outcome. */
+async function progressiveOutcome({ responseFormat, providedBy, answer }) {
+  const signingKey = generateSigningKey();
+  const spec = { ...requestSpec(), providedBy };
+  const revision = spec.configurationRevision;
+  const reviewedContracts = {
+    apiVersion: 'id.registrystack.org/formats/evidence/client-contracts/v1',
+    kind: 'EvidenceClientContracts',
+    assuranceProfile: spec.expectedAssuranceProfile,
+    audience: spec.audience,
+    issuedBy: spec.issuedBy,
+    providedBy,
+    definitions: [{
+      handle: 'status-holds',
+      requirement: spec.requirement,
+      configurationRevision: revision,
+      kind: 'criterion',
+      evidenceType: spec.evidenceType,
+      purpose: spec.purpose,
+      responseFormats: [responseFormat],
+      referenceFrameworks: ['urn:example:node-test:framework:status:v1'],
+      subjects: [{
+        role: 'subject',
+        cardinality: 'one',
+        selector: {
+          profile: 'record-lookup-v1',
+          valueOrigin: 'request',
+          maximumAggregateBytes: 64,
+          fields: [{ type: 'string', name: 'record_reference', minimumBytes: 1, maximumBytes: 64 }],
+        },
+      }],
+      concepts: [{
+        handle: 'status-holds',
+        concept: 'urn:example:node-test:concept:status-holds',
+        required: true,
+        form: { type: 'boolean' },
+      }],
+    }],
+  };
+  const { stub, origin } = await startProfileStub({
+    grantTypes: ['client_credentials'],
+    jwks: signingKey.jwks,
+    routes: {
+      'POST /token': (_req, res) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ access_token: 'profile-token', token_type: 'Bearer', expires_in: 300,
+          scope: 'evidence:invoke' }));
+      },
+      'POST /v1/evidence': (_req, res, body) => {
+        const { requestNonce } = JSON.parse(body.toString('utf8'));
+        const { contentType, payload } = answer(spec, requestNonce, signingKey);
+        res.writeHead(200, { 'content-type': contentType });
+        res.end(payload);
+      },
+    },
+  });
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'evidence-progressive-status-'));
+  try {
+    fs.writeFileSync(path.join(directory, 'reviewed-contracts.json'), JSON.stringify(reviewedContracts),
+      { mode: 0o600 });
+    const profilePath = writeClientProfile(directory, {
+      origin,
+      clientId: 'profile-client',
+      privateKeyVariable: 'UNUSED_PROGRESSIVE_STATUS_KEY',
+      contracts: { type: 'reviewed', file: 'reviewed-contracts.json' },
+      handle: 'status-holds',
+      definition: reviewedContracts.definitions[0],
+      assuranceProfile: reviewedContracts.assuranceProfile,
+      revision,
+      responseFormat,
+    });
+    const client = EvidenceClient.fromProfile(profilePath, key());
+    return await client
+      .request({ handle: 'status-holds', responseFormat, selectors: { record_reference: 'R-001' } })
+      .then((result) => ({ result }), (error) => ({ error }));
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+    await stub.close();
+  }
+}
+
+test('a progressive result without a credential status reports none', async () => {
+  const { result, error } = await progressiveOutcome({
+    responseFormat: 'signed-jws',
+    providedBy: 'urn:example:node-test:provider',
+    answer: (spec, nonce, signingKey) => ({
+      contentType: 'application/jose+json',
+      payload: JSON.stringify(signEvidence(evidenceFor(spec, nonce), signingKey)),
+    }),
+  });
+  assert.equal(error, undefined);
+  assert.equal(result.responseFormat, 'signed-jws');
+  assert.equal(result.credentialStatus, null);
+});
+
+test('a progressive credential whose status list is unavailable is refused by default', async () => {
+  const { result, error } = await progressiveOutcome({
+    responseFormat: 'sd-jwt-vc',
+    providedBy: CLOSED_PROVIDER,
+    answer: (spec, nonce, signingKey) => ({
+      contentType: 'application/dc+sd-jwt',
+      payload: signSdJwtVcWithStatus(evidenceFor(spec, nonce), signingKey, {
+        status_list: { idx: 0, uri: `${CLOSED_PROVIDER}/status/v1/lists/AAAAAAAAAAAAAAAAAAAAAA` },
+      }),
+    }),
+  });
+  assert.equal(result, undefined);
+  assert.ok(error instanceof EvidenceClientError);
+  assert.equal(error.kind, 'verification');
+  assert.equal(error.code, 'status');
 });

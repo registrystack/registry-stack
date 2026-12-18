@@ -24,6 +24,13 @@ export declare class AudienceScopedResult {
   get credential(): string | null
   get values(): any
   get value(): any
+  /**
+   * The status of a credential that carries a status reference: `valid`,
+   * or `unavailable` when the client accepts an unavailable status.
+   * Suspended and revoked credentials never verify. `null` for a
+   * credential without one, which includes every signed JWS assertion.
+   */
+  get credentialStatus(): 'valid' | 'suspended' | 'revoked' | 'unavailable' | null
   get subjectContinuity(): SubjectContinuity
 }
 

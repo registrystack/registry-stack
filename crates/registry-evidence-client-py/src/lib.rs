@@ -643,6 +643,10 @@ struct VerifiedAssertion {
     assertion: Vec<u8>,
     #[pyo3(get)]
     retained_verification: Vec<u8>,
+    /// The status of a credential that carries a status reference, as
+    /// `VerifiedEvidence.credential_status` reports it; `None` without one.
+    #[pyo3(get)]
+    credential_status: Option<String>,
 }
 
 #[pymethods]
@@ -682,6 +686,10 @@ struct VerifiedAudienceScopedCredential {
     credential: String,
     #[pyo3(get)]
     retained_verification: Vec<u8>,
+    /// The status of a credential that carries a status reference, as
+    /// `VerifiedEvidence.credential_status` reports it; `None` without one.
+    #[pyo3(get)]
+    credential_status: Option<String>,
 }
 
 #[pymethods]
@@ -772,6 +780,7 @@ type ProgressiveResultParts = (
     Option<String>,
     BTreeMap<String, evidence_client_sdk::PublicValue>,
     Py<SubjectContinuity>,
+    Option<String>,
 );
 
 fn progressive_result_parts<T>(py: Python<'_>, result: &T) -> PyResult<ProgressiveResultParts>
@@ -788,6 +797,7 @@ where
             py,
             subject_continuity_to_python(py, result.subject_continuity())?,
         )?,
+        credential_status_word(result.credential_status()),
     ))
 }
 
@@ -799,6 +809,7 @@ trait ProgressiveResult {
     fn trace_id(&self) -> Option<&str>;
     fn values(&self) -> &std::collections::BTreeMap<String, evidence_client_sdk::PublicValue>;
     fn subject_continuity(&self) -> &RealSubjectContinuity;
+    fn credential_status(&self) -> Option<evidence_client_sdk::StatusOutcome>;
 }
 
 impl ProgressiveResult for evidence_client_sdk::VerifiedAssertion {
@@ -813,6 +824,9 @@ impl ProgressiveResult for evidence_client_sdk::VerifiedAssertion {
     }
     fn subject_continuity(&self) -> &RealSubjectContinuity {
         self.subject_continuity()
+    }
+    fn credential_status(&self) -> Option<evidence_client_sdk::StatusOutcome> {
+        self.credential_status()
     }
 }
 
@@ -829,6 +843,9 @@ impl ProgressiveResult for evidence_client_sdk::VerifiedAudienceScopedCredential
     fn subject_continuity(&self) -> &RealSubjectContinuity {
         self.subject_continuity()
     }
+    fn credential_status(&self) -> Option<evidence_client_sdk::StatusOutcome> {
+        self.credential_status()
+    }
 }
 
 fn progressive_result_to_python(
@@ -837,7 +854,7 @@ fn progressive_result_to_python(
 ) -> PyResult<Py<PyAny>> {
     match result {
         RealVerifiedAudienceScopedEvidence::Assertion(result) => {
-            let (evidence, trace_id, values, subject_continuity) =
+            let (evidence, trace_id, values, subject_continuity, credential_status) =
                 progressive_result_parts(py, &result)?;
             Py::new(
                 py,
@@ -846,6 +863,7 @@ fn progressive_result_to_python(
                     trace_id,
                     values,
                     subject_continuity,
+                    credential_status,
                     assertion: result.assertion_bytes().to_vec(),
                     retained_verification: serde_json::to_vec(result.retained_verification())
                         .map_err(|error| {
@@ -856,7 +874,7 @@ fn progressive_result_to_python(
             .map(|result| result.into_any())
         }
         RealVerifiedAudienceScopedEvidence::Credential(result) => {
-            let (evidence, trace_id, values, subject_continuity) =
+            let (evidence, trace_id, values, subject_continuity, credential_status) =
                 progressive_result_parts(py, &result)?;
             Py::new(
                 py,
@@ -865,6 +883,7 @@ fn progressive_result_to_python(
                     trace_id,
                     values,
                     subject_continuity,
+                    credential_status,
                     credential: result.credential().to_owned(),
                     retained_verification: serde_json::to_vec(result.retained_verification())
                         .map_err(|error| {

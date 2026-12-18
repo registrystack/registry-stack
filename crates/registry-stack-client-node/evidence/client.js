@@ -173,6 +173,7 @@ for (const name of [
   'traceId',
   'assertion',
   'credential',
+  'credentialStatus',
   'values',
   'value',
   'subjectContinuity',

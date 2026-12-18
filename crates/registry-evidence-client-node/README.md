@@ -204,6 +204,13 @@ A verified result's `credentialStatus` is `"valid"` or, under `"accept"`,
 reference. Request batch members are signed JWS assertions, which carry no
 status, so a batch never fetches a list.
 
+A progressive `request()` result reports the same word through its
+`credentialStatus` getter, which is `null` for a credential without a status
+reference, every signed JWS assertion included. A client built with
+`fromProfile()` or `fromProfileWithAuthorization()` takes no status settings,
+so its `request()` refuses an unavailable status and reads at most 1048576
+bytes of list.
+
 ### Nonce and the golden fixture
 
 `prepare()` generates a fresh request nonce on every call; there is no seam

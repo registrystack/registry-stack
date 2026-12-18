@@ -33,6 +33,10 @@ declare const verifiedEvidence: evidence.VerifiedEvidence
 const credentialStatus: 'valid' | 'suspended' | 'revoked' | 'unavailable' | undefined =
   verifiedEvidence.credentialStatus
 void credentialStatus
+declare const progressiveResult: evidence.AudienceScopedResult
+const progressiveCredentialStatus: 'valid' | 'suspended' | 'revoked' | 'unavailable' | null =
+  progressiveResult.credentialStatus
+void progressiveCredentialStatus
 const caseworkClient = new casework.CaseworkClient({
   baseUrl: 'https://casework.example.invalid/', maximumResponseBytes: 1500,
 })

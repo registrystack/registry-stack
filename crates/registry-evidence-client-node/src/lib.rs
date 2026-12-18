@@ -582,6 +582,23 @@ impl AudienceScopedResult {
         })
     }
 
+    /// The status of a credential that carries a status reference: `valid`,
+    /// or `unavailable` when the client accepts an unavailable status.
+    /// Suspended and revoked credentials never verify. `null` for a
+    /// credential without one, which includes every signed JWS assertion.
+    #[napi(
+        getter,
+        ts_return_type = "'valid' | 'suspended' | 'revoked' | 'unavailable' | null"
+    )]
+    pub fn credential_status(&self) -> Result<Option<String>> {
+        catch_panic("reading progressive credential status", || {
+            Ok(credential_status_word(match self.inner.as_ref() {
+                RealAudienceScopedResult::Assertion(verified) => verified.credential_status(),
+                RealAudienceScopedResult::Credential(verified) => verified.credential_status(),
+            }))
+        })
+    }
+
     #[napi(getter)]
     pub fn subject_continuity(&self) -> Result<SubjectContinuity> {
         catch_panic("reading progressive subject continuity", || {

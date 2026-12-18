@@ -4301,6 +4301,100 @@ mod tests {
         );
     }
 
+    /// A progressive result carries the credential status its verification
+    /// decided, exactly as `VerifiedEvidence` reports it: the status word of a
+    /// status-bearing credential, and none for one without a reference.
+    #[tokio::test]
+    async fn a_progressive_result_reports_the_credential_status_it_was_verified_with() {
+        let fixture = signed_evidence();
+        let provider = "https://evidence.example";
+        let list =
+            fixture.sign_status_list(&format!("{provider}{STATUS_LIST_PATH}"), &[0, 1, 2, 0]);
+        let client = accepting_unavailable("https://evidence.example.org/", &fixture);
+        let definition: crate::EvidenceDefinition = serde_json::from_value(serde_json::json!({
+            "handle": "status-holds",
+            "requirement": REQUIREMENT,
+            "configurationRevision": CONFIGURATION_REVISION,
+            "kind": "criterion",
+            "evidenceType": EVIDENCE_TYPE,
+            "purpose": PURPOSE,
+            "responseFormats": ["sd-jwt-vc"],
+            "referenceFrameworks": ["urn:example:framework"],
+            "subjects": [{
+                "role": "subject",
+                "cardinality": "one",
+                "selector": {
+                    "profile": "national-id",
+                    "valueOrigin": "request",
+                    "maximumAggregateBytes": 64,
+                    "fields": [{"type": "string", "name": "id", "minimumBytes": 1, "maximumBytes": 64}]
+                }
+            }],
+            "concepts": [{"handle": "holds", "concept": CONCEPT, "required": true, "form": {"type": "boolean"}}]
+        }))
+        .expect("the definition parses");
+        for (token, expected) in [
+            (Ok(list), Some(StatusOutcome::Valid)),
+            (
+                Err(StatusUnavailable::NotFetched),
+                Some(StatusOutcome::Unavailable(StatusUnavailable::NotFetched)),
+            ),
+        ] {
+            let (prepared, response) =
+                status_bearing_exchange(&client, &fixture, provider, 0).await;
+            let verified = client
+                .retain_verification(&prepared)
+                .check(
+                    &response.body,
+                    fixture.now,
+                    Some(&[]),
+                    Some(
+                        client
+                            .config
+                            .credential_status()
+                            .expect("the policy builds"),
+                    ),
+                )
+                .expect("every check but status passes")
+                .finish(token, None)
+                .expect("the status is accepted");
+            let result = progressive_result(
+                &definition,
+                EvidenceResponseFormat::SdJwtVc,
+                response,
+                verified,
+                false,
+                client.retain_verification(&prepared),
+            )
+            .expect("the result builds");
+            let VerifiedAudienceScopedEvidence::Credential(credential) = result else {
+                panic!("an SD-JWT VC request yields a credential result")
+            };
+            assert_eq!(credential.credential_status(), expected);
+        }
+
+        let prepared = client
+            .prepare(spec(SubjectExpectations::AcceptFirstUse))
+            .expect("the signed JWS request is prepared");
+        let response = raw(fixture.sign(prepared.request_nonce()));
+        let verified = client
+            .verify_as_of(&prepared, &response, fixture.now)
+            .expect("a credential without status verifies");
+        let result = progressive_result(
+            &definition,
+            EvidenceResponseFormat::SignedJws,
+            response,
+            verified,
+            false,
+            client.retain_verification(&prepared),
+        )
+        .expect("the result builds");
+        let VerifiedAudienceScopedEvidence::Assertion(assertion) = result else {
+            panic!("a signed JWS request yields an assertion result")
+        };
+        assert_eq!(assertion.credential_status(), None);
+    }
+
     /// `verify` and `verify_as_of` stay offline and synchronous: a status
     /// reference is judged with no list, so it is unavailable.
     #[tokio::test]
