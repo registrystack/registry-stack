@@ -223,10 +223,13 @@ class ActivationTest(unittest.TestCase):
             receipt, "pilot", "directory", "registry-test-db", OTHER_DIGEST, "previous-activation", max_age_hours=31,
         )
 
-    def test_operator_reference_matches_the_breg_and_chart_limits(self):
-        self.assertEqual(operator_reference("CHANGE-42, approved by the service owner"), "CHANGE-42, approved by the service owner")
-        self.assertEqual(operator_reference("é" * 128), "é" * 128)
-        for invalid in ("", "x" * 257, "é" * 129, "CHANGE-42\nforged", "tab\there", "\x7f"):
+    def test_operator_reference_matches_the_breg_and_coordinator_grammar(self):
+        for valid in ("CHANGE-42", "ops/2026#7:approved.v1_x", "x" * 64):
+            self.assertEqual(operator_reference(valid), valid)
+        for invalid in (
+            "", "x" * 65, "CHANGE-42, approved by the service owner", "é", "-leading", ".leading",
+            "CHANGE-42\nforged", "tab\there", "\x7f",
+        ):
             with self.subTest(invalid=invalid), self.assertRaises(argparse.ArgumentTypeError):
                 operator_reference(invalid)
 
@@ -555,10 +558,19 @@ class CoordinatorLifecycleTest(unittest.TestCase):
                 installation.job.assert_not_called()
                 self.assertEqual(attempts, [])
 
-    def test_coordinator_only_activation_needs_no_operator_reference(self):
+    def test_coordinator_only_activation_needs_an_operator_reference(self):
         # BReg is already active and reopens. Only Coordinator activates.
         installation, attempts = self.coordinator_installation(deployed=release_values(self.target, serve=False))
         installation.args.operator_reference = None
+        with self.assertRaisesRegex(OperationError, r"^Activating Coordinator needs --operator-reference\.$"):
+            installation.apply()
+        self.assertNotIn(("apply-initial", "coordinator"),
+                         [(call.args[0], call.kwargs.get("product", "breg")) for call in installation.job.call_args_list])
+        installation.stop.assert_not_called()
+        self.assertEqual(attempts, [])
+
+    def test_coordinator_only_activation_with_a_reference_activates_coordinator(self):
+        installation, attempts = self.coordinator_installation(deployed=release_values(self.target, serve=False))
         report = installation.apply()
         self.assertEqual(report["coordinator"]["active"]["activationId"], "initial")
         self.assertIn(("apply-initial", "coordinator"),
@@ -1404,6 +1416,47 @@ class RenderJobTest(unittest.TestCase):
         labels["registrystack.org/operation-id"] = operation_id
         job["spec"]["template"]["spec"]["containers"][0]["args"][-1] = self.args.operator_reference
         self.assertEqual((actual_job, actual_policy, digest), (job, policy, DIGEST))
+
+    def test_reviewed_coordinator_activation_carries_only_the_command_line_reference(self):
+        self.args.bundle_review = self.args.values.parent
+        self.args.bundle_manifest_sha256 = "d" * 64
+        operations = self.args.bundle_review / "operations"
+        operations.mkdir()
+        labels = {"registry.stack/operation": "apply-initial", "registrystack.org/operation-id": "review-apply-initial"}
+        args = ["--format", "json", "--runtime-config", "/etc/registry-coordinator/runtime.yaml",
+                "apply", "--initial-only", "--operator-reference", "reviewed-change-reference"]
+        job = {
+            "kind": "Job",
+            "metadata": {**self.job["metadata"], "name": "directory-coordinator-review-apply-initial",
+                         "namespace": "pilot", "labels": labels},
+            "spec": {"template": {
+                "metadata": {"labels": labels},
+                "spec": {"containers": [{"name": "coordinatorctl", "image": "pinned-image", "args": args}]},
+            }},
+        }
+        documents = json.dumps(job)
+        (operations / "coordinator-apply-initial.yaml").write_text(documents)
+
+        def render():
+            installation = Installation(self.args)
+            installation.kubectl = Mock(return_value=documents)
+            with patch("stack_operator.command_output") as helm:
+                rendered, _, _ = installation.render_job("apply-initial", product="coordinator")
+            helm.assert_not_called()
+            return rendered["spec"]["template"]["spec"]["containers"][0]["args"]
+
+        self.assertEqual(render(), [*args[:-1], self.args.operator_reference])
+        # Reopen reads the reviewed Job only to compare it with the retained
+        # one, so it needs no reference and submits nothing.
+        del self.args.operator_reference
+        self.assertEqual(render(), args)
+        for broken in ([*args[:-2]], [*args[:-1], "another-reference"]):
+            with self.subTest(args=broken):
+                job["spec"]["template"]["spec"]["containers"][0]["args"] = broken
+                documents = json.dumps(job)
+                (operations / "coordinator-apply-initial.yaml").write_text(documents)
+                with self.assertRaisesRegex(OperationError, "reviewed initial activation must contain"):
+                    render()
 
     def test_operation_jobs_render_with_breg_serving_disabled(self):
         for kind in ("status", "doctor", "plan", "claim-status", "claim-adopt", "apply-initial"):

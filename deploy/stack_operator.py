@@ -16,7 +16,6 @@ import sys
 import tempfile
 import threading
 import time
-import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -40,8 +39,8 @@ MODULES = ("breg", "appKit", "casework", "evidence")
 # They stop before the products and start after them, so nothing serves in
 # front of a stopped BReg.
 FRONT = ("session", "application")
-# BReg records an operator reference only for package activations. The chart
-# accepts up to 256 characters; BReg accepts up to 512 bytes.
+# BReg and Coordinator record an operator reference only for package
+# activations, as a keyed hash.
 ACTIVATION_KINDS = ("apply-initial", "apply-successor")
 BUNDLE_OPERATIONS = ("plan", "apply-initial", "status", "doctor")
 BUNDLE_CHANGE_REFERENCE = "reviewed-change-reference"
@@ -50,7 +49,8 @@ OPERATION_ID = "registrystack.org/operation-id"
 BREG_JOB_TEMPLATE = "templates/breg-operation-job.yaml"
 COORDINATOR_JOB_TEMPLATE = "templates/coordinator-operation-job.yaml"
 COORDINATOR_BUNDLE_OPERATIONS = ("plan", "apply-initial", "deployment-status")
-MAX_OPERATOR_REFERENCE_BYTES = 256
+# The shared operator reference grammar both ctls refuse anything outside of.
+OPERATOR_REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}")
 # The operator Lease expires this long after its holder last renewed it, so a
 # run that crashed or lost the API server stops blocking the next one.
 LEASE_SECONDS = 60
@@ -286,6 +286,8 @@ def coordinator_operation_values(target, kind):
         raise OperationError("The bundle does not review that Coordinator operation.")
     values = without_coordinator(without_front(release_values(target, serve=True)))
     values["coordinator"]["operation"] = {"enabled": True, "name": f"review-{kind}", "kind": kind}
+    if kind == "apply-initial":
+        values["coordinator"]["operation"]["operatorReference"] = BUNDLE_CHANGE_REFERENCE
     return values
 
 
@@ -365,13 +367,10 @@ def verify_restored_database(status, receipt, database_id, digest):
 
 
 def operator_reference(value):
-    """Accept the change reference BReg records as a keyed hash with an activation."""
-    if (
-        not value or len(value.encode()) > MAX_OPERATOR_REFERENCE_BYTES
-        or any(unicodedata.category(character) == "Cc" for character in value)
-    ):
+    """Accept the change reference BReg and Coordinator record as a keyed hash with an activation."""
+    if not OPERATOR_REFERENCE.fullmatch(value):
         raise argparse.ArgumentTypeError(
-            f"use a change reference of 1 to {MAX_OPERATOR_REFERENCE_BYTES} bytes with no control characters"
+            "use a change reference of 1 to 64 ASCII letters, digits and . _ : / # -, starting with a letter or digit"
         )
     return value
 
@@ -545,16 +544,19 @@ def name_reviewed_operation(job, policy, kind, operation_id, reference, *, produ
             resource["metadata"]["name"] = name
     for item in labels:
         item[OPERATION_ID] = operation_id
-    if product == "breg" and kind == "apply-initial":
+    if kind == "apply-initial":
         containers = job["spec"]["template"]["spec"]["containers"]
-        args = next((item.get("args", []) for item in containers if item["name"] == "bregctl"), [])
+        args = next((item.get("args", []) for item in containers if item["name"] == f"{product}ctl"), [])
         flag = "--operator-reference"
         if args.count(flag) != 1:
             raise OperationError("The reviewed initial activation must contain one change reference.")
         position = args.index(flag) + 1
         if args[position:position + 1] != [BUNDLE_CHANGE_REFERENCE]:
             raise OperationError("The reviewed initial activation must contain the change-reference placeholder.")
-        args[position] = reference
+        # Reopen renders the Coordinator Job only to compare it with the
+        # retained one, so it keeps the placeholder and submits nothing.
+        if reference is not None:
+            args[position] = reference
 
 
 def named_item(item):
@@ -1029,6 +1031,8 @@ class Installation:
             reference = getattr(self.args, "operator_reference", None)
             if not reference:
                 raise OperationError("A package activation needs --operator-reference.")
+        elif coordinator_initial:
+            reference = getattr(self.args, "operator_reference", None) or None
         review = getattr(self.args, "bundle_review", None)
         if review is not None:
             kinds = COORDINATOR_BUNDLE_OPERATIONS if product == "coordinator" else BUNDLE_OPERATIONS
@@ -1773,6 +1777,8 @@ class Installation:
                 raise OperationError("Coordinator is active outside this Helm release. Use its recovery procedure.")
             if coordinator_initial and recorded.get("coordinator", {}).get("serve"):
                 raise OperationError("The serving Coordinator lost its activation. Inspect deployment-status and recover it explicitly.")
+            if coordinator_initial and not getattr(self.args, "operator_reference", None):
+                raise OperationError("Activating Coordinator needs --operator-reference.")
             if coordinator_initial:
                 receipt = self.kubectl("get", "configmap", self.coordinator_receipt_name(),
                                        "--ignore-not-found", "-o", "name")
@@ -1932,8 +1938,8 @@ def main():
     for command in (install, upgrade):
         command.add_argument(
             "--operator-reference", type=operator_reference,
-            help="Change or ticket reference that BReg records, as a keyed hash, with a package activation. "
-            "Needed only when the command activates a package.",
+            help="Change or ticket reference that BReg and Coordinator record, as a keyed hash, with a package "
+            "activation. Needed only when the command activates a package.",
         )
     restore = commands.add_parser("adopt-restored", help="Adopt a logical restore after permanently fencing the source.")
     restore.add_argument("--confirm-original-fenced", action="store_true", required=True)

@@ -419,6 +419,7 @@
             "enabled": {"type": "boolean"},
             "name": {"type": "string", "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 30},
             "kind": {"enum": ["plan", "apply", "apply-initial", "deployment-status", "doctor"]},
+            "operatorReference": {"type": "string", "maxLength": 256},
             "ttlSecondsAfterFinished": {"type": "integer", "minimum": 60, "maximum": 604800},
             "activeDeadlineSeconds": {"type": "integer", "minimum": 60, "maximum": 7200}
           }

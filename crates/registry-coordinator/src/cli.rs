@@ -254,6 +254,9 @@ enum Command {
         #[arg(long = "remove-workflow", value_name = "WORKFLOW")]
         /// Active workflow to retire because its package is no longer listed; refused while it has runs that are not terminal.
         remove_workflow: Vec<String>,
+        #[arg(long, value_name = "REFERENCE")]
+        /// Change or ticket record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Recorded only as an activation-scoped keyed hash in the activation ledger and audit.
+        operator_reference: Option<OperatorReference>,
     },
     /// Inspect deployed workflow packages and schema using runtime credentials.
     DeploymentStatus,
@@ -1168,17 +1171,18 @@ async fn execute(
             let r = runtime(cli, declared)?;
             let workflows = deployment::load_workflows(deployment::config(&r)?)?;
             let store = deployment::open_ctl(&r, apply).await?;
-            if apply {
-                let result = if matches!(
-                    cli.command,
-                    Command::Apply {
-                        initial_only: true,
-                        ..
-                    }
-                ) {
-                    deployment::apply_initial(&store, &r, &workflows).await?
+            if let Command::Apply {
+                initial_only,
+                operator_reference,
+                ..
+            } = &cli.command
+            {
+                let operator_reference = operator_reference.as_ref();
+                let result = if *initial_only {
+                    deployment::apply_initial(&store, &r, &workflows, operator_reference).await?
                 } else {
-                    deployment::apply(&store, &r, &workflows, remove_workflow).await?
+                    deployment::apply(&store, &r, &workflows, remove_workflow, operator_reference)
+                        .await?
                 };
                 serde_json::to_value(result).map_err(|_| {
                     CoordinatorError::new("output-unavailable", "cannot encode activation")

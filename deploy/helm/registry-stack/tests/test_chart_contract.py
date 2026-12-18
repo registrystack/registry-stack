@@ -2612,12 +2612,14 @@ class OneHostTest(ChartTest):
     def test_coordinator_initial_job_uses_guard_and_separate_migration_inputs(self):
         docs = render(
             ["--set", "coordinator.serve=false",
-             *operation("coordinator", "review-apply-initial", "apply-initial")],
+             *operation("coordinator", "review-apply-initial", "apply-initial",
+                        "--set-string", "coordinator.operation.operatorReference=CHANGE-1")],
             "templates/coordinator-operation-job.yaml",
             values=(FIXTURE, WORKFLOW),
         )
         job = of_kind(docs, "Job")[0]
-        self.assertEqual(container(job, "coordinatorctl")["args"][-2:], ["apply", "--initial-only"])
+        self.assertEqual(container(job, "coordinatorctl")["args"][-4:],
+                         ["apply", "--initial-only", "--operator-reference", "CHANGE-1"])
         self.assertNotIn("ttlSecondsAfterFinished", job["spec"])
         volumes = pod_spec(job)["volumes"]
         self.assertIn("coordinator-migration-inputs",
@@ -3774,12 +3776,12 @@ class WorkflowModulesTest(ChartTest):
                                                    "--runtime-config", "/etc/registry-coordinator/runtime.yaml",
                                                    "deployment-status"],
             ("coordinator", "apply"): ["/usr/local/bin/coordinatorctl", "--format", "json", "--runtime-config",
-                                       "/etc/registry-coordinator/runtime.yaml", "apply"],
+                                       "/etc/registry-coordinator/runtime.yaml", "apply",
+                                       "--operator-reference", "CHANGE-1"],
         }
         for (product, kind), argv in cases.items():
             with self.subTest(product=product, kind=kind):
-                # coordinatorctl apply takes no operator reference.
-                extra = ["--set-string", "messaging.operation.operatorReference=CHANGE-1"] if product == "messaging" else []
+                extra = ["--set-string", f"{product}.operation.operatorReference=CHANGE-1"]
                 docs = self.operation(product, kind, *extra)
                 self.assert_invariants(docs, f"{product} {kind}")
                 job = named(docs, "Job", f"pilot-registry-stack-{product}-op1")
@@ -3789,6 +3791,10 @@ class WorkflowModulesTest(ChartTest):
                 migration = f"{product}-migration-inputs"
                 self.assertEqual(migration in secret_names(job), kind == "apply")
                 named(docs, "NetworkPolicy", f"pilot-registry-stack-{product}-op1")
+        # A Coordinator apply without an operator reference records none.
+        job = named(self.operation("coordinator", "apply"), "Job", "pilot-registry-stack-coordinator-op1")
+        [main] = containers(job)
+        self.assertNotIn("--operator-reference", main["args"])
 
     def test_refusals(self):
         cases = [
@@ -4041,10 +4047,14 @@ class OperatorRenderTest(OperatorValues):
             installation = self.installation()
             for kind in self.operator.COORDINATOR_BUNDLE_OPERATIONS:
                 with self.subTest(release=release, kind=kind):
+                    # The bundle renders the activation with the placeholder
+                    # the operator replaces.
+                    reference = ["--set-string", "coordinator.operation.operatorReference="
+                                 + self.operator.BUNDLE_CHANGE_REFERENCE] if kind == "apply-initial" else []
                     result = helm_template(
                         ["--set", "coordinator.serve=false",
                          "--set", "coordinator.networkPolicy.enabled=true",
-                         *operation("coordinator", "review-" + kind, kind)],
+                         *operation("coordinator", "review-" + kind, kind, *reference)],
                         "templates/coordinator-operation-job.yaml",
                         values=(FIXTURE, WORKFLOW), release=release,
                     )

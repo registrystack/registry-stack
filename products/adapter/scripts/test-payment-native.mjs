@@ -295,7 +295,7 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
       auditFile: join(root, 'coordinator-audit.jsonl'), auditKeyRef: 'secret:file/audit-key', activeStateKey: 1, stateKeys: { '1': { keyRef: 'secret:file/state-key' } }, admissionKeyRef: 'secret:file/admission-key' } });
   ctl(['--runtime-config', coordinatorRuntime, 'check', '--deny-warnings']);
   ctl(['--runtime-config', coordinatorRuntime, 'plan']);
-  const applied = ctl(['--runtime-config', coordinatorRuntime, 'apply']); assert.equal(applied.activation.roleMode, 'split');
+  const applied = ctl(['--runtime-config', coordinatorRuntime, 'apply', '--operator-reference', 'OPS-TEST-1']); assert.equal(applied.activation.roleMode, 'split');
   coordinator = start(join(binaries, 'coordinator'), ['--runtime-config', coordinatorRuntime, '--posture', 'development'], join(root, 'coordinator.log')); handles.push(coordinator);
   await ready(`${coordinatorOrigin}/health`, coordinator);
   const caller = issuer.token('licence-service', 'urn:example:coordinator', 'coordinator:start', 'licence-service');
