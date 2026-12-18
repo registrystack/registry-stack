@@ -9,11 +9,13 @@ async fn main() {
         .nth(1)
         .map(PathBuf::from)
         .expect("one runtime configuration path is required");
+    // The journey's plain-HTTP issuer needs `allowInsecureHttp`, which only
+    // the development posture accepts.
     let config = registry_breg::runtime_config::load_runtime_config(
         &path,
         registry_platform_config::DeclaredPosture {
-            posture: registry_platform_config::Posture::Production,
-            source: registry_platform_config::PostureSource::Default,
+            posture: registry_platform_config::Posture::Development,
+            source: registry_platform_config::PostureSource::Flag,
         },
     )
     .expect("the BReg runtime configuration loads");
