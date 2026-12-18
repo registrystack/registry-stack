@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { functionRouteDifferences } from './routes.mjs'
 import { businessStreamNames } from './service-bundle.mjs'
+import { caseworkRoles, intakeClient, reviewFunction, withIntakeProducer } from './stage-casework-preview.mjs'
 import { writeSessionStoreInputs } from './session-store-inputs.mjs'
 
 import {
@@ -171,6 +172,8 @@ const servicePath = join(previewProject, '..', 'service.yaml')
 const declarationBytes = await readFile(servicePath, 'utf8')
 const declaration = parse(declarationBytes)
 const projected = !claim && declaration.functions['claim-business'] !== undefined
+// The Casework profile's staged preview adds the function that opens a review.
+const reviewed = profile === 'casework' && declaration.functions[reviewFunction] !== undefined
 if (projected) registrarOnly(declaration)
 const { apiVersion, kind, roles } = declaration
 const service = { apiVersion, kind, roles }
@@ -236,6 +239,12 @@ if (profile === 'breg' && !claim && mapping?.connections?.ledger &&
     }
   }
 }
+if (reviewed) {
+  // After identity generation, rstack service session-functions replaces the entire functions block.
+  session.functions.entries[reviewFunction] = {
+    prefix: '/api/functions/' + reviewFunction, callers: { page: { signIns: ['registrar'] } },
+  }
+}
 const routeDifferences = functionRouteDifferences(session, declaration)
 if (routeDifferences.length) {
   throw new Error('session.yaml must forward exactly the declared browser functions: ' + routeDifferences.join('; '))
@@ -243,14 +252,16 @@ if (routeDifferences.length) {
 if (profile === 'casework') {
   session.functions.declarationDigest = 'sha256:' + createHash('sha256').update(declarationBytes).digest('hex')
   const runtime = await read(new URL('casework/runtime.yaml', recipe))
+  if (reviewed) runtime.authentication.oidc.issuers.thunderid.allowedClients.push(intakeClient)
   await runtimeFiles('casework', 'admin', 'reference_casework', runtime)
-  const managed = await read(new URL('../../../products/casework/examples/standalone-decision/casework.yaml', recipe))
+  let managed = await read(new URL('../../../products/casework/examples/standalone-decision/casework.yaml', recipe))
   Object.assign(managed.trustedProducers.requester, { issuer, subject: producer })
+  // The runner replaces the intake subject with the generated client's once the issuer exists.
+  if (reviewed) managed = withIntakeProducer(managed, { issuer, subject: intakeClient })
   await yaml('casework/project/casework.yaml', managed)
 
-  for (const [accessProfile, actorKind] of [['staff', 'human'], ['administrator', 'human'], ['requester', 'service']]) {
-    service.roles['casework-' + accessProfile] = { actorKind, accessProfiles: { casework: [accessProfile] } }
-  }
+  // The staged review declaration already carries these roles.
+  if (!reviewed) Object.assign(service.roles, caseworkRoles)
   identity.sessionApps[0].products.push('casework')
   identity.sessionApps[0].roles.push('casework-staff')
   identity.users[0].roles.push('casework-staff')
@@ -290,7 +301,7 @@ if (profile === 'casework') {
   })
   await write('session/secrets/admin-client', secretFiles.CASEWORK_ADMIN_CLIENT_SECRET)
 }
-if (profile !== 'casework') {
+if (profile !== 'casework' || reviewed) {
   // The identity receipt and bundle must name the same declaration digest.
   if (claim) await yaml('service.yaml', issuerService(declaration))
   else if (projected) await yaml('service.yaml', declaration)
