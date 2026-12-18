@@ -862,6 +862,8 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
         extra_args: tuple[str, ...] = (),
         sql_side_effect: Any = None,
         sql_return_value: str | None = None,
+        rows_after: dict[str, int] | None = None,
+        audit_after: int = 50,
     ) -> Iterator[dict[str, Any]]:
         predecessor_digest = "sha256:" + "a" * 64
         successor_digest = "sha256:" + "b" * 64
@@ -944,6 +946,32 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 return sql_side_effect(database, statements)
             return self.HOOK_PRIVILEGES_OK if sql_return_value is None else sql_return_value
 
+        opened = {"draft": {"id": "proposal-draft"}, "submitted": {"id": "proposal-submitted"}}
+
+        def open_proposals(origin, headers):
+            self.assertEqual(headers["Authorization"], f"Bearer {MODULE.BREG_PROPOSAL_JURISDICTION}")
+            events.append(("proposals", "open"))
+            return opened
+
+        def finish_proposals(origin, headers, proposals, *, action_changed):
+            self.assertIs(proposals, opened)
+            events.append(("proposals", "finish", action_changed))
+            return {"openProposalsRetained": 2, "proposalsAppliedAfterUpgrade": 1,
+                    "draftProposalsSubmittedAfterUpgrade": 1, "proposalActionRevisionChanged": False}
+
+        row_snapshots = iter(({"public.contact": 3}, rows_after or {"public.contact": 3}))
+
+        def row_counts(database):
+            events.append(("postgres.row_counts", database))
+            return next(row_snapshots)
+
+        audit_counts = iter((5, audit_after))
+
+        def audit_records(directory, name):
+            self.assertEqual(name, "breg_rehearsal-audit.jsonl")
+            events.append(("audit", name))
+            return next(audit_counts)
+
         patch = unittest.mock.patch.object
         stderr = io.StringIO()
         with tempfile.TemporaryDirectory() as temporary, \
@@ -955,6 +983,9 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 patch(MODULE, "fetch_release") as fetch, patch(MODULE, "check_binaries", side_effect=binaries), \
                 patch(MODULE, "Keys") as keys, patch(MODULE, "Postgres") as postgres, \
                 patch(MODULE, "Service", side_effect=serve), patch(MODULE, "http", side_effect=http), \
+                patch(MODULE, "open_breg_proposals", side_effect=open_proposals), \
+                patch(MODULE, "finish_breg_proposals", side_effect=finish_proposals), \
+                patch(MODULE, "audit_record_count", side_effect=audit_records), \
                 patch(MODULE.Side, "run", autospec=True, side_effect=bregctl) as cli, \
                 patch(MODULE.Side, "run_json", autospec=True, side_effect=bregctl_json):
             root = Path(temporary).resolve()
@@ -966,6 +997,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             postgres.return_value.admin_url.return_value = "synthetic admin URL"
             postgres.return_value.url.return_value = "synthetic database URL"
             postgres.return_value.sql.side_effect = sql
+            postgres.return_value.row_counts.side_effect = row_counts
             status = MODULE.main([
                 "--product", "breg", *extra_args, "--platform", "linux-amd64",
                 "--to-bin-dir", str(root / "bin"), "--work-dir", str(work), "--report", str(report),
@@ -1121,14 +1153,16 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             ("cli", "from", "provision"), ("cli", "from", "test"), ("cli_json", "from", "package"),
             ("cli", "from", "provision"), ("cli", "from", "apply"),
             ("service_start", "from", "breg", True), ("http", "POST", "zone-a", "SEQ-0001"),
-            ("http", "GET", "contact-1"), ("service_stop", "from", "breg"),
+            ("http", "GET", "contact-1"), ("proposals", "open"), ("service_stop", "from", "breg"),
+            ("postgres.row_counts", "breg_rehearsal"), ("audit", "breg_rehearsal-audit.jsonl"),
             ("cli", "to", "provision"), ("cli", "to", "test"), ("cli_json", "to", "package"),
             ("cli", "to", "verify"), ("cli_json", "to", "plan"), ("cli", "to", "apply"),
-            ("postgres.sql", "breg_rehearsal"),
+            ("postgres.row_counts", "breg_rehearsal"), ("postgres.sql", "breg_rehearsal"),
             ("service_start", "to", "breg", True), ("cli_json", "to", "status"),
             ("http", "GET", "contact-1"), ("http", "POST", "zone-b", "SEQ-0001"),
             ("http", "POST", "zone-a", "SEQ-0002"), ("http", "POST", "zone-b", "SEQ-0002"),
-            ("service_stop", "to", "breg"),
+            ("proposals", "finish", False), ("service_stop", "to", "breg"),
+            ("audit", "breg_rehearsal-audit.jsonl"),
         ]
         for workspace_version, candidate_version in (
             ("0.60.0", "0.60.0-dev"), ("0.60.0", "0.60.0"), ("0.61.0", "0.61.0-dev"),
@@ -1146,6 +1180,93 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 self.assertTrue(breg["releaseOnly"])
                 self.assertEqual(breg["recordsRetained"], 1)
                 self.assertEqual(breg["scopedSequenceAllocations"], 3)
+                self.assertEqual(breg["openProposalsRetained"], 2)
+                self.assertEqual(breg["proposalsAppliedAfterUpgrade"], 1)
+                self.assertEqual(breg["draftProposalsSubmittedAfterUpgrade"], 1)
+                self.assertIs(breg["proposalActionRevisionChanged"], False)
+
+    def test_rehearsal_refuses_an_activation_that_drops_rows_before_the_candidate_serves(self) -> None:
+        with self.mocked_breg_rehearsal(rows_after={"public.contact": 2}) as run:
+            self.assertEqual(run["status"], 1)
+            self.assertIn("BReg activation dropped rows: public.contact dropped from 3 to 2 rows",
+                          run["stderr"])
+            self.assertNotIn(("service_start", "to", "breg", True), run["events"])
+            self.assertNotIn("breg", run["document"])
+
+    def test_rehearsal_refuses_an_audit_stream_the_candidate_did_not_continue(self) -> None:
+        with self.mocked_breg_rehearsal(audit_after=6) as run:
+            self.assertEqual(run["status"], 1)
+            self.assertIn("the BReg audit stream held 5 records before the upgrade and 6 after it",
+                          run["stderr"])
+            self.assertNotIn("breg", run["document"])
+
+    def test_proposal_action_is_held_for_a_manual_apply_by_the_editor(self) -> None:
+        model = MODULE.load_yaml(MODULE.BREG_EXAMPLE / "registry.yaml")
+        MODULE.prepare_breg_proposal_action(model)
+        MODULE.prepare_breg_proposal_action(model)
+        proposal = model["actions"]["register-contact"]["execution"]["proposal"]
+        self.assertEqual(proposal["application"], {"mode": "manual"})
+        self.assertEqual(proposal["review"], {"type": "none"})
+        [grant] = model["accessProfiles"]["directory-editor"]["permissions"]["proposals"]
+        self.assertEqual(grant["operations"], ["get", "list", "edit", "submit", "cancel", "apply"])
+        model["accessProfiles"]["directory-editor"]["permissions"]["proposals"] = []
+        with self.assertRaisesRegex(Error, "one editor rule"):
+            MODULE.prepare_breg_proposal_action(model)
+
+    def test_open_proposal_must_keep_its_state_submission_and_stay_unblocked(self) -> None:
+        failures = MODULE.breg_proposal_retention_failures
+        before = {"id": "p", "state": "submitted", "submissionVersion": 1,
+                  "effectDigest": "sha256:" + "c" * 64, "applicationStatus": {"state": "pending"}}
+        self.assertEqual(failures("submitted", before, dict(before)), [])
+        draft = {"id": "d", "state": "draft", "submissionVersion": 0}
+        self.assertEqual(failures("draft", draft, {**draft, "actionRevision": "next"}), [])
+        for label, after, pattern in (
+                ("state", {**before, "state": "cancelled"}, "state changed"),
+                ("version", {**before, "submissionVersion": 2}, "submissionVersion changed"),
+                ("digest", {**before, "effectDigest": "sha256:" + "d" * 64}, "effectDigest changed"),
+                ("blocked", {**before, "blockedReason": "package-changed"}, "blocked: package-changed"),
+                ("application", {**before, "applicationStatus": {"state": "blocked"}},
+                 "application is blocked")):
+            with self.subTest(label):
+                [failure] = failures("submitted", before, after)
+                self.assertRegex(failure, pattern)
+
+    def test_same_release_successor_expects_its_changed_action_to_block_proposals(self) -> None:
+        with self.mocked_breg_rehearsal(from_version="0.60.0", candidate_version="0.60.0-dev") as run:
+            self.assertEqual(run["status"], 0, run["stderr"])
+            self.assertFalse(run["document"]["breg"]["releaseOnly"])
+            self.assertIn(("proposals", "finish", True), run["events"])
+
+    def test_open_proposal_on_a_changed_action_must_stay_blocked(self) -> None:
+        failures = MODULE.breg_proposal_block_failures
+        before = {"id": "p", "state": "submitted", "submissionVersion": 1}
+        blocked = {**before, "blockedReason": "package-changed"}
+        self.assertEqual(failures("submitted", before, blocked), [])
+        self.assertEqual(failures("submitted", before, before),
+                         ["submitted Proposal is not blocked by the package change"])
+        self.assertEqual(failures("submitted", before, {**blocked, "state": "applied"}),
+                         ["submitted Proposal state changed from 'submitted' to 'applied'"])
+
+    def test_applied_proposal_must_use_the_predecessor_submission(self) -> None:
+        check = MODULE.check_breg_applied_proposal
+        digest = "sha256:" + "c" * 64
+        before = {"state": "submitted", "submissionVersion": 1, "effectDigest": digest}
+        link = {"recordType": "contact", "recordId": "contact-9", "revision": 1}
+        applied = {"state": "applied", "application": {
+            "applicationId": "a", "submissionVersion": 1, "effectDigest": digest, "resultLinks": [link]}}
+        self.assertEqual(check(before, applied), "contact-9")
+        application = applied["application"]
+        for label, after, pattern in (
+                ("not applied", {**applied, "state": "submitted"}, "expected applied"),
+                ("no receipt", {"state": "applied"}, "expected applied"),
+                ("version", {**applied, "application": {**application, "submissionVersion": 2}},
+                 "submissionVersion 2"),
+                ("digest", {**applied, "application": {**application, "effectDigest": "sha256:" + "d" * 64}},
+                 "effectDigest"),
+                ("no record", {**applied, "application": {**application, "resultLinks": []}},
+                 "exactly one created contact")):
+            with self.subTest(label), self.assertRaisesRegex(Error, pattern):
+                check(before, after)
 
     def test_v060_rehearsal_fails_visibly_before_start_when_hook_privilege_check_fails(self) -> None:
         marker = "UNEXPECTED_VALUE"

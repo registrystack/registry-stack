@@ -1477,6 +1477,165 @@ BREG_HOOK_TABLES = (
 BREG_HOOK_RETENTION_FUNCTION = (
     "registry_internal.prune_terminal_hook_deliveries(integer, integer)"
 )
+BREG_PROPOSAL_ACTION = "register-contact"
+# Proposal effects create contacts in their own jurisdiction so they leave the
+# scoped sequences the Record checks allocate from untouched.
+BREG_PROPOSAL_JURISDICTION = "zone-p"
+
+
+def prepare_breg_proposal_action(model: dict[str, Any]) -> None:
+    """Hold the example's Proposal Action for a manual Apply.
+
+    A submission then stays open across the upgrade instead of applying on
+    Submit, and the editor profile can apply it afterwards.
+    """
+    proposal = model["actions"][BREG_PROPOSAL_ACTION]["execution"]["proposal"]
+    proposal["application"] = {"mode": "manual"}
+    grants = [grant for grant in model["accessProfiles"]["directory-editor"]["permissions"]["proposals"]
+              if grant["action"] == BREG_PROPOSAL_ACTION]
+    if len(grants) != 1:
+        raise RehearsalError(f"BReg example must grant {BREG_PROPOSAL_ACTION} Proposals to one editor rule")
+    if "apply" not in grants[0]["operations"]:
+        grants[0]["operations"].append("apply")
+
+
+def breg_proposal_retention_failures(label: str, before: dict[str, Any],
+                                     after: dict[str, Any]) -> list[str]:
+    """Name each way an open Proposal read after the upgrade lost its predecessor state."""
+    failures = []
+    for key in ("state", "submissionVersion", "effectDigest"):
+        if after.get(key) != before.get(key):
+            failures.append(f"{label} Proposal {key} changed from {before.get(key)!r} to {after.get(key)!r}")
+    if "blockedReason" in after:
+        failures.append(f"{label} Proposal is blocked: {after['blockedReason']}")
+    status = after.get("applicationStatus")
+    if isinstance(status, dict) and status.get("state") == "blocked":
+        failures.append(f"{label} Proposal application is blocked")
+    return failures
+
+
+def breg_proposal_block_failures(label: str, before: dict[str, Any],
+                                 after: dict[str, Any]) -> list[str]:
+    """Name each way an open Proposal on a changed Action escaped its package block."""
+    failures = []
+    if after.get("state") != before.get("state"):
+        failures.append(f"{label} Proposal state changed from {before.get('state')!r} to {after.get('state')!r}")
+    if after.get("blockedReason") != "package-changed":
+        failures.append(f"{label} Proposal is not blocked by the package change")
+    return failures
+
+
+def check_breg_applied_proposal(before: dict[str, Any], after: dict[str, Any]) -> str:
+    """Check that Apply kept the predecessor's submission and return the created Record ID."""
+    application = after.get("application")
+    if after.get("state") != "applied" or not isinstance(application, dict):
+        raise RehearsalError(f"BReg submitted Proposal is {after.get('state')!r} after Apply, expected applied")
+    for key in ("submissionVersion", "effectDigest"):
+        if application.get(key) != before[key]:
+            raise RehearsalError(f"BReg applied the Proposal with {key} {application.get(key)!r}, "
+                                 f"not the predecessor's {before[key]!r}")
+    links = [link for link in application.get("resultLinks", []) if link.get("recordType") == "contact"]
+    if len(links) != 1:
+        raise RehearsalError("BReg applied Proposal did not link exactly one created contact")
+    return links[0]["recordId"]
+
+
+def breg_proposal(origin: str, headers: dict[str, str], proposal_id: str) -> tuple[dict[str, Any], str]:
+    status, response_headers, body = http("GET", f"{origin}/v1/proposals/{proposal_id}", headers=headers)
+    expect_status("BReg GET Proposal", status, body, 200)
+    etag = response_headers.get("etag")
+    if not isinstance(body, dict) or not etag:
+        raise RehearsalError("BReg GET Proposal did not return a document and its ETag")
+    return body, etag
+
+
+def breg_proposal_transition(origin: str, headers: dict[str, str], proposal_id: str,
+                             operation: str, key: str, body: dict[str, Any]) -> dict[str, Any]:
+    _, etag = breg_proposal(origin, headers, proposal_id)
+    status, _, response = http("POST", f"{origin}/v1/proposals/{proposal_id}/{operation}",
+                               headers={**headers, "Idempotency-Key": key, "If-Match": etag},
+                               body=body)
+    expect_status(f"BReg Proposal {operation}", status, response, 200)
+    return breg_proposal(origin, headers, proposal_id)[0]
+
+
+def open_breg_proposals(origin: str, headers: dict[str, str]) -> dict[str, dict[str, Any]]:
+    """Leave one draft and one submitted Proposal open under the running predecessor."""
+    opened = {}
+    for label in ("draft", "submitted"):
+        status, _, body = http(
+            "POST", f"{origin}/v1/actions/{BREG_PROPOSAL_ACTION}/proposals",
+            headers={**headers, "Idempotency-Key": f"rehearsal-proposal-{label}"},
+            body={"input": {"name": f"Proposal {label}", "email": f"proposal-{label}@example.test",
+                            "jurisdiction": BREG_PROPOSAL_JURISDICTION}})
+        expect_status("BReg start Proposal", status, body, 201)
+        proposal_id = body.get("id") if isinstance(body, dict) else None
+        if not isinstance(proposal_id, str):
+            raise RehearsalError("BReg start Proposal did not return a Proposal ID")
+        if label == "submitted":
+            breg_proposal_transition(origin, headers, proposal_id, "submit",
+                                     "rehearsal-proposal-submit", {})
+        opened[label] = breg_proposal(origin, headers, proposal_id)[0]
+        if opened[label].get("state") != label or "blockedReason" in opened[label]:
+            raise RehearsalError(f"BReg predecessor left the {label} Proposal {opened[label].get('state')!r}")
+    if not opened["submitted"].get("effectDigest") or opened["submitted"].get("submissionVersion") != 1:
+        raise RehearsalError("BReg predecessor submission has no effect digest or first version")
+    return opened
+
+
+def finish_breg_proposals(origin: str, headers: dict[str, str], opened: dict[str, dict[str, Any]],
+                          *, action_changed: bool) -> dict[str, Any]:
+    """Finish the predecessor's open Proposals under the candidate.
+
+    On an unchanged Action the submission is applied and the draft edited and
+    submitted. A successor that changes the Action blocks both, and the
+    recovery grant the activation guard requires cancels them.
+    """
+    retained = {label: breg_proposal(origin, headers, document["id"])[0]
+                for label, document in opened.items()}
+    if action_changed:
+        failures = [failure for label, document in opened.items()
+                    for failure in breg_proposal_block_failures(label, document, retained[label])]
+        if failures:
+            raise RehearsalError("BReg open Proposals on a changed Action: " + "; ".join(failures))
+        for label, document in opened.items():
+            cancelled = breg_proposal_transition(origin, headers, document["id"], "cancel",
+                                                 f"rehearsal-proposal-cancel-{label}", {})
+            if cancelled.get("state") != "cancelled":
+                raise RehearsalError(f"BReg candidate did not cancel the blocked {label} Proposal")
+        return {"openProposalsBlocked": len(retained), "blockedProposalsCancelled": len(retained)}
+    failures = [failure for label, document in opened.items()
+                for failure in breg_proposal_retention_failures(label, document, retained[label])]
+    if failures:
+        raise RehearsalError("BReg open Proposals did not survive the upgrade: " + "; ".join(failures))
+    submitted = opened["submitted"]
+    applied = breg_proposal_transition(
+        origin, headers, submitted["id"], "apply", "rehearsal-proposal-apply",
+        {"submissionVersion": submitted["submissionVersion"], "effectDigest": submitted["effectDigest"]})
+    record_id = check_breg_applied_proposal(submitted, applied)
+    status, _, body = http("GET", f"{origin}/v1/records/contacts/{record_id}", headers=headers)
+    expect_status("BReg GET applied contact", status, body, 200)
+    effect = {key: body["data"]["domainData"].get(key) for key in ("name", "email", "jurisdiction")}
+    if effect != {"name": "Proposal submitted", "email": "proposal-submitted@example.test",
+                  "jurisdiction": BREG_PROPOSAL_JURISDICTION}:
+        raise RehearsalError("BReg applied Proposal's contact does not hold the submitted input")
+    draft = opened["draft"]
+    edited_input = {"name": "Proposal draft", "email": "proposal-draft-edited@example.test",
+                    "jurisdiction": BREG_PROPOSAL_JURISDICTION}
+    edited = breg_proposal_transition(origin, headers, draft["id"], "edit",
+                                      "rehearsal-proposal-edit", {"input": edited_input})
+    if edited.get("state") != "draft" or edited.get("input") != edited_input:
+        raise RehearsalError("BReg candidate did not edit the predecessor's draft Proposal")
+    resubmitted = breg_proposal_transition(origin, headers, draft["id"], "submit",
+                                           "rehearsal-proposal-draft-submit", {})
+    if resubmitted.get("state") != "submitted" or "blockedReason" in resubmitted:
+        raise RehearsalError("BReg candidate did not submit the predecessor's draft Proposal")
+    # A retained draft takes the candidate's Action revision, so a difference
+    # shows the submission was applied through its activation carry.
+    return {"openProposalsRetained": len(retained), "proposalsAppliedAfterUpgrade": 1,
+            "draftProposalsSubmittedAfterUpgrade": 1,
+            "proposalActionRevisionChanged":
+                retained["draft"].get("actionRevision") != submitted.get("actionRevision")}
 
 
 def prepare_breg_successor(project: Path, previous_tool: str, candidate_tool: str) -> bool:
@@ -1612,6 +1771,7 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     ])
     editor = model["accessProfiles"]["directory-editor"]
     editor["permissions"]["records"][0]["readableFields"].extend(["code", "number"])
+    prepare_breg_proposal_action(model)
     dump_yaml(project_path, model)
     journey_path = predecessor_project / "tests/journeys.yaml"
     journeys = load_yaml(journey_path)
@@ -1692,8 +1852,12 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
             raise RehearsalError("BReg did not generate the predecessor Record code")
         if before != created or before["domainData"] != {**read["expect"]["fields"], "code": code}:
             raise RehearsalError("BReg did not read back the Record the predecessor created")
+        proposal_headers = {"Authorization": f"Bearer {token(BREG_PROPOSAL_JURISDICTION)}"}
+        opened = open_breg_proposals(origin, proposal_headers)
     finally:
         service.stop()
+    rows_before = postgres.row_counts("breg_rehearsal")
+    audit_before = audit_record_count(work, "breg_rehearsal-audit.jsonl")
 
     previous_tool = report["fromVersions"]["bregctl"]
     candidate_tool = report["toVersions"]["bregctl"]
@@ -1717,6 +1881,9 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
             or plan["activation"] != "successor" or plan["pending"] is not True):
         raise RehearsalError("BReg plan did not name the active predecessor and pending successor")
     new.run("bregctl", "apply", *old_runtime, *target)
+    losses = row_count_losses(rows_before, postgres.row_counts("breg_rehearsal"))
+    if losses:
+        raise RehearsalError("BReg activation dropped rows: " + "; ".join(losses))
     hook_retention_privileges_verified = breg_requires_hook_retention_privileges(candidate_tool)
     if hook_retention_privileges_verified:
         check_breg_hook_privileges(postgres.sql("breg_rehearsal", breg_hook_privilege_query()))
@@ -1741,14 +1908,26 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
                                               "email": f"{key}@example.test"}})["domainData"]
             if (allocated.get("jurisdiction"), allocated.get("number")) != (jurisdiction, number):
                 raise RehearsalError(f"BReg successor did not allocate {number} in {jurisdiction}")
+        proposals = finish_breg_proposals(origin, proposal_headers, opened,
+                                          action_changed=not release_only)
     finally:
         service.stop()
+    # Each candidate request writes a request and a response record: the Record
+    # read, the allocations, and the calls that finish the Proposals (twelve,
+    # or eight to cancel them after a package block).
+    candidate_records = 2 * (1 + len(expected_allocations) + (12 if release_only else 8))
+    losses = audit_stream_losses("BReg", audit_before,
+                                 audit_record_count(work, "breg_rehearsal-audit.jsonl"),
+                                 candidate_records)
+    if losses:
+        raise RehearsalError("; ".join(losses))
     breg_report: dict[str, Any] = {
         "predecessorPackageDigest": old_digest, "activePackageDigest": digest,
         "recordsRetained": 1, "releaseOnly": release_only,
         "successorVerified": True,
         "scopedSequenceAllocations": len(expected_allocations),
         "modelChanges": model_changes, "migrationStatements": migration_statements,
+        **proposals,
     }
     if hook_retention_privileges_verified:
         breg_report["hookRetentionPrivilegesVerified"] = True

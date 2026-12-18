@@ -1164,6 +1164,16 @@ serves the same Record with the successor active. A cross-release rehearsal uses
 the unchanged registry model. A rehearsal with the same compiler release on
 both sides adds one optional field to exercise activation.
 
+The released binaries also leave a draft and a submitted Proposal open on the
+example's Proposal Action, which the rehearsal holds for a manual Apply. On the
+unchanged model of a cross-release rehearsal, both must keep their state with
+no blocked reason; the submission is then applied with its original submission
+version and effect digest and its Record read back, and the draft is edited and
+submitted. The optional field of a same-release rehearsal changes that Action,
+so both Proposals must instead be blocked with `package-changed` and cancel
+through the recovery grant. The rehearsal also refuses an activation that drops
+rows and an audit stream the upgraded binaries did not continue.
+
 Evidence's normalized model starts at `v0.42.0`. Earlier releases wrote split
 question/source projects and targets containing `governance.yaml` and
 `runtime.yaml`; current tooling requires `evidence.yaml`, `target.yaml`, and
