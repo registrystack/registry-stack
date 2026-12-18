@@ -100,6 +100,10 @@ key in the bundle and one block in `runtime.yaml`.
   republished, and how long each published list stays valid. `stalenessBoundHours` (default 36)
   caps how long a list stays valid after the last successful reconciliation. Omit them to use the
   defaults.
+- `operatorClients` lists the OAuth client identifiers, at most 16, admitted to the operator
+  routes under `/v1/operator/credential-status/`. Each must be declared `human` in the
+  `clientActorKinds` of an issuer that admits it, or check and startup refuse with
+  `evidence.runtime.status-operator-not-human`. Absent or empty, the routes are not mounted.
 
 Startup refuses the deployment, naming the member and never a value, when:
 
@@ -124,10 +128,6 @@ verified by default, against the platform's roots or the optional `caBundleRef`.
 Evidence then serves each status list at `GET /status/v1/lists/{list-id}` on its main listener,
 with no authentication and its own rate limit. Credentials name that URL on the origin of
 `service.providerId`, so route that origin to Evidence. Nothing else needs a port.
-
-Issuing waits for the ledger: each credential's list entry is written in the same database
-transaction that signs it. If the ledger fails, the request answers 503, no credential leaves,
-and the audit records the failure with the category `credential-status`.
 
 ## Check commands
 
