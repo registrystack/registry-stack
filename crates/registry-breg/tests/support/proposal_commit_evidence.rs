@@ -600,7 +600,7 @@ impl ProposalCommitEvidenceHarness {
     }
 
     pub async fn get_proposal_over_http(base_url: &str, proposal_id: &str) -> (u16, Value) {
-        let response = reqwest::Client::new()
+        let response = registry_platform_httputil::reqwest_client()
             .get(format!("{base_url}/v1/proposals/{proposal_id}"))
             .query(&[("accessProfile", "clerk")])
             .send()
@@ -1415,7 +1415,7 @@ impl ProposalCommitEvidenceHarness {
         key_name: &str,
     ) -> (u16, Vec<u8>) {
         let link = serde_json::to_value(submitted).unwrap()["links"]["apply"].clone();
-        let response = reqwest::Client::new()
+        let response = registry_platform_httputil::reqwest_client()
             .post(format!("{base_url}{}", link["path"].as_str().unwrap()))
             .query(&[("accessProfile", link["accessProfile"].as_str().unwrap())])
             .header("idempotency-key", key_name)

@@ -576,7 +576,7 @@ async fn canonical_rhai_correction_freezes_reviews_applies_and_recovers_locally(
         applier.base_url,
         submitted.id()
     );
-    let response = reqwest::get(&pending_url).await.unwrap();
+    let response = registry_platform_httputil::reqwest_client().get(&pending_url).send().await.unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     let pending: Value = response.json().await.unwrap();
     assert_eq!(pending["submissionVersion"], submitted.submission_version());
@@ -588,7 +588,7 @@ async fn canonical_rhai_correction_freezes_reviews_applies_and_recovers_locally(
             "available":false,"observedRevision":submitted.revision(),"reason":"pending-review","recovery":"refresh"
         })
     );
-    let refused = reqwest::Client::new().post(format!("{}/v1/proposals/{}/apply?accessProfile=facility-correction-applier", applier.base_url, submitted.id()))
+    let refused = registry_platform_httputil::reqwest_client().post(format!("{}/v1/proposals/{}/apply?accessProfile=facility-correction-applier", applier.base_url, submitted.id()))
         .header("if-match", pending["links"]["apply"]["ifMatch"].as_str().unwrap())
         .header("idempotency-key", "facility-pending-review-apply")
         .json(&json!({"submissionVersion":submitted.submission_version(),"effectDigest":submitted.effect_digest().unwrap()}))
@@ -600,7 +600,7 @@ async fn canonical_rhai_correction_freezes_reviews_applies_and_recovers_locally(
         !problem.to_string().contains("pending-review"),
         "the mutation problem stays concealed; current availability owns the explanation"
     );
-    let reread: Value = reqwest::get(&pending_url)
+    let reread: Value = registry_platform_httputil::reqwest_client().get(&pending_url).send()
         .await
         .unwrap()
         .json()
@@ -620,7 +620,7 @@ async fn canonical_rhai_correction_freezes_reviews_applies_and_recovers_locally(
     let reviewer = fixture
         .client_for(claims("registry:proposal:review", "facility-review"))
         .await;
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .get(format!(
             "{}/v1/proposals/{}/review-context?accessProfile=proposal-reviewer",
             reviewer.base_url,
@@ -709,7 +709,7 @@ async fn canonical_rhai_correction_freezes_reviews_applies_and_recovers_locally(
     assert_eq!(downloaded.value.media_type(), "application/pdf");
     assert_eq!(downloaded.value.as_bytes(), document_bytes);
     assert_eq!(
-        reqwest::Client::new()
+        registry_platform_httputil::reqwest_client()
             .get(format!(
                 "{}/v1/proposals/{}?accessProfile=proposal-reviewer",
                 reviewer.base_url,

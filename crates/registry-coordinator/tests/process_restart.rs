@@ -56,7 +56,7 @@ async fn submit(State(proxy): State<Proxy>, request: Request<Body>) -> Response<
         .unwrap()
         .to_vec();
     proxy.requests.lock().unwrap().push((key, body.clone()));
-    let response = reqwest::Client::builder()
+    let response = registry_platform_httputil::reqwest_client_builder()
         .no_proxy()
         .build()
         .unwrap()

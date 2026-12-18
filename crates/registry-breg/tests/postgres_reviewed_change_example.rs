@@ -214,7 +214,7 @@ async fn compact_reviewed_change_uses_fresh_external_approval_and_recovers_recei
     let reviewer = fixture
         .client_for(claims("registry:directory:review", "zone-a"))
         .await;
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .get(format!(
             "{}/v1/proposals/{}/review-context?accessProfile=directory-reviewer",
             reviewer.base_url,
@@ -576,7 +576,7 @@ async fn exact_submission_observation_rejects_revised_and_rebased_successors() {
             .await;
         let mut problems = Vec::new();
         for id in [submitted.id().to_owned(), uuid::Uuid::new_v4().to_string()] {
-            let response = reqwest::Client::new()
+            let response = registry_platform_httputil::reqwest_client()
                 .get(format!(
                     "{}/v1/proposals/{id}?accessProfile=directory-editor",
                     foreign.base_url

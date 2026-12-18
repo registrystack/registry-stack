@@ -679,7 +679,7 @@ fn required<'a>(
 }
 
 fn live_client() -> Result<Client, LiveError> {
-    Client::builder()
+    registry_platform_httputil::reqwest_client_builder()
         .no_proxy()
         .redirect(Policy::none())
         .connect_timeout(Duration::from_secs(5))

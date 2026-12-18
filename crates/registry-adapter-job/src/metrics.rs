@@ -565,7 +565,7 @@ mod tests {
         partial
             .write_all(b"GET /metrics HTTP/1.1\r\nHost: loopback\r\nX-Stalled: ")
             .expect("write an intentionally incomplete request head");
-        let barrier = reqwest::get(format!("http://{address}{METRICS_PATH}"))
+        let barrier = registry_platform_httputil::reqwest_client().get(format!("http://{address}{METRICS_PATH}")).send()
             .await
             .expect("the accept loop continues past the partial connection");
         assert_eq!(barrier.status(), axum::http::StatusCode::OK);

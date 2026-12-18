@@ -374,14 +374,9 @@ fn parse_connection(url: &str, verified_tls: bool) -> Result<Config> {
 }
 
 pub(crate) fn ensure_crypto_provider() -> Result<()> {
-    let provider = rustls::crypto::ring::default_provider();
-    if provider.install_default().is_err()
-        && rustls::crypto::CryptoProvider::get_default().is_none()
-    {
-        return Err(PostgresKernelError::Configuration(
-            "Rustls crypto provider could not be installed",
-        ));
-    }
+    registry_platform_crypto::tls::install_default_provider().map_err(|_| {
+        PostgresKernelError::Configuration("a different TLS provider is already installed")
+    })?;
     Ok(())
 }
 

@@ -224,7 +224,10 @@ async fn maintained_client_replays_one_real_messaging_postgres_submission() {
         .expect("disposable coordinator database is required");
     let issuer = issuer().await;
     let messaging = Messaging::start(&issuer).await;
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = registry_platform_httputil::reqwest_client_builder()
+        .no_proxy()
+        .build()
+        .unwrap();
     let invalid = client
         .post(format!("{}/v1/messages", messaging.base_url))
         .bearer_auth("invalid-signature-canary")

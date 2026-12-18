@@ -157,7 +157,7 @@ impl Breg {
                 "bindings":[{"journeyId":"fixture-empty", "stepId":"list", "credential":{"type":"bearer", "tokenRef":"secret:file/fixture-token"}}]
             }),
         );
-        let jwks = reqwest::get(issuer.jwks_uri())
+        let jwks = registry_platform_httputil::reqwest_client().get(issuer.jwks_uri()).send()
             .await
             .unwrap()
             .bytes()
@@ -253,7 +253,10 @@ impl Breg {
                 .unwrap(),
         );
         service.base_url = format!("http://{address}");
-        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let http = registry_platform_httputil::reqwest_client_builder()
+            .no_proxy()
+            .build()
+            .unwrap();
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             assert!(

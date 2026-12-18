@@ -522,7 +522,7 @@ impl FakeIssuer {
     /// of the token in another hand would see it.
     pub async fn try_refresh(&self, client: &str, token: &str) -> StatusCode {
         let secret = self.shared.client_secrets.get(client).expect("client");
-        let response = reqwest::Client::new()
+        let response = registry_platform_httputil::reqwest_client()
             .post(format!("{}/token", self.shared.origin))
             .form(&[
                 ("grant_type", "refresh_token"),
@@ -1407,7 +1407,7 @@ impl Page {
 }
 
 pub fn browser() -> reqwest::Client {
-    reqwest::Client::builder()
+    registry_platform_httputil::reqwest_client_builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .expect("client")

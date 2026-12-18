@@ -667,7 +667,7 @@ async fn development_runtime_marks_probes_audit_and_task_assertions() {
         format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature))
     };
     let assertions = async {
-        let client = reqwest::Client::builder()
+        let client = registry_platform_httputil::reqwest_client_builder()
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap();

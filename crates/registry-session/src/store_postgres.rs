@@ -449,12 +449,7 @@ fn tls_connector(
     secrets: &SecretResolver,
 ) -> Result<tokio_postgres_rustls::MakeRustlsConnect, String> {
     let unavailable = || "the database TLS client could not be configured".to_owned();
-    let provider = rustls::crypto::ring::default_provider();
-    if provider.install_default().is_err()
-        && rustls::crypto::CryptoProvider::get_default().is_none()
-    {
-        return Err(unavailable());
-    }
+    registry_platform_crypto::tls::install_default_provider().map_err(|_| unavailable())?;
     if let Some(reference) = &config.ca_bundle_ref {
         let field = "session.store.database.caBundleRef";
         let certificate = secrets

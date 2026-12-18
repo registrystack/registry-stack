@@ -433,7 +433,7 @@ impl Deployment {
         let evidence_port = free_port();
         let verifier = format!("http://127.0.0.1:{verifier_port}");
         let evidence = format!("http://127.0.0.1:{evidence_port}");
-        let http = reqwest::Client::new();
+        let http = registry_platform_httputil::reqwest_client();
         let public_url = setup
             .public_url
             .clone()

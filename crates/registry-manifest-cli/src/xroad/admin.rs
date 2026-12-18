@@ -67,6 +67,8 @@ impl Admin {
                 "Use the HTTPS admin origin only, without /api/v1 or another path.",
             ));
         }
+        registry_platform_crypto::tls::install_default_provider()
+            .map_err(|_| refuse("Report a defect: the TLS provider could not be selected."))?;
         let mut builder = Client::builder()
             .https_only(true)
             .no_proxy()

@@ -137,7 +137,7 @@ impl ServiceProcess {
             child,
             log: log_path,
         };
-        let http = reqwest::Client::builder()
+        let http = registry_platform_httputil::reqwest_client_builder()
             .no_proxy()
             .build()
             .expect("native readiness client");

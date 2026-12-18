@@ -1019,7 +1019,7 @@ async fn assert_withdrawn_proposal_readable(
         // Bypass the SDK's unavailable-link refusal to prove the actual runtime
         // still refuses an attempt to use the retained approval.
         let link = serde_json::to_value(observed.link("apply").unwrap()).unwrap();
-        let refused = reqwest::Client::new()
+        let refused = registry_platform_httputil::reqwest_client()
             .post(format!(
                 "{}{}?accessProfile=clerk",
                 http.base_url,
@@ -1442,7 +1442,7 @@ async fn upgrade_preserves_owner_status_after_a_previous_review_was_refused() {
     assert_eq!(authority.state.requests.load(Ordering::SeqCst), 2);
 
     let other = fixture.client_for(claims_for("other-author-canary")).await;
-    let denied = reqwest::Client::new()
+    let denied = registry_platform_httputil::reqwest_client()
         .get(format!(
             "{}/v1/proposals/{}/review-status?accessProfile=clerk&include=progress",
             other.base_url,

@@ -93,7 +93,7 @@ async fn fixture() -> Fixture {
 }
 
 fn http() -> reqwest::Client {
-    reqwest::Client::builder()
+    registry_platform_httputil::reqwest_client_builder()
         .redirect(Policy::none())
         .build()
         .expect("the test HTTP client builds")

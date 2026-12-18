@@ -624,7 +624,7 @@ mod tests {
             .await
             .unwrap()
         });
-        let http = reqwest::Client::builder()
+        let http = registry_platform_httputil::reqwest_client_builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -717,7 +717,7 @@ mod tests {
             .await
             .unwrap()
         });
-        let http = reqwest::Client::builder()
+        let http = registry_platform_httputil::reqwest_client_builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .build()

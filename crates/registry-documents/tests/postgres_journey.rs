@@ -229,7 +229,7 @@ async fn a_rendered_document_reaches_a_named_recipient_and_outlives_its_share() 
         stopped.await.ok();
     }));
     let client = Client {
-        http: reqwest::Client::new(),
+        http: registry_platform_httputil::reqwest_client(),
         base,
     };
     let http = &client.http;

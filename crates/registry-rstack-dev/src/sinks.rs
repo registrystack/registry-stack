@@ -94,7 +94,7 @@ impl GatewayServer {
     }
 
     pub(super) fn start(settings: GatewaySettings) -> Result<Self> {
-        let client = reqwest::Client::builder()
+        let client = registry_platform_httputil::try_reqwest_client_builder()?
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(10))
@@ -486,7 +486,10 @@ mod tests {
             .build()
             .unwrap();
         runtime.block_on(async {
-            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let client = registry_platform_httputil::reqwest_client_builder()
+                .no_proxy()
+                .build()
+                .unwrap();
             let response = request(&client).send().await.unwrap();
             let status = response.status().as_u16();
             let body = response.json().await.unwrap_or(Value::Null);

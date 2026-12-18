@@ -802,7 +802,10 @@ async fn remote_http(
         )
         .suggest("Write one current compact access token, three dot-separated parts, into the --token-file file.")
     })?;
-    let client = reqwest::Client::builder()
+    let client = registry_platform_httputil::try_reqwest_client_builder()
+        .map_err(|_| {
+            CoordinatorError::new("service-unavailable", "cannot initialize the HTTP client")
+        })?
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))

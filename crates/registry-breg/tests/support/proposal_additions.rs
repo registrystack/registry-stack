@@ -52,7 +52,7 @@ async fn add(
     content_type: &str,
     bytes: &[u8],
 ) -> reqwest::Response {
-    reqwest::Client::new()
+    registry_platform_httputil::reqwest_client()
         .post(format!(
             "{}/v1/proposals/{id}/additions/other?accessProfile=clerk",
             fixture.http.base_url
@@ -115,11 +115,11 @@ async fn additions_remain_readable_after_the_operator_lowers_the_count_limit() {
         json!(1);
     let (registry, identity) = proposal_activation::activate_successor(&fixture, &next).await;
     let current = successor_client(&fixture, registry, identity).await;
-    let raw = reqwest::get(format!(
+    let raw = registry_platform_httputil::reqwest_client().get(format!(
         "{}/v1/proposals/{}?accessProfile=clerk",
         current.base_url,
         proposal.id()
-    ))
+    )).send()
     .await
     .unwrap();
     assert_eq!(raw.status(), 200);
@@ -313,11 +313,11 @@ async fn additions_keep_the_submission_and_digest_but_fence_tabs_and_replay() {
         assert_eq!(refusal.json::<Value>().await.unwrap()["code"], code);
     }
     let download = &added["additions"]["other"]["items"][0]["links"]["download"];
-    let response = reqwest::get(format!(
+    let response = registry_platform_httputil::reqwest_client().get(format!(
         "{}{}&accessProfile=clerk",
         fixture.http.base_url,
         download["path"].as_str().unwrap()
-    ))
+    )).send()
     .await
     .unwrap();
     assert_eq!(response.status(), 200);
@@ -414,10 +414,10 @@ async fn additions_keep_shared_blobs_live_until_their_retention_erases_them() {
     let path = added["additions"]["other"]["items"][0]["links"]["download"]["path"]
         .as_str()
         .unwrap();
-    let response = reqwest::get(format!(
+    let response = registry_platform_httputil::reqwest_client().get(format!(
         "{}{}&accessProfile=clerk",
         fixture.http.base_url, path
-    ))
+    )).send()
     .await
     .unwrap();
     assert_eq!(
@@ -526,11 +526,11 @@ async fn additions_reviewer_reads_live_files_under_the_exact_context_binding() {
     .await;
     assert_eq!(added.status(), 200);
     let added: Value = added.json().await.unwrap();
-    let context = reqwest::get(format!(
+    let context = registry_platform_httputil::reqwest_client().get(format!(
         "{}/v1/proposals/{}/review-context?accessProfile=reviewer",
         reviewer_http.base_url,
         submitted.id()
-    ))
+    )).send()
     .await
     .unwrap();
     assert_eq!(context.status(), 200);
@@ -542,20 +542,20 @@ async fn additions_reviewer_reads_live_files_under_the_exact_context_binding() {
     assert_eq!(documents.len(), 1);
     let path = documents[0]["download"]["path"].as_str().unwrap();
     assert!(path.contains("/additions/"));
-    let downloaded = reqwest::get(format!(
+    let downloaded = registry_platform_httputil::reqwest_client().get(format!(
         "{}{}&accessProfile=reviewer",
         reviewer_http.base_url, path
-    ))
+    )).send()
     .await
     .unwrap();
     assert_eq!(downloaded.status(), 200);
     assert_eq!(downloaded.bytes().await.unwrap(), b"review-file".as_slice());
     let wrong = path.replace("submissionVersion=1", "submissionVersion=2");
     assert_eq!(
-        reqwest::get(format!(
+        registry_platform_httputil::reqwest_client().get(format!(
             "{}{}&accessProfile=reviewer",
             reviewer_http.base_url, wrong
-        ))
+        )).send()
         .await
         .unwrap()
         .status(),
@@ -566,10 +566,10 @@ async fn additions_reviewer_reads_live_files_under_the_exact_context_binding() {
         "reviewContextField=missing",
     );
     assert_eq!(
-        reqwest::get(format!(
+        registry_platform_httputil::reqwest_client().get(format!(
             "{}{}&accessProfile=reviewer",
             reviewer_http.base_url, wrong
-        ))
+        )).send()
         .await
         .unwrap()
         .status(),
@@ -586,21 +586,21 @@ async fn additions_reviewer_reads_live_files_under_the_exact_context_binding() {
             &format!("sha256%3A{}", "f".repeat(64)),
         );
         assert_eq!(
-            reqwest::get(format!(
+            registry_platform_httputil::reqwest_client().get(format!(
                 "{}{}&accessProfile=reviewer",
                 reviewer_http.base_url, wrong
-            ))
+            )).send()
             .await
             .unwrap()
             .status(),
             404
         );
     }
-    let hidden = reqwest::get(format!(
+    let hidden = registry_platform_httputil::reqwest_client().get(format!(
         "{}/v1/proposals/{}?accessProfile=no-files",
         fixture.http.base_url,
         submitted.id()
-    ))
+    )).send()
     .await
     .unwrap();
     assert_eq!(hidden.status(), 200);
@@ -614,10 +614,10 @@ async fn additions_reviewer_reads_live_files_under_the_exact_context_binding() {
         .as_str()
         .unwrap();
     assert_eq!(
-        reqwest::get(format!(
+        registry_platform_httputil::reqwest_client().get(format!(
             "{}{}&accessProfile=no-files",
             fixture.http.base_url, download
-        ))
+        )).send()
         .await
         .unwrap()
         .status(),
@@ -640,10 +640,10 @@ async fn additions_reviewer_reads_live_files_under_the_exact_context_binding() {
         .unwrap()
         .is_empty());
     assert_eq!(
-        reqwest::get(format!(
+        registry_platform_httputil::reqwest_client().get(format!(
             "{}{}&accessProfile=reviewer",
             reviewer_http.base_url, path
-        ))
+        )).send()
         .await
         .unwrap()
         .status(),
@@ -959,7 +959,7 @@ async fn add_form_route_reports_an_undeclared_form_on_a_visible_submission() {
     let etag = before["additions"]["other"]["links"]["add"]["ifMatch"]
         .as_str()
         .expect("current submission ETag");
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .post(format!(
             "{}/v1/proposals/{}/additional-forms/unknown?accessProfile=clerk",
             fixture.http.base_url,
@@ -999,7 +999,7 @@ async fn adding_a_form_entry_preserves_the_submission_and_fences_replay_and_limi
     let etag = before["additions"]["other"]["links"]["add"]["ifMatch"]
         .as_str()
         .expect("current submission ETag");
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let url = format!(
         "{}/v1/proposals/{}/additional-forms/household-details?accessProfile=clerk",
         fixture.http.base_url,
@@ -1204,7 +1204,7 @@ async fn add_form(
     key: &str,
     input: Value,
 ) -> reqwest::Response {
-    reqwest::Client::new()
+    registry_platform_httputil::reqwest_client()
         .post(format!(
             "{base}/v1/proposals/{id}/additional-forms/{form}?accessProfile=clerk"
         ))
@@ -1380,7 +1380,7 @@ async fn form_entries_refuse_a_decided_review_and_a_revised_submission() {
                 .value;
         }
         let (status, headers) = {
-            let response = reqwest::Client::new()
+            let response = registry_platform_httputil::reqwest_client()
                 .get(format!(
                     "{}/v1/proposals/{}?accessProfile=clerk",
                     fixture.http.base_url,

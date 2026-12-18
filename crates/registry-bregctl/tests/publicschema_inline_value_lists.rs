@@ -799,12 +799,7 @@ fn database_url(root: &str, database: &SqlIdentifier) -> String {
 }
 
 async fn connect(url: &str) -> (Client, JoinHandle<()>) {
-    let provider = rustls::crypto::ring::default_provider();
-    assert!(
-        provider.install_default().is_ok()
-            || rustls::crypto::CryptoProvider::get_default().is_some(),
-        "Rustls crypto provider installs",
-    );
+    registry_platform_crypto::tls::install_default_provider().expect("the TLS provider installs");
     let (connector, _) =
         MakeRustlsConnect::with_native_certs().expect("native TLS roots are available");
     let mut config = Config::from_str(url).expect("PostgreSQL URL parses");

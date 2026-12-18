@@ -1801,7 +1801,7 @@ async fn await_readiness(
     ready: Url,
     server: &mut tokio::task::JoinHandle<std::io::Result<()>>,
 ) {
-    let probe = reqwest::Client::builder()
+    let probe = registry_platform_httputil::reqwest_client_builder()
         .no_proxy()
         .timeout(Duration::from_secs(1))
         .build()
@@ -2739,7 +2739,7 @@ async fn stock_issuer_task_grants_are_subject_bound_at_the_evidence_boundary() {
         "family_name":"Subject",
         "birth_date":"1980-01-01"
     });
-    let retarget_response = reqwest::Client::new()
+    let retarget_response = registry_platform_httputil::reqwest_client()
         .post(
             deployment
                 .base_url

@@ -508,7 +508,10 @@ async fn public_json(http: &reqwest::Client, url: &str) -> Result<Value, Tooling
 }
 
 fn public_http_client() -> Result<reqwest::Client, ToolingError> {
-    reqwest::Client::builder()
+    registry_platform_httputil::try_reqwest_client_builder()
+        .map_err(|_| ToolingError::Unreachable {
+            step: "local HTTP client could not start",
+        })?
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(PUBLIC_HTTP_TIMEOUT)

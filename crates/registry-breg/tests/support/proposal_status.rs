@@ -131,7 +131,7 @@ pub(super) async fn raw_command(
     operation: &str,
 ) -> reqwest::Response {
     let value = serde_json::to_value(proposal).unwrap();
-    reqwest::Client::new()
+    registry_platform_httputil::reqwest_client()
         .post(format!(
             "{}/v1/proposals/{}/{operation}?accessProfile=clerk",
             fixture.http.base_url,
@@ -196,10 +196,10 @@ async fn proposal_status_is_served_on_draft_review_approval_and_application() {
         assert!(payload.get("status").is_none(),"lifecycle event vocabulary stays unchanged");
     }
     assert_eq!(
-        reqwest::get(format!(
+        registry_platform_httputil::reqwest_client().get(format!(
             "{}/v1/proposals?accessProfile=clerk&status=approved",
             fixture.http.base_url
-        ))
+        )).send()
         .await
         .unwrap()
         .status(),
@@ -228,11 +228,11 @@ async fn approval_refuses(operation: &str) {
         .await
         .unwrap()
         .value;
-    let fresh = reqwest::get(format!(
+    let fresh = registry_platform_httputil::reqwest_client().get(format!(
         "{}/v1/proposals/{}?accessProfile=clerk",
         fixture.http.base_url,
         approved.id()
-    ))
+    )).send()
     .await
     .unwrap();
     let etag = fresh.headers()["etag"].to_str().unwrap().to_owned();
@@ -317,16 +317,16 @@ async fn proposal_link_checks_do_not_lock_target_rows() {
         )
         .await
         .unwrap();
-    let response = reqwest::get(format!(
+    let response = registry_platform_httputil::reqwest_client().get(format!(
         "{}/v1/proposals/{}?accessProfile=clerk",
         fixture.http.base_url,
         draft.id()
-    ))
+    )).send()
     .await
     .unwrap();
     let status = response.status();
     let served: Value = response.json().await.unwrap();
-    let command = reqwest::Client::new()
+    let command = registry_platform_httputil::reqwest_client()
         .post(format!(
             "{}/v1/proposals/{}/edit?accessProfile=clerk",
             fixture.http.base_url,
@@ -401,11 +401,11 @@ async fn concealed_target_is_not_a_recovery_block(deleted: bool) {
         refused.problem_code(),
         Some(BRegProblemCode::PreconditionFailed)
     );
-    let read = reqwest::get(format!(
+    let read = registry_platform_httputil::reqwest_client().get(format!(
         "{}/v1/proposals/{}?accessProfile=clerk",
         fixture.http.base_url,
         proposal.id()
-    ))
+    )).send()
     .await
     .unwrap();
     assert_eq!(read.status(), 404);

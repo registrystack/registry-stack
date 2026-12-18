@@ -156,7 +156,7 @@ mod failed_check_tests {
     /// published, a key-source fault.
     #[test]
     fn every_variant_maps_to_its_member() {
-        let transport = reqwest::Client::new()
+        let transport = registry_platform_httputil::reqwest_client()
             .get("not a url")
             .build()
             .expect_err("an unparsable URL is a client error");

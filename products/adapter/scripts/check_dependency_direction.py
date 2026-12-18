@@ -426,7 +426,6 @@ def job_feature_violations(metadata: dict) -> list[str]:
     direct = set(features.get("direct-breg", []))
     expected_direct = {
         f"dep:{CONNECTOR}",
-        "dep:registry-platform-crypto",
         "dep:registry-platform-httputil",
         f"{CONNECTOR}/breg",
     }
@@ -448,7 +447,6 @@ def job_feature_violations(metadata: dict) -> list[str]:
     signed = set(features.get("signed-coordinator-event", []))
     expected_signed = {
         f"dep:{CONNECTOR}",
-        "dep:registry-platform-crypto",
         "dep:registry-platform-httputil",
         f"{CONNECTOR}/coordinator-event",
     }

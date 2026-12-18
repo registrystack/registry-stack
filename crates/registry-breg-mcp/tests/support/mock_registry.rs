@@ -918,7 +918,9 @@ async fn exchange_grant(
         });
         observations.len() - 1
     };
-    let mut request = reqwest::Client::new().post(exchange.upstream).body(body);
+    let mut request = registry_platform_httputil::reqwest_client()
+        .post(exchange.upstream)
+        .body(body);
     if let Some(content_type) = headers.get("content-type") {
         request = request.header("content-type", content_type);
     }

@@ -126,7 +126,7 @@ async fn answer_conceals_unknown_non_owner_and_out_of_boundary_proposals_identic
         .client_for(caller_claims("other-applicant", ActorKind::Human))
         .await;
     let owner = fixture.client_for(applicant()).await;
-    let client = reqwest::Client::new();
+    let client = registry_platform_httputil::reqwest_client();
     let mut concealed_problem = None;
     for (case, base, target_id) in [
         ("unknown", &non_owner.base_url, unknown),

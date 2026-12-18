@@ -582,7 +582,7 @@ fn minted(
     idp.mint_token(claims)
 }
 async fn post_review(url: &Url, token: &str, body: &Value, key: &str) -> (StatusCode, Value) {
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .post(url.join("v1/review-requests").unwrap())
         .bearer_auth(token)
         .query(&[("accessProfile", "requester")])
@@ -601,7 +601,7 @@ async fn pattern_tasks(
     profile: &str,
     queue: &str,
 ) -> Vec<Value> {
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .get(
             url.join(&format!("v1/review-tasks?queue={queue}&limit=25"))
                 .unwrap(),
@@ -631,7 +631,7 @@ async fn pattern_decide(
     decision: Value,
 ) {
     let task_id = task["taskId"].as_str().unwrap();
-    let claimed = reqwest::Client::new()
+    let claimed = registry_platform_httputil::reqwest_client()
         .post(
             url.join(&format!("v1/review-tasks/{task_id}/claim"))
                 .unwrap(),
@@ -654,7 +654,7 @@ async fn pattern_decide(
     let status = claimed.status();
     let claimed: Value = claimed.json().await.unwrap();
     assert_eq!(status, StatusCode::OK, "{claimed}");
-    let decided = reqwest::Client::new()
+    let decided = registry_platform_httputil::reqwest_client()
         .post(
             url.join(&format!("v1/review-tasks/{task_id}/decisions"))
                 .unwrap(),
@@ -687,7 +687,7 @@ async fn pattern_claim_refused(
     code: &str,
 ) {
     let task_id = task["taskId"].as_str().unwrap();
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .post(
             url.join(&format!("v1/review-tasks/{task_id}/claim"))
                 .unwrap(),
@@ -1024,7 +1024,7 @@ async fn native_current_source_approval_pattern(
             let context_url = casework_url
                 .join(&format!("v1/review-tasks/{task_id}/context"))
                 .unwrap();
-            let http = reqwest::Client::new();
+            let http = registry_platform_httputil::reqwest_client();
             let read_context = |profile| {
                 http.get(context_url.clone())
                     .bearer_auth(&reviewer.0)
@@ -1574,7 +1574,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
             .value,
     )
     .unwrap();
-    let other_status = reqwest::Client::new()
+    let other_status = registry_platform_httputil::reqwest_client()
         .get(
             breg_url
                 .join(&format!(
@@ -1649,7 +1649,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
         serde_json::from_value(extra_row.get(0)).unwrap();
     batch_reads.store(0, Ordering::SeqCst);
     scalar_reads.store(0, Ordering::SeqCst);
-    let page = reqwest::Client::new()
+    let page = registry_platform_httputil::reqwest_client()
         .get(
             casework_url
                 .join("v1/review-tasks?queue=review&limit=25")
@@ -1791,7 +1791,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
         extra_accepted.request_id.to_string()
     );
     let new_request_id = new_round["requestId"].as_str().unwrap();
-    let cancellation = reqwest::Client::new()
+    let cancellation = registry_platform_httputil::reqwest_client()
         .post(
             casework_url
                 .join(&format!("v1/review-requests/{new_request_id}/cancel"))
@@ -1824,7 +1824,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     assert_eq!(task["title"], TITLE);
     assert_eq!(task["heldByCaller"], false);
     let id = task["taskId"].as_str().unwrap();
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .get(casework_url.join(&format!("v1/review-tasks/{id}")).unwrap())
         .bearer_auth(&human.0)
         .query(&[("accessProfile", "staff")])
@@ -1841,7 +1841,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     assert_eq!(status, StatusCode::OK, "{shown}");
     assert_eq!(shown["subject"]["id"], proposal.id(), "{shown}");
     assert_eq!(shown["title"], TITLE);
-    let context = reqwest::Client::new()
+    let context = registry_platform_httputil::reqwest_client()
         .get(
             casework_url
                 .join(&format!("v1/review-tasks/{id}/context"))
@@ -1920,7 +1920,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     assert_eq!(unavailable["result"]["state"], "pending");
     assert!(unavailable.get("progressCode").is_none());
     progress_unavailable.store(false, Ordering::SeqCst);
-    let supervisor_page = reqwest::Client::new()
+    let supervisor_page = registry_platform_httputil::reqwest_client()
         .get(
             casework_url
                 .join("v1/review-tasks?queue=review&limit=25")
@@ -1945,7 +1945,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
         .find(|task| task["requestId"] == accepted.request_id.to_string())
         .expect("the second-stage native Proposal task is reviewable");
     let supervisor_task_id = supervisor_task["taskId"].as_str().unwrap().to_owned();
-    let supervisor_claim = reqwest::Client::new()
+    let supervisor_claim = registry_platform_httputil::reqwest_client()
         .post(
             casework_url
                 .join(&format!("v1/review-tasks/{supervisor_task_id}/claim"))
@@ -1976,7 +1976,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     let supervisor_task_url = casework_url
         .join(&format!("v1/review-tasks/{supervisor_task_id}"))
         .unwrap();
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let read_task = |source_token: &str| {
         http.get(supervisor_task_url.clone())
             .bearer_auth(&supervisor.0)
@@ -2026,7 +2026,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     assert_eq!(retained.get::<_, String>(1), "claimed");
     assert_eq!(retained.get::<_, String>(2), "supervisor-one");
 
-    let supervisor_decision = reqwest::Client::new()
+    let supervisor_decision = registry_platform_httputil::reqwest_client()
         .post(
             casework_url
                 .join(&format!("v1/review-tasks/{supervisor_task_id}/decisions"))
@@ -2093,7 +2093,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     assert_eq!(terminal["result"]["state"], "approved");
     assert!(terminal.get("progressCode").is_none());
     assert_eq!(progress_reads.load(Ordering::SeqCst), count);
-    let decided_task = reqwest::Client::new()
+    let decided_task = registry_platform_httputil::reqwest_client()
         .get(casework_url.join(&format!("v1/review-tasks/{id}")).unwrap())
         .bearer_auth(&human.0)
         .query(&[("accessProfile", "staff")])
@@ -2120,7 +2120,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
         .unwrap();
     assert!(retained.get::<_, bool>(0));
     assert!(retained.get::<_, bool>(1));
-    let retained_context = reqwest::Client::new()
+    let retained_context = registry_platform_httputil::reqwest_client()
         .get(
             casework_url
                 .join(&format!("v1/review-tasks/{id}/context"))
@@ -2245,7 +2245,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
             .join(&format!("v1/review-tasks/{task}/context"))
             .unwrap();
         async move {
-            let response = reqwest::Client::new()
+            let response = registry_platform_httputil::reqwest_client()
                 .get(url)
                 .bearer_auth(&tokens.0)
                 .query(&[("accessProfile", "staff")])
@@ -2261,7 +2261,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
             (status, response.json::<Value>().await.unwrap())
         }
     };
-    let other_task = reqwest::Client::new()
+    let other_task = registry_platform_httputil::reqwest_client()
         .get(casework_url.join(&format!("v1/review-tasks/{id}")).unwrap())
         .bearer_auth(&other_reviewer.0)
         .query(&[("accessProfile", "staff")])
@@ -2316,7 +2316,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     source_unavailable.store(true, Ordering::SeqCst);
     let source_reads_before =
         batch_reads.load(Ordering::SeqCst) + scalar_reads.load(Ordering::SeqCst);
-    let retained_task = reqwest::Client::new()
+    let retained_task = registry_platform_httputil::reqwest_client()
         .get(casework_url.join(&format!("v1/review-tasks/{id}")).unwrap())
         .bearer_auth(&casework_only_human)
         .query(&[("accessProfile", "staff")])
@@ -2336,7 +2336,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
         source_reads_before
     );
     source_unavailable.store(false, Ordering::SeqCst);
-    let missing_source_context = reqwest::Client::new()
+    let missing_source_context = registry_platform_httputil::reqwest_client()
         .get(
             casework_url
                 .join(&format!("v1/review-tasks/{id}/context"))
@@ -2363,7 +2363,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
         "human",
         Some("facility-review"),
     );
-    let concealed_context = reqwest::Client::new()
+    let concealed_context = registry_platform_httputil::reqwest_client()
         .get(
             casework_url
                 .join(&format!("v1/review-tasks/{id}/context"))
@@ -2405,7 +2405,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     assert_eq!(source_refusals(), source_before + 1);
     // The unknown task is Casework's own concealment.
     assert_eq!(local_refusals(), local_before + 1);
-    let retained_note = reqwest::Client::new()
+    let retained_note = registry_platform_httputil::reqwest_client()
         .post(
             casework_url
                 .join(&format!("v1/review-requests/{}/notes", accepted.request_id))
@@ -2426,7 +2426,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     let retained_note_status = retained_note.status();
     let retained_note: Value = retained_note.json().await.unwrap();
     assert!(retained_note_status.is_success(), "{retained_note}");
-    let retained_history = reqwest::Client::new()
+    let retained_history = registry_platform_httputil::reqwest_client()
         .get(
             casework_url
                 .join(&format!(
@@ -2465,7 +2465,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
         "human",
         None,
     );
-    let unauthorized_terminal_task = reqwest::Client::new()
+    let unauthorized_terminal_task = registry_platform_httputil::reqwest_client()
         .get(casework_url.join(&format!("v1/review-tasks/{id}")).unwrap())
         .bearer_auth(&former_reviewer)
         .query(&[("accessProfile", "staff")])
@@ -2478,7 +2478,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     let decided_list = |path: &'static str, tokens: (String, String), profile: &'static str| {
         let url = casework_url.join(path).unwrap();
         async move {
-            let response = reqwest::Client::new()
+            let response = registry_platform_httputil::reqwest_client()
                 .get(url)
                 .bearer_auth(&tokens.0)
                 .query(&[("accessProfile", profile)])
@@ -2534,7 +2534,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
         )
         .await
         .unwrap();
-    let expired_task = reqwest::Client::new()
+    let expired_task = registry_platform_httputil::reqwest_client()
         .get(casework_url.join(&format!("v1/review-tasks/{id}")).unwrap())
         .bearer_auth(&casework_only_human)
         .query(&[("accessProfile", "staff")])
@@ -2595,7 +2595,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     );
     let pending_accepted: registry_review_client::ReviewRequestAccepted =
         serde_json::from_value(row.get(1)).unwrap();
-    let page = reqwest::Client::new()
+    let page = registry_platform_httputil::reqwest_client()
         .get(
             casework_url
                 .join("v1/review-tasks?queue=review&limit=25")
@@ -2654,7 +2654,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
         .await
         .unwrap();
     assert_eq!(closed.get::<_, String>(0), "closed");
-    let claim = reqwest::Client::new()
+    let claim = registry_platform_httputil::reqwest_client()
         .post(
             casework_url
                 .join(&format!("v1/review-tasks/{pending_task_id}/claim"))
@@ -2693,7 +2693,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
         source_still_pending.effect_digest(),
         pending_proposal.effect_digest()
     );
-    let page = reqwest::Client::new()
+    let page = registry_platform_httputil::reqwest_client()
         .get(
             casework_url
                 .join("v1/review-tasks?queue=review&limit=25")
@@ -2741,7 +2741,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     assert_eq!(row.get::<_, String>(0), "accepted");
     let rejected_accepted: registry_review_client::ReviewRequestAccepted =
         serde_json::from_value(row.get(1)).unwrap();
-    let page = reqwest::Client::new()
+    let page = registry_platform_httputil::reqwest_client()
         .get(
             casework_url
                 .join("v1/review-tasks?queue=review&limit=25")
@@ -2766,7 +2766,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
         .find(|task| task["requestId"] == rejected_accepted.request_id.to_string())
         .expect("the third native Proposal is reviewable");
     let rejected_task_id = rejected_task["taskId"].as_str().unwrap().to_owned();
-    let claimed = reqwest::Client::new()
+    let claimed = registry_platform_httputil::reqwest_client()
         .post(
             casework_url
                 .join(&format!("v1/review-tasks/{rejected_task_id}/claim"))
@@ -2790,7 +2790,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     let claim_status = claimed.status();
     let claimed: Value = claimed.json().await.unwrap();
     assert_eq!(claim_status, StatusCode::OK, "{claimed}");
-    let decided = reqwest::Client::new()
+    let decided = registry_platform_httputil::reqwest_client()
         .post(
             casework_url
                 .join(&format!("v1/review-tasks/{rejected_task_id}/decisions"))
@@ -2844,7 +2844,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     );
     // The rejected Proposal is no longer reviewable at BReg; the reviewer
     // still annotates the settled request and reads its history.
-    let note = reqwest::Client::new()
+    let note = registry_platform_httputil::reqwest_client()
         .post(
             casework_url
                 .join(&format!(
@@ -2868,7 +2868,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     let note_status = note.status();
     let note_body = note.text().await.unwrap();
     assert!(note_status.is_success(), "{note_status} {note_body}");
-    let history = reqwest::Client::new()
+    let history = registry_platform_httputil::reqwest_client()
         .get(
             casework_url
                 .join(&format!(

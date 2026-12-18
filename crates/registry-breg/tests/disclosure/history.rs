@@ -169,7 +169,7 @@ impl History {
     async fn start() -> Self {
         Self {
             fixture: ClientFixture::start(history_registry(), claims()).await,
-            http: reqwest::Client::new(),
+            http: registry_platform_httputil::reqwest_client(),
             keys: std::cell::Cell::new(0),
         }
     }

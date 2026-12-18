@@ -179,7 +179,7 @@ impl Deployment {
             )
             .start()
             .await;
-        let jwks = reqwest::get(issuer.jwks_uri())
+        let jwks = registry_platform_httputil::reqwest_client().get(issuer.jwks_uri()).send()
             .await
             .unwrap()
             .bytes()
@@ -897,7 +897,10 @@ async fn provision_then_apply_then_serve_with_split_roles() {
             Ok(())
         },
     ));
-    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let http = registry_platform_httputil::reqwest_client_builder()
+        .no_proxy()
+        .build()
+        .unwrap();
     let mut ready = false;
     for _ in 0..100 {
         if let Ok(response) = http.get(format!("http://{address}/ready")).send().await {

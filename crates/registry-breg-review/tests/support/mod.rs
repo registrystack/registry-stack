@@ -1569,7 +1569,7 @@ pub fn cookie_pair(set_cookie: &str) -> String {
 }
 
 pub fn browser() -> reqwest::Client {
-    reqwest::Client::builder()
+    registry_platform_httputil::reqwest_client_builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap()

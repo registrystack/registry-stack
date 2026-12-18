@@ -240,7 +240,10 @@ async fn start_evidence(root: &Path, issuer: &Issuer) -> EvidenceDeployment {
             async move { evidence_server::serve(served, std::future::pending::<()>()).await },
         );
     let base_url = format!("http://127.0.0.1:{port}");
-    let probe = reqwest::Client::builder().no_proxy().build().unwrap();
+    let probe = registry_platform_httputil::reqwest_client_builder()
+        .no_proxy()
+        .build()
+        .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
             if probe
@@ -1935,7 +1938,7 @@ async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stoc
             "selector":{"profile":"person-demographics-v1"}
         }]
     });
-    let evidence_response = reqwest::Client::builder()
+    let evidence_response = registry_platform_httputil::reqwest_client_builder()
         .no_proxy()
         .build()
         .unwrap()
@@ -1966,7 +1969,7 @@ async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stoc
     assert!(signed_evidence["protected"].is_string());
     assert!(signed_evidence["payload"].is_string());
     assert!(signed_evidence["signature"].is_string());
-    let wrong_evidence_response = reqwest::Client::builder()
+    let wrong_evidence_response = registry_platform_httputil::reqwest_client_builder()
         .no_proxy()
         .build()
         .unwrap()
@@ -2241,7 +2244,7 @@ async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stoc
     assert_eq!(expired_breg_read.body["code"], "profile.not-authorized");
     let expired_evidence_token =
         bearer(&evidence_exchange.exchange(&evidence_token).await.unwrap());
-    let expired_evidence_response = reqwest::Client::builder()
+    let expired_evidence_response = registry_platform_httputil::reqwest_client_builder()
         .no_proxy()
         .build()
         .unwrap()

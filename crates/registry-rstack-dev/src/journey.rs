@@ -186,7 +186,7 @@ pub(super) fn run(
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let http = reqwest::Client::builder()
+    let http = registry_platform_httputil::try_reqwest_client_builder()?
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5))
@@ -1180,7 +1180,8 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let request = reqwest::Client::new().get(format!("{}v1/result", server.url));
+        let request =
+            registry_platform_httputil::reqwest_client().get(format!("{}v1/result", server.url));
         let mut transferred = 0;
 
         let response = read_response_before_deadline(
@@ -1641,7 +1642,10 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
-            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let client = registry_platform_httputil::reqwest_client_builder()
+                .no_proxy()
+                .build()
+                .unwrap();
             let mut sessions = crate::journey_session::JourneySessions::new(None, client.clone());
             let result = execute_step(
                 &input,
@@ -1717,7 +1721,10 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = registry_platform_httputil::reqwest_client_builder()
+            .no_proxy()
+            .build()
+            .unwrap();
         let mut transferred = 0;
         let result = runtime.block_on(read_response(
             client.get(format!("{}v1/result", server.url)),

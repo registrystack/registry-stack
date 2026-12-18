@@ -81,7 +81,7 @@ async fn a_cancelled_callback_does_not_drop_tokens_the_issuer_issued() {
     let callback = harness.authorize_as(second.location(), "staff-a").await;
 
     harness.issuer.hold_codes();
-    let impatient = reqwest::Client::builder()
+    let impatient = registry_platform_httputil::reqwest_client_builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_millis(300))
         .build()
@@ -109,7 +109,7 @@ async fn sign_out_answers_at_once_while_the_issuer_stalls_and_revokes_afterwards
     let staff = harness.sign_in("/staff/", "staff-a").await;
     harness.issuer.hold_revocations();
 
-    let impatient = reqwest::Client::builder()
+    let impatient = registry_platform_httputil::reqwest_client_builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(2))
         .build()
@@ -188,7 +188,7 @@ async fn a_session_ended_by_sign_out_during_a_renewal_has_its_rotated_token_revo
     // The renewal window opens at half the lifetime.
     tokio::time::sleep(Duration::from_millis(1100)).await;
     harness.issuer.hold_refresh_answers();
-    let calls = reqwest::Client::new();
+    let calls = registry_platform_httputil::reqwest_client();
     let check = format!("{}/check/api/registry/records", harness.check);
     let cookie = citizen.cookie.clone();
     let pending = tokio::spawn(async move {

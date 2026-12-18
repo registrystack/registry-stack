@@ -242,7 +242,7 @@ async fn task_action_scope_subjects_replay_and_fresh_revocation_are_enforced() {
     assert!(!serde_json::to_string(&read.value)
         .unwrap()
         .contains("00000000-0000-4000-8000-0000000000aa"));
-    let refused = reqwest::Client::new()
+    let refused = registry_platform_httputil::reqwest_client()
         .post(format!(
             "{}{}?accessProfile=task-creator",
             delegated.base_url,

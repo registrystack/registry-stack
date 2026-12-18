@@ -1472,7 +1472,7 @@ mod response_json_tests {
             (super::PeerPolicy::RefuseDevelopmentPeer, false),
             (super::PeerPolicy::AcceptDevelopmentPeer, true),
         ] {
-            let response = reqwest::get(format!("http://{address}/")).await.unwrap();
+            let response = registry_platform_httputil::reqwest_client().get(format!("http://{address}/")).send().await.unwrap();
             assert_eq!(
                 super::response_bytes(response, policy, 128, None, None)
                     .await

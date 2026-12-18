@@ -1540,7 +1540,7 @@ async fn envoy_marks_an_unreachable_function_check_and_removes_the_carrier_heade
     let container = Container::pinned_envoy(&config, &["--publish", "127.0.0.1::8080"]);
     let address = container.published_address("8080/tcp");
     let url = format!("http://{address}/api/functions/renew");
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let mut answer = None;
     for _ in 0..100 {
         if let Ok(response) = http.get(&url).header("host", "app.example").send().await {
@@ -2959,7 +2959,7 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
     let address = published("8080/tcp");
     let internal = published("8130/tcp");
     let review = published("8131/tcp");
-    let http = reqwest::Client::builder()
+    let http = registry_platform_httputil::reqwest_client_builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .expect("client");

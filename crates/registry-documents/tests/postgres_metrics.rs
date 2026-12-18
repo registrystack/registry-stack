@@ -313,7 +313,7 @@ async fn the_metrics_listener_answers_over_a_socket_and_the_serving_listener_doe
     let server = tokio::spawn(prepared.serve_until(async move {
         let _ = stopped.await;
     }));
-    let client = reqwest::Client::new();
+    let client = registry_platform_httputil::reqwest_client();
     let answer = client
         .get(format!("http://{address}/metrics"))
         .send()

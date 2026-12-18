@@ -167,6 +167,11 @@ pub fn get(url: &Url, max_bytes: u64) -> Result<String> {
         .timeout_global(Some(REQUEST_TIMEOUT))
         .max_redirects(MAX_REDIRECTS)
         .user_agent(concat!("evidencectl/", env!("CARGO_PKG_VERSION")))
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .unversioned_rustls_crypto_provider(registry_platform_crypto::tls::provider())
+                .build(),
+        )
         .build();
     let agent: ureq::Agent = config.into();
 

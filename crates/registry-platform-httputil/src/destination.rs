@@ -857,7 +857,8 @@ impl<S: DestinationSlot> FixedDestinationPolicy<S> {
             return Err(DestinationSendError::DeadlineExceeded);
         }
         let connection = ConnectionObserverLayer::default();
-        let client_builder = reqwest::Client::builder()
+        let client_builder = crate::try_reqwest_client_builder()
+            .map_err(|_| DestinationSendError::ClientBuildFailed)?
             // Workspace feature unification can enable multiple TLS backends.
             // Keep this security transport on its reviewed rustls substrate.
             .use_rustls_tls()

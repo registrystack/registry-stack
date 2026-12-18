@@ -318,7 +318,7 @@ impl NativeStack {
         )
         .await;
         let adapter_origin = format!("http://127.0.0.1:{adapter_port}");
-        let runtime_contract = reqwest::Client::new()
+        let runtime_contract = registry_platform_httputil::reqwest_client()
             .get(format!(
                 "{adapter_origin}/.well-known/registry-adapter/effective-contract"
             ))
@@ -523,7 +523,7 @@ impl NativeStack {
         pin: &str,
         correlation: Option<&str>,
     ) -> reqwest::Response {
-        let mut request = reqwest::Client::new()
+        let mut request = registry_platform_httputil::reqwest_client()
             .get(format!(
                 "{}/v1/collections/facilities/records/{record_id}",
                 self.adapter_origin

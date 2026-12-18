@@ -287,7 +287,7 @@ jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_r
 # Messaging SMTP only. Default features stay off: no connection pool, no
 # native-tls, no hostname lookup, and no sendmail or file transport. `tracing`
 # stays off because it logs every written line, the AUTH exchange included.
-lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
+lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "aws-lc-rs", "webpki-roots"] }
 # Every default feature stays off here; each member enables only the features
 # its own templates need, and states why in its manifest.
 minijinja = { version = "3.1", default-features = false }
@@ -310,20 +310,26 @@ rand_core = { version = "0.6", features = ["std"] }
 # Already in Cargo.lock through registry-render's typst, so adopting
 # it adds no new crate to the dependency graph.
 csv-core = "=0.1.13"
-rcgen = { version = "0.14", default-features = false, features = ["ring", "zeroize"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "zeroize"] }
 # Pattern evaluation for encrypted fields happens in Rust before sealing, so
 # no regex engine besides this one ever sees the plaintext. The default
 # features stay off: Unicode tables are wanted, but the code generator and
 # perf extensions are not.
 regex = { version = "1", default-features = false, features = ["std", "unicode"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots"] }
+# The `-no-provider` features keep `ring` out of rustls. reqwest 0.12 then
+# uses the process provider, so a client is built only after
+# `registry_platform_httputil::tls::install_default_provider` has run.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots-no-provider", "rustls-tls-native-roots-no-provider"] }
 rmcp = { version = "3.9.0", default-features = false }
 # Keep Rhai strings off smartstring's reported unsound conversion path.
 # `internals` exposes the syntax tree and the registered-function table, which
 # the Coordinator reads to refuse calls to helpers its pure profile lacks; the
 # exact version pin above keeps that unstable surface fixed.
 rhai = { version = "=1.27.0", features = ["sync", "serde", "compact_str", "internals"] }
-rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
+# One TLS backend, AWS-LC, for the whole workspace. `prefer-post-quantum`
+# offers the hybrid X25519MLKEM768 group first, so even a config built without
+# `registry_platform_httputil::tls` offers it first.
+rustls = { version = "0.23", default-features = false, features = ["std", "aws-lc-rs", "prefer-post-quantum"] }
 # `bundled` vendors the SQLite amalgamation, so a statement source needs no
 # system library. `hooks` carries the authorizer and the progress handler, which
 # are the statement source's safety boundary and its only real cancellation.
@@ -333,9 +339,9 @@ rustix = { version = "1", features = ["fs", "process"] }
 russh = { version = "=0.65.2", default-features = false, features = ["aws-lc-rs"] }
 russh-sftp = { version = "=3.0.1" }
 rustls-native-certs = { version = "0.8.4" }
-# `ring` matches the backend rustls already resolves; the `aws-lc-rs` feature would add a second crypto provider.
 rustls-pki-types = { version = "1" }
-rustls-webpki = { version = "0.103.16", default-features = false, features = ["std", "ring"] }
+# `aws-lc-rs` matches the backend rustls resolves; `ring` would add a second crypto library.
+rustls-webpki = { version = "0.103.16", default-features = false, features = ["std", "aws-lc-rs"] }
 ryu-js = { version = "=1.0.3" }
 saphyr-parser = { version = "=0.3.4" }
 serde = { version = "1", features = ["derive"] }
@@ -352,8 +358,8 @@ time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"
 tokio = { version = "1", features = ["fs", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 postgres-protocol = "=0.6.12"
 tokio-postgres = { version = "=0.7.18", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
-tokio-postgres-rustls = { version = "=0.14.0", default-features = false, features = ["ring", "native-certs"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-postgres-rustls = { version = "=0.14.0", default-features = false, features = ["aws-lc-rs", "native-certs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
 tower = { version = "0.5" }
 tower-lsp-server = { version = "0.23" }
 tree-sitter = { version = "0.27" }
@@ -369,7 +375,9 @@ typst-assets = { version = "0.15.1", features = ["fonts"] }
 comemo = { version = "0.5" }
 ttf-parser = { version = "0.25" }
 ulid = { version = "3" }
-ureq = { version = "3.4.2" }
+# No TLS backend by default: each member selects one, so the ureq default
+# (`ring`) reaches only the members that ask for it.
+ureq = { version = "3.4.2", default-features = false, features = ["gzip"] }
 url = { version = "2" }
 utoipa = { version = "6" }
 uuid = { version = "1", features = ["v4"] }

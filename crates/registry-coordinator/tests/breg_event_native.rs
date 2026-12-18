@@ -44,7 +44,7 @@ async fn forward(
         .unwrap()
         .clone()
         .expect("ingress started before Submit");
-    let client = reqwest::Client::new();
+    let client = registry_platform_httputil::reqwest_client();
     let refused = client
         .post(format!("{origin}{OTHER_TARGET}"))
         .headers(headers.clone())
@@ -135,7 +135,7 @@ async fn start(config: &Path, origin: &str) -> Process {
             "native Coordinator exited; inspect {}",
             log_path.display()
         );
-        if reqwest::get(format!("{origin}/ready"))
+        if registry_platform_httputil::reqwest_client().get(format!("{origin}/ready")).send()
             .await
             .is_ok_and(|r| r.status().is_success())
         {
@@ -368,7 +368,7 @@ async fn native_proposal_event_admits_one_run_without_conferring_apply_authority
     );
     // The native service owns the sole audit writer. Observe its persisted
     // state through its authenticated public API, as an operator does.
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let operator = issuer.issue_access_token(
         "application-reader",
         "coordinator-reader",

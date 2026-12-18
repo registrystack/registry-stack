@@ -267,7 +267,7 @@ async fn stock_to_keycloak_preserves_native_proposal_issuer_isolation() {
         body: Option<&str>,
         key: Option<&str>,
     ) -> reqwest::Response {
-        let client = reqwest::Client::builder()
+        let client = registry_platform_httputil::reqwest_client_builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap();

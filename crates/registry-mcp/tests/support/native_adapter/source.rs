@@ -167,7 +167,7 @@ pub async fn start_unknown_output_proxy(target: &str) -> String {
         .route("/{*path}", any(proxy))
         .with_state(ProxyState {
             target: target.trim_end_matches('/').to_owned(),
-            client: reqwest::Client::new(),
+            client: registry_platform_httputil::reqwest_client(),
         });
     tokio::spawn(async move {
         axum::serve(listener, app)

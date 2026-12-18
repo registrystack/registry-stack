@@ -284,7 +284,7 @@ async fn a_renewal_with_no_readable_audience_ends_the_session_and_revokes_its_to
 /// A client that gives up quickly, so a refusal that waits on the issuer shows
 /// as a timeout.
 fn impatient() -> reqwest::Client {
-    reqwest::Client::builder()
+    registry_platform_httputil::reqwest_client_builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(2))
         .build()

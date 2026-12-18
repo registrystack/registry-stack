@@ -5896,12 +5896,8 @@ fn tls_connector(
     config: &DatabaseConfig,
     secrets: &SecretResolver,
 ) -> Result<tokio_postgres_rustls::MakeRustlsConnect, StoreError> {
-    let provider = rustls::crypto::ring::default_provider();
-    if provider.install_default().is_err()
-        && rustls::crypto::CryptoProvider::get_default().is_none()
-    {
-        return Err(StoreError::Configuration);
-    }
+    registry_platform_crypto::tls::install_default_provider()
+        .map_err(|_| StoreError::Configuration)?;
     if let Some(reference) = &config.ca_bundle_ref {
         let certificate = secrets
             .resolve_public_document(reference)

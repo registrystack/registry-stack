@@ -73,7 +73,7 @@ async fn send_and_read(parts: &RenderedParts) -> (String, Value) {
     assert_eq!(sent.detail.reply_code, Some(250));
 
     let header = format!("{message_id}@agency.example");
-    let client = reqwest::Client::new();
+    let client = registry_platform_httputil::reqwest_client();
     let summary = client
         .get(format!("{}/api/v1/search", api()))
         .query(&[("query", format!("message-id:\"{header}\""))])

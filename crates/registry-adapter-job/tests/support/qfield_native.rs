@@ -408,7 +408,7 @@ async fn qfield_postgis_reaches_both_native_breg_action_modes_without_payload_st
         "registry:write",
         chrono::Utc::now().timestamp() + 3600,
     );
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let observer = field_observer_token(
         &issuer,
         "field-intake-reconciliation",

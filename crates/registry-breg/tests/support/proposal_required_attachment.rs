@@ -25,7 +25,7 @@ async fn required_slot(readable: bool) {
     let fixture = client_http::ClientFixture::start(registry, claims("author", "zone-a")).await;
     let draft = start(&fixture, "Required file", "required-file-start").await;
     let value = serde_json::to_value(&draft).unwrap();
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .post(format!(
             "{}/v1/proposals/{}/submit?accessProfile=clerk",
             fixture.http.base_url,
@@ -169,16 +169,16 @@ async fn verified_slot(required: bool, verdict: &str, readable: bool) {
              ON CONFLICT (sha256,policy_digest,content_type) DO UPDATE SET verdict=EXCLUDED.verdict",
             &[&policy,&verdict]).await.unwrap();
     }
-    let current = reqwest::get(format!(
+    let current = registry_platform_httputil::reqwest_client().get(format!(
         "{}/v1/proposals/{}?accessProfile=clerk",
         fixture.http.base_url,
         uploaded.id()
-    ))
+    )).send()
     .await
     .unwrap();
     let etag = current.headers()["etag"].to_str().unwrap().to_owned();
     let current: Value = current.json().await.unwrap();
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .post(format!(
             "{}/v1/proposals/{}/submit?accessProfile=clerk",
             fixture.http.base_url,
@@ -305,7 +305,7 @@ async fn verified_slot(required: bool, verdict: &str, readable: bool) {
         .unwrap();
     let current = client.read_proposal(&submitted).await.unwrap().value;
     let current = serde_json::to_value(&current).unwrap();
-    let wrong_state = reqwest::Client::new()
+    let wrong_state = registry_platform_httputil::reqwest_client()
         .post(format!(
             "{}/v1/proposals/{}/submit?accessProfile=clerk",
             fixture.http.base_url,
@@ -367,7 +367,7 @@ async fn required_file_precedes_plan_evaluation() {
     let fixture = client_http::ClientFixture::start(registry, claims("author", "zone-a")).await;
     let draft = start(&fixture, "Required before plan", "precedence-start").await;
     let value = serde_json::to_value(&draft).unwrap();
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .post(format!(
             "{}/v1/proposals/{}/submit?accessProfile=clerk",
             fixture.http.base_url,
@@ -414,7 +414,7 @@ async fn submit_without_slot_write_authority_names_the_first_empty_slot_only() {
     let draft = start(&fixture, "Split responsibilities", "split-start").await;
     let value = serde_json::to_value(&draft).unwrap();
     assert!(value.get("attachments").is_none());
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .post(format!(
             "{}/v1/proposals/{}/submit?accessProfile=clerk",
             fixture.http.base_url,
@@ -452,7 +452,7 @@ async fn slot_upload_names_media_and_size_refusals() {
         ),
         ("text/plain", vec![b'x'; 4097], 413, "attachment.too-large"),
     ] {
-        let response = reqwest::Client::new()
+        let response = registry_platform_httputil::reqwest_client()
             .patch(format!(
                 "{}/v1/proposals/{}/attachments/support?accessProfile=clerk",
                 fixture.http.base_url,
@@ -500,11 +500,11 @@ async fn a_retired_slot_reference_refuses_submit_without_concealing_the_proposal
          FROM registry_internal.registry_proposal_attachments WHERE slot_id='support'",
         &[],
     ).await.unwrap();
-    let response = reqwest::get(format!(
+    let response = registry_platform_httputil::reqwest_client().get(format!(
         "{}/v1/proposals/{}?accessProfile=clerk",
         fixture.http.base_url,
         uploaded.id()
-    ))
+    )).send()
     .await
     .unwrap();
     assert_eq!(response.status(), 200);
@@ -514,7 +514,7 @@ async fn a_retired_slot_reference_refuses_submit_without_concealing_the_proposal
         false
     );
     assert!(!current.to_string().contains("retired-slot"));
-    let refused = reqwest::Client::new()
+    let refused = registry_platform_httputil::reqwest_client()
         .post(format!(
             "{}/v1/proposals/{}/submit?accessProfile=clerk",
             fixture.http.base_url,

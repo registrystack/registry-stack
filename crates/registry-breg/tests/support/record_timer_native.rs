@@ -1161,7 +1161,7 @@ impl NativeTimerHarness {
             .get(replica)
             .and_then(|replica| replica.metrics_base_url.as_ref())
             .ok_or_else(|| "native timer replica has no metrics listener".to_owned())?;
-        let response = reqwest::Client::new()
+        let response = registry_platform_httputil::reqwest_client()
             .get(
                 base.join("metrics")
                     .map_err(|_| "native timer metrics URL was invalid".to_owned())?,
@@ -1321,7 +1321,7 @@ impl NativeTimerHarness {
             .get(replica)
             .ok_or_else(|| "native timer replica does not exist".to_owned())?
             .base_url;
-        reqwest::Client::new()
+        registry_platform_httputil::reqwest_client()
             .get(
                 base.join(path.trim_start_matches('/'))
                     .map_err(|_| "native timer probe URL was invalid".to_owned())?,

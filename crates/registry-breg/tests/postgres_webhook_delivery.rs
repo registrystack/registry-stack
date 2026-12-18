@@ -3785,7 +3785,8 @@ struct HttpsReceiver {
 
 impl HttpsReceiver {
     async fn start() -> Self {
-        let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
+        registry_platform_crypto::tls::install_default_provider()
+            .expect("the TLS provider installs");
         let CertifiedKey { cert, signing_key } =
             generate_simple_self_signed(vec!["localhost".to_owned()])
                 .expect("loopback TLS certificate generates");

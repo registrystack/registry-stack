@@ -365,7 +365,10 @@ async fn immutable_generated_scope_reports_direct_and_batch_patch_paths() {
         listener.local_addr().unwrap()
     );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = registry_platform_httputil::reqwest_client_builder()
+        .no_proxy()
+        .build()
+        .unwrap();
     let widget = |label: &str| json!({"jurisdiction":"zone-a", "label":label, "quantity":1});
     let created = client
         .post(&widgets)

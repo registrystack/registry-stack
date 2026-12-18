@@ -1911,7 +1911,7 @@ pub(crate) async fn run_v059_to_current_real_binaries_rehearsal() {
     // admit one waiting v3 run and one due v3 run whose SubmitMessage receives
     // a deterministic HTTP 500 uncertainty outcome, and stop cleanly.
     let audit_path = f.root_path.join("audit.jsonl");
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let v059_service = RunningService::start(&v059, &v3_runtime_path, &http, &origin, false).await;
     let producer = f.token("producer-a", "owner-a", "coordinator:start");
     let operator = f.token("operator", "operator", "coordinator:operate");

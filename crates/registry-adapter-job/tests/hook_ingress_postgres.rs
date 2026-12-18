@@ -538,7 +538,7 @@ async fn hook_listener_probes_follow_the_read_only_job_store_checks() {
     let mut child =
         ManagedChild::spawn_in_posture(&runtime_url, &fixture, &receiver.url, "development");
     let address = wait_for_listener(&mut child).await;
-    let client = reqwest::Client::builder()
+    let client = registry_platform_httputil::reqwest_client_builder()
         .timeout(Duration::from_secs(10))
         .build()
         .unwrap();
@@ -732,7 +732,7 @@ async fn a_colliding_hook_still_authenticates_post_and_readiness_tracks_shutdown
     let receiver = HoldingReceiver::start().await;
     let mut child = ManagedChild::spawn(&database, &fixture, &receiver.url);
     let address = wait_for_listener(&mut child).await;
-    let client = reqwest::Client::builder()
+    let client = registry_platform_httputil::reqwest_client_builder()
         .timeout(Duration::from_secs(10))
         .build()
         .unwrap();
@@ -870,7 +870,7 @@ async fn actual_cli_hook_starts_one_postgres_backed_pass_without_using_its_body(
     let mut child = ManagedChild::spawn(&database_url, &fixture, &receiver.url);
     let address = wait_for_listener(&mut child).await;
 
-    let forged = reqwest::Client::new()
+    let forged = registry_platform_httputil::reqwest_client()
         .post(format!("http://{address}/hooks/kobo"))
         .header(
             reqwest::header::AUTHORIZATION,
@@ -884,7 +884,7 @@ async fn actual_cli_hook_starts_one_postgres_backed_pass_without_using_its_body(
     assert!(fixture.double.requests().is_empty());
 
     let authorization = format!("Basic {}", STANDARD.encode("kobo:synthetic-hook-password"));
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .post(format!("http://{address}/hooks/kobo"))
         .header(reqwest::header::AUTHORIZATION, authorization)
         .body(HOOK_BODY_MARKER)
@@ -953,7 +953,7 @@ async fn partial_head_shutdown_case(terminate: bool) {
     partial
         .write_all(b"POST /hooks/kobo HTTP/1.1\r\nHost: loopback\r\nX-Stalled: ")
         .expect("write an intentionally incomplete request head");
-    let barrier = reqwest::get(format!("http://{address}/accepted-after-partial"))
+    let barrier = registry_platform_httputil::reqwest_client().get(format!("http://{address}/accepted-after-partial")).send()
         .await
         .expect("the real accept loop continues past the partial connection");
     assert_eq!(barrier.status(), reqwest::StatusCode::NOT_FOUND);
@@ -996,7 +996,7 @@ async fn a_hook_during_a_running_cli_pass_starts_one_follow_up_pass() {
     let address = wait_for_listener(&mut child).await;
     let authorization = format!("Basic {}", STANDARD.encode("kobo:synthetic-hook-password"));
 
-    let started = reqwest::Client::new()
+    let started = registry_platform_httputil::reqwest_client()
         .post(format!("http://{address}/hooks/kobo"))
         .header(reqwest::header::AUTHORIZATION, &authorization)
         .send()
@@ -1010,7 +1010,7 @@ async fn a_hook_during_a_running_cli_pass_starts_one_follow_up_pass() {
         "the pass remains observably running"
     );
 
-    let joined = reqwest::Client::new()
+    let joined = registry_platform_httputil::reqwest_client()
         .post(format!("http://{address}/hooks/kobo"))
         .header(reqwest::header::AUTHORIZATION, authorization)
         .send()
@@ -1103,7 +1103,7 @@ fn free_loopback_port() -> u16 {
 }
 
 async fn scrape(port: u16) -> String {
-    reqwest::get(format!("http://127.0.0.1:{port}/metrics"))
+    registry_platform_httputil::reqwest_client().get(format!("http://127.0.0.1:{port}/metrics")).send()
         .await
         .expect("scrape the job metrics listener")
         .text()
@@ -1137,14 +1137,14 @@ async fn the_loop_serves_item_state_pass_age_and_hook_refusal_metrics() {
     wait_for_pass(&database_url, &receiver).await;
 
     // An unknown hook path is refused and counted by reason.
-    let refused = reqwest::Client::new()
+    let refused = registry_platform_httputil::reqwest_client()
         .post(format!("http://{address}/hooks/unknown"))
         .send()
         .await
         .expect("send the unknown hook");
     assert_eq!(refused.status(), reqwest::StatusCode::NOT_FOUND);
     assert_eq!(refused.headers()["registry-posture"], "development");
-    let metrics = reqwest::get(format!("http://127.0.0.1:{port}/metrics"))
+    let metrics = registry_platform_httputil::reqwest_client().get(format!("http://127.0.0.1:{port}/metrics")).send()
         .await
         .unwrap();
     assert_eq!(metrics.headers()["registry-posture"], "development");
