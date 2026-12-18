@@ -123,7 +123,7 @@ spec:
                 - --publisher
                 - {{ $reconcile.publisher | quote }}
                 - --mapping
-                - {{ $reconcile.mapping | quote }}
+                - {{ $reconcile.requirement | quote }}
                 - --output
                 - {{ printf "%s/extract.jsonl" $extract | quote }}
               securityContext:

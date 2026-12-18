@@ -203,7 +203,6 @@ evidence:
       fields: [licence_number]
       statusField: licence_status
       publisher: https://api.registry.example/registry
-      mapping: licence-status
       tokenEndpoint: https://issuer.registry.example/oauth2/token
       clientId: evidence-status-reconcile
       issuer: https://issuer.registry.example
