@@ -925,7 +925,8 @@ The reader refuses unknown keys in the same positions (CFG-SCHEMA-8).
 
 **CFG-SCHEMA-5 (MUST). Shared blocks have one definition.** The platform
 defines `ListenerConfig`, `PrivateListenerConfig`, `DatabaseConfig`,
-`OidcIssuerConfig`, `OidcClientsConfig`, `JwksSource`, `AuditKeyConfig`,
+`PooledDatabaseConfig`, `DatabasePoolConfig`, `OidcIssuerConfig`,
+`OidcClientsConfig`, `JwksSource`, `AuditKeyConfig`,
 `SecretProvidersConfig`, `SecretReference`, `TaskGrantStatusConfig`,
 `MandateCheckConfig`, `CallContextVerifierConfig`,
 `MetricsListenerConfig`, `ObjectStorageConfig`, `AttachmentVerifierConfig`,

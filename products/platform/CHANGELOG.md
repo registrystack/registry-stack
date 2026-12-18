@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `registry-platform-postgres` adds `set_runtime_session_defaults` (30-second
+  `statement_timeout` and `idle_in_transaction_session_timeout` startup options
+  prepended before caller URL options) and `migration_lock_timeout_sql`
+  (`SET LOCAL lock_timeout = '5s'`). `registry-platform-config` adds
+  `PooledDatabaseConfig` and `DatabasePoolConfig`
+  (`database.pool.maximumConnections`, default `10`).
 - `registry-platform-httputil`: `ExchangeAuthorization::upstream` accepts an
   owned or `Arc`-shared `PrivateKeyJwt` exchange provider, and
   `with_fetch_url_policy` applies to that context's exchanges without changing

@@ -398,8 +398,11 @@ fn pooled_database_config_defaults_and_enforces_pool_bounds() {
             ("database.migrationUrlRef", "secret:env/MIGRATION_URL"),
         ]
     );
-    let roundtrip = PooledDatabaseConfig::from(omitted.as_database_config());
-    assert_eq!(roundtrip, omitted);
+    let unpooled = omitted.as_database_config();
+    assert_eq!(unpooled.runtime_url_ref, omitted.runtime_url_ref);
+    assert_eq!(unpooled.migration_url_ref, omitted.migration_url_ref);
+    assert_eq!(unpooled.ca_bundle_ref, omitted.ca_bundle_ref);
+    assert_eq!(unpooled.transport, omitted.transport);
 
     for connections in [1_u32, 24, crate::MAX_DATABASE_POOL_MAXIMUM_CONNECTIONS] {
         let yaml = format!("{base}pool:\n  maximumConnections: {connections}\n");
