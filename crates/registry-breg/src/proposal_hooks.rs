@@ -51,6 +51,16 @@ pub const PROPOSAL_EVENT_TRANSITIONS: [ProposalEventTransition; 15] = [
 /// recovery command.
 pub const PROPOSAL_EVENT_AUTHORITY_KINDS: [&str; 4] = ["caller", "system", "review", "operator"];
 
+/// The application blocks a `blocked` event can name as replaced, when an
+/// activation that changed the Action blocks such a Proposal
+/// `package-changed`.
+pub const PROPOSAL_EVENT_REPLACED_BLOCK_REASONS: [&str; 4] = [
+    "application-refused",
+    "application-rebase",
+    "target-outside-party",
+    "transfer-refused",
+];
+
 pub fn proposal_event_schema() -> Value {
     let digest = json!({"type":"string","pattern":"^sha256:[0-9a-f]{64}$"});
     let nullable_digest = json!({"anyOf":[digest.clone(),{"type":"null"}]});
@@ -69,7 +79,9 @@ pub fn proposal_event_schema() -> Value {
             "effectDigest":nullable_digest.clone(),"authorityKind":{"enum":PROPOSAL_EVENT_AUTHORITY_KINDS},
             "systemApplyGrantRevision":nullable_digest,
             "turn":{"type":"string","enum":["party","official","nobody"]},
-            "messageFrom":{"enum":["party","official"]}},
+            "messageFrom":{"enum":["party","official"]},
+            "fromBlockedReason":{"enum":PROPOSAL_EVENT_REPLACED_BLOCK_REASONS}},
+        "dependentSchemas":{"fromBlockedReason":{"properties":{"transition":{"const":"blocked"}}}},
         "if":{"properties":{"transition":{"const":"messaged"}}},
         "then":{"required":["messageFrom"]},
         "else":{"not":{"required":["messageFrom"]}}})

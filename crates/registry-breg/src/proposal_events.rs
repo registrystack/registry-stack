@@ -66,6 +66,8 @@ pub(crate) struct ProposalLifecycleEvent<'a> {
     pub transition: &'a str,
     pub message_from: Option<&'a str>,
     pub effect_digest: Option<&'a str>,
+    /// The application block a `blocked` event's package change replaced.
+    pub from_blocked_reason: Option<&'a str>,
     pub authority_kind: &'a str,
     pub system_grant_revision: Option<&'a str>,
     pub turn: &'a str,
@@ -127,6 +129,9 @@ pub(crate) async fn insert_proposal_lifecycle_event(
                 "systemApplyGrantRevision":event.system_grant_revision,"turn":event.turn});
     if let Some(side) = event.message_from {
         data["messageFrom"] = json!(side);
+    }
+    if let Some(reason) = event.from_blocked_reason {
+        data["fromBlockedReason"] = json!(reason);
     }
     let envelope = capture_envelope(
         &EnvelopeBinding {
@@ -251,6 +256,10 @@ fn valid_event(event: &ProposalLifecycleEvent<'_>) -> bool {
             ("messaged", _) | (_, Some(_)) => false,
             _ => true,
         }
+        && event.from_blocked_reason.is_none_or(|reason| {
+            event.transition == "blocked"
+                && crate::proposal_hooks::PROPOSAL_EVENT_REPLACED_BLOCK_REASONS.contains(&reason)
+        })
 }
 
 #[cfg(test)]
@@ -269,6 +278,7 @@ mod tests {
             transition,
             message_from: None,
             effect_digest: None,
+            from_blocked_reason: None,
             authority_kind,
             system_grant_revision: None,
             turn: "nobody",
@@ -277,6 +287,20 @@ mod tests {
             schema_fingerprint: "sha256:0",
             source: "urn:test",
         }
+    }
+
+    #[test]
+    fn only_a_blocked_event_names_the_application_block_it_replaced() {
+        let mut blocked = event("blocked", "system");
+        for reason in crate::proposal_hooks::PROPOSAL_EVENT_REPLACED_BLOCK_REASONS {
+            blocked.from_blocked_reason = Some(reason);
+            assert!(valid_event(&blocked), "{reason}");
+        }
+        blocked.from_blocked_reason = Some("package-changed");
+        assert!(!valid_event(&blocked));
+        let mut cancelled = event("cancelled", "operator");
+        cancelled.from_blocked_reason = Some("application-refused");
+        assert!(!valid_event(&cancelled));
     }
 
     #[test]

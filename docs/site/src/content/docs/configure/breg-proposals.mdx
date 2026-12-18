@@ -204,6 +204,7 @@ An Action is unchanged when this release computes the same definition revision f
 Open Proposals on an unchanged Action keep their state across the activation, even when an earlier release stored a different revision string for them, and a draft takes the current revision.
 Activating a package that changes an Action marks its open submitted Proposals `package-changed`, closes their queued or blocked application jobs, and withdraws their open Reviews in the same transaction.
 The block stays: a later activation never lifts it, even one that restores the Action, so the requester must Rebase and Submit (or Cancel).
+A Proposal already blocked by an application refusal keeps that block, its Review, and its Revise path when the Action is unchanged; when the Action changed, `package-changed` replaces the application block and the `proposal.blocked` event names the earlier reason as `fromBlockedReason`.
 Each Proposal an activation newly blocks advances its revision and emits one `proposal.blocked` lifecycle event with authority kind `system`; a hook without a `transitions` filter receives it.
 `plan` and `apply` refuse with `apply.proposals.event-destination-required` when such a Proposal's Action has a `url` hook that receives `blocked` and the runtime configuration binds no destination for it; nothing changes.
 When the requester cannot act, an operator can end a blocked submitted Proposal with [`bregctl review-recovery cancel-proposal`](../../operate/breg-changes/#cancel-a-blocked-proposal-as-an-operator).

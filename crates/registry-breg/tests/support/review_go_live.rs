@@ -38,6 +38,19 @@ async fn reviewed_fixture_options(
     recovery_contract: bool,
     competing_action: bool,
 ) -> (client_http::ClientFixture, Value) {
+    let source = reviewed_source(automatic, recovery_contract, competing_action);
+    let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+    let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+    let bindings = authority.registry.clone();
+    let fixture =
+        client_http::ClientFixture::start_with_mutations(registry, claims(), move |service| {
+            service.with_review_result_source(bindings)
+        })
+        .await;
+    (fixture, source)
+}
+
+fn reviewed_source(automatic: bool, recovery_contract: bool, competing_action: bool) -> Value {
     let mut source = registry_source(json!(policy()));
     source["actions"]["correct-name"]["execution"]["proposal"]["application"] =
         json!({"mode":if automatic { "automatic" } else { "manual" }});
@@ -88,15 +101,7 @@ async fn reviewed_fixture_options(
             permissions[member].as_array_mut().unwrap().push(grant);
         }
     }
-    let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
-    let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
-    let bindings = authority.registry.clone();
-    let fixture =
-        client_http::ClientFixture::start_with_mutations(registry, claims(), move |service| {
-            service.with_review_result_source(bindings)
-        })
-        .await;
-    (fixture, source)
+    source
 }
 
 async fn activate(
@@ -2425,6 +2430,20 @@ async fn active_package_client(
     authority: &Authority,
     caller: VerifiedRequestClaims,
 ) -> (client_http::ClientHttp, Arc<PostgresRecordMutationService>) {
+    let (service, mutations) = active_package_service(fixture, registry, identity, authority);
+    let http = client_http::ClientHttp::start(registry_breg::api::router(service), caller).await;
+    (http, mutations)
+}
+
+fn active_package_service(
+    fixture: &client_http::ClientFixture,
+    registry: &registry_breg::CompiledRegistry,
+    identity: &ExpectedRegistryIdentity,
+    authority: &Authority,
+) -> (
+    Arc<registry_breg::api::HttpService>,
+    Arc<PostgresRecordMutationService>,
+) {
     use registry_breg::api::{HttpService, ReadRuntimeIdentity, ReadinessProbe, ServiceFuture};
     struct Ready;
     impl ReadinessProbe for Ready {
@@ -2478,9 +2497,7 @@ async fn active_package_client(
         cursors,
     )
     .with_postgres_mutations(mutations.clone());
-    let http =
-        client_http::ClientHttp::start(registry_breg::api::router(Arc::new(service)), caller).await;
-    (http, mutations)
+    (Arc::new(service), mutations)
 }
 
 async fn activated_automatic_proposal_preserves_requester_recovery(rollback: bool, rebase: bool) {
@@ -3052,4 +3069,292 @@ async fn activation_withdrawal_statement_count_does_not_grow_with_submitted_work
         small, larger,
         "per-Action statement count must not grow with submitted work"
     );
+}
+
+/// A revision string an earlier compiler release could have produced for the
+/// same Action model.
+const EARLIER_REVISION: &str =
+    "sha256:0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e";
+
+/// Serve the automatic, recoverable reviewed project over a published active
+/// package that an earlier release sealed and served under another Action
+/// revision string.
+async fn earlier_release_fixture(
+    authority: &Authority,
+) -> (
+    client_http::ClientFixture,
+    Value,
+    proposal_activation::PublishedPackage,
+) {
+    let source = reviewed_source(true, true, false);
+    let bindings = authority.registry.clone();
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        move |service| service.with_review_result_source(bindings),
+        Some(EARLIER_REVISION),
+    )
+    .await;
+    (fixture, source, published)
+}
+
+/// The same project with an Action label reworded: the Action's behaviour,
+/// and so its revision as this release computes it, is unchanged.
+fn relabelled(source: &Value) -> Value {
+    let mut successor = source.clone();
+    successor["actions"]["correct-name"]["label"] = json!("Correct the name");
+    successor
+}
+
+/// Stand in for an application refusal: the submission is blocked
+/// `application-refused`.
+async fn block_application(fixture: &client_http::ClientFixture, id: Uuid) {
+    assert_eq!(
+        fixture
+            .database
+            .admin
+            .execute(
+                "UPDATE registry_internal.registry_proposal_state
+                    SET blocked_reason='application-refused' WHERE proposal_id=$1",
+                &[&id],
+            )
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+/// Stand in for an Apply the target refused: the submission is blocked
+/// `application-refused` and its application job is blocked with that code.
+async fn refuse_application(fixture: &client_http::ClientFixture, id: Uuid) {
+    block_application(fixture, id).await;
+    let admin = &fixture.database.admin;
+    assert_eq!(
+        admin
+            .execute(
+                "UPDATE registry_internal.registry_proposal_application_jobs
+                    SET state='blocked',last_error_code='application-refused'
+                  WHERE proposal_id=$1",
+                &[&id],
+            )
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+async fn carry_rows(fixture: &client_http::ClientFixture, id: Uuid, activation: &str) -> i64 {
+    fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT count(*) FROM registry_internal.registry_proposal_activation_compatibility
+              WHERE proposal_id=$1 AND activation_id::text=$2",
+            &[&id, &activation],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// Revise the blocked submission through the active package's routes.
+async fn revise_blocked(
+    fixture: &client_http::ClientFixture,
+    registry: &registry_breg::CompiledRegistry,
+    identity: &ExpectedRegistryIdentity,
+    authority: &Authority,
+    id: Uuid,
+    key: &str,
+) {
+    use tower::ServiceExt;
+    let (service, _) = active_package_service(fixture, registry, identity, authority);
+    let send = |request: axum::http::Request<axum::body::Body>| {
+        let service = service.clone();
+        async move {
+            let response = registry_breg::api::router(service)
+                .layer(axum::Extension(claims()))
+                .oneshot(request)
+                .await
+                .unwrap();
+            let status = response.status();
+            let headers = response.headers().clone();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            (
+                status,
+                headers,
+                serde_json::from_slice::<Value>(&bytes).unwrap(),
+            )
+        }
+    };
+    let path = format!("/v1/proposals/{id}");
+    let (status, headers, observed) = send(
+        axum::http::Request::get(&path)
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{observed}");
+    let (status, _, revised) = send(
+        axum::http::Request::post(format!("{path}/revise"))
+            .header("content-type", "application/json")
+            .header("if-match", headers["etag"].clone())
+            .header("idempotency-key", key)
+            .body(axum::body::Body::from("{}"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the application-blocked submission revises: {revised}"
+    );
+    assert_eq!(revised["state"], "draft", "{revised}");
+}
+
+/// An application-blocked submission with an accepted Review, on an Action
+/// the successor leaves unchanged against the verified archive although its
+/// stored revision string moves: activation changes nothing for it.
+#[tokio::test]
+async fn an_unchanged_action_keeps_an_application_blocked_submission_as_it_was() {
+    let authority = Authority::start(false, true).await;
+    let (fixture, source, published) = earlier_release_fixture(&authority).await;
+    let id = submitted(&fixture, "unchanged-application-block").await;
+    approve(&fixture, &authority).await;
+    refuse_application(&fixture, id).await;
+    let before = proposal_trace(&fixture, id).await;
+    assert_eq!(before["blocked"], "application-refused");
+    assert_eq!(before["reviews"], json!([["accepted", false]]));
+    assert_eq!(before["jobs"], json!(["blocked"]));
+
+    let (package, identity) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &relabelled(&source),
+    )
+    .await;
+    assert_eq!(
+        proposal_trace(&fixture, id).await,
+        before,
+        "the block, the accepted Review, the job and the revision stay as they were"
+    );
+    assert_eq!(carry_rows(&fixture, id, &identity.activation_id).await, 1);
+    revise_blocked(
+        &fixture,
+        package.registry(),
+        &identity,
+        &authority,
+        id,
+        "unchanged-application-block-revise",
+    )
+    .await;
+    fixture.finish().await;
+}
+
+/// A submission carried at one activation, then refused at application, keeps
+/// its block, Review and job through a role change, and still revises.
+#[tokio::test]
+async fn a_role_change_keeps_a_carried_submission_refused_at_application() {
+    let authority = Authority::start(false, true).await;
+    let (fixture, source, published) = earlier_release_fixture(&authority).await;
+    let id = submitted(&fixture, "carried-application-block").await;
+    approve(&fixture, &authority).await;
+    let (package, identity) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &relabelled(&source),
+    )
+    .await;
+    assert_eq!(carry_rows(&fixture, id, &identity.activation_id).await, 1);
+    refuse_application(&fixture, id).await;
+    let before = proposal_trace(&fixture, id).await;
+    assert_eq!(before["blocked"], "application-refused");
+    assert_eq!(before["reviews"], json!([["accepted", false]]));
+    assert_eq!(before["jobs"], json!(["blocked"]));
+
+    let identity =
+        proposal_activation::reactivate_for_role_change(&fixture, &package, &identity).await;
+    assert_eq!(proposal_trace(&fixture, id).await, before);
+    assert_eq!(carry_rows(&fixture, id, &identity.activation_id).await, 1);
+    revise_blocked(
+        &fixture,
+        package.registry(),
+        &identity,
+        &authority,
+        id,
+        "carried-application-block-revise",
+    )
+    .await;
+    fixture.finish().await;
+}
+
+/// An activation that changes the Action replaces an application block with
+/// `package-changed`, withdraws the Review as a package change, and records
+/// one `blocked` event naming the earlier reason.
+#[tokio::test]
+async fn a_changed_action_replaces_an_application_block_with_a_package_change() {
+    let authority = Authority::start(false, true).await;
+    let (fixture, source) = reviewed_fixture_with_recovery(&authority, true, true).await;
+    let id = submitted(&fixture, "changed-application-block").await;
+    // The authority accepted the Review; it has reported no result yet.
+    send(&fixture, &authority).await;
+    block_application(&fixture, id).await;
+    let before = proposal_trace(&fixture, id).await;
+    assert_eq!(before["reviews"], json!([["accepted", false]]));
+    let mut changed = source.clone();
+    changed["recordTypes"]["target"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"extra","type":"boolean","required":false,"classification":"internal"}));
+    let (package, identity) = proposal_activation::activate_with_compatibility(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &changed,
+        None,
+    )
+    .await;
+    let after = proposal_trace(&fixture, id).await;
+    assert_eq!(after["blocked"], "package-changed");
+    assert_eq!(after["reviews"], json!([["cancelling", true]]));
+    assert_eq!(
+        after["revision"].as_i64().unwrap(),
+        before["revision"].as_i64().unwrap() + 1
+    );
+    let blocked = lifecycle_events(&fixture, id)
+        .await
+        .into_iter()
+        .filter(|(event_type, _)| event_type == "proposal.blocked")
+        .collect::<Vec<_>>();
+    assert_eq!(blocked.len(), 1, "{blocked:?}");
+    assert_eq!(blocked[0].1["fromBlockedReason"], "application-refused");
+    assert_eq!(blocked[0].1["authorityKind"], "system");
+
+    let (_, mutations) =
+        active_package_service(&fixture, package.registry(), &identity, &authority);
+    let mut client = fixture.pool.get_for_test().await.unwrap();
+    assert!(run_one_cancellation(
+        &mut client,
+        AUTHORITY,
+        &authority.client,
+        "producer",
+        &BearerToken::new(OUTGOING_TOKEN).unwrap(),
+        30,
+        &mutations
+    )
+    .await
+    .unwrap());
+    assert_eq!(job(&fixture, id).await["state"], "cancelled");
+    let (_, _, request) = authority.state.cancellations.lock().unwrap()[0].clone();
+    assert_eq!(
+        request.reason,
+        registry_breg::review_store::PACKAGE_CHANGED_CANCELLATION_REASON
+    );
+    drop(client);
+    fixture.finish().await;
 }

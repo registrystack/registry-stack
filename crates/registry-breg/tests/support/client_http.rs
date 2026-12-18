@@ -146,6 +146,25 @@ impl ClientFixture {
         .await
     }
 
+    /// The same, with `configure` adding the rest of the mutation setup.
+    pub async fn from_activated_with_mutations(
+        database: TestDatabase,
+        registry: registry_breg::CompiledRegistry,
+        identity: ExpectedRegistryIdentity,
+        claims: VerifiedRequestClaims,
+        configure: impl FnOnce(PostgresRecordMutationService) -> PostgresRecordMutationService,
+    ) -> Self {
+        Self::from_activated_with_services(
+            database,
+            Arc::new(registry),
+            identity,
+            claims,
+            registry_breg::attachment_storage::AttachmentStorage::Database,
+            configure,
+        )
+        .await
+    }
+
     async fn start_with_services(
         registry: registry_breg::CompiledRegistry,
         claims: VerifiedRequestClaims,

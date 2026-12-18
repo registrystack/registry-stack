@@ -590,6 +590,7 @@ impl MutationTransaction {
                 effect_digest: workflow
                     .current_proposal()
                     .map(|proposal| proposal.effect_digest().as_str()),
+                from_blocked_reason: None,
                 authority_kind: "review",
                 system_grant_revision: None,
                 turn: current_turn(tx, &document, workflow.current_proposal()).await?,
@@ -2852,6 +2853,7 @@ impl MutationTransaction {
                 effect_digest: workflow
                     .current_proposal()
                     .map(|proposal| proposal.effect_digest().as_str()),
+                from_blocked_reason: None,
                 authority_kind: if input.authority.is_system() {
                     "system"
                 } else {

@@ -250,22 +250,37 @@ impl PublishedPackage {
 
 /// Serve `source` over a database whose active package is a real published
 /// package, so successor activation can verify it as the predecessor
-/// archive. `revise` rewrites the Action inventory that package seals.
+/// archive. With `earlier`, the package seals and the runtime serves every
+/// Action under that revision string, standing in for an earlier release
+/// that computed revisions differently. `configure` adds the rest of the
+/// mutation setup.
 pub async fn start_over_published_package(
     source: &Value,
     claims: VerifiedRequestClaims,
-    revise: impl FnOnce(&mut CompiledActionInventory),
+    configure: impl FnOnce(
+        registry_breg::postgres::PostgresRecordMutationService,
+    ) -> registry_breg::postgres::PostgresRecordMutationService,
+    earlier: Option<&str>,
 ) -> (ClientFixture, PublishedPackage) {
     let (source_bytes, registry) = production_source(source);
+    // Grants and row policies name the Action revision too, so the runtime
+    // and its catalog carry the earlier string wherever the model names it.
+    let mut served = serde_json::to_string(&registry).unwrap();
+    if let Some(earlier) = earlier {
+        for action in &registry.actions().actions {
+            served = served.replace(&action.definition_revision, earlier);
+        }
+    }
+    let served: registry_breg::CompiledRegistry = serde_json::from_str(&served).unwrap();
     let database = TestDatabase::create(8).await;
     let (migration, task) = database.connect_migration().await;
-    install_compiled_schema(&migration, &registry, &database.runtime_role)
+    install_compiled_schema(&migration, &served, &database.runtime_role)
         .await
         .unwrap();
     let fingerprint = managed_schema_fingerprint(
         &migration,
         &database.runtime_role,
-        &ExpectedManagedCatalog::compiled(&registry),
+        &ExpectedManagedCatalog::compiled(&served),
     )
     .await
     .unwrap();
@@ -284,15 +299,21 @@ pub async fn start_over_published_package(
     .expect("canonical initial package prepares");
     let published = PublishedPackage::new();
     prepared.publish_to_directory(&published.root()).unwrap();
-    published.revise_actions(revise);
+    if let Some(earlier) = earlier {
+        published.revise_actions(|inventory| {
+            for action in &mut inventory.actions {
+                action.definition_revision = earlier.to_owned();
+            }
+        });
+    }
     let archive = published.predecessor();
     // A label that is a digest names that package digest.
     let identity = initialize_compiled_registry_state_for_test(
         &migration,
         &database.runtime_role,
-        &registry,
+        &served,
         RegistryStateTestIdentity {
-            package_id: registry.registry_id(),
+            package_id: served.registry_id(),
             database_id: "client-capability-database",
             label: archive.package_digest(),
         },
@@ -303,7 +324,9 @@ pub async fn start_over_published_package(
     assert_eq!(identity.schema_fingerprint, archive.schema_fingerprint());
     drop(migration);
     task.abort();
-    let fixture = ClientFixture::from_activated(database, registry, identity, claims).await;
+    let fixture =
+        ClientFixture::from_activated_with_mutations(database, served, identity, claims, configure)
+            .await;
     (fixture, published)
 }
 

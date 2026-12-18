@@ -1102,7 +1102,8 @@ pub struct UnrecoverableProposals {
 /// exists only inside an apply, and plan must give the same answer, so such a
 /// Proposal is still counted as blocked here.
 ///
-/// Activation records a `blocked` event for each Proposal it newly blocks.
+/// Activation records a `blocked` event for each Proposal it newly blocks,
+/// including one whose application block a package change replaces.
 /// When such a Proposal's Action has a `url` hook that receives `blocked`,
 /// the target runtime's `destinations` must bind that hook's destination;
 /// otherwise activation is refused here, before maintenance, rather than
@@ -1119,10 +1120,11 @@ pub async fn guard_successor_activation(
     let unchanged = unchanged_proposal_actions(candidate, predecessor);
     let rows = client
         .query(
-            "SELECT action_id,action_revision,blocked_reason IS NOT NULL,count(*)::bigint
+            "SELECT action_id,action_revision,blocked_reason IS NOT NULL,
+                COALESCE(blocked_reason='package-changed',false),count(*)::bigint
             FROM registry_internal.registry_proposal_state
             WHERE state IN ('draft','submitted')
-            GROUP BY action_id,action_revision,blocked_reason IS NOT NULL
+            GROUP BY 1,2,3,4
             ORDER BY action_id,action_revision",
             &[],
         )
@@ -1134,8 +1136,9 @@ pub async fn guard_successor_activation(
         let id: String = row.get(0);
         let revision: String = row.get(1);
         let blocked: bool = row.get(2);
+        let package_blocked: bool = row.get(3);
         let count =
-            u64::try_from(row.get::<_, i64>(3)).map_err(|_| ProposalRetentionError::Unavailable)?;
+            u64::try_from(row.get::<_, i64>(4)).map_err(|_| ProposalRetentionError::Unavailable)?;
         let gap = match candidate
             .actions()
             .actions
@@ -1145,7 +1148,8 @@ pub async fn guard_successor_activation(
             None => Some(ProposalRecoveryGap::ActionRemoved),
             Some(action) => match &action.execution {
                 CompiledActionExecution::Proposal { proposal } => {
-                    let newly_blocked = !blocked
+                    // A package change replaces an application block.
+                    let newly_blocked = !package_blocked
                         && action.definition_revision != revision
                         && !unchanged.contains(action.id.as_str());
                     if newly_blocked
@@ -1206,21 +1210,25 @@ fn blocked_event_destinations_bound(
 /// refused activation perform the pure guard above without changing work.
 ///
 /// On an Action unchanged against the verified `predecessor`, a draft is
-/// saved input, so it takes the candidate's revision. An unblocked
-/// submission frozen under another revision gets a proof-free carry row for
+/// saved input, so it takes the candidate's revision. A submission frozen
+/// under another revision, blocked or not, gets a proof-free carry row for
 /// this activation, which the runtime gates and row policies accept in place
 /// of revision equality, only when it stood under the `replaced` activation:
 /// it is frozen under the revision the predecessor archive stored for the
 /// Action, or the replaced activation holds a carry row for the same
 /// submission, frozen revision and effects. Every other open Proposal not
 /// frozen under the candidate's revision, and without a carry row, is
-/// blocked. A block is never lifted: its Review and jobs were withdrawn when
-/// it was set.
+/// blocked `package-changed`, which replaces an application block.
 ///
-/// Each Proposal this activation newly blocks advances its workflow revision
-/// and gets one `blocked` lifecycle event, captured under the `target`
-/// identity with authority kind `system`. A Proposal blocked already keeps
-/// its revision and gets no event.
+/// A compatible Proposal keeps whatever block it has, with its Review and
+/// jobs: activation is a no-op for it. A block is never lifted.
+///
+/// Each Proposal this activation newly blocks advances its workflow revision,
+/// has its Review withdrawn and its application jobs closed, and gets one
+/// `blocked` lifecycle event, captured under the `target` identity with
+/// authority kind `system`, naming the application block it replaces. A
+/// Proposal blocked `package-changed` already keeps its revision and gets no
+/// event.
 pub(crate) async fn mark_incompatible_proposals(
     transaction: &tokio_postgres::Transaction<'_>,
     candidate: &CompiledRegistry,
@@ -1284,7 +1292,7 @@ pub(crate) async fn mark_incompatible_proposals(
                        FROM registry_internal.registry_proposal_state s
                        JOIN registry_internal.registry_proposal_submissions p
                          USING(action_id,proposal_id,submission_version)
-                      WHERE s.action_id=$1 AND s.state='submitted' AND s.blocked_reason IS NULL
+                      WHERE s.action_id=$1 AND s.state='submitted'
                         AND s.action_revision<>$2 AND p.erased_at IS NULL
                         AND (s.action_revision=$7 OR EXISTS (
                             SELECT 1 FROM registry_internal.registry_proposal_activation_compatibility r
@@ -1310,7 +1318,7 @@ pub(crate) async fn mark_incompatible_proposals(
                 .map_err(map_retention_error)?;
         }
         let rows = transaction.query("WITH compatibility AS (
-            SELECT s.action_id,s.proposal_id,s.blocked_reason IS NOT NULL AS was_blocked,
+            SELECT s.action_id,s.proposal_id,s.blocked_reason AS prior_reason,
                 (s.action_revision=$2 OR (s.state='submitted' AND EXISTS (
                     SELECT 1 FROM registry_internal.registry_proposal_activation_compatibility c
                     JOIN registry_internal.registry_proposal_submissions p USING(action_id,proposal_id,submission_version)
@@ -1323,28 +1331,30 @@ pub(crate) async fn mark_incompatible_proposals(
             WHERE s.action_id=$1 AND s.state IN ('draft','submitted')
             FOR UPDATE OF s)
             UPDATE registry_internal.registry_proposal_state s
-            SET blocked_reason=CASE WHEN s.blocked_reason IS NOT NULL
-                THEN s.blocked_reason WHEN c.compatible THEN NULL ELSE 'package-changed' END,
+            SET blocked_reason=CASE WHEN c.compatible THEN s.blocked_reason ELSE 'package-changed' END,
                 workflow_revision=s.workflow_revision
-                    +CASE WHEN NOT c.was_blocked AND NOT c.compatible THEN 1 ELSE 0 END,
+                    +CASE WHEN NOT c.compatible AND c.prior_reason IS DISTINCT FROM 'package-changed'
+                        THEN 1 ELSE 0 END,
                 updated_at=transaction_timestamp()
             FROM compatibility c
             WHERE s.action_id=c.action_id AND s.proposal_id=c.proposal_id
-            RETURNING s.proposal_id,c.compatible,NOT c.was_blocked AND NOT c.compatible,
+            RETURNING s.proposal_id,c.compatible,
+                NOT c.compatible AND c.prior_reason IS DISTINCT FROM 'package-changed',
                 s.state,s.submission_version,s.workflow_revision,s.action_revision,
                 (SELECT p.effect_digest FROM registry_internal.registry_proposal_submissions p
                   WHERE s.state='submitted' AND p.action_id=s.action_id
-                    AND p.proposal_id=s.proposal_id AND p.submission_version=s.submission_version)",
+                    AND p.proposal_id=s.proposal_id AND p.submission_version=s.submission_version),
+                c.prior_reason",
             &[&action.id,&action.definition_revision,&candidate_digest,&activation]).await.map_err(map_retention_error)?;
-        let incompatible = rows
+        let newly_blocked = rows
             .iter()
-            .filter(|row| !row.get::<_, bool>(1))
+            .filter(|row| row.get::<_, bool>(2))
             .map(|row| row.get::<_, Uuid>(0))
             .collect::<Vec<_>>();
         crate::review_store::withdraw_incompatible_proposals(
             transaction,
             &action.id,
-            &incompatible,
+            &newly_blocked,
         )
         .await
         .map_err(|_| ProposalRetentionError::Unavailable)?;
@@ -1375,6 +1385,7 @@ pub(crate) async fn mark_incompatible_proposals(
                     transition: "blocked",
                     message_from: None,
                     effect_digest: row.get::<_, Option<String>>(7).as_deref(),
+                    from_blocked_reason: row.get::<_, Option<String>>(8).as_deref(),
                     authority_kind: "system",
                     system_grant_revision: None,
                     turn: turn.as_str(),

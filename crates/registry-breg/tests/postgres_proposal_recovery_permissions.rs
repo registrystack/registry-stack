@@ -869,7 +869,8 @@ fn unchanged_action_without_cancel(source: &Value) -> Value {
 }
 
 /// Every submitted Proposal is frozen under its Action's current revision,
-/// carried by the active activation, or blocked. Run after each activation.
+/// carried by the active activation, or blocked by an activation
+/// (`package-changed`). Run after each activation.
 #[cfg(feature = "tooling")]
 async fn assert_every_submission_is_current_carried_or_blocked(
     fixture: &client_http::ClientFixture,
@@ -891,7 +892,7 @@ async fn assert_every_submission_is_current_carried_or_blocked(
                  ON current.action_id=s.action_id
               WHERE s.state='submitted'
                 AND NOT (s.action_revision IS NOT DISTINCT FROM current.revision
-                  OR s.blocked_reason IS NOT NULL
+                  OR s.blocked_reason='package-changed'
                   OR EXISTS (
                     SELECT 1 FROM registry_internal.registry_proposal_activation_compatibility c
                      WHERE c.action_id=s.action_id AND c.proposal_id=s.proposal_id
@@ -910,7 +911,7 @@ async fn assert_every_submission_is_current_carried_or_blocked(
         .unwrap();
     assert!(
         escaped.is_empty(),
-        "submissions neither current, carried by the active activation, nor blocked: {:?}",
+        "submissions neither current, carried by the active activation, nor package-blocked: {:?}",
         escaped
             .iter()
             .map(|row| row.get::<_, uuid::Uuid>(0))
@@ -974,25 +975,30 @@ async fn apply_observed(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_release_that_moves_an_unchanged_actions_revision_keeps_its_submission_applicable() {
     let source = registry_source();
-    let (fixture, published) =
-        proposal_activation::start_over_published_package(&source, claims(), |inventory| {
-            for action in &mut inventory.actions {
-                action.definition_revision = EARLIER_REVISION.into();
-            }
-        })
-        .await;
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        Some(EARLIER_REVISION),
+    )
+    .await;
     let predecessor = published.predecessor();
     assert_eq!(
         predecessor.migration_baseline().actions.actions[0].definition_revision,
         EARLIER_REVISION,
         "the archive stores the earlier release's revision string"
     );
+    // The runtime serves the earlier release's revision string, so the
+    // submission is frozen under it.
     let draft = start_proposal(&fixture).await;
     let submitted = submit_proposal(&fixture, &draft).await;
-    freeze_under_an_earlier_revision(&fixture, submitted.id()).await;
+    assert_eq!(
+        stored_state(&fixture, submitted.id()).await.1,
+        EARLIER_REVISION
+    );
     let candidate = unchanged_action_without_cancel(&source);
     let compiled_candidate = compile(&candidate);
-    assert_same_action_revision(&fixture.registry, &compiled_candidate);
+    assert_same_action_revision(&compile(&source), &compiled_candidate);
     assert_eq!(
         registry_breg::proposal_retention::guard_successor_activation(
             &fixture.database.admin,
@@ -1114,9 +1120,9 @@ async fn a_role_change_does_not_carry_a_submission_the_replaced_activation_left_
         (
             "submitted".to_owned(),
             original.actions().actions[0].definition_revision.clone(),
-            Some("application-refused".to_owned())
+            Some("package-changed".to_owned())
         ),
-        "a block keeps its reason across an activation that changes the Action"
+        "an activation that changes the Action replaces an application block"
     );
     assert_eq!(
         carry_rows(&fixture, submitted.id(), &identity.activation_id).await,
@@ -1294,8 +1300,13 @@ async fn a_package_block_survives_an_activation_that_restores_the_action() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_draft_on_an_unchanged_action_follows_the_current_revision() {
     let source = registry_source();
-    let (fixture, published) =
-        proposal_activation::start_over_published_package(&source, claims(), |_| {}).await;
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
     let draft = start_proposal(&fixture).await;
     freeze_under_an_earlier_revision(&fixture, draft.id()).await;
     let candidate = unchanged_action_without_cancel(&source);

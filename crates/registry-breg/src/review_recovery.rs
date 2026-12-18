@@ -582,6 +582,7 @@ impl ReviewRecoveryOperatorService {
                 effect_digest: workflow
                     .current_proposal()
                     .map(|proposal| proposal.effect_digest().as_str()),
+                from_blocked_reason: None,
                 authority_kind: "operator",
                 system_grant_revision: None,
                 turn: crate::lifecycle::proposal_turn(
