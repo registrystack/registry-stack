@@ -11,7 +11,7 @@ locale: en
 standards_referenced: []
 ---
 
-This page states Document Store's trust boundaries, operator obligations (1 to 16), and accepted residuals (`DOCUMENTS-RES-01` to `DOCUMENTS-RES-23`). Enforced invariants (`DOCUMENTS-SEC-01` to `DOCUMENTS-SEC-71`) live in the [security invariant matrix](https://github.com/registrystack/registry-stack/blob/main/products/documents/contracts/security-invariant-matrix.yaml). See [configuration reference](../../reference/documents-configuration/) and [restore drill](../../operate/documents/#restore-from-a-backup).
+This page states Document Store's trust boundaries, operator obligations (1 to 16), and accepted residuals (`DOCUMENTS-RES-01` to `DOCUMENTS-RES-23`). Enforced invariants (`DOCUMENTS-SEC-01` to `DOCUMENTS-SEC-72`) live in the [security invariant matrix](https://github.com/registrystack/registry-stack/blob/main/products/documents/contracts/security-invariant-matrix.yaml). See [configuration reference](../../reference/documents-configuration/) and [restore drill](../../operate/documents/#restore-from-a-backup).
 
 ## Scope and trust boundaries
 
@@ -66,13 +66,16 @@ This page states Document Store's trust boundaries, operator obligations (1 to 1
 
 ### Operator routes (`/v1/operator`)
 
-Covers `DOCUMENTS-SEC-57` to `DOCUMENTS-SEC-71` for dead-lettered verification jobs, erasure jobs, and hook deliveries:
+Covers `DOCUMENTS-SEC-57` to `DOCUMENTS-SEC-72` for dead-lettered verification jobs, erasure jobs, and hook deliveries:
 
+- **Callers**: only a person operates. A project whose operator profile declares an `actorKind` other than `human` is refused at load (`documents.project.operator-not-human`), so a service token, even one carrying an operator console's client and scope, is answered `403 profile.not-authorized` under the `actor-kind` check and changes nothing.
 - **Reads (`operatorProfiles`)**: scoped strictly to the profile's policies before pagination, returning identical `404 resource.not-found` for hidden, unknown, or malformed IDs. Views contain IDs, states, generations, attempt counts, failure classes, and timestamps only (never content, labels, custodians, recipients, digests, payloads, or URLs). Operator reads change nothing and write no audit entry.
 - **Actions (`recoveryProfiles`, `/replay` and `/discard`)**: require matching generation (monotonically increasing across verifier bindings), caller/action/item-scoped `Idempotency-Key`, closed reason code, optional 1-to-64-byte token `operatorReference` (required on `incident`/`other`, recorded in clear, `DOCUMENTS-RES-23`), and durable pre-change audit (`503` if unwritable). Runs in a detached task so client disconnects do not drop post-commit audit/keys, recording commit uncertainty as `unfinished` rather than `refused` (with read-back verification for discard commit errors).
 - **Safety invariants**: discarded verification jobs never release their version (even under a new verifier binding), erasure discards are always refused, discarded hook deliveries never resend, and verification replays respect removal/erasure blocks.
 
-{/* Evidence: products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-57, DOCUMENTS-SEC-58, DOCUMENTS-SEC-59;
+{/* Evidence: products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-57, DOCUMENTS-SEC-58, DOCUMENTS-SEC-59, DOCUMENTS-SEC-72;
+    crates/registry-documents-core/src/project.rs, an_operator_profile_for_a_service_is_refused;
+    crates/registry-documents/tests/postgres_operator_actions.rs, a_service_token_is_refused_by_the_operator_routes_and_changes_nothing;
     crates/registry-documents/src/service/operator.rs, OperatorScope;
     crates/registry-documents/src/service/recovery.rs, act and act_inner;
     crates/registry-documents/tests/postgres_operator_reads.rs, an_operator_of_one_policy_never_sees_another_policy_s_jobs_on_any_page;

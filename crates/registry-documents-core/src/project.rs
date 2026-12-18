@@ -182,6 +182,15 @@ impl DocumentsProject {
                     "Remove institution from the operator profile: an operator reserves no document, so no issuing institution is recorded for it.",
                 ));
             }
+            if profile.acts_as == ActsAs::Operator && profile.actor_kind != ActorKind::Human {
+                findings.push(document.diagnostic_at_value(
+                    Severity::Error,
+                    "documents.project.operator-not-human",
+                    &format!("/accessProfiles/{id}/actorKind"),
+                    "an operator profile is for a person",
+                    "Set actorKind to human: an operator replays and discards held work, and only a named person makes such a change.",
+                ));
+            }
         }
         for id in self.profiles_without_own_scope() {
             findings.push(document.diagnostic_at_value(
@@ -1768,6 +1777,26 @@ mod tests {
             [(
                 "documents.project.operator-institution".to_owned(),
                 "/accessProfiles/operations/institution".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn an_operator_profile_for_a_service_is_refused() {
+        // Operators replay and discard held work, and only a person makes such
+        // a change permanent, so a service token never resolves to an operator.
+        let written = "    requesterClients: [operations-console]\n    actorKind: human\n";
+        assert!(STARTER.contains(written));
+        let text = STARTER.replacen(
+            written,
+            "    requesterClients: [operations-console]\n    actorKind: service\n",
+            1,
+        );
+        assert_eq!(
+            refusals(&text),
+            [(
+                "documents.project.operator-not-human".to_owned(),
+                "/accessProfiles/operations/actorKind".to_owned()
             )]
         );
     }

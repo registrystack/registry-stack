@@ -662,6 +662,37 @@ async fn only_a_recovery_profile_acts_and_another_policy_s_item_is_not_found() {
 }
 
 #[tokio::test]
+async fn a_service_token_is_refused_by_the_operator_routes_and_changes_nothing() {
+    // Only a person replays or discards held work. The project refuses an
+    // operator profile for a service, so a service token carrying the
+    // operator's own client and scope resolves to no operator.
+    let service = Principal {
+        kind: "service",
+        ..OPERATOR
+    };
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", UNAVAILABLE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (_, version) = uploaded(&api, POLICY_A, 12).await;
+    dead_letter_verifications(&deployment, &prepared, &[&version]).await;
+    let item = format!("{VERIFICATION_JOBS}/{version}");
+    let before = verification_job(&deployment, &version).await;
+    assert_eq!(api.get(OPERATOR, &item).await.status, 200);
+
+    let refused = |answer: Answer| {
+        answer.assert_problem(ProblemCode::ProfileNotAuthorized);
+        assert_eq!(answer.json()["failedCheck"], "actor-kind");
+    };
+    for path in [VERIFICATION_JOBS, item.as_str()] {
+        refused(api.get(service, path).await);
+    }
+    for action in ["replay", "discard"] {
+        refused(act_at(&api, service, &item, action, before.1).await);
+    }
+    assert_eq!(verification_job(&deployment, &version).await, before);
+}
+
+#[tokio::test]
 async fn an_erasure_replay_is_refused_to_a_read_only_operator_and_at_another_generation() {
     let deployment = deployment().await;
     let verifier = FakeVerifier::new("binding-a", APPROVE);

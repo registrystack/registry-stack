@@ -1463,3 +1463,22 @@ invariants:
     negativeTest:
       path: crates/registry-documents/tests/postgres_operator_actions.rs
       name: a_discarded_hook_delivery_is_never_sent_again_and_keeps_its_attempts
+  - id: DOCUMENTS-SEC-72
+    state: enforced
+    threat: >-
+      A service, with no person behind the command, reads held work or
+      replays or discards it through the operator routes, making a permanent
+      change no named person decided.
+    enforcementPoint: >-
+      The project reader refuses an access profile with actsAs operator whose
+      actorKind is not human (documents.project.operator-not-human), so no
+      policy's operatorProfiles or recoveryProfiles can name a service
+      profile. A token whose actor kind contradicts its resolved profile is
+      refused before any operator route reads its request.
+    refusal: >-
+      Refuse the project at load at the profile's actorKind; answer a service
+      token on an operator route 403 profile.not-authorized under the
+      actor-kind check, with the job unchanged.
+    negativeTest:
+      path: crates/registry-documents-core/src/project.rs
+      name: an_operator_profile_for_a_service_is_refused
