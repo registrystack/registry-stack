@@ -963,6 +963,20 @@ mod tests {
     }
 
     #[test]
+    fn deployment_schema_declares_a_list_claim_value_a_set() {
+        let schema: Value =
+            serde_json::from_str(&schema_documents().unwrap()[IDENTITY_DEPLOYMENT_SCHEMA_FILE])
+                .unwrap();
+        let list = schema["$defs"]["ClaimValue"]["anyOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|branch| branch["type"] == "array")
+            .expect("an array branch");
+        assert_eq!(list["uniqueItems"], true);
+    }
+
+    #[test]
     fn person_and_named_audiences_are_absolute_uris_in_schema_and_reader() {
         let longest = format!("urn:{}", "a".repeat(4096 - "urn:".len()));
         let too_long = format!("{longest}a");

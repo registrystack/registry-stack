@@ -109,10 +109,11 @@
           "items": {
             "type": "string"
           },
-          "type": "array"
+          "type": "array",
+          "uniqueItems": true
         }
       ],
-      "description": "A static claim value."
+      "description": "A static claim value. A product reads a list's values as a set, so a\nlist states each value once."
     },
     "Client": {
       "additionalProperties": false,

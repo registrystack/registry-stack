@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use registry_platform_yaml::{
     escape_pointer_segment, ApiVersion, Decoded, Diagnostic, Document, EnvelopeRule, Expect,
-    FormatSpec, LocalId, Reader, RemovedKey, SecretProvider, SecretReference, Severity,
+    FormatSpec, LocalId, Reader, RemovedKey, SecretProvider, SecretReference, Severity, UniqueList,
 };
 use serde::{Deserialize, Serialize};
 
@@ -101,14 +101,15 @@ impl ChildUnit {
     }
 }
 
-/// A static claim value.
+/// A static claim value. A product reads a list's values as a set, so a
+/// list states each value once.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(untagged))]
 #[serde(untagged)]
 pub enum ClaimValue {
     One(String),
-    Many(Vec<String>),
+    Many(UniqueList<String>),
 }
 
 registry_platform_yaml::shape_union!(ClaimValue { scalar => One, list => Many });
@@ -528,9 +529,6 @@ fn check_claims(
                         "State a list of 1 to 32 strings.",
                     );
                 }
-                // A product reads a list claim's values as a set, so a
-                // repeat adds nothing: refuse it, as a set list is refused.
-                let mut seen = BTreeSet::new();
                 for (index, member) in many.iter().enumerate() {
                     if !bounded(member) {
                         error(
@@ -538,13 +536,6 @@ fn check_claims(
                             INVALID,
                             "a list value is empty or longer than 512 bytes",
                             "State each value as a string of 1 to 512 bytes.",
-                        );
-                    } else if !seen.insert(member) {
-                        error(
-                            &format!("{at}/{index}"),
-                            "identity.deployment.duplicate-claim-value",
-                            "the list value repeats an earlier value of the same claim",
-                            "List each value once.",
                         );
                     }
                 }
