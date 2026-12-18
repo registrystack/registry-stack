@@ -20,7 +20,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use registry_platform_config::service_roles::{assign_roles, decode_role_document, RoleAssignment};
-use registry_platform_yaml::{Diagnostic, Document, Severity};
+use registry_platform_yaml::{escape_pointer_segment, Diagnostic, Document, Severity};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -1561,16 +1561,11 @@ fn generate_with_function_keys(
         }
         let mut attributes: BTreeMap<String, Value> = BTreeMap::new();
         for (name, value) in &client.claims {
+            let at = format!("{pointer}/claims/{}", escape_pointer_segment(name));
             if name == UNIT_CLAIM {
-                check_unit_claim(&mut findings, &facts, &format!("{pointer}/claims"));
+                check_unit_claim(&mut findings, &facts, &at);
             } else {
-                check_claim(
-                    &mut findings,
-                    &facts,
-                    &format!("{pointer}/claims"),
-                    name,
-                    Some(claim_kind(value)),
-                );
+                check_claim(&mut findings, &facts, &at, name, Some(claim_kind(value)));
             }
             attributes.insert(name.clone(), claim_value(value));
         }
@@ -2066,16 +2061,11 @@ fn generate_with_function_keys(
         }
         let mut user_claims: BTreeMap<String, Value> = BTreeMap::new();
         for (name, value) in &user.claims {
+            let at = format!("{pointer}/claims/{}", escape_pointer_segment(name));
             if name == UNIT_CLAIM {
-                check_unit_claim(&mut findings, &facts, &format!("{pointer}/claims"));
+                check_unit_claim(&mut findings, &facts, &at);
             } else {
-                check_claim(
-                    &mut findings,
-                    &facts,
-                    &format!("{pointer}/claims"),
-                    name,
-                    Some(claim_kind(value)),
-                );
+                check_claim(&mut findings, &facts, &at, name, Some(claim_kind(value)));
             }
             user_claims.insert(name.clone(), claim_value(value));
         }

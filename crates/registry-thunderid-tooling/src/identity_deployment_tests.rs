@@ -153,7 +153,6 @@ fn an_explicit_actor_kind_is_one_the_runtime_parses() {
     for bad in [
         DEPLOYMENT.replace("registry_actor_kind: service", "registry_actor_kind: robot"),
         DEPLOYMENT.replace("registry_actor_kind: service", "registry_actor_kind: Service"),
-        DEPLOYMENT.replace("registry_actor_kind: service", "registry_actor_kind: [service]"),
         DEPLOYMENT.replace("registry_actor_kind: human", "registry_actor_kind: robot"),
     ] {
         assert!(
@@ -168,6 +167,17 @@ fn an_explicit_actor_kind_is_one_the_runtime_parses() {
         );
         assert!(read_text(&good).is_ok(), "refused {kind}");
     }
+    // A list is the wrong type for the single-valued kind, not an unknown kind.
+    assert_eq!(
+        placed_codes(&DEPLOYMENT.replace(
+            "registry_actor_kind: service",
+            "registry_actor_kind: [service]"
+        )),
+        [at(
+            "identity.deployment.claim-type",
+            "/clients/0/claims/registry_actor_kind"
+        )]
+    );
 }
 
 /// Every list the format states as a set refuses a repeat at the repeat,
@@ -371,9 +381,15 @@ fn a_unit_claim_naming_no_unit_is_refused() {
         "      registry_actor_kind: human\n      ouHandle: north\n",
     );
     assert!(codes(&none).contains(&"identity.deployment.unknown-unit".to_owned()));
-    // A client claim holding a list cannot name one unit.
+    // A client claim holding a list is the wrong type for the single unit.
     let list = with_units().replace("ouHandle: south", "ouHandle: [south]");
-    assert!(codes(&list).contains(&"identity.deployment.unknown-unit".to_owned()));
+    assert_eq!(
+        placed_codes(&list),
+        [at(
+            "identity.deployment.claim-type",
+            "/clients/0/claims/ouHandle"
+        )]
+    );
 }
 
 #[test]
@@ -662,4 +678,103 @@ fn session_exchange_clients_require_all_four_members_and_allow_empty_roles() {
         "apiVersion: {API_VERSION}\nkind: {KIND}\norganizationUnit: {{handle: registry, name: Registry}}\nsessionExchangeClients:\n  - id: citizen-product-exchange\n    identityProvider: https://esignet.example.org\n    products: [breg]\n    roles: []\n"
     );
     assert!(read_text(&only_exchange).is_ok());
+}
+
+fn placed_codes(text: &str) -> Vec<(String, String)> {
+    match read_text(text) {
+        Ok(_) => Vec::new(),
+        Err(error) => error
+            .report()
+            .expect("a refused file")
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| (diagnostic.code.clone(), diagnostic.path.clone()))
+            .collect(),
+    }
+}
+
+fn at(code: &str, path: &str) -> (String, String) {
+    (code.to_owned(), path.to_owned())
+}
+
+/// Every offending claim of a user or machine client is reported at its own
+/// path, beside valid scalar and list claims, and no message repeats a value.
+#[test]
+fn each_offending_claim_is_refused_at_its_own_path() {
+    let long = "x".repeat(513);
+    let many = (0..33)
+        .map(|n| format!("d{n}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let claims = format!(
+        "      registry_role: officer\n      review_districts: [north, south]\n      review_wards: [one, \"\", three]\n      review_note: {long}\n      review_empty: []\n      review_many: [{many}]\n      review_long_member: [one, {long}]\n      \"bad/na~me\": x\n      registry_grant_scope: x\n      ouHandle: [north]\n"
+    );
+    let user = with_units().replace(
+        "      registry_actor_kind: human\n      ouHandle: north\n",
+        &format!("      registry_actor_kind: [human]\n{claims}"),
+    );
+    let client = with_units().replace(
+        "      registry_actor_kind: service\n      ouHandle: south\n",
+        &format!("      registry_actor_kind: [service]\n{claims}"),
+    );
+    let invalid = "identity.deployment.invalid-claim";
+    let claim_type = "identity.deployment.claim-type";
+    for (text, principal) in [(&user, "/users/0"), (&client, "/clients/0")] {
+        let mut found = placed_codes(text);
+        found.sort();
+        let mut expected = vec![
+            at(claim_type, &format!("{principal}/claims/ouHandle")),
+            at(claim_type, &format!("{principal}/claims/registry_actor_kind")),
+            at(invalid, &format!("{principal}/claims/bad~1na~0me")),
+            at(invalid, &format!("{principal}/claims/registry_grant_scope")),
+            at(invalid, &format!("{principal}/claims/review_empty")),
+            at(invalid, &format!("{principal}/claims/review_long_member/1")),
+            at(invalid, &format!("{principal}/claims/review_many")),
+            at(invalid, &format!("{principal}/claims/review_note")),
+            at(invalid, &format!("{principal}/claims/review_wards/1")),
+        ];
+        expected.sort();
+        assert_eq!(found, expected, "{principal}");
+        let Err(error) = read_text(text) else {
+            panic!("accepted")
+        };
+        for diagnostic in error.report().unwrap().diagnostics() {
+            for value in ["north", "officer", "xxxxxxxx", "d32", "na~me"] {
+                assert!(
+                    !diagnostic.message.contains(value),
+                    "{}: {}",
+                    diagnostic.path,
+                    diagnostic.message
+                );
+            }
+        }
+    }
+    // The valid claims alone read.
+    let valid = with_units().replace(
+        "      registry_actor_kind: human\n",
+        "      registry_actor_kind: human\n      registry_role: officer\n      review_districts: [north, south]\n",
+    );
+    assert_eq!(placed_codes(&valid), []);
+}
+
+/// More than 16 claims is a property of the whole map, refused at it.
+#[test]
+fn more_than_sixteen_claims_are_refused_at_the_map() {
+    let claims: String = (0..16)
+        .map(|n| format!("      extra_{n}: x\n"))
+        .collect();
+    for (from, principal) in [
+        ("      registry_actor_kind: human\n", "/users/0"),
+        ("      registry_actor_kind: service\n", "/clients/0"),
+    ] {
+        let text = DEPLOYMENT.replace(from, &format!("{from}{claims}"));
+        assert_eq!(
+            placed_codes(&text),
+            [at(
+                "identity.deployment.invalid-claim",
+                &format!("{principal}/claims")
+            )],
+            "{principal}"
+        );
+    }
 }

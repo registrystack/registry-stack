@@ -4378,7 +4378,10 @@ fn a_staff_claim_must_have_its_declared_type() {
         staff()
             .officer_claims("      review_districts: north\n")
             .check(),
-        refused_at("identity.deployment.claim-type", "/users/0/claims")
+        refused_at(
+            "identity.deployment.claim-type",
+            "/users/0/claims/review_districts"
+        )
     );
     let mut scalar_declared = staff().officer_claims("      review_districts: [north, south]\n");
     scalar_declared.breg = scalar_declared
@@ -4386,7 +4389,10 @@ fn a_staff_claim_must_have_its_declared_type() {
         .replace("review_districts: string-array", "review_districts: string");
     assert_eq!(
         scalar_declared.check(),
-        refused_at("identity.deployment.claim-type", "/users/0/claims")
+        refused_at(
+            "identity.deployment.claim-type",
+            "/users/0/claims/review_districts"
+        )
     );
     // A single string still meets a string declaration.
     scalar_declared.deployment = scalar_declared
@@ -4417,7 +4423,10 @@ fn a_staff_claim_list_holds_only_declared_bounded_strings() {
         .replace("[registry_role, review_districts]", "[registry_role, review_wards]");
     assert_eq!(
         undeclared.check(),
-        refused_at("identity.deployment.unknown-claim", "/users/0/claims")
+        refused_at(
+            "identity.deployment.unknown-claim",
+            "/users/0/claims/review_wards"
+        )
     );
     assert_eq!(
         staff()
@@ -4433,12 +4442,17 @@ fn a_staff_claim_list_holds_only_declared_bounded_strings() {
         "[{}]",
         (0..33).map(|n| format!("d{n}")).collect::<Vec<_>>().join(", ")
     );
-    for value in ["[]", "[north, \"\"]", long.as_str(), many.as_str()] {
+    for (value, path) in [
+        ("[]", "/users/0/claims/review_districts"),
+        ("[north, \"\"]", "/users/0/claims/review_districts/1"),
+        (long.as_str(), "/users/0/claims/review_districts/0"),
+        (many.as_str(), "/users/0/claims/review_districts"),
+    ] {
         assert_eq!(
             staff()
                 .officer_claims(&format!("      review_districts: {value}\n"))
                 .check(),
-            refused_at("identity.deployment.invalid-claim", "/users/0/claims"),
+            refused_at("identity.deployment.invalid-claim", path),
             "{value}"
         );
     }
@@ -4453,19 +4467,103 @@ fn a_staff_users_unit_and_actor_kind_stay_single_strings() {
     };
     assert_eq!(
         listed_unit.check(),
-        refused_at(
-            "identity.deployment.unknown-unit",
-            "/users/0/claims/ouHandle"
-        )
+        refused_at("identity.deployment.claim-type", "/users/0/claims/ouHandle")
     );
     assert_eq!(
         staff()
             .officer_claims("      registry_actor_kind: [human]\n")
             .check(),
         refused_at(
+            "identity.deployment.claim-type",
+            "/users/0/claims/registry_actor_kind"
+        )
+    );
+    // An unknown string keeps its own diagnostic.
+    let unknown_unit = Staff {
+        deployment: fixture("deployment.yaml")
+            .replacen("      ouHandle: north\n", "      ouHandle: east\n", 1),
+        ..staff()
+    };
+    assert_eq!(
+        unknown_unit.check(),
+        refused_at("identity.deployment.unknown-unit", "/users/0/claims/ouHandle")
+    );
+    assert_eq!(
+        staff()
+            .officer_claims("      registry_actor_kind: robot\n")
+            .check(),
+        refused_at(
             "identity.deployment.unknown-actor-kind",
             "/users/0/claims/registry_actor_kind"
         )
+    );
+}
+
+/// The product-facing claim checks name each offending claim: an
+/// undeclared one and one of the wrong type are both reported, each at its
+/// own path, beside a valid scalar and a valid list claim.
+#[test]
+fn each_undeclared_or_mistyped_claim_is_refused_at_its_own_path() {
+    let mut both =
+        staff().officer_claims("      review_districts: north\n      review_wards: [one, two]\n");
+    both.service = both.service.replace(
+        "[registry_role, review_districts]",
+        "[registry_role, review_districts, review_wards]",
+    );
+    let mut found = both.check();
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            (
+                "identity.deployment.claim-type".to_owned(),
+                "/users/0/claims/review_districts".to_owned()
+            ),
+            (
+                "identity.deployment.unknown-claim".to_owned(),
+                "/users/0/claims/review_wards".to_owned()
+            ),
+        ]
+    );
+    let valid = staff().officer_claims("      review_districts: [north, south]\n");
+    assert_eq!(valid.check(), []);
+}
+
+/// A machine client's claim of the wrong type, or over the value bound,
+/// names the claim; the bound is checked before the issuer description is
+/// built, so it is never refused there without a path.
+#[test]
+fn a_machine_client_claim_is_refused_at_its_own_path() {
+    let mut typed = case();
+    typed.deployment = typed
+        .deployment
+        .replace("evidence_tags: [field]", "evidence_tags: field");
+    let report = refusal_report(typed.run());
+    let found: Vec<_> = placed(&report)
+        .into_iter()
+        .map(|(code, path, _)| (code, path))
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "identity.deployment.claim-type");
+    assert!(
+        found[0].1.starts_with("/clients/") && found[0].1.ends_with("/claims/evidence_tags"),
+        "{found:?}"
+    );
+    let mut long = case();
+    long.deployment = long.deployment.replace(
+        "evidence_tags: [field]",
+        &format!("evidence_tags: [field, {}]", "x".repeat(513)),
+    );
+    let report = refusal_report(long.run());
+    let found: Vec<_> = placed(&report)
+        .into_iter()
+        .map(|(code, path, _)| (code, path))
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "identity.deployment.invalid-claim");
+    assert!(
+        found[0].1.starts_with("/clients/") && found[0].1.ends_with("/claims/evidence_tags/1"),
+        "{found:?}"
     );
 }
 
