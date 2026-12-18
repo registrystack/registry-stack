@@ -142,9 +142,9 @@ fn a_million_record_extract_is_read_checked_and_keyed_in_bounded_memory() {
     // the peak resident memory anywhere near its size.
     if let (Some(before), Some(after)) = (before, peak_resident_kib()) {
         assert!(
-            after - before < 64 * 1024,
+            after.saturating_sub(before) < 64 * 1024,
             "peak memory grew by {} KiB",
-            after - before
+            after.saturating_sub(before)
         );
     }
     assert_eq!(summary.records, RECORDS);
