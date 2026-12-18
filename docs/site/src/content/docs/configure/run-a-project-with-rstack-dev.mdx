@@ -447,7 +447,7 @@ It reads the issuer's sign-in answers up to 4 MiB, and streams a function's answ
 A [service function](#call-a-function-from-the-page) reads statistics with the generated `ctx.asService` client, as a dedicated role whose BReg access profile holds the grant: `read-releases` to list release headers and read a pinned version, and `read-exact` for `:exact`.
 Give each grant its own role: a role that holds only `read-releases` gets `403` on `:exact`.
 A withdrawn version answers `410` and a missing or concealed one `404`, so a function can tell them apart from the error's `status`.
-A statistical document of up to 8 MiB reaches the function whole, with BReg's `ETag` and `Repr-Digest` headers, so the function can check the release, definition and content digests against the answer it read.
+A statistical document of up to 8 MiB reaches the function whole, with BReg's `Repr-Digest` header, so the function can check the release, definition and content digests against the answer it read.
 Over 8 MiB, `rstack dev` answers the function's call `502 function.upstream-failed`, while a deployed function's generated client refuses the answer itself as too large: the function reads no document either way.
 A [public function](#serve-a-public-search) cannot read statistics.
 

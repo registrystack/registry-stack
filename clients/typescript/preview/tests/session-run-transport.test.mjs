@@ -543,10 +543,13 @@ test('pass-swap product relay delivers allowed Session context headers across as
 
 test('a checked Session product answer is relayed whole up to 8 MiB and refused as an upstream failure past it', async t => {
   const limit = 8 * 1024 * 1024
+  const whole = '/v1/statistics/births/releases/2026-Q1/versions/1'
   const digestOf = bytes => 'sha-256=:' + createHash('sha256').update(bytes).digest('base64') + ':'
   const product = await listen(t, (request, response) => {
-    const bytes = Buffer.alloc(request.url === '/v1/statistics/whole' ? limit : limit + 1, 0x20)
-    response.writeHead(200, { 'content-type': 'application/json', 'repr-digest': digestOf(bytes) }).end(bytes)
+    const bytes = Buffer.alloc(request.url === whole ? limit : limit + 1, 0x20)
+    response.writeHead(200, {
+      'content-type': 'application/json', 'cache-control': 'no-store', vary: 'authorization, accept', 'repr-digest': digestOf(bytes),
+    }).end(bytes)
   })
   const session = {
     async passCheck() {
@@ -568,13 +571,13 @@ test('a checked Session product answer is relayed whole up to 8 MiB and refused 
     headers: { authorization: 'Bearer rsp1_abcdefgh_' + 'A'.repeat(43), [functionDoorHeaders.authority]: 'caller' },
   })
 
-  const whole = await read('/v1/statistics/whole')
-  const body = Buffer.from(await whole.arrayBuffer())
-  assert.equal(whole.status, 200)
+  const relayed = await read(whole)
+  const body = Buffer.from(await relayed.arrayBuffer())
+  assert.equal(relayed.status, 200)
   assert.equal(body.length, limit)
-  assert.equal(whole.headers.get('repr-digest'), digestOf(body))
+  assert.equal(relayed.headers.get('repr-digest'), digestOf(body))
 
-  const over = await read('/v1/statistics/over')
+  const over = await read('/v1/statistics/births/releases/2026-Q1/versions/2')
   assert.equal(over.status, 502)
   assert.equal(over.headers.get(functionCallHeaders.id), '1'.repeat(32))
   assert.equal(over.headers.get('registry-function-outcome'), 'unknown')
