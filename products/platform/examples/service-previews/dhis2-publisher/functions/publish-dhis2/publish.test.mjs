@@ -1,0 +1,304 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { fakeContext, memoryStore } from '@registrystack/client/functions/testing'
+import { bregDouble, dhis2Double, ids, key, origin, testMapping } from './doubles.mjs'
+import { publish } from './publish.ts'
+
+// One publisher deployment: a BReg double, a DHIS2 double and one store that
+// outlives each run, as the service store does.
+function deployment({ dhis2 = dhis2Double(), mapping = testMapping(), baseUrl = origin } = {}) {
+  const breg = bregDouble()
+  const store = memoryStore()
+  const logs = []
+  const run = async ({ method = 'POST', caller = { kind: 'service', via: 'machine', role: 'dhis2-publisher', clientId: 'cron' } } = {}) => {
+    const ctx = fakeContext('publish-dhis2', {
+      caller, store, secrets: { 'dhis2-base-url': baseUrl, 'dhis2-token': 'synthetic-token' },
+      asService: { births: breg.client },
+      deadline: new Date(Date.now() + 300_000),
+      log: Object.fromEntries(['debug', 'info', 'warn', 'error'].map(level => [level, line => logs.push(level + ' ' + line)])),
+    })
+    const response = await publish(new Request('https://functions.example.test/api/functions/publish-dhis2', { method }), ctx,
+      { fetch: dhis2.fetch, mapping })
+    return { status: response.status, body: response.status === 403 || response.status === 405 ? null : await response.json() }
+  }
+  return { breg, dhis2, store, logs, run }
+}
+
+const outcomes = body => body.periods.map(({ period, version, outcome, code }) => [period, version, outcome, ...(code ? [code] : [])])
+const imports = dhis2 => dhis2.imports().map(({ query, body }) => {
+  const search = new URLSearchParams(query)
+  return [search.get('importStrategy'), search.get('dryRun'), body.dataValues.length]
+})
+
+test('a final release is checked, dry-run, imported with CREATE_AND_UPDATE and reconciled', async () => {
+  const { breg, dhis2, run } = deployment()
+  breg.release.publish('2026-03', 1, { cells: { 'north,female': 0, 'south,male': 'suppressed', 'central,male': 'not-applicable' } })
+  const { status, body } = await run()
+  assert.equal(status, 200)
+  assert.equal(body.status, 'complete')
+  assert.deepEqual(outcomes(body), [['2026-03', 1, 'delivered']])
+  assert.deepEqual(imports(dhis2), [['CREATE_AND_UPDATE', 'true', 4], ['CREATE_AND_UPDATE', 'false', 4]])
+  const sent = dhis2.imports()[1].body.dataValues
+  assert.ok(sent.every(value => value.attributeOptionCombo === ids.aoc && value.period === '202603'))
+  // A real zero is stored as zero; withheld cells are never sent as numbers.
+  assert.equal(dhis2.current(key('2026-03', 'north', 'female')), '0')
+  assert.equal(dhis2.current(key('2026-03', 'south', 'male')), undefined)
+  assert.equal(dhis2.current(key('2026-03', 'central', 'male')), undefined)
+  assert.equal(dhis2.current(key('2026-03', 'north', 'male')), '10')
+  // Totals are left for DHIS2 to add up.
+  assert.ok(sent.every(value => value.categoryOptionCombo !== ids.total))
+})
+
+test('a duplicate run sends nothing and reads no released document again', async () => {
+  const { breg, dhis2, run } = deployment()
+  breg.release.publish('2026-03', 1)
+  await run()
+  const reads = breg.calls.length
+  const posts = dhis2.imports().length
+  const second = await run()
+  assert.equal(second.body.status, 'complete')
+  assert.deepEqual(second.body.periods, [])
+  assert.equal(dhis2.imports().length, posts)
+  assert.deepEqual(breg.calls.slice(reads).map(([operation]) => operation), ['statistics.births.read-release-version', 'list-releases'])
+})
+
+test('an outcome lost after sending is reconciled from DHIS2 before success is recorded', async () => {
+  const { breg, dhis2, run } = deployment()
+  breg.release.publish('2026-03', 1)
+  dhis2.crashAfterApply()
+  const { body } = await run()
+  assert.deepEqual(outcomes(body), [['2026-03', 1, 'delivered']])
+  assert.equal(imports(dhis2).length, 2, 'the ambiguous import is not sent again')
+})
+
+test('a run that stopped after sending finishes from its pending receipt without importing again', async () => {
+  const { breg, dhis2, run } = deployment()
+  breg.release.publish('2026-03', 1)
+  // DHIS2 applies the values, then the connection fails and so does the reconciling read.
+  dhis2.crashAfterApply()
+  const fetch = dhis2.fetch
+  let sent = false
+  dhis2.fetch = async (input, init) => {
+    const url = new URL(input)
+    if (sent && (init?.method ?? 'GET') === 'GET' && url.pathname === '/api/dataValueSets') throw new TypeError('fetch failed')
+    if (init?.method === 'POST' && url.searchParams.get('dryRun') === 'false') sent = true
+    return fetch(input, init)
+  }
+  await assert.rejects(run(), { code: 'function.publish-unavailable' })
+  dhis2.fetch = fetch
+  const posts = dhis2.imports().length
+  const { body } = await run()
+  assert.deepEqual(outcomes(body), [['2026-03', 1, 'confirmed']])
+  assert.equal(dhis2.imports().length, posts)
+})
+
+test('a partial conflict is a failure even when DHIS2 imported the rest, and the next run completes it', async () => {
+  const { breg, dhis2, run } = deployment()
+  breg.release.publish('2026-03', 1)
+  const blocked = key('2026-03', 'south', 'female')
+  // The dry run is clean; the conflict appears only on the real import.
+  const fetch = dhis2.fetch
+  dhis2.fetch = async (input, init) => {
+    if (init?.method === 'POST' && new URL(input).searchParams.get('dryRun') === 'false') dhis2.conflicting.add(blocked)
+    return fetch(input, init)
+  }
+  const first = await run()
+  assert.equal(first.status, 422)
+  assert.deepEqual(outcomes(first.body), [['2026-03', 1, 'attention', 'import-refused']])
+  assert.deepEqual(first.body.periods[0].codes, ['E7619'])
+  assert.equal(dhis2.current(blocked), undefined)
+  assert.equal(dhis2.current(key('2026-03', 'north', 'female')), '10')
+  dhis2.fetch = fetch
+  dhis2.conflicting.clear()
+  const second = await run()
+  assert.deepEqual(outcomes(second.body), [['2026-03', 1, 'delivered']])
+  assert.deepEqual(imports(dhis2).slice(-1), [['CREATE_AND_UPDATE', 'false', 1]], 'only the missing value is sent')
+})
+
+test('a locked period is refused at the dry run and nothing is written', async () => {
+  const { breg, dhis2, run } = deployment()
+  breg.release.publish('2026-03', 1)
+  dhis2.locked.add('202603')
+  const { status, body } = await run()
+  assert.equal(status, 422)
+  assert.deepEqual(outcomes(body), [['2026-03', 1, 'attention', 'dry-run-refused']])
+  assert.deepEqual(body.periods[0].codes, ['E7641'])
+  assert.deepEqual(imports(dhis2), [['CREATE_AND_UPDATE', 'true', 6]])
+  assert.equal(dhis2.values.size, 0)
+})
+
+test('a data element that would discard a real zero stops the run before any write', async () => {
+  const { breg, dhis2, run } = deployment({ dhis2: dhis2Double({ zeroIsSignificant: false }) })
+  breg.release.publish('2026-03', 1, { cells: { 'north,female': 0 } })
+  const { status, body } = await run()
+  assert.equal(status, 422)
+  assert.equal(body.code, 'target-zero-storage')
+  assert.deepEqual(dhis2.imports(), [])
+})
+
+test('a stale header never sends a version older than the one delivered', async () => {
+  const { breg, dhis2, run } = deployment()
+  breg.release.publish('2026-03', 1)
+  breg.release.publish('2026-03', 2, { cells: { 'north,female': 15 }, variant: 'b' })
+  await run()
+  assert.equal(dhis2.current(key('2026-03', 'north', 'female')), '15')
+  const posts = dhis2.imports().length
+  // A replayed page from before version 2 existed.
+  const page = breg.client.statistics_births_list_releasesPage
+  breg.client.statistics_births_list_releasesPage = async (options, cursor) => {
+    const answer = await page(options, cursor)
+    return { ...answer, items: answer.items.filter(item => item.version === 1) }
+  }
+  const { body } = await run()
+  assert.deepEqual(outcomes(body), [['2026-03', 1, 'older-than-delivered']])
+  assert.equal(dhis2.imports().length, posts)
+  assert.equal(dhis2.current(key('2026-03', 'north', 'female')), '15')
+})
+
+test('a value someone changed in DHIS2 stops a correction without overwriting or deleting', async () => {
+  const { breg, dhis2, run } = deployment()
+  breg.release.publish('2026-03', 1)
+  await run()
+  dhis2.edit(key('2026-03', 'north', 'female'), '12')
+  breg.release.publish('2026-03', 2, { cells: { 'north,female': 20, 'south,female': 'suppressed' }, variant: 'b' })
+  const posts = dhis2.imports().length
+  const { status, body } = await run()
+  assert.equal(status, 422)
+  assert.deepEqual(outcomes(body), [['2026-03', 2, 'attention', 'ownership-uncertain']])
+  assert.equal(dhis2.imports().length, posts)
+  assert.equal(dhis2.current(key('2026-03', 'north', 'female')), '12')
+  assert.equal(dhis2.current(key('2026-03', 'south', 'female')), '10')
+})
+
+test('a corrected final replaces owned values and removes a newly suppressed owned value by targeted DELETE', async () => {
+  const { breg, dhis2, run } = deployment()
+  breg.release.publish('2026-03', 1)
+  await run()
+  breg.release.publish('2026-03', 2, { cells: { 'north,female': 20, 'south,female': 'suppressed' }, variant: 'b' })
+  const before = dhis2.imports().length
+  const { body } = await run()
+  assert.deepEqual(outcomes(body), [['2026-03', 2, 'corrected']])
+  assert.deepEqual(imports(dhis2).slice(before), [
+    ['CREATE_AND_UPDATE', 'true', 1], ['DELETE', 'true', 1], ['CREATE_AND_UPDATE', 'false', 1], ['DELETE', 'false', 1],
+  ])
+  const deleted = dhis2.imports().at(-1).body.dataValues
+  assert.deepEqual(deleted.map(value => [value.orgUnit, value.categoryOptionCombo, value.value]), [[ids.south, ids.female, undefined]])
+  assert.equal(dhis2.current(key('2026-03', 'north', 'female')), '20')
+  assert.equal(dhis2.current(key('2026-03', 'south', 'female')), undefined)
+  // DHIS2 keeps the soft-deleted value.
+  assert.equal(dhis2.values.get(key('2026-03', 'south', 'female')).deleted, true)
+})
+
+test('a newly suppressed cell someone changed is left in place and reported', async () => {
+  const { breg, dhis2, run } = deployment()
+  breg.release.publish('2026-03', 1)
+  await run()
+  dhis2.edit(key('2026-03', 'south', 'female'), '11')
+  breg.release.publish('2026-03', 2, { cells: { 'south,female': 'suppressed' }, variant: 'b' })
+  const { body } = await run()
+  assert.deepEqual(outcomes(body), [['2026-03', 2, 'attention', 'ownership-uncertain']])
+  assert.equal(dhis2.current(key('2026-03', 'south', 'female')), '11')
+})
+
+test('a confirmed withdrawal removes only owned unchanged values and never restores an earlier final', async () => {
+  const { breg, dhis2, run } = deployment()
+  breg.release.publish('2026-03', 1)
+  breg.release.publish('2026-04', 1)
+  await run()
+  breg.release.publish('2026-03', 2, { cells: { 'north,female': 20 }, variant: 'b' })
+  await run()
+  breg.release.withdraw('2026-03', 2)
+  breg.release.withdraw('2026-04', 1)
+  dhis2.edit(key('2026-04', 'north', 'male'), '13')
+  const { body } = await run()
+  // March is removed; April holds a value someone changed, so it stops untouched.
+  assert.deepEqual(outcomes(body), [['2026-03', 2, 'withdrawn'], ['2026-04', 1, 'attention', 'ownership-uncertain']])
+  assert.equal([...dhis2.values].filter(([k, stored]) => k.includes('|202603|') && !stored.deleted).length, 0)
+  assert.equal(dhis2.current(key('2026-04', 'north', 'female')), '10')
+  assert.equal(dhis2.current(key('2026-04', 'north', 'male')), '13')
+  const posts = dhis2.imports().length
+  const again = await run()
+  // Version 1 of March is still final, but it is never sent back automatically.
+  assert.deepEqual(outcomes(again.body).filter(([period]) => period === '2026-03'), [['2026-03', 1, 'older-than-delivered']])
+  assert.equal(dhis2.imports().length, posts)
+})
+
+test('a missing release, definition drift or an unavailable BReg never deletes', async () => {
+  for (const change of ['lose', 'drift', 'unavailable']) {
+    const { breg, dhis2, run } = deployment()
+    breg.release.publish('2026-03', 1)
+    await run()
+    const posts = dhis2.imports().length
+    if (change === 'lose') breg.release.lose('2026-03', 1)
+    if (change === 'unavailable') breg.release.unavailable()
+    if (change === 'drift') breg.release.publish('2026-03', 2, { variant: 'b' })
+    if (change === 'drift') {
+      const call = breg.client.call
+      breg.client.call = async (operation, values) => {
+        const answer = await call(operation, values)
+        answer.data.dataset.definitionDigest = 'sha256:' + 'f'.repeat(64)
+        return answer
+      }
+    }
+    const { status, body } = await run()
+    assert.equal(status, 422, change)
+    const codes = body.periods.map(entry => entry.code).concat(body.code ?? [])
+    assert.ok(codes.includes({ lose: 'release-state-uncertain', drift: 'definition-drift', unavailable: 'release-state-uncertain' }[change]), change)
+    assert.equal(dhis2.imports().length, posts, change)
+    assert.equal(dhis2.current(key('2026-03', 'north', 'female')), '10', change)
+  }
+})
+
+test('an overlapping run is refused while another holds the lease', async () => {
+  const { breg, dhis2, store, run } = deployment()
+  breg.release.publish('2026-03', 1)
+  await store.put('runs', 'lease', JSON.stringify({ callId: 'other' }), { ifAbsent: true, ttlMs: 360_000 })
+  const { status, body } = await run()
+  assert.equal(status, 409)
+  assert.equal(body.status, 'busy')
+  assert.deepEqual(dhis2.requests, [])
+  assert.deepEqual(breg.calls, [])
+})
+
+test('each run is bounded and resumes from its saved position', async () => {
+  const { breg, dhis2, run } = deployment()
+  const months = Array.from({ length: 15 }, (_, index) => '2025-' + String(index % 12 + 1).padStart(2, '0'))
+    .map((month, index) => index < 12 ? month : '2026-' + String(index - 11).padStart(2, '0'))
+  for (const month of months) breg.release.publish(month, 1)
+  const first = await run()
+  assert.equal(first.body.status, 'more')
+  assert.equal(first.body.periods.length, 12)
+  const second = await run()
+  assert.equal(second.body.status, 'complete')
+  assert.deepEqual(second.body.periods.map(entry => entry.period), months.slice(12))
+  assert.equal(new Set(dhis2.imports().map(({ body }) => body.dataValues[0].period)).size, 15)
+})
+
+test('the destination must be the mapped recipient and only a machine caller may run', async () => {
+  const elsewhere = deployment({ baseUrl: 'https://dhis2.elsewhere.example' })
+  elsewhere.breg.release.publish('2026-03', 1)
+  const refused = await elsewhere.run()
+  assert.equal(refused.status, 422)
+  assert.equal(refused.body.code, 'destination-not-approved')
+  assert.deepEqual(elsewhere.dhis2.requests, [])
+  const { run, dhis2 } = deployment()
+  const person = { kind: 'person', via: 'page', person: { issuer: 'https://id.example', subject: 's', signInKind: 'x', claims: {} } }
+  assert.equal((await run({ caller: person })).status, 403)
+  assert.equal((await run({ method: 'GET' })).status, 405)
+  assert.deepEqual(dhis2.requests, [])
+})
+
+test('logs and answers name periods and codes, never statistical values', async () => {
+  const { breg, dhis2, logs, run } = deployment()
+  // Distinctive values that must not leave the run.
+  breg.release.publish('2026-03', 1, { cells: { 'north,female': 4317, 'north,male': 9821 } })
+  const blocked = key('2026-03', 'south', 'female')
+  dhis2.conflicting.add(blocked)
+  const first = await run()
+  dhis2.conflicting.clear()
+  breg.release.publish('2026-03', 2, { cells: { 'north,female': 5555 }, variant: 'b' })
+  const second = await run()
+  const text = JSON.stringify([logs, first.body, second.body])
+  assert.doesNotMatch(text, /4317|9821|5555|synthetic conflict|upstream-canary|synthetic-token/u)
+  assert.ok(logs.some(line => /^warn publish-dhis2 period=2026-03 version=1 outcome=attention code=dry-run-refused conflicts=E7619$/u.test(line)))
+})

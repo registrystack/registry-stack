@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Birth statistics releases</title>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Birth statistics releases</h1>
+    <p>The releases the DHIS2 publisher reads. It delivers final versions and removes values it delivered for a withdrawn version.</p>
+    <table>
+      <thead><tr><th scope="col">Period</th><th scope="col">Version</th><th scope="col">Status</th><th scope="col">Withdrawn</th></tr></thead>
+      <tbody id="releases"></tbody>
+    </table>
+    <p id="releases-status" role="status"></p>
+  </main>
+</body>
+</html>

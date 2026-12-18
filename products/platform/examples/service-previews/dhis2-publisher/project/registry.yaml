@@ -1,0 +1,90 @@
+# The birth register owns the unit Records, the monthly statistical
+# definition, its disclosure rule and who may publish or read releases.
+# Nothing here names DHIS2: the destination mapping lives beside the function.
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: birth-register
+  canonicalBaseIri: https://birth-register.example.gov
+  version: 0.1.0
+  defaultLanguage: en
+  timezone: UTC
+  label: Birth register
+  description: Synthetic registered births and their monthly statistics.
+
+package:
+  sourceRevision: birth-register-0.1.0
+
+datasets:
+  births:
+    label: Registered births
+    description: Births registered by an authorized officer.
+
+recordTypes:
+  birth:
+    route: births
+    primaryDataset: births
+    mutationMode: mutable
+    label: Birth
+    description: One registered birth.
+    fields:
+      - id: birth-date
+        apiName: birthDate
+        type: date
+        required: true
+        classification: internal
+      - id: district
+        type: vocabulary-code
+        vocabulary: district
+        required: true
+        classification: internal
+      - id: sex
+        type: vocabulary-code
+        vocabulary: sex
+        required: true
+        classification: internal
+
+statisticalDatasets:
+  births:
+    label: Registered births by district and sex
+    recordType: birth
+    population: district ne null
+    period:
+      type: flow
+      field: birth-date
+      granularity: month
+      firstPeriod: 2026-01
+    dimensions: [district, sex]
+    disclosure:
+      type: minimum-count-and-rounding
+      minimumCount: 5
+      roundingBase: 5
+
+accessProfiles:
+  # The officer reviews and publishes each monthly release.
+  statistics-officer:
+    actorKind: human
+    requesterClients: [statistics-officer]
+    principalClaim: sub
+    requiredScopes: ["registry:births:statistics:publish"]
+    permissions:
+      datasets:
+        - dataset: births
+          operations: [publish, read-releases]
+
+  # The publisher function reads released versions and nothing else.
+  births-release-reader:
+    actorKind: service
+    requesterClients: [births-dhis2-functions-dhis2-publisher]
+    principalClaim: sub
+    requiredScopes: ["registry:births:statistics:read"]
+    permissions:
+      datasets:
+        - dataset: births
+          operations: [read-releases]
+
+vocabularies:
+  district:
+    values: [north, south, central]
+  sex:
+    values: [female, male]

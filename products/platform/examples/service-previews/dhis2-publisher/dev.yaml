@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
+kind: RStackDev
+issuer: run
+audiences:
+  births: "urn:example:birth-register"
+people:
+  statistics-officer:
+    subject: 00000000-0000-4000-8000-000000000301
+    client: statistics-officer
+    roles: [statistics-officer]
+journeyFile: dev-journeys.yaml
+preview:
+  actor: statistics-officer
+  page: /
+  breg:
+    get:
+      - /v1/statistics/births/releases
+  # Create both files yourself, owner-only, in fixture/ beside this file.
+  # Never commit them.
+  secrets:
+    dhis2-base-url: secret:file/dhis2-base-url
+    dhis2-token: secret:file/dhis2-token

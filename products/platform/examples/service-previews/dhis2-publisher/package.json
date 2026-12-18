@@ -1,0 +1,8 @@
+{
+  "name": "dhis2-publisher",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@registrystack/client": "file:registry-preview-client.tgz"
+  }
+}
