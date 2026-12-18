@@ -482,9 +482,6 @@ pub fn open_work_changes(
     if application(prior) != application(next) {
         changes.insert(OpenWorkChange::Application);
     }
-    if evidence(before) != evidence(after) {
-        changes.insert(OpenWorkChange::Other("evidence".to_owned()));
-    }
     changes.extend(
         unnamed_members(before, after)
             .into_iter()
@@ -563,19 +560,6 @@ fn commit_evidence(action: &CompiledAction) -> Vec<Value> {
                 "subjects": rule.subjects,
                 "requires": rule.requires,
             })
-        })
-        .collect()
-}
-
-fn evidence(action: &CompiledAction) -> Vec<(&str, &str)> {
-    action
-        .evidence
-        .iter()
-        .map(|capability| {
-            (
-                capability.id.as_str(),
-                capability.contract_fingerprint.as_str(),
-            )
         })
         .collect()
 }

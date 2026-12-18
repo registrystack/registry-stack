@@ -549,6 +549,28 @@ pub(crate) fn compiled_action<'a>(
 /// the change-list classification: an unchanged Action and a Plan or input
 /// change need no statement, a commit guard change does, and a removed
 /// Action or one that leaves Proposal mode accepts only `resubmit`.
+/// Plan-time Evidence is part of the Plan, which open Proposals carry across
+/// with no statement. The compiler refuses it on a Proposal Action today, so
+/// the change is made on the compiled Action.
+#[test]
+fn a_plan_evidence_change_needs_no_statement() {
+    let base = compile(&source());
+    let before = compiled_action(&base, ACTION).expect("the Action compiles");
+    let guarded = compile(&with_commit_evidence(source()));
+    let capability = compiled_action(&guarded, ACTION)
+        .expect("the Action compiles")
+        .commit_evidence[0]
+        .capability
+        .clone();
+    let mut after = before.clone();
+    after.evidence = vec![capability];
+    assert!(open_work_changes(before, Some(&after)).is_empty());
+    assert_eq!(
+        decide_open_work(&open_work_changes(before, Some(&after)), None),
+        OpenWorkDecision::NoStatementNeeded
+    );
+}
+
 #[test]
 fn open_work_changes_compares_one_action_pair() {
     let base = compile(&source());
