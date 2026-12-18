@@ -63,14 +63,18 @@ Each call is one bounded run. The run:
 3. Rechecks periods it delivered before by reading each pinned version. A
    confirmed withdrawal (`410 statistical-dataset.version-withdrawn`)
    removes the values it owns.
-4. Reads up to four pages of release headers, including withdrawals, and acts
-   on up to 12 periods. It saves its position in the store, so the next run
-   resumes there. A full pass starts again from the first page.
-5. Before sending, it reads the pinned final version and verifies its source,
-   definition, period, version, status, package and disclosure against the
-   header and the mapping. It confirms the content by the SHA-256 of the
-   document's canonical JSON (RFC 8785), which is how the header's
-   `contentDigest` names it.
+4. Reads up to four pages of release headers, newest period first and
+   including withdrawals, and acts on up to 12 periods. It saves its position
+   in the store, so the next run resumes there. A full pass starts again from
+   the first page.
+5. Before sending, it reads the period's newest final version that BReg has
+   not withdrawn. A period's versions can span two pages, so a final that a
+   newer one supersedes is reported as `superseded` and not sent. The next
+   pass delivers the newer one. It then reads the pinned final version and
+   verifies its source, definition, period, version, status, package and
+   disclosure against the header and the mapping. It confirms the content by
+   the SHA-256 of the document's canonical JSON (RFC 8785), which is how the
+   header's `contentDigest` names it.
 6. Maps the cells. Missing, suppressed and not-applicable cells are never sent
    as zero, and a withheld cell is never rebuilt from totals. Unmapped keys,
    colliding keys, unknowns that hold records, and missing cells refuse the
