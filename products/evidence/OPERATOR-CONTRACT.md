@@ -52,8 +52,24 @@ under different claim names, requires a second deployment even when the
 operators trust each other. Evidence Version 1 has no application database, unless
 status is enabled, and persists no selector, source, evidence, or response
 data; the status ledger holds keyed pseudonyms and digests, never raw values.
-No runtime can enable status yet. An external durable
-audit service may own its own storage.
+An external durable audit service may own its own storage.
+
+When status is enabled, three things change a ledger entry. Signed source
+changes from a publisher listed in `credentialStatus.hookSources` may suspend,
+and revoke only for a value the requirement's mapping names `revoked`. A
+tombstone only suspends and no source change reinstates. The
+`evidence credential-status` commands let a stated operator suspend, revoke or
+reinstate, recording only keyed operator and case references. The identity is
+stated, not verified, so access to the runtime file, its secrets and the status
+database login is access to these commands. A reconciliation run
+(`evidence credential-status reconcile`) compares one requirement's entries
+with a complete extract the deployment delivers, only suspends, stops at the
+mapping's `maximumChangePercent` guard, removes the extract on every exit, and
+leaves revocation and reinstatement of what it suspended to a person.
+Evidence has no scheduler: the platform runs the extract writer and the run.
+Lists of a requirement that maps source changes stop being re-signed with a
+fresh expiry once `stalenessBoundHours` passes without a complete run, and
+`/ready` then reports `credentialStatus: stale`.
 
 A gateway may provide publication, protocol integration, routing, and
 additional rate controls. Evidence still validates its configured identity

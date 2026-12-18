@@ -29,6 +29,27 @@
   documents gain an optional `credential_status` field. Rust code that builds
   either document with a struct literal adds `credential_status: None`, and
   exhaustive matches add the renamed variants and `VerificationError::Status`.
+- `evidence credential-status suspend`, `revoke` and `reinstate` change status
+  entries as a stated operator, by `--entry` or by subject, with a required
+  `--operator-reference`, `--case-reference` and `--reason`. The ledger and
+  audit keep only keyed references. `pending` lists suspended entries whose
+  source now says valid, and `reinstate` approves them.
+- `evidence credential-status reconcile` compares one requirement's entries
+  with a complete source extract
+  (`products/evidence/contracts/status-reconciliation-extract.yaml`). A run
+  only suspends, stops with exit 4 when it would suspend more than the
+  mapping's `maximumChangePercent` until rerun with `--accept-guard`, removes
+  the extract on every exit and writes one run audit record.
+  `confirm-revoked-run` and `reinstate-run` record a person's decision on
+  what a run suspended.
+- Signed source changes at `POST /status/v1/source-changes`, from publishers
+  listed in `credentialStatus.hookSources`, revoke only for a value the
+  mapping names `revoked`. A tombstone only suspends, and no source change
+  reinstates.
+- The staleness clock of a requirement that declares `sourceChanges` starts
+  when the serving process registers its mapping, so a deployment whose
+  reconciliation never completes reports `credentialStatus: stale` once
+  `stalenessBoundHours` passes.
 
 ## 0.60.0
 
