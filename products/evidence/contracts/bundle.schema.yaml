@@ -530,7 +530,9 @@ $defs:
       statusValues:
         description: >-
           What each named source status value means for the credential: `valid`,
-          `suspended` or `revoked`. Each source value is named once.
+          `suspended` or `revoked`. Each source value is named once and is 1 to 256 bytes
+          of UTF-8 with no control characters. `maxLength` counts characters, so a value
+          of multibyte characters within it can still exceed 256 bytes and is refused.
         type: object
         minProperties: 1
         maxProperties: 64

@@ -3533,7 +3533,7 @@
                 }
               }
             },
-            "description": "The delivery's signature, freshness or publisher binding failed",
+            "description": "The delivery's signature, freshness or publisher binding failed. The answer carries no WWW-Authenticate challenge: the sender authenticates by signature, not by a bearer token.",
             "headers": {
               "Cache-Control": {
                 "description": "Evidence responses are never cacheable.",
@@ -3541,12 +3541,6 @@
                   "enum": [
                     "no-store"
                   ],
-                  "type": "string"
-                }
-              },
-              "WWW-Authenticate": {
-                "schema": {
-                  "pattern": "^Bearer realm=\\\"registry-evidence\\\", resource_metadata=\\\"https?://[^\\\"]+/\\.well-known/oauth-protected-resource\\\"$",
                   "type": "string"
                 }
               },

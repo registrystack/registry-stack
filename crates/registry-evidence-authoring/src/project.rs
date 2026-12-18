@@ -290,7 +290,8 @@ pub struct SourceChanges {
     /// The source field that carries the record's status.
     pub status_field: ExternalId,
     /// What each named source status value means: valid, suspended or
-    /// revoked.
+    /// revoked. Each source value is 1 to 256 bytes of UTF-8 with no control
+    /// characters.
     #[cfg_attr(
         feature = "schema",
         schemars(extend("minProperties" = 1, "maxProperties" = 64))
