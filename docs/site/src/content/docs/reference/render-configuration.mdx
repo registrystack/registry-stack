@@ -44,7 +44,7 @@ Use matching runner and Render binaries because older readers reject the block.
 - Set `trustDomain` to Session's canonical public origin without a path, trailing slash, or default port.
 - Set `jwksSource.type` to `static`.
 - Set `jwksSource.documentRef` to `secret:file/<name>` under `secretProviders.file.root`.
-  Mount [Session's public ES256 key set](../../configure/session/#configure-call-context-signing) and keep the private key with Session.
+  Mount [Session's public key set (ES256, or ML-DSA-65 as an opt-in)](../../configure/session/#configure-call-context-signing) and keep the private key with Session.
   Issuer discovery and environment references cannot supply these keys.
 
 The offline check validates the reference without reading the file.

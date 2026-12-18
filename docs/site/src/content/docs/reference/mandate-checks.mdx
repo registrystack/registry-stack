@@ -86,7 +86,7 @@ All fields shown are required for `person-context`.
 For `person-context`, verify the signed selection before reading memberships.
 BReg requires one register audience across all configured issuers for mandate checks.
 
-1. Require a compact token with `typ: txntoken+jwt` and `alg: ES256`.
+1. Require a compact token with `typ: txntoken+jwt` and `alg: ES256`, or `alg: ML-DSA-65` as an opt-in, matching the key its `kid` names.
    Reject token header parameters `jku`, `jwk`, `x5u`, and `x5c`.
    Verify the signature using `kid` and the Session public keys configured in `authentication.callContext`.
 2. Validate the claims and require `aud` to equal the configured trust domain.

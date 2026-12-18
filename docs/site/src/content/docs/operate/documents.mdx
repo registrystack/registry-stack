@@ -230,7 +230,7 @@ audit key is needed.
 3. For a first deployment, continue with [Create the secret files](#create-the-secret-files). For an
    existing deployment, restart `documents --runtime-config <absolute-file> serve`. If startup
    refuses `authentication.callContext.jwksSource.documentRef`, check file access and the exported
-   set: it takes only EC P-256 public keys for ES256 with distinct, nonblank `kid` values.
+   set: it takes only EC P-256 public keys for ES256, or AKP public keys for ML-DSA-65 as an opt-in, with distinct, nonblank `kid` values.
 4. Confirm that an authorised call through Session succeeds, using a function or a direct page
    request for a selected party. For an audited call, look for `record.callContext.callId` on the
    request entry.

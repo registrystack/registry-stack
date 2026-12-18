@@ -577,7 +577,7 @@ Session reads these secret files:
 
 - `registrar-client`, the `business-registrar` client secret your issuer holds.
 - `audit-key`, a random audit hash key.
-- `call-context.jwk`, the dedicated private P-256 JWK with `alg: ES256` and its own `kid` that signs call contexts, as the [Compose reference host](examples/business-registration/README.md#prepare-the-breg-deployment-inputs-manually) describes. Keep it separate from every other key.
+- `call-context.jwk`, the dedicated private P-256 JWK with `alg: ES256` (or an AKP JWK with `alg: ML-DSA-65` as an opt-in) and its own `kid` that signs call contexts, as the [Compose reference host](examples/business-registration/README.md#prepare-the-breg-deployment-inputs-manually) describes. Keep it separate from every other key.
 - `migration-database-url` and `runtime-database-url`, one URL for each of Session's two database roles, `session_migration` and `session_runtime`, both to the `session` database on this server's PostgreSQL.
 - `database-ca`, the PostgreSQL CA, a copy of `breg-runtime/database-ca`.
 - `sealing-key`, 32 random raw bytes. Session seals the sessions it keeps in its database with it.

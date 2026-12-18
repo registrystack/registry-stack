@@ -8225,7 +8225,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-runtime.schema.json",
-        "sha256": "59cf1317aa64cf2e398246656133dff39391c9fd920b1a4882ada258c2324284",
+        "sha256": "1fdc238815ad59ec27adf8ed23f92aff11f805bf1f252c884579b9aa3e1841f0",
         "mediaType": "application/schema+json"
       }
     },

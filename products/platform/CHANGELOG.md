@@ -129,6 +129,14 @@
   `FOR UPDATE` with a 500 ms lock wait, so a commit still in flight is waited
   for instead of journaled refused; a wait past the bound is unfinished
   (#1604).
+- Session call contexts (`Txn-Token`) can be signed with ML-DSA-65 (RFC 9964)
+  as an opt-in. ES256 stays the default. Put an `AKP` private JWK with
+  `alg: ML-DSA-65` in `callContext.signingKeyRef`, and
+  `call-context public-jwks` prints its public key. Products that verify call
+  contexts accept ES256 and ML-DSA-65 keys in their pinned key set, and a token
+  verifies only under the algorithm of the key its `kid` names.
+  `registry-platform-crypto` parses, signs and verifies ML-DSA-44, ML-DSA-65
+  and ML-DSA-87 JWKs. Client assertions still refuse ML-DSA keys.
 
 ## 0.60.0
 
