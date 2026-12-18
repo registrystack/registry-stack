@@ -979,7 +979,10 @@ async fn a_release_that_moves_an_unchanged_actions_revision_keeps_its_submission
         &source,
         claims(),
         |mutations| mutations,
-        Some(EARLIER_REVISION),
+        Some(proposal_activation::Earlier {
+            revision: EARLIER_REVISION,
+            actions: &["correct-name"],
+        }),
     )
     .await;
     let predecessor = published.predecessor();

@@ -248,27 +248,35 @@ impl PublishedPackage {
     }
 }
 
+/// A revision string an earlier release stored for the named Actions.
+pub struct Earlier<'a> {
+    pub revision: &'a str,
+    pub actions: &'a [&'a str],
+}
+
 /// Serve `source` over a database whose active package is a real published
 /// package, so successor activation can verify it as the predecessor
-/// archive. With `earlier`, the package seals and the runtime serves every
-/// Action under that revision string, standing in for an earlier release
-/// that computed revisions differently. `configure` adds the rest of the
-/// mutation setup.
+/// archive. With `earlier`, the package seals and the runtime serves the
+/// named Actions under that revision string, standing in for an earlier
+/// release that computed their revisions differently. `configure` adds the
+/// rest of the mutation setup.
 pub async fn start_over_published_package(
     source: &Value,
     claims: VerifiedRequestClaims,
     configure: impl FnOnce(
         registry_breg::postgres::PostgresRecordMutationService,
     ) -> registry_breg::postgres::PostgresRecordMutationService,
-    earlier: Option<&str>,
+    earlier: Option<Earlier<'_>>,
 ) -> (ClientFixture, PublishedPackage) {
     let (source_bytes, registry) = production_source(source);
     // Grants and row policies name the Action revision too, so the runtime
     // and its catalog carry the earlier string wherever the model names it.
     let mut served = serde_json::to_string(&registry).unwrap();
-    if let Some(earlier) = earlier {
+    if let Some(earlier) = &earlier {
         for action in &registry.actions().actions {
-            served = served.replace(&action.definition_revision, earlier);
+            if earlier.actions.contains(&action.id.as_str()) {
+                served = served.replace(&action.definition_revision, earlier.revision);
+            }
         }
     }
     let served: registry_breg::CompiledRegistry = serde_json::from_str(&served).unwrap();
@@ -299,10 +307,12 @@ pub async fn start_over_published_package(
     .expect("canonical initial package prepares");
     let published = PublishedPackage::new();
     prepared.publish_to_directory(&published.root()).unwrap();
-    if let Some(earlier) = earlier {
+    if let Some(earlier) = &earlier {
         published.revise_actions(|inventory| {
             for action in &mut inventory.actions {
-                action.definition_revision = earlier.to_owned();
+                if earlier.actions.contains(&action.id.as_str()) {
+                    action.definition_revision = earlier.revision.to_owned();
+                }
             }
         });
     }
@@ -555,8 +565,9 @@ pub async fn verified_successor(
 }
 
 /// Publish and rederive the genuine candidate, whose manifest names
-/// `baseline` as its predecessor model, without activating it.
-async fn publish_successor(
+/// `baseline` as its predecessor model, without activating it. The
+/// directory lives as long as the returned `PublishedPackage`.
+pub async fn publish_successor(
     fixture: &ClientFixture,
     prior: &registry_breg::CompiledRegistry,
     current: &ExpectedRegistryIdentity,
