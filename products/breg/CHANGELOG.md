@@ -29,6 +29,9 @@
   `operationalTimeouts.migrationStatementMilliseconds` (60 seconds by default)
   above it, because an activation that times out stays in maintenance until
   the apply is retried. Fixes #3423.
+- Fixed: a statistical release stored under an earlier dataset definition can be
+  withdrawn. Withdrawal answered `404` once the definition had changed, so the
+  release content stayed stored until the earlier definition was active again.
 - Added: a statistical dataset can declare `hooks` that notify a url
   destination when one of its releases is published or withdrawn. The event
   is captured in the release transaction, so a refused, rolled-back or
@@ -125,6 +128,7 @@
   `$p::uuid IS NULL OR ...`) and add JSONB `@>` containment predicates for
   non-Decimal, non-null exact filters.
 
+||||||| parent of fbdcd42501 (fix(breg): withdraw a statistical release stored under an earlier definition)
 ## 0.60.0
 
 - Added: `bregctl test --format junit` writes a JUnit XML report.
