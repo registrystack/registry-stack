@@ -1294,3 +1294,104 @@ async fn activation_fence_pins_read_committed_despite_role_default_isolation() {
     migration_task.abort();
     database.cleanup().await;
 }
+
+/// Every activation-fenced transaction pins `TimeZone=UTC` transaction-locally
+/// even when the connection has no `-c TimeZone=UTC` startup option and the
+/// session runs in a non-UTC time zone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn activation_fence_pins_utc_timezone_transaction_locally_without_startup_option() {
+    let registry = compiled_registry();
+    let database = TestDatabase::create(1).await;
+    database
+        .admin
+        .batch_execute(&format!(
+            "CREATE EXTENSION btree_gist;
+             ALTER ROLE {} SET timezone TO 'America/New_York';",
+            quote(database.runtime_role.as_str())
+        ))
+        .await
+        .expect("administrator installs prerequisite and sets non-UTC role timezone");
+    let (migration, migration_task) = database.connect_migration().await;
+    install_compiled_schema(&migration, &registry, &database.runtime_role)
+        .await
+        .expect("migration role installs compiled registry");
+    let identity = initialize_compiled_registry_state_for_test(
+        &migration,
+        &database.runtime_role,
+        &registry,
+        RegistryStateTestIdentity {
+            package_id: PACKAGE_ID,
+            database_id: DATABASE_ID,
+            label: "package-1",
+        },
+    )
+    .await
+    .expect("migration role initializes registry state");
+    let lock_key = RegistryLockKey::derive(PACKAGE_ID).expect("lock key derives");
+    let context = claims(&registry, "alpha");
+    let pool = database
+        .runtime_config
+        .build_pool()
+        .expect("runtime pool builds");
+
+    let mut client = pool
+        .get_for_test()
+        .await
+        .expect("pool returns a runtime connection");
+    let role_timezone: String = client
+        .query_one("SHOW TimeZone", &[])
+        .await
+        .expect("session timezone is readable")
+        .get(0);
+    assert_eq!(
+        role_timezone, "America/New_York",
+        "runtime connection startup must not pin TimeZone=UTC"
+    );
+
+    client
+        .batch_execute("SET TIME ZONE 'Asia/Bangkok'")
+        .await
+        .expect("session timezone changes explicitly");
+    let explicit_timezone: String = client
+        .query_one("SHOW TimeZone", &[])
+        .await
+        .expect("explicit session timezone is readable")
+        .get(0);
+    assert_eq!(explicit_timezone, "Asia/Bangkok");
+
+    let guarded = begin_record_transaction(
+        &mut client,
+        lock_key,
+        Duration::from_secs(5),
+        &identity,
+        &context,
+    )
+    .await
+    .expect("guarded record transaction opens");
+    let tx_timezone: String = guarded
+        .transaction_for_test()
+        .query_one("SHOW TimeZone", &[])
+        .await
+        .expect("transaction timezone is readable")
+        .get(0);
+    assert_eq!(
+        tx_timezone, "UTC",
+        "activation-fenced transaction must observe TimeZone=UTC"
+    );
+    guarded.rollback().await.expect("transaction rolls back");
+
+    let after_timezone: String = client
+        .query_one("SHOW TimeZone", &[])
+        .await
+        .expect("session timezone after rollback is readable")
+        .get(0);
+    assert_eq!(
+        after_timezone, "Asia/Bangkok",
+        "transaction-local UTC pin must not alter session timezone after transaction end"
+    );
+
+    drop(client);
+    drop(pool);
+    migration_task.abort();
+    database.cleanup().await;
+}

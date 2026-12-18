@@ -64,18 +64,11 @@ fn append_option(postgres: &mut Config, option: &str) {
     postgres.options(&options);
 }
 
-/// Apply BReg's session defaults: process name, bounded TCP keepalive/timeout
-/// defaults, and UTC session time zone.
-///
-/// Pinning `TimeZone=UTC` as a connection-start option after any operator URL
-/// options guarantees that every session (pooled or direct) starts in UTC
-/// regardless of database, role, or URL defaults, and keeps UTC across
-/// `RESET ALL` or `DISCARD ALL` without a per-transaction `set_config`
-/// round trip.
+/// Apply BReg's session defaults: process name and bounded TCP
+/// keepalive/timeout defaults.
 fn configure_session(postgres: &mut Config) {
     name_session(postgres);
     registry_platform_postgres::set_socket_defaults(postgres);
-    append_option(postgres, "-c TimeZone=UTC");
 }
 
 /// Explicit PostgreSQL TLS policy.
@@ -848,7 +841,7 @@ mod tests {
         .expect("the bound is valid");
         assert_eq!(
             config.postgres().get_options(),
-            Some("-c work_mem=8MB -c TimeZone=UTC -c idle_in_transaction_session_timeout=120000")
+            Some("-c work_mem=8MB -c idle_in_transaction_session_timeout=120000")
         );
         let bare = ConnectionConfig::require_tls(
             "postgresql://registry_runtime@registry.example/registry",
@@ -859,7 +852,7 @@ mod tests {
         .expect("the bound is valid");
         assert_eq!(
             bare.postgres().get_options(),
-            Some("-c TimeZone=UTC -c idle_in_transaction_session_timeout=1500")
+            Some("-c idle_in_transaction_session_timeout=1500")
         );
     }
 
@@ -875,7 +868,7 @@ mod tests {
         .expect("the bound is valid");
         assert_eq!(
             config.postgres().get_options(),
-            Some("-c jit=off -c jit=on -c TimeZone=UTC -c idle_in_transaction_session_timeout=120000")
+            Some("-c jit=off -c jit=on -c idle_in_transaction_session_timeout=120000")
         );
         let bare = ConnectionConfig::require_tls(
             "postgresql://registry_runtime@registry.example/registry",
@@ -883,24 +876,18 @@ mod tests {
         )
         .expect("configuration parses")
         .with_jit_disabled();
-        assert_eq!(
-            bare.postgres().get_options(),
-            Some("-c jit=off -c TimeZone=UTC")
-        );
+        assert_eq!(bare.postgres().get_options(), Some("-c jit=off"));
     }
 
     #[test]
-    fn sessions_pin_utc_timezone_and_socket_defaults() {
+    fn sessions_apply_socket_defaults_without_pinning_startup_timezone() {
         let config = ConnectionConfig::require_tls(
             "postgresql://registry_runtime@registry.example/registry?options=-c%20TimeZone%3DAsia/Bangkok",
             valid_bounds(),
         )
         .expect("configuration parses");
         let postgres = config.postgres();
-        assert_eq!(
-            postgres.get_options(),
-            Some("-c TimeZone=Asia/Bangkok -c TimeZone=UTC")
-        );
+        assert_eq!(postgres.get_options(), Some("-c TimeZone=Asia/Bangkok"));
         assert_eq!(postgres.get_keepalives_idle(), Duration::from_secs(15));
         assert_eq!(
             postgres.get_keepalives_interval(),
@@ -922,7 +909,7 @@ mod tests {
         )
         .expect("plaintext config builds");
         let plaintext_pg = plaintext.postgres();
-        assert_eq!(plaintext_pg.get_options(), Some("-c TimeZone=UTC"));
+        assert_eq!(plaintext_pg.get_options(), None);
         assert_eq!(plaintext_pg.get_keepalives_idle(), Duration::from_secs(45));
         assert_eq!(
             plaintext_pg.get_keepalives_interval(),

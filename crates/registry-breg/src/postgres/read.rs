@@ -337,9 +337,6 @@ impl PostgresRecordReadService {
         {
             return Err(ReadServiceError::Unavailable);
         }
-        if requests.is_empty() {
-            return Ok(true);
-        }
         let client = self
             .pool
             .get()
@@ -356,315 +353,67 @@ impl PostgresRecordReadService {
         )
         .await
         .map_err(|_| ReadServiceError::Unavailable)?;
-
-        let mut slots = Vec::with_capacity(requests.len());
-        for request in &requests {
-            let prepared = match self.prepare_read(request).await {
-                Ok(prepared) => prepared,
-                Err(error) => return Err(self.refuse_exact_slots(&slots, error).await),
-            };
-            let Some((claims, plan, attempt)) = prepared else {
-                slots.push(PreparedExactSlot::PreIoRefused);
+        let mut reads = Vec::new();
+        let mut retained = true;
+        for (index, request) in requests.iter().enumerate() {
+            let Some((claims, plan, attempt)) = self.prepare_read(request).await? else {
+                if !(retain.0)(index, None)? {
+                    retained = false;
+                    break;
+                }
                 continue;
             };
-            let Some(target_id) = target_record(&request.kind) else {
-                let error = self
-                    .refused_read(request, &claims, &plan, ReadServiceError::Unavailable)
-                    .await;
-                return Err(self.refuse_exact_slots(&slots, error).await);
-            };
-            let Ok(target_uuid) = uuid::Uuid::parse_str(target_id) else {
-                let error = self
-                    .refused_read(request, &claims, &plan, ReadServiceError::Unavailable)
-                    .await;
-                return Err(self.refuse_exact_slots(&slots, error).await);
-            };
-            slots.push(PreparedExactSlot::Prepared(Box::new(PreparedExactItem {
-                request,
-                claims,
-                plan,
-                _attempt: attempt,
-                target_id,
-                target_uuid,
-            })));
-        }
-
-        let batch_items = slots
-            .iter()
-            .enumerate()
-            .filter_map(|(index, slot)| match slot {
-                PreparedExactSlot::Prepared(item) => Some((
-                    index,
-                    ExactBatchKey {
-                        entity_id: item.request.entity_id.as_str(),
-                        claims: &item.claims,
-                        selected_fields: &item.request.selected_fields,
-                    },
-                    item.target_uuid,
-                )),
-                PreparedExactSlot::PreIoRefused => None,
-            })
-            .collect::<Vec<_>>();
-        let batch_groups = partition_exact_batches(&batch_items);
-
-        let mut fetched_groups = Vec::with_capacity(batch_groups.len());
-        let mut slot_to_group = vec![None; slots.len()];
-        let mut last_installed_claims: Option<&ClaimContext> = None;
-        for (group_index, group) in batch_groups.iter().enumerate() {
-            let first_slot = group.slot_indices[0];
-            let PreparedExactSlot::Prepared(item) = &slots[first_slot] else {
-                return Err(self
-                    .refuse_exact_slots(&slots, ReadServiceError::Unavailable)
-                    .await);
-            };
-            if last_installed_claims != Some(&item.claims) {
-                if install_record_claims(transaction.transaction(), &self.expected, &item.claims)
-                    .await
-                    .is_err()
-                {
-                    return Err(self
-                        .refuse_exact_slots(&slots, ReadServiceError::Unavailable)
-                        .await);
-                }
-                last_installed_claims = Some(&item.claims);
-            }
-            let selected_fields = item
-                .request
-                .selected_fields
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>();
-            let rows_by_id = match self
-                .read_rows_batch_in(
-                    transaction.transaction(),
-                    &item.claims,
-                    &item.plan,
-                    &selected_fields,
-                    &group.unique_uuids,
-                )
+            install_record_claims(transaction.transaction(), &self.expected, &claims)
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?;
+            let materialized = match self
+                .read_rows_in(transaction.transaction(), request, &claims, &plan)
                 .await
             {
-                Ok(rows_by_id) => rows_by_id,
-                Err(error) => return Err(self.refuse_exact_slots(&slots, error).await),
+                Ok(value) => value,
+                Err(error) => return Err(self.refused_read(request, &claims, &plan, error).await),
             };
-            for &slot_index in &group.slot_indices {
-                slot_to_group[slot_index] = Some(group_index);
+            let mut held = self
+                .project_read(request, &claims, &plan, materialized)
+                .await?;
+            retained = (retain.0)(index, held.response.as_ref())?;
+            // Only the terminal metadata and authority are needed after selection.
+            held.response = None;
+            reads.push((request, claims, plan, attempt, held));
+            if !retained {
+                break;
             }
-            fetched_groups.push(rows_by_id);
         }
-
-        let mut projected: Vec<Option<ReadResult>> = (0..slots.len()).map(|_| None).collect();
-        let mut retained = true;
-        for (index, slot) in slots.iter().enumerate() {
-            match slot {
-                PreparedExactSlot::PreIoRefused => match (retain.0)(index, None) {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        retained = false;
-                        break;
-                    }
-                    Err(error) => return Err(self.refuse_exact_slots(&slots, error).await),
-                },
-                PreparedExactSlot::Prepared(item) => {
-                    let Some(group_index) = slot_to_group[index] else {
-                        return Err(self
-                            .refuse_exact_slots(&slots, ReadServiceError::Unavailable)
-                            .await);
-                    };
-                    let materialized =
-                        materialize_exact_row(&fetched_groups[group_index], item.target_id);
-                    let mut held = match self
-                        .project_read(item.request, &item.claims, &item.plan, materialized)
+        if retained {
+            for (request, claims, plan, _, read) in &reads {
+                if read.result_count != 0 {
+                    let id = target_record(&request.kind).ok_or(ReadServiceError::Unavailable)?;
+                    install_record_claims(transaction.transaction(), &self.expected, claims)
+                        .await
+                        .map_err(|_| ReadServiceError::Unavailable)?;
+                    if let Err(error) = self
+                        .log_reads(transaction.transaction(), request, plan, &[id.to_owned()])
                         .await
                     {
-                        Ok(held) => held,
-                        Err(error) => {
-                            return Err(self.refuse_other_exact_slots(&slots, index, error).await);
-                        }
-                    };
-                    match (retain.0)(index, held.response.as_ref()) {
-                        Ok(keep) => {
-                            // Only the terminal metadata and authority are needed after selection.
-                            held.response = None;
-                            projected[index] = Some(held);
-                            if !keep {
-                                retained = false;
-                                break;
-                            }
-                        }
-                        Err(error) => return Err(self.refuse_exact_slots(&slots, error).await),
+                        return Err(self.refused_read(request, claims, plan, error).await);
                     }
                 }
             }
         }
-
-        if retained {
-            let log_items = slots
-                .iter()
-                .enumerate()
-                .filter_map(|(index, slot)| {
-                    let PreparedExactSlot::Prepared(item) = slot else {
-                        return None;
-                    };
-                    let held = projected[index].as_ref()?;
-                    if held.result_count == 0 || item.plan.entity.access_log.is_none() {
-                        return None;
-                    }
-                    Some((
-                        index,
-                        ExactAccessLogKey {
-                            entity_id: item.request.entity_id.as_str(),
-                            claims: &item.claims,
-                            operation_id: item.request.operation_id.as_str(),
-                            context: &item.request.context,
-                            correlation: &item.request.correlation,
-                        },
-                        item.target_id.to_owned(),
-                    ))
-                })
-                .collect::<Vec<_>>();
-            for (representative, ids) in partition_access_log_batches(log_items) {
-                let PreparedExactSlot::Prepared(item) = &slots[representative] else {
-                    return Err(self
-                        .refuse_exact_slots(&slots, ReadServiceError::Unavailable)
-                        .await);
-                };
-                if last_installed_claims != Some(&item.claims) {
-                    if install_record_claims(
-                        transaction.transaction(),
-                        &self.expected,
-                        &item.claims,
-                    )
-                    .await
-                    .is_err()
-                    {
-                        return Err(self
-                            .refuse_exact_slots(&slots, ReadServiceError::Unavailable)
-                            .await);
-                    }
-                    last_installed_claims = Some(&item.claims);
-                }
-                if let Err(error) = self
-                    .log_reads(transaction.transaction(), item.request, &item.plan, &ids)
-                    .await
-                {
-                    return Err(self.refuse_exact_slots(&slots, error).await);
-                }
-            }
-        }
-
-        if transaction.commit().await.is_err() {
-            return Err(self
-                .refuse_exact_slots(&slots, ReadServiceError::Unavailable)
-                .await);
-        }
+        transaction
+            .commit()
+            .await
+            .map_err(|_| ReadServiceError::Unavailable)?;
         session.disarm();
-        for (index, slot) in slots.into_iter().enumerate() {
-            if let PreparedExactSlot::Prepared(item) = slot {
-                let result = if retained {
-                    projected[index]
-                        .take()
-                        .unwrap_or_else(ReadResult::empty_get)
-                } else {
-                    ReadResult::empty_get()
-                };
-                self.finish_read(item.request, &item.claims, &item.plan, &result)
-                    .await?;
-            }
+        for (request, claims, plan, _attempt, held) in reads {
+            let result = if retained {
+                held
+            } else {
+                ReadResult::empty_get()
+            };
+            self.finish_read(request, &claims, &plan, &result).await?;
         }
         Ok(retained)
-    }
-
-    async fn refuse_exact_slots(
-        &self,
-        slots: &[PreparedExactSlot<'_>],
-        error: ReadServiceError,
-    ) -> ReadServiceError {
-        let mut effective = error;
-        for slot in slots {
-            if let PreparedExactSlot::Prepared(item) = slot {
-                effective = self
-                    .refused_read(item.request, &item.claims, &item.plan, effective)
-                    .await;
-            }
-        }
-        effective
-    }
-
-    async fn refuse_other_exact_slots(
-        &self,
-        slots: &[PreparedExactSlot<'_>],
-        already_refused: usize,
-        error: ReadServiceError,
-    ) -> ReadServiceError {
-        let mut effective = error;
-        for (index, slot) in slots.iter().enumerate() {
-            if index == already_refused {
-                continue;
-            }
-            if let PreparedExactSlot::Prepared(item) = slot {
-                effective = self
-                    .refused_read(item.request, &item.claims, &item.plan, effective)
-                    .await;
-            }
-        }
-        effective
-    }
-
-    async fn read_rows_batch_in(
-        &self,
-        transaction: &tokio_postgres::Transaction<'_>,
-        claims: &ClaimContext,
-        plan: &ReadPlan,
-        selected_fields: &[String],
-        record_uuids: &[uuid::Uuid],
-    ) -> Result<BTreeMap<String, RecordEnvelope>, ReadServiceError> {
-        #[cfg(feature = "postgres-test")]
-        self.outrun_request_deadline_for_test(transaction).await?;
-        if let Some(party) = claims.acting_for() {
-            // A relationship grant belongs to the root, even when projecting a different entity.
-            let held = super::verify_record_acting_for_held(
-                transaction,
-                &plan.source_entity,
-                claims.access_profile(),
-                party,
-            )
-            .await
-            .map_err(|_| ReadServiceError::Unavailable)?;
-            if !held {
-                return Err(ReadServiceError::ActingForNotHeld);
-            }
-        }
-        install_evaluation_date(transaction, &self.registry, None).await?;
-        let relations = ReadRelations::collection(&plan.entity, None, selected_fields)?;
-        let mut projection = projection(&plan.entity, &relations, selected_fields, None)?;
-        let disclosure = crate::disclosure::plan(&plan.entity, claims.access_profile());
-        let field_conditions = field_withholding_conditions(&disclosure);
-        for (index, condition) in field_conditions.iter().enumerate() {
-            let when = disclosure_when_sql(&plan.entity, &relations, condition)?;
-            let column = disclosure_flag_column(index);
-            projection.push_str(&format!(", {when} AS \"{column}\""));
-        }
-        let sql = format!(
-            "SELECT {projection}
-             FROM {}
-             WHERE {} = ANY($1::uuid[])",
-            relations.from_sql, relations.id_expression,
-        );
-        #[cfg(feature = "postgres-test")]
-        self.observe_query_plan(transaction, &sql, &[(&record_uuids, Type::UUID_ARRAY)])
-            .await?;
-        let rows = transaction
-            .query_typed(&sql, &[(&record_uuids, Type::UUID_ARRAY)])
-            .await
-            .map_err(|_| ReadServiceError::Unavailable)?;
-        let mut by_id = BTreeMap::new();
-        for row in &rows {
-            let mut record = row_to_record(row, &plan.entity, selected_fields)?;
-            withhold_disclosed_fields(row, &plan.entity, &field_conditions, &mut record)?;
-            by_id.insert(record.id.clone(), record);
-        }
-        Ok(by_id)
     }
 
     #[cfg(feature = "postgres-test")]
@@ -1956,7 +1705,7 @@ fn open_members(
         .map_err(|_| ReadServiceError::FieldEncryptionUnavailable)
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RecordEnvelope {
     pub(super) id: String,
@@ -5027,188 +4776,6 @@ impl ReadFaultControl {
         }
         let _ = (self, point);
         Ok(())
-    }
-}
-
-struct PreparedExactItem<'a> {
-    request: &'a RecordReadRequest,
-    claims: ClaimContext,
-    plan: ReadPlan,
-    _attempt: AuditRequest,
-    target_id: &'a str,
-    target_uuid: uuid::Uuid,
-}
-
-enum PreparedExactSlot<'a> {
-    PreIoRefused,
-    Prepared(Box<PreparedExactItem<'a>>),
-}
-
-#[derive(Eq, PartialEq)]
-struct ExactBatchKey<'a> {
-    entity_id: &'a str,
-    claims: &'a ClaimContext,
-    selected_fields: &'a BTreeSet<String>,
-}
-
-#[derive(Eq, PartialEq)]
-struct ExactAccessLogKey<'a> {
-    entity_id: &'a str,
-    claims: &'a ClaimContext,
-    operation_id: &'a str,
-    context: &'a AuthorizedRequestContext,
-    correlation: &'a crate::correlation::RequestCorrelation,
-}
-
-#[derive(Debug, Eq, PartialEq)]
-struct ExactBatchGroup {
-    slot_indices: Vec<usize>,
-    unique_uuids: Vec<uuid::Uuid>,
-}
-
-fn partition_exact_batches<K: Eq>(items: &[(usize, K, uuid::Uuid)]) -> Vec<ExactBatchGroup> {
-    let mut group_keys: Vec<&K> = Vec::new();
-    let mut groups: Vec<ExactBatchGroup> = Vec::new();
-    for (slot_index, key, uuid) in items {
-        if let Some(position) = group_keys.iter().position(|existing| *existing == key) {
-            let group = &mut groups[position];
-            group.slot_indices.push(*slot_index);
-            if !group.unique_uuids.contains(uuid) {
-                group.unique_uuids.push(*uuid);
-            }
-        } else {
-            group_keys.push(key);
-            groups.push(ExactBatchGroup {
-                slot_indices: vec![*slot_index],
-                unique_uuids: vec![*uuid],
-            });
-        }
-    }
-    groups
-}
-
-fn materialize_exact_row(
-    records_by_id: &BTreeMap<String, RecordEnvelope>,
-    target_id: &str,
-) -> MaterializedRead {
-    MaterializedRead {
-        rows: records_by_id.get(target_id).cloned().into_iter().collect(),
-        next_cursor: None,
-        total_count: None,
-    }
-}
-
-fn partition_access_log_batches<K: Eq>(
-    items: Vec<(usize, K, String)>,
-) -> Vec<(usize, Vec<String>)> {
-    let mut group_keys: Vec<K> = Vec::new();
-    let mut groups: Vec<(usize, Vec<String>)> = Vec::new();
-    for (slot_index, key, record_id) in items {
-        if let Some(position) = group_keys.iter().position(|existing| *existing == key) {
-            groups[position].1.push(record_id);
-        } else {
-            group_keys.push(key);
-            groups.push((slot_index, vec![record_id]));
-        }
-    }
-    groups
-}
-
-#[cfg(test)]
-mod exact_group_batch_tests {
-    use std::collections::BTreeMap;
-
-    use serde_json::{json, Map};
-    use uuid::Uuid;
-
-    use super::{
-        materialize_exact_row, partition_access_log_batches, partition_exact_batches,
-        ExactBatchGroup, RecordEnvelope,
-    };
-
-    #[test]
-    fn exact_batch_partitioning_deduplicates_ids_and_preserves_input_order_and_missing_records() {
-        let id_b = Uuid::from_u128(2);
-        let id_a = Uuid::from_u128(1);
-        let id_missing = Uuid::from_u128(99);
-        let id_other = Uuid::from_u128(3);
-
-        let items = vec![
-            (0, ("person", "reader"), id_b),
-            (1, ("person", "reader"), id_a),
-            (2, ("org", "reader"), id_other),
-            (3, ("person", "reader"), id_b),
-            (4, ("person", "reader"), id_missing),
-        ];
-
-        let groups = partition_exact_batches(&items);
-        assert_eq!(
-            groups,
-            vec![
-                ExactBatchGroup {
-                    slot_indices: vec![0, 1, 3, 4],
-                    unique_uuids: vec![id_b, id_a, id_missing],
-                },
-                ExactBatchGroup {
-                    slot_indices: vec![2],
-                    unique_uuids: vec![id_other],
-                },
-            ]
-        );
-
-        // Simulate PostgreSQL returning rows in arbitrary order, omitting the missing ID.
-        let mut fetched = BTreeMap::new();
-        for (id, name, revision) in [(id_a, "Alice", 1), (id_b, "Bob", 2)] {
-            let mut data = Map::new();
-            data.insert("name".to_owned(), json!(name));
-            fetched.insert(
-                id.to_string(),
-                RecordEnvelope {
-                    id: id.to_string(),
-                    revision,
-                    data,
-                },
-            );
-        }
-
-        let projected = [id_b, id_a, id_b, id_missing]
-            .into_iter()
-            .map(|id| {
-                materialize_exact_row(&fetched, &id.to_string())
-                    .rows
-                    .into_iter()
-                    .next()
-                    .map(|record| (record.id, record.revision))
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            projected,
-            vec![
-                Some((id_b.to_string(), 2)),
-                Some((id_a.to_string(), 1)),
-                Some((id_b.to_string(), 2)),
-                None,
-            ]
-        );
-    }
-
-    #[test]
-    fn access_log_batches_group_shared_attribution_and_preserve_duplicate_reads() {
-        let id_a = Uuid::from_u128(1).to_string();
-        let id_b = Uuid::from_u128(2).to_string();
-        let id_c = Uuid::from_u128(3).to_string();
-
-        let grouped = partition_access_log_batches(vec![
-            (0, ("person", "get"), id_b.clone()),
-            (1, ("person", "get"), id_a.clone()),
-            (2, ("org", "get"), id_c.clone()),
-            (3, ("person", "get"), id_b.clone()),
-        ]);
-
-        assert_eq!(
-            grouped,
-            vec![(0, vec![id_b.clone(), id_a, id_b]), (2, vec![id_c])]
-        );
     }
 }
 

@@ -101,22 +101,6 @@ impl PilotHarness {
             ))
             .await
             .expect("pilot runtime role explicitly uses a non-UTC session timezone");
-        let (raw_probe, raw_probe_connection) = database
-            .runtime_raw_config()
-            .connect(tokio_postgres::NoTls)
-            .await
-            .expect("raw probe opens a runtime-role session without startup options");
-        let raw_probe_task = tokio::spawn(async move {
-            let _ = raw_probe_connection.await;
-        });
-        let raw_timezone: String = raw_probe
-            .query_one("SHOW timezone", &[])
-            .await
-            .expect("raw runtime-role session exposes its role default timezone")
-            .get(0);
-        assert_eq!(raw_timezone, "Asia/Bangkok");
-        drop(raw_probe);
-        raw_probe_task.abort();
         let timezone_probe_pool = database
             .runtime_config
             .build_pool()
@@ -128,9 +112,9 @@ impl PilotHarness {
         let timezone: String = timezone_probe
             .query_one("SHOW timezone", &[])
             .await
-            .expect("runtime session pins UTC at connection startup")
+            .expect("runtime session exposes its configured timezone")
             .get(0);
-        assert_eq!(timezone, "UTC");
+        assert_eq!(timezone, "Asia/Bangkok");
         drop(timezone_probe);
         drop(timezone_probe_pool);
         if sources.compiled.ddl().requires_btree_gist {
