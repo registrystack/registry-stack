@@ -5854,7 +5854,8 @@ pub struct SourceChangeMapping {
     /// The source field that carries the record's status.
     pub status_field: ExternalId,
     /// What each named source status value means here. A value it does not
-    /// name changes nothing.
+    /// name changes nothing. Each source value is 1 to 256 bytes of UTF-8
+    /// with no control characters.
     pub status_values: OrderedMap<MappedStatus>,
     /// The reconciliation guard, in percent of live entries.
     #[serde(default = "default_maximum_change_percent")]
@@ -15855,6 +15856,31 @@ outboundTls:
             assert_eq!(mapping.maximum_change_percent.get(), 5);
             assert!(bundle_contract_validator()
                 .is_valid(&bundle_contract_instance(document.as_bytes())));
+        }
+
+        /// The bound on a source status value is in bytes, in Rust and in the
+        /// contract alike: 129 two-byte characters are 129 characters but 258
+        /// bytes, so the reader refuses them although `maxLength` would not.
+        #[test]
+        fn a_status_value_is_bounded_in_bytes_as_the_contract_states() {
+            let contract: serde_json::Value = serde_norway::from_slice(include_bytes!(
+                "../../../products/evidence/contracts/bundle.schema.yaml"
+            ))
+            .expect("the bundle contract is YAML");
+            let status_values =
+                &contract["$defs"]["source-change-mapping"]["properties"]["statusValues"];
+            let description = status_values["description"].as_str().unwrap();
+            assert!(description.contains("256 bytes"), "{description}");
+            assert_eq!(status_values["propertyNames"]["maxLength"], 256);
+
+            let at_bound = "a".repeat(MAXIMUM_STATUS_VALUE_BYTES);
+            let mapping = MAPPING.replace("active:", &format!("{at_bound}:"));
+            EvidenceConfig::parse_yaml(mapping_document(&mapping).as_bytes())
+                .expect("256 bytes is within the bound");
+            let over = "é".repeat(129);
+            let mapping = MAPPING.replace("active:", &format!("{over}:"));
+            let (reason, _) = mapping_reason_and_path(&mapping);
+            assert!(reason.contains("1 to 256 bytes"), "{reason}");
         }
 
         #[test]

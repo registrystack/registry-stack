@@ -356,8 +356,15 @@ async fn attach_authentication_challenge(
     request: Request<Body>,
     next: Next,
 ) -> Response {
+    // A source-change sender authenticates by signature, never by a bearer
+    // token, so its refusal carries no bearer challenge.
+    let source_change = request.uri().path() == SOURCE_CHANGE_ROUTE;
     let mut response = next.run(request).await;
-    if response.status() == StatusCode::UNAUTHORIZED {
+    if source_change {
+        response
+            .headers_mut()
+            .remove(axum::http::header::WWW_AUTHENTICATE);
+    } else if response.status() == StatusCode::UNAUTHORIZED {
         response
             .headers_mut()
             .insert(axum::http::header::WWW_AUTHENTICATE, challenge.0);

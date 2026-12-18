@@ -1868,8 +1868,8 @@ fn openapi_document(
                             "content": problem_content(&["evidence.invalid-request"])
                         },
                         "401": {
-                            "description": "The delivery's signature, freshness or publisher binding failed",
-                            "headers": response_headers(Some(("WWW-Authenticate", authentication_challenge_header()))),
+                            "description": "The delivery's signature, freshness or publisher binding failed. The answer carries no WWW-Authenticate challenge: the sender authenticates by signature, not by a bearer token.",
+                            "headers": response_headers(None),
                             "content": problem_content(&["auth.invalid-credential"])
                         },
                         "405": {"description": "The method is not POST", "headers": response_headers(None)},
@@ -2613,6 +2613,13 @@ mod tests {
                 "platform.task-grant.development-assertion"
             ]
         );
+        let refused_source_change =
+            &document["paths"]["/status/v1/source-changes"]["post"]["responses"]["401"];
+        assert_eq!(
+            problem_codes(refused_source_change),
+            ["auth.invalid-credential"]
+        );
+        assert!(refused_source_change["headers"]["WWW-Authenticate"].is_null());
         assert_eq!(
             document["paths"]["/ready"]["get"]["responses"]["503"]["content"]
                 ["application/problem+json"]["schema"]["allOf"][1]["properties"]["code"]["enum"],

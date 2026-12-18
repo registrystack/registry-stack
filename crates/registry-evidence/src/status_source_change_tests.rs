@@ -172,6 +172,18 @@ async fn deliver(http: &TestServer, hook: &Hook) -> axum_test::TestResponse {
     deliver_signed(http, hook, HOOK_KEY, Utc::now().timestamp()).await
 }
 
+/// A refused delivery answers the closed credential problem and carries no
+/// bearer challenge: the sender authenticates by signature.
+fn assert_unauthenticated_delivery(response: &axum_test::TestResponse) {
+    assert_eq!(response.status_code(), axum::http::StatusCode::UNAUTHORIZED);
+    assert_eq!(response.header("content-type"), "application/problem+json");
+    let challenge = response.maybe_header("www-authenticate");
+    assert!(challenge.is_none(), "{challenge:?}");
+    let problem: Value = serde_json::from_str(&response.text()).expect("a problem body");
+    assert_eq!(problem["code"], "auth.invalid-credential");
+    assert_eq!(problem["status"], 401);
+}
+
 fn assert_no_content(response: &axum_test::TestResponse) {
     assert_eq!(
         response.status_code(),
@@ -447,14 +459,11 @@ fn unauthenticated_or_unrecognised_deliveries_change_nothing() {
         let suspend = || Hook::record(3, "patched", canary_values(json!("paused")));
 
         let wrong_key = deliver_signed(&http, &suspend(), OTHER_KEY, Utc::now().timestamp()).await;
-        assert_eq!(
-            wrong_key.status_code(),
-            axum::http::StatusCode::UNAUTHORIZED
-        );
+        assert_unauthenticated_delivery(&wrong_key);
 
         let stale =
             deliver_signed(&http, &suspend(), HOOK_KEY, Utc::now().timestamp() - 3600).await;
-        assert_eq!(stale.status_code(), axum::http::StatusCode::UNAUTHORIZED);
+        assert_unauthenticated_delivery(&stale);
 
         let mut proposal = suspend();
         proposal.subject = json!({"proposalReference": RECORD_REFERENCE, "proposalRevision": 3});
@@ -471,7 +480,7 @@ fn unauthenticated_or_unrecognised_deliveries_change_nothing() {
         let mut other_publisher = suspend();
         other_publisher.source = "https://other.example.org".to_owned();
         let refused = deliver(&http, &other_publisher).await;
-        assert_eq!(refused.status_code(), axum::http::StatusCode::UNAUTHORIZED);
+        assert_unauthenticated_delivery(&refused);
 
         let mut other_type = suspend();
         other_type.data["recordType"] = json!("vehicle");

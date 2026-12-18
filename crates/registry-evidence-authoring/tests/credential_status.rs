@@ -343,3 +343,21 @@ fn a_definition_with_two_lookups_cannot_map_source_changes() {
         codes(&project::validate_project(&project)).contains(&"credential-status-source-subject")
     );
 }
+
+/// The authoring schema states the status value bound in bytes, the unit the
+/// authoring check and the runtime count in.
+#[test]
+#[allow(
+    clippy::disallowed_macros,
+    reason = "the test reads the committed authoring schema at build time, not adopter input"
+)]
+fn the_authoring_schema_states_the_status_value_bound_in_bytes() {
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../registry-evidencectl/schemas/authoring/project.schema.json"
+    ))
+    .expect("the authoring schema is JSON");
+    let description = schema["$defs"]["SourceChanges"]["properties"]["statusValues"]["description"]
+        .as_str()
+        .expect("statusValues is described");
+    assert!(description.contains("256 bytes"), "{description}");
+}

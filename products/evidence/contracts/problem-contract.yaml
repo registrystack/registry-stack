@@ -36,7 +36,7 @@ response_headers:
   cache_control: no-store
   traceparent: Every response carries a W3C traceparent header whose trace identifier equals body.traceId for a problem response. A valid inbound traceparent may supply that trace identifier; otherwise Evidence mints one.
   tracestate: Caller-supplied tracestate is never echoed.
-  www_authenticate: HTTP 401 carries Bearer realm="registry-evidence".
+  www_authenticate: HTTP 401 carries Bearer realm="registry-evidence", except on POST /status/v1/source-changes, whose sender authenticates by signature and whose 401 carries no challenge.
   retry_after: "HTTP 429 alone carries Retry-After: 1."
 response_format_rules:
   negotiation: Missing Accept, */*, and exact application/jose+json select signed JWS. Only exact application/vnd.registrystack.evidence-unsigned+json selects the unsigned envelope. Duplicate, combined, parameterized, quality-weighted, or unknown negotiation returns format.unsupported before source access.
