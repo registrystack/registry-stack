@@ -533,6 +533,11 @@ fn compile_with_source_rules(
         &entities,
         &action_inventory,
     ));
+    findings.extend(statistics::mutable_dimension_findings(
+        &statistical_datasets,
+        &entities,
+        &action_inventory,
+    ));
     findings.extend(crate::access::compiled_access_findings(
         &entities,
         &action_inventory,
