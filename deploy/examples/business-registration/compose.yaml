@@ -248,6 +248,7 @@ services:
 
   postgres:
     image: postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+    shm_size: 256m
     security_opt: [no-new-privileges:true]
     environment:
       POSTGRES_PASSWORD_FILE: /run/postgres/bootstrap-password
@@ -261,6 +262,20 @@ services:
       - ssl_key_file=/run/postgres/server.key
       - -c
       - hba_file=/run/reference/pg_hba.conf
+      - -c
+      - max_connections=200
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - effective_cache_size=1GB
+      - -c
+      - work_mem=4MB
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - jit=off
+      - -c
+      - idle_in_transaction_session_timeout=60s
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ${REFERENCE_CONFIG}/postgres:/run/postgres:ro

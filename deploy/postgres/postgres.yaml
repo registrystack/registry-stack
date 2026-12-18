@@ -122,6 +122,20 @@ spec:
             - hba_file=/etc/registry-postgres/pg_hba.conf
             - -c
             - password_encryption=scram-sha-256
+            - -c
+            - max_connections=200
+            - -c
+            - shared_buffers=512MB
+            - -c
+            - effective_cache_size=2GB
+            - -c
+            - work_mem=4MB
+            - -c
+            - random_page_cost=1.1
+            - -c
+            - jit=off
+            - -c
+            - idle_in_transaction_session_timeout=60s
           env:
             - {name: PGDATA, value: /data/pgdata}
             - {name: POSTGRES_PASSWORD_FILE, value: /run/postgres-init/password}
@@ -138,8 +152,8 @@ spec:
               command: [pg_isready, -q, -h, /var/run/postgresql, -U, postgres]
             periodSeconds: 5
           resources:
-            requests: {cpu: 100m, memory: 256Mi}
-            limits: {memory: 1Gi}
+            requests: {cpu: 100m, memory: 1Gi}
+            limits: {memory: 4Gi}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -147,6 +161,7 @@ spec:
               drop: [ALL]
           volumeMounts:
             - {name: data, mountPath: /data}
+            - {name: dshm, mountPath: /dev/shm}
             - {name: tmp, mountPath: /tmp}
             - {name: socket, mountPath: /var/run/postgresql}
             - {name: tls, mountPath: /run/registry-tls, subPath: tls, readOnly: true}
@@ -156,8 +171,10 @@ spec:
         - name: data
           persistentVolumeClaim:
             claimName: registry-postgres-data
+        - name: dshm
+          emptyDir: {medium: Memory, sizeLimit: 256Mi}
         - name: tmp
-          emptyDir: {sizeLimit: 128Mi}
+          emptyDir: {sizeLimit: 256Mi}
         - name: socket
           emptyDir: {sizeLimit: 8Mi}
         - name: tls
