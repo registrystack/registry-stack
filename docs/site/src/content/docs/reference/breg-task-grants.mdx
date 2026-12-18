@@ -118,15 +118,19 @@ Submitting a Proposal freezes its task authority alongside the Proposal version 
 ## Audit
 
 - Every authenticated request with a matched allowed client records an activation-scoped keyed `clientReference` (same pseudonym as `authorization.clientPseudonym`, omitted for unrestricted verifiers). Raw client IDs, actors, and tokens never appear.
-- Terminal and refusal records for task-grant tokens (and terminal records for reads, never pre-I/O attempt or read-refusal records) include `authorization` with activation-scoped keyed pseudonyms for grant, principal, client, and approver, plus `sourceIssuer` and grant deadline (no subjects, bounds values, or purpose value).
-- Verified trusted-actor tokens record `authorization` with `actorKind: agent`, `actorPseudonym` (`act.sub`), `principalPseudonym` (represented person), and `clientPseudonym` (no grant fields). Direct tokens omit `authorization`.
+- Terminal and refusal records for task-grant tokens, including the refusal records of reads, revision reads, and pre-I/O checks, include `authorization` with activation-scoped keyed pseudonyms for grant, principal, client, and approver, plus `sourceIssuer` and grant deadline (no subjects, bounds values, or purpose value).
+- Verified trusted-actor tokens record `authorization` with `actorKind: agent`, `actorPseudonym` (`act.sub`), `principalPseudonym` (represented person), and `clientPseudonym` (no grant fields) on every terminal and refusal record, so each refused call names its actor by pseudonym. Direct tokens omit `authorization`.
+- Pre-I/O attempt records never carry `authorization`: an attempt has no decided outcome, and the refusal or terminal record that answers it carries the object with `outcome: denied` or `allowed`.
 - Immediate Actions admit task-grant tokens only when the Action permission declares the matching `taskGrant` with `actorKind: agent` and the grant bounds `action:<id>` with `invoke`. Refusals carry the `authorization` object.
 
 {/* Evidence: crates/registry-breg/src/audit.rs client_reference, pseudonym;
+    crates/registry-breg/src/audit.rs refusals_of_a_delegated_caller_name_the_actor_by_pseudonym,
+    attempts_of_a_delegated_caller_carry_no_authorization,
+    refusals_of_a_direct_caller_record_no_authorization;
     crates/registry-breg/tests/postgres_access_log.rs clientReference;
     crates/registry-breg/tests/postgres_action_task_grants.rs;
     crates/registry-breg/tests/standing_agent_ceiling.rs standing_agent_cannot_hold_an_immediate_action. */}
-{/* TODO[evidence]: no test I could name asserts which terminal and refusal records carry the authorization object, or that a read's refusal record omits it. */}
+{/* TODO[evidence]: no test I could name asserts the authorization object on a task-grant read refusal through the HTTP router. */}
 
 ## Next
 

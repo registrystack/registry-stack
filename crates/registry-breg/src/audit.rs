@@ -316,6 +316,7 @@ impl RequestAuditContext {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn client_only(client: &str) -> Self {
         Self {
             client: Some(client.to_owned()),
@@ -637,7 +638,6 @@ pub(crate) async fn begin_statistics_pre_io_audit(
         audit.profile(),
         expected,
         &event,
-        None,
     )?;
     begin_attempt(audit, event.correlation, record).await
 }
@@ -812,7 +812,6 @@ pub(crate) async fn begin_acting_for_parties_pre_io_audit(
         profile,
         expected,
         &event,
-        None,
     )?;
     begin_attempt(audit, correlation, record).await
 }
@@ -1009,7 +1008,6 @@ fn pre_io_record(
         profile,
         expected,
         event,
-        (event.kind == PreIoAuditKind::Refusal).then_some(false),
     )?;
     insert_refusal_reason(&mut record, event.refusal_reason);
     Ok(record)
@@ -1164,7 +1162,6 @@ fn action_resource_pre_io_record(
         profile,
         expected,
         event,
-        None,
     )?;
     insert_refusal_reason(&mut record, event.refusal_reason);
     Ok(record)
@@ -1178,7 +1175,7 @@ pub(crate) enum ReadPartyBasis {
 }
 
 /// Authentication matched the signed party to the header. Keep only the
-/// classification when a read refusal drops the verified call and authority.
+/// classification when a read refusal drops the verified call context.
 #[derive(Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum DirectPartyBasis {
@@ -1243,8 +1240,11 @@ fn extend_pre_io_context(
     profile: &AuditProfile,
     expected: &ExpectedRegistryIdentity,
     event: &PreIoAudit<'_>,
-    allowed: Option<bool>,
 ) -> Result<(), RegistryAuditError> {
+    // A refusal decided the call, so it names the verified authority with
+    // outcome denied. An attempt has no outcome yet: the refusal or terminal
+    // record that answers it carries the authority.
+    let allowed = (event.kind == PreIoAuditKind::Refusal).then_some(false);
     let fields = record
         .as_object_mut()
         .ok_or(RegistryAuditError::InvalidContext)?;
@@ -1367,10 +1367,7 @@ pub(crate) async fn record_read_refusal_audit(
 ) -> Result<(), RegistryAuditError> {
     let mut event = HttpRefusalAudit {
         refusal_reason: request.refusal_reason,
-        context: request
-            .requester_client
-            .as_deref()
-            .map(RequestAuditContext::client_only),
+        context: request.audit_context,
         method: request.method.into(),
         operation_id: &request.operation_id,
         target_record: request.target_record.as_deref(),
@@ -3066,6 +3063,160 @@ mod delegated_actor_audit_tests {
         )
         .expect("delegated terminal record")["authorization"]
             .clone()
+    }
+
+    const ACTIVATION: &str = "11111111-1111-4111-8111-111111111111";
+
+    fn identity() -> ExpectedRegistryIdentity {
+        ExpectedRegistryIdentity {
+            package_id: "test".to_owned(),
+            database_id: "test".to_owned(),
+            package_digest: "package-digest".to_owned(),
+            activation_id: ACTIVATION.to_owned(),
+            schema_fingerprint: "schema-fingerprint".to_owned(),
+        }
+    }
+
+    /// The refusal record a read or revision read writes for `claims`.
+    async fn read_refusal_record(claims: &VerifiedRequestClaims) -> Value {
+        let (audit, capture) = test_support::capturing(profile());
+        record_read_refusal_audit(
+            &audit,
+            &identity(),
+            crate::api::RecordReadRefusal {
+                refusal_reason: Some(ReadRefusalReason::ProfileAdmission),
+                method: HttpMethod::Get,
+                operation_id: "records.person.get".to_owned(),
+                target_record: None,
+                principal: claims.principal().map(str::to_owned),
+                caller_issuer: claims.caller_issuer().map(str::to_owned),
+                audit_context: RequestAuditContext::from_claims(claims),
+                selected_access_profile: Some("standing-agent".to_owned()),
+                purpose_present: false,
+                acting_for: None,
+                party_basis: None,
+                correlation: RequestCorrelation::breg_created(),
+            },
+        )
+        .await
+        .expect("read refusal audit");
+        let entries = capture.entries();
+        assert_eq!(entries.len(), 1);
+        entries[0]["record"].clone()
+    }
+
+    /// The pre-I/O record of a governed action and of a Proposal operation
+    /// for `claims`, under `kind`.
+    fn action_resource_records(claims: &VerifiedRequestClaims, kind: PreIoAuditKind) -> [Value; 2] {
+        let (audit, _) = test_support::capturing(profile());
+        let action = ActionClaimContext::new(
+            "register".to_owned(),
+            claims.principal().unwrap().to_owned(),
+            "standing-agent".to_owned(),
+            None,
+            Default::default(),
+        )
+        .unwrap()
+        .with_audit_context(RequestAuditContext::from_claims(claims));
+        let correlation = RequestCorrelation::breg_created();
+        let event = |operation_id| PreIoAudit {
+            kind,
+            method: HttpMethod::Post,
+            operation_id,
+            target_record: None,
+            refusal_reason: None,
+            correlation: &correlation,
+        };
+        [
+            action_pre_io_record(
+                &audit,
+                &identity(),
+                &action,
+                &event("actions.register.invoke"),
+            )
+            .expect("action pre-I/O record"),
+            proposal_pre_io_record(
+                &audit,
+                &identity(),
+                &action,
+                &event("proposals.register.start"),
+            )
+            .expect("proposal pre-I/O record"),
+        ]
+    }
+
+    fn assert_no_raw_caller_values(record: &Value) {
+        let rendered = record.to_string();
+        for raw in [ACTOR, "citizen-subject", "agent-client"] {
+            assert!(!rendered.contains(raw), "audit must not contain {raw}");
+        }
+    }
+
+    /// Every refusal of a verified delegated token names the actor by its
+    /// keyed pseudonym, with outcome denied, and never by its raw subject.
+    #[tokio::test]
+    async fn refusals_of_a_delegated_caller_name_the_actor_by_pseudonym() {
+        let claims = claims(Some(ACTOR));
+        let hasher = profile().key_hasher();
+        let reference = |class: &str, value: &str| {
+            hasher
+                .audit_reference_hash(class, ACTIVATION, value)
+                .unwrap()
+        };
+        let read = read_refusal_record(&claims).await;
+        let [action, proposal] = action_resource_records(&claims, PreIoAuditKind::Refusal);
+        for (name, record) in [
+            ("read", &read),
+            ("action", &action),
+            ("proposal", &proposal),
+        ] {
+            assert_eq!(record["phase"], "refusal", "{name}");
+            let authorization = &record["authorization"];
+            assert_eq!(
+                authorization["actorPseudonym"],
+                reference("breg-actor-v1", ACTOR),
+                "{name}: {record}"
+            );
+            assert_eq!(
+                authorization["principalPseudonym"],
+                reference("breg-principal-v1", "citizen-subject"),
+                "{name}"
+            );
+            assert_eq!(authorization["actorKind"], "agent", "{name}");
+            assert_eq!(authorization["outcome"], "denied", "{name}");
+            assert_no_raw_caller_values(record);
+        }
+        assert_eq!(read["refusalReason"], "profile_admission");
+    }
+
+    /// An attempt has no decided outcome: its answering refusal or terminal
+    /// record names the actor, so the attempt carries no authorization.
+    #[test]
+    fn attempts_of_a_delegated_caller_carry_no_authorization() {
+        for record in action_resource_records(&claims(Some(ACTOR)), PreIoAuditKind::Attempt) {
+            assert_eq!(record["phase"], "attempt");
+            assert!(record.get("authorization").is_none(), "{record}");
+            assert_no_raw_caller_values(&record);
+        }
+    }
+
+    /// A direct token with no grant and no actor keeps its refusal records
+    /// as they were: a client reference and no authorization member.
+    #[tokio::test]
+    async fn refusals_of_a_direct_caller_record_no_authorization() {
+        let claims = claims(None);
+        let client = profile()
+            .key_hasher()
+            .audit_reference_hash("breg-client-v1", ACTIVATION, "agent-client")
+            .unwrap();
+        let read = read_refusal_record(&claims).await;
+        let [action, proposal] = action_resource_records(&claims, PreIoAuditKind::Refusal);
+        for record in [&read, &action, &proposal] {
+            assert_eq!(record["phase"], "refusal");
+            assert_eq!(record["clientReference"], client);
+            assert!(record.get("authorization").is_none(), "{record}");
+            assert_no_raw_caller_values(record);
+        }
     }
 
     /// One entry records its callers under no issuer. Two entries record

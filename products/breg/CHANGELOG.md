@@ -35,6 +35,10 @@
   inspect the original package with the release line that sealed it, and
   deploy this release on a fresh database. `bregctl check` also says to keep
   the database. The `config.retired-api-version` code is unchanged.
+- Fixed: every refusal record BReg writes for a verified delegated token,
+  including read, revision read, and pre-I/O Action and Proposal refusals,
+  names the actor by its keyed `authorization.actorPseudonym` with outcome
+  `denied`. Attempt records still carry no `authorization`. Fixes #1537.
 
 ## 0.60.0
 
