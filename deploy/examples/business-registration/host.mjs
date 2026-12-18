@@ -8,7 +8,8 @@ import {
   runConnectionMigrations,
 } from './migrations.mjs'
 import {
-  STORE_CLEANUP_BATCH, initialiseStore, postgresStore, removeExpiredEntries, storePoolOptions, storeWaitMs,
+  STORE_CLEANUP_BATCH, STORE_STARTUP_WAIT_MS, initialiseStore, postgresStore, removeExpiredEntries, storePoolOptions,
+  storeWaitMs,
 } from './store.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, realpathSync } from 'node:fs'
@@ -933,25 +934,34 @@ function functionStore(store) {
   return Object.freeze({ get: operation('get'), put: operation('put'), delete: operation('delete'), list: operation('list') })
 }
 
-// Opens the service store before the host serves: its layout, then the expired entries, then the
-// same removal every ten minutes. A store that cannot open ends its pool. Closing stops the
-// removal, waits for one under way and ends the pool.
-async function openStore(mount, connect, waitMs) {
+async function openStorePool(mount, connect, waitMs) {
   const pool = await connect(mount.target, target => storePool(target, waitMs))
   pool.on('error', () => console.error('The service store lost an idle connection.'))
-  const end = () => pool.end().catch(() => console.error('The service store could not close its connections.'))
+  return pool
+}
+
+const endStorePool = pool => pool.end().catch(() => console.error('The service store could not close its connections.'))
+
+// Opens the service store before the host serves: its layout, then the expired entries, on a pool
+// of their own under the startup bound, so a function deadline neither holds startup longer nor
+// fails it sooner. The store then serves, and removes expired entries every ten minutes, on a pool
+// bounded by waitMs. A store that cannot open ends its pool. Closing stops the removal, waits for
+// one under way and ends the pool.
+async function openStore(mount, connect, waitMs) {
+  const opening = await openStorePool(mount, connect, STORE_STARTUP_WAIT_MS)
   const hasCaBundle = mount.target.ca !== undefined
   try {
-    await initialiseStore(pool).catch(error => {
+    await initialiseStore(opening).catch(error => {
       throw storeOpenError(error, hasCaBundle, 'The service store could not create its layout.')
     })
-    await removeExpired(pool).catch(error => {
+    await removeExpired(opening).catch(error => {
       throw storeOpenError(error, hasCaBundle, 'The service store could not remove expired entries.')
     })
-  } catch (error) {
-    await end()
-    throw error
+  } finally {
+    await endStorePool(opening)
   }
+  const pool = await openStorePool(mount, connect, waitMs)
+  const end = () => endStorePool(pool)
   let removing = Promise.resolve()
   const timer = setInterval(() => {
     removing = removing.then(() => removeExpired(pool))
