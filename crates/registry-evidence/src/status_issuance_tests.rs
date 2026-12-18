@@ -106,6 +106,9 @@ pub(super) async fn status_acceptance(database_url: &str) -> PreparedAcceptance 
         grant["subjectBindingModes"] = json!(["holder-bound"]);
         let requirement = configuration_requirement_mut(configuration, "adult-status");
         requirement["subjectBinding"] = json!("holder-bound");
+        // A requirement that declares status offers only representations
+        // that carry it.
+        requirement["representations"] = json!(["sd-jwt-vc", "sd-jwt-vc-batch"]);
         requirement["credentialStatus"] = json!({});
     });
     regenerate_discovery_description(&prepared.bundle_root);
