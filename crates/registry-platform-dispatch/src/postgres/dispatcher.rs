@@ -31,6 +31,11 @@ pub const LEASE_FINALIZATION_ALLOWANCE: Duration = Duration::from_secs(5);
 /// error. A caller is already failing while these run.
 const READ_BACK_BACKOFF: [Duration; 2] = [Duration::from_millis(50), Duration::from_millis(100)];
 
+/// How long one read-back waits for the job row's lock. A commit still in
+/// flight holds that lock, so the read waits for it to land or roll back;
+/// a wait past this bound leaves the outcome unknown.
+const READ_BACK_LOCK_TIMEOUT: &str = "SET LOCAL lock_timeout = '500ms'";
+
 /// Whether a COMMIT that returned `error` is known to have rolled back. Only
 /// an error the server reported at `ERROR` severity proves it. A session that
 /// ended while it committed, with a `FATAL` report or none, may have
@@ -1633,14 +1638,17 @@ impl<S: DispatchStore> Dispatcher<S> {
             .then_some(false)
     }
 
-    /// Read one row on fresh connections. `Some(false)` is represented by a
-    /// missing row at the caller; `None` means every bounded read failed.
+    /// Read one row on fresh connections, under `FOR UPDATE` with a short
+    /// lock wait, so a commit still in flight is waited for rather than read
+    /// around. `Some(false)` is represented by a missing row at the caller;
+    /// `None` means every bounded read failed or timed out on the lock.
     async fn observe(&self, key: &JobKey) -> Option<ObservedJob> {
         let table = &self.inner.table;
         let statement = format!(
             "SELECT state, generation, attempt, lease_token, expired_at IS NOT NULL
                FROM {qualified}
-              WHERE {id} = $1 AND {part} = $2",
+              WHERE {id} = $1 AND {part} = $2
+                FOR UPDATE",
             qualified = table.qualified(),
             id = table.id_column(),
             part = table.part_column(),
@@ -1652,10 +1660,22 @@ impl<S: DispatchStore> Dispatcher<S> {
             {
                 tokio::time::sleep(*wait).await;
             }
-            let Ok(client) = self.inner.store.connection().await else {
+            let Ok(mut client) = self.inner.store.connection().await else {
                 continue;
             };
-            let Ok(row) = client
+            let Ok(transaction) = client.transaction().await else {
+                continue;
+            };
+            if transaction
+                .batch_execute(READ_BACK_LOCK_TIMEOUT)
+                .await
+                .is_err()
+            {
+                continue;
+            }
+            // The read-back writes nothing: dropping the transaction rolls it
+            // back and releases the row lock.
+            let Ok(row) = transaction
                 .query_opt(&statement, &[&key.id(), &key.part()])
                 .await
             else {

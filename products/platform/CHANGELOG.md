@@ -125,6 +125,10 @@
   lists each token type, claim, grant and identity header the products read,
   what it may decide and the key that renames it. A drift check generates its
   tables from the Rust source.
+- The dispatch core reads a job back after a failed `COMMIT` under
+  `FOR UPDATE` with a 500 ms lock wait, so a commit still in flight is waited
+  for instead of journaled refused; a wait past the bound is unfinished
+  (#1604).
 
 ## 0.60.0
 
