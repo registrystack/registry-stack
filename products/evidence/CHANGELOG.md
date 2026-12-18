@@ -100,6 +100,7 @@
   `evidence.generate-identity-facts.claim-name-unsupported` refusal of
   `evidencectl generate identity-facts` and the `offers.claims` refusal of
   `evidence-oid4vci generate identity-facts` are gone with the settings.
+- `evidence-oid4vp`: when the issuer network policy refuses an issuer or a `jwksSource.uri`, the startup diagnostic now names the endpoint and the fix, never the address, under the existing codes. A `jwksSource.uri` on a cloud metadata or link-local address now refuses startup instead of the first key fetch (#2138).
 
 ## 0.60.0
 

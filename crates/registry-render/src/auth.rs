@@ -56,34 +56,42 @@ async fn entry_verifier(
             format!("authentication.oidc.issuers.{id} signing keys could not be loaded; check the issuer and configured JWKS source"),
         )
     };
+    // The issuer network policy's text names the endpoint and the remedy,
+    // never the address.
+    let oidc_refusal = |error: OidcError| {
+        error.policy_refusal().map_or_else(refuse, |refusal| {
+            RenderProblem::new(
+                ProblemKind::RuntimeInvalid,
+                format!(
+                    "authentication.oidc.issuers.{id} signing keys could not be loaded: {refusal}"
+                ),
+            )
+        })
+    };
     let core = entry.core();
     let provider = &core.provider;
-    let network = IssuerNetworkPolicy::new(provider.issuer.as_str(), provider.allow_insecure_http)
-        .map_err(|_| refuse())?;
+    IssuerNetworkPolicy::new(provider.issuer.as_str(), provider.allow_insecure_http)
+        .map_err(oidc_refusal)?;
     let keys = match &provider.jwks_source {
-        registry_platform_config::JwksSource::Discovery {} => {
+        source @ (registry_platform_config::JwksSource::Uri { .. }
+        | registry_platform_config::JwksSource::Discovery {}) => {
+            // A declared key endpoint is checked against the issuer network
+            // policy now, as a discovered one is.
             let (discovery, policy) = fetch_discovery_for_issuer(
                 &OidcDiscoveryConfig {
                     issuer: provider.issuer.to_string(),
-                    jwks_uri_override: None,
+                    jwks_uri_override: source.uri().map(ToOwned::to_owned),
                     discovery_timeout: Duration::from_secs(5),
                     max_doc_bytes: 1024 * 1024,
                 },
                 provider.allow_insecure_http,
             )
             .await
-            .map_err(|_| refuse())?;
+            .map_err(oidc_refusal)?;
             JwksFetcher::new_with_fetch_url_policy(
                 discovery.jwks_uri,
                 JwksFetcherConfig::defaults(),
                 policy,
-            )
-        }
-        registry_platform_config::JwksSource::Uri { uri } => {
-            JwksFetcher::new_with_fetch_url_policy(
-                uri.to_string(),
-                JwksFetcherConfig::defaults(),
-                network.declared_jwks_fetch_policy(),
             )
         }
         registry_platform_config::JwksSource::Static { document_ref }
@@ -1206,6 +1214,21 @@ pub(crate) mod tests {
 
     /// Builds the callers from a runtime file whose static key set is `keys`.
     async fn callers_over_static_keys(keys: &Value) -> Result<Option<Callers>, RenderProblem> {
+        callers_over_issuer(
+            "https://issuer.example.test",
+            "{type: static, documentRef: secret:file/jwks.json}",
+            keys,
+        )
+        .await
+    }
+
+    /// Builds the callers from a runtime file whose one issuer entry has
+    /// `issuer` and `jwks_source`, with `keys` in the file provider's root.
+    async fn callers_over_issuer(
+        issuer: &str,
+        jwks_source: &str,
+        keys: &Value,
+    ) -> Result<Option<Callers>, RenderProblem> {
         use std::os::unix::fs::PermissionsExt;
         let scratch = tempfile::tempdir().expect("home directory");
         let home = scratch
@@ -1219,7 +1242,7 @@ pub(crate) mod tests {
         std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600))
             .expect("owner-only key file");
         let runtime = format!(
-            "apiVersion: {}\nkind: {}\nlistener:\n  bind: 127.0.0.1:18080\npackage:\n  root: {}\nsecretProviders:\n  file:\n    root: {}\nauthentication:\n  oidc:\n    issuers:\n      main:\n        issuer: https://issuer.example.test\n        audience: urn:render:test\n        allowedClients: [portal]\n        jwksSource:\n          type: static\n          documentRef: secret:file/jwks.json\naudit:\n  path: {}\n",
+            "apiVersion: {}\nkind: {}\nlistener:\n  bind: 127.0.0.1:18080\npackage:\n  root: {}\nsecretProviders:\n  file:\n    root: {}\nauthentication:\n  oidc:\n    issuers:\n      main:\n        issuer: {issuer}\n        audience: urn:render:test\n        allowedClients: [portal]\n        jwksSource: {jwks_source}\naudit:\n  path: {}\n",
             crate::runtime::RUNTIME_API_VERSION,
             crate::runtime::RUNTIME_KIND,
             home.join("bundle").display(),
@@ -1241,6 +1264,47 @@ pub(crate) mod tests {
             .find(|key| key["kty"] == "EC")
             .expect("the corpus holds an EC key")
             .clone()
+    }
+
+    #[tokio::test]
+    async fn startup_names_the_remedy_when_the_policy_refuses_the_issuer_or_declared_keys() {
+        for (issuer, jwks_source, endpoint) in [
+            (
+                "https://169.254.169.254",
+                "{type: discovery}",
+                "issuer endpoint",
+            ),
+            (
+                "https://issuer.example.test",
+                "{type: uri, uri: https://169.254.169.254/keys}",
+                "configured JWKS endpoint",
+            ),
+        ] {
+            let problem = match callers_over_issuer(issuer, jwks_source, &json!({"keys": []})).await
+            {
+                Err(problem) => problem,
+                Ok(_) => panic!("the issuer network policy refuses the endpoint"),
+            };
+            assert_eq!(problem.kind, ProblemKind::RuntimeInvalid);
+            assert!(
+                problem.detail.contains(&format!(
+                    "{endpoint} refused by the issuer network policy: cloud metadata addresses \
+                     are never fetched"
+                )),
+                "{}",
+                problem.detail
+            );
+            assert!(
+                problem.detail.contains("authentication.oidc.issuers.main"),
+                "{}",
+                problem.detail
+            );
+            assert!(
+                !problem.detail.contains("169.254.169.254"),
+                "{}",
+                problem.detail
+            );
+        }
     }
 
     #[tokio::test]

@@ -119,6 +119,51 @@ async fn a_package_with_the_retired_api_version_is_refused_as_retired() {
     assert!(message.contains(PACKAGE_API_VERSION), "{message}");
 }
 
+#[test]
+fn development_startup_warns_of_the_insecure_http_issuer_before_opening_dependencies() {
+    let fixture = StartupFixture::new();
+    let package = PackageFixture::build(&fixture.root);
+    let config_path = fixture.write_config(&package);
+    let raw = fs::read_to_string(&config_path).expect("runtime config reads");
+    fs::write(
+        &config_path,
+        raw.replace(
+            "        issuer: http://127.0.0.1:9\n",
+            "        issuer: http://10.0.0.5:9\n        allowInsecureHttp: true\n",
+        ),
+    )
+    .expect("runtime config rewrites");
+
+    // The database URL is absent, so startup stops before any dependency
+    // opens; the posture warning is logged first.
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_breg"))
+        .arg("--runtime-config")
+        .arg(&config_path)
+        .args(["--posture", "development"])
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .env_remove("BREG_LOG")
+        .env_remove("BREG_STARTUP_TEST_DATABASE_URL")
+        .env_remove("BREG_STARTUP_TEST_MIGRATION_DATABASE_URL")
+        .output()
+        .expect("breg process runs");
+    assert!(!output.status.success());
+    let stdout = String::from_utf8(output.stdout).expect("operational stdout is UTF-8");
+    let records = stdout
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("log line is JSON"))
+        .collect::<Vec<_>>();
+    assert!(
+        records.iter().any(|record| record["level"] == "WARN"
+            && record["fields"]["error_code"] == "platform.posture.insecure-issuer-http"
+            && record["fields"]["pointer"]
+                == "/authentication/oidc/issuers/primary/allowInsecureHttp"
+            && record["fields"]["message"]
+                == "development-only setting in use; production refuses it"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("10.0.0.5"), "{stdout}");
+}
+
 struct StartupFixture {
     root: PathBuf,
     secret_root: PathBuf,

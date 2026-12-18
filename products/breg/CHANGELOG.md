@@ -275,6 +275,7 @@
   `config.removed-key`. An issuer that writes other names must write these
   names instead. `bregctl generate identity-facts` no longer refuses a renamed
   actor kind claim, because no setting can rename it.
+- When the issuer network policy refuses an issuer or a `jwksSource.uri`, BReg and `breg-mcp` startup now name the endpoint and the fix, never the address, instead of a generic OIDC refusal. A `jwksSource.uri` on a cloud metadata or link-local address now refuses startup instead of the first key fetch (#2138).
 
 ## 0.60.0
 

@@ -131,9 +131,9 @@ fn issuer_build_failure(error: IssuerBuildError) -> StartupError {
         IssuerBuildError::NetworkPolicy { error, .. } => {
             StartupError::ResourceServer(error.to_string())
         }
-        IssuerBuildError::Discovery { .. } => {
-            StartupError::ResourceServer("OIDC discovery failed".to_owned())
-        }
+        IssuerBuildError::Discovery { refusal, .. } => StartupError::ResourceServer(
+            refusal.unwrap_or_else(|| "OIDC discovery failed".to_owned()),
+        ),
         IssuerBuildError::Secret {
             field,
             reference,

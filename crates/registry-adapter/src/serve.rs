@@ -338,32 +338,34 @@ async fn issuer_keys(
     resolver: &SecretResolver,
 ) -> Result<JwksFetcher, ServeError> {
     let invalid = |what: &str| ServeError::Configuration(format!("oidc: {what}"));
-    let network = IssuerNetworkPolicy::new(oidc.issuer.as_str(), oidc.allow_insecure_http)
-        .map_err(|_| invalid("the issuer was refused"))?;
+    // The issuer network policy's text names the endpoint and the remedy,
+    // never the address.
+    let oidc_refusal = |otherwise: &str, error: OidcError| {
+        invalid(error.policy_refusal().as_deref().unwrap_or(otherwise))
+    };
+    IssuerNetworkPolicy::new(oidc.issuer.as_str(), oidc.allow_insecure_http)
+        .map_err(|error| oidc_refusal("the issuer was refused", error))?;
     Ok(match &oidc.jwks_source {
-        JwksSource::Discovery {} => {
+        source @ (JwksSource::Uri { .. } | JwksSource::Discovery {}) => {
+            // A declared key endpoint is checked against the issuer network
+            // policy now, as a discovered one is.
             let (discovery, policy) = fetch_discovery_for_issuer(
                 &OidcDiscoveryConfig {
                     issuer: oidc.issuer.to_string(),
-                    jwks_uri_override: None,
+                    jwks_uri_override: source.uri().map(ToOwned::to_owned),
                     discovery_timeout: Duration::from_secs(5),
                     max_doc_bytes: 1024 * 1024,
                 },
                 oidc.allow_insecure_http,
             )
             .await
-            .map_err(|_| invalid("discovery failed"))?;
+            .map_err(|error| oidc_refusal("discovery failed", error))?;
             JwksFetcher::new_with_fetch_url_policy(
                 discovery.jwks_uri,
                 JwksFetcherConfig::defaults(),
                 policy,
             )
         }
-        JwksSource::Uri { uri } => JwksFetcher::new_with_fetch_url_policy(
-            uri.to_string(),
-            JwksFetcherConfig::defaults(),
-            network.declared_jwks_fetch_policy(),
-        ),
         JwksSource::Static { document_ref } | JwksSource::TestIssuer { document_ref } => {
             let document = resolver
                 .resolve_public_document(document_ref)
@@ -2574,6 +2576,14 @@ authentication:
     }
 
     fn static_key_runtime() -> AdapterRuntimeConfig {
+        issuer_runtime(
+            "https://issuer.example.test",
+            serde_json::json!({"type": "static", "documentRef": "secret:file/issuer-keys.json"}),
+        )
+    }
+
+    /// A runtime whose one issuer entry has `issuer` and `jwks_source`.
+    fn issuer_runtime(issuer: &str, jwks_source: serde_json::Value) -> AdapterRuntimeConfig {
         test_runtime(serde_json::json!({
             "id": "static-key-set",
             "endpoints": [{"endpoint": "tracker", "baseUrl": "https://tracker.example.invalid"}],
@@ -2583,9 +2593,9 @@ authentication:
                 "migrationUrlRef": "secret:file/database-migration"
             },
             "oidc": {"issuers": {"primary": {
-                "issuer": "https://issuer.example.test",
+                "issuer": issuer,
                 "audience": "registry-adapter-test",
-                "jwksSource": {"type": "static", "documentRef": "secret:file/issuer-keys.json"},
+                "jwksSource": jwks_source,
                 "allowedClients": ["coordinator"]
             }}},
             "allowedPrivateCidrs": ["10.0.0.0/8"],
@@ -2604,6 +2614,43 @@ authentication:
         let resolver = SecretResolver::new([registry_platform_config::SecretProvider::File], root)
             .expect("resolver");
         authenticator(&static_key_runtime(), &resolver).await
+    }
+
+    #[tokio::test]
+    async fn startup_names_the_remedy_when_the_policy_refuses_the_issuer_or_declared_keys() {
+        let directory = tempfile::tempdir().expect("a scratch directory");
+        let resolver = SecretResolver::new(
+            [registry_platform_config::SecretProvider::File],
+            directory.path().canonicalize().expect("physical directory"),
+        )
+        .expect("resolver");
+        for (issuer, jwks_source, endpoint) in [
+            (
+                "https://169.254.169.254",
+                serde_json::json!({"type": "discovery"}),
+                "issuer endpoint",
+            ),
+            (
+                "https://issuer.example.test",
+                serde_json::json!({"type": "uri", "uri": "https://169.254.169.254/keys"}),
+                "configured JWKS endpoint",
+            ),
+        ] {
+            let error = match authenticator(&issuer_runtime(issuer, jwks_source), &resolver).await {
+                Err(error) => error,
+                Ok(_) => panic!("the issuer network policy refuses the endpoint"),
+            };
+            assert!(matches!(error, ServeError::Configuration(_)), "{error}");
+            let rendered = error.to_string();
+            assert!(
+                rendered.contains(&format!(
+                    "{endpoint} refused by the issuer network policy: cloud metadata addresses \
+                     are never fetched"
+                )),
+                "{rendered}"
+            );
+            assert!(!rendered.contains("169.254.169.254"), "{rendered}");
+        }
     }
 
     #[test]

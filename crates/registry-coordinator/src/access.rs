@@ -729,8 +729,8 @@ impl IssuerConfig {
         development: Option<&registry_platform_config::DevelopmentWitness>,
     ) -> Result<Arc<JwksFetcher>> {
         let issuer = &self.core.provider;
-        let network = IssuerNetworkPolicy::new(issuer.issuer.as_str(), issuer.allow_insecure_http)
-            .map_err(|_| refused())?;
+        IssuerNetworkPolicy::new(issuer.issuer.as_str(), issuer.allow_insecure_http)
+            .map_err(oidc_refusal)?;
         let keys = match &issuer.jwks_source {
             JwksSource::Static { document_ref } | JwksSource::TestIssuer { document_ref } => {
                 let value = secrets
@@ -754,31 +754,22 @@ impl IssuerConfig {
                     JwksFetcherConfig::defaults(),
                 ))
             }
-            source => {
-                let uri = match source {
-                    JwksSource::Uri { uri } => uri.to_string(),
-                    _ => {
-                        let (document, policy) = fetch_discovery_for_issuer(
-                            &OidcDiscoveryConfig {
-                                issuer: issuer.issuer.to_string(),
-                                jwks_uri_override: None,
-                                discovery_timeout: Duration::from_secs(5),
-                                max_doc_bytes: 1_048_576,
-                            },
-                            issuer.allow_insecure_http,
-                        )
-                        .await
-                        .map_err(|_| refused())?;
-                        return Ok(Arc::new(JwksFetcher::new_with_fetch_url_policy(
-                            document.jwks_uri,
-                            JwksFetcherConfig::defaults(),
-                            policy,
-                        )));
-                    }
-                };
-                let policy = network.declared_jwks_fetch_policy();
+            source @ (JwksSource::Uri { .. } | JwksSource::Discovery {}) => {
+                // A declared key endpoint is checked against the issuer
+                // network policy now, as a discovered one is.
+                let (document, policy) = fetch_discovery_for_issuer(
+                    &OidcDiscoveryConfig {
+                        issuer: issuer.issuer.to_string(),
+                        jwks_uri_override: source.uri().map(ToOwned::to_owned),
+                        discovery_timeout: Duration::from_secs(5),
+                        max_doc_bytes: 1_048_576,
+                    },
+                    issuer.allow_insecure_http,
+                )
+                .await
+                .map_err(oidc_refusal)?;
                 Arc::new(JwksFetcher::new_with_fetch_url_policy(
-                    uri,
+                    document.jwks_uri,
                     JwksFetcherConfig::defaults(),
                     policy,
                 ))
@@ -1141,6 +1132,16 @@ fn refused() -> CoordinatorError {
         "configure an exact OIDC issuer, admitted clients and bounded access profiles for the requester clients",
     )
 }
+/// An issuer that could not be initialized, naming the endpoint and the
+/// remedy when the issuer network policy refused it.
+fn oidc_refusal(error: OidcError) -> CoordinatorError {
+    match error.policy_refusal() {
+        Some(refusal) => CoordinatorError::new("access.configuration", refusal).suggest(
+            "Correct the issuer or jwksSource.uri of the deployment.authentication.issuers entry as the refusal says, then retry.",
+        ),
+        None => refused(),
+    }
+}
 fn access_error(field: &str, advice: &str) -> CoordinatorError {
     CoordinatorError::new(
         "coordinator.access.configuration",
@@ -1302,6 +1303,58 @@ pub(crate) mod tests {
         assert!(main.key_set().key_ids().eq(["session"]));
         assert_eq!(audience, "urn:main");
         assert_eq!(other, "urn:partner");
+    }
+
+    #[tokio::test]
+    async fn startup_names_the_remedy_when_the_policy_refuses_the_issuer_or_declared_keys() {
+        use crate::runtime::RuntimeConfig;
+
+        for (issuer, jwks_source, endpoint) in [
+            (
+                "https://169.254.169.254",
+                json!({"type": "discovery"}),
+                "issuer endpoint",
+            ),
+            (
+                "https://issuer.example.org",
+                json!({"type": "uri", "uri": "https://169.254.169.254/keys"}),
+                "configured JWKS endpoint",
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("runtime.yaml");
+            let mut document = registry_platform_yaml::Reader::new("runtime.yaml")
+                .scan(include_bytes!(
+                    "../../../products/coordinator/examples/single-flow-runtime.yaml"
+                ))
+                .unwrap()
+                .unwrap()
+                .to_json_value();
+            document["secretProviders"]["file"]["root"] = json!(root.path());
+            let main = &mut document["deployment"]["authentication"]["issuers"]["main"];
+            main["issuer"] = json!(issuer);
+            main["jwksSource"] = jwks_source;
+            std::fs::write(&path, document.to_string()).unwrap();
+            let cfg = RuntimeConfig::load(&path).unwrap();
+            let Err(error) = cfg
+                .deployment
+                .unwrap()
+                .authenticator(&cfg.secret_providers, cfg.development.as_ref())
+                .await
+            else {
+                panic!("the issuer network policy refuses the endpoint");
+            };
+            assert_eq!(error.code, "access.configuration");
+            let rendered = error.to_string();
+            assert!(
+                rendered.contains(&format!(
+                    "{endpoint} refused by the issuer network policy: cloud metadata addresses \
+                     are never fetched"
+                )),
+                "{rendered}"
+            );
+            assert!(!rendered.contains("169.254.169.254"), "{rendered}");
+        }
     }
 
     fn partner_bearer(key: &PrivateJwk, permissions: &str, id: &str) -> String {

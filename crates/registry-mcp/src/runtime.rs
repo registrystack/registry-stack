@@ -99,12 +99,25 @@ fn map_issuer_build_error(error: IssuerBuildError) -> StartupError {
         IssuerBuildError::DevelopmentOnly { field, error } => {
             startup_failure(field, error.to_string(), POSTURE_REMEDY)
         }
-        IssuerBuildError::NetworkPolicy { field, .. } => startup_failure(
+        IssuerBuildError::NetworkPolicy { field, error } => startup_failure(
             field,
-            "the issuer network policy could not be configured",
+            error.policy_refusal().unwrap_or_else(|| {
+                "the issuer network policy could not be configured".to_owned()
+            }),
             "Use the checked issuer URL and its explicit insecure-HTTP policy.",
         ),
-        IssuerBuildError::Discovery { field } => startup_failure(
+        IssuerBuildError::Discovery {
+            field,
+            refusal: Some(refusal),
+        } => startup_failure(
+            field,
+            refusal,
+            "Correct the issuer or jwksSource.uri of the resourceServer.issuers entry as the refusal says, then retry startup.",
+        ),
+        IssuerBuildError::Discovery {
+            field,
+            refusal: None,
+        } => startup_failure(
             field,
             "OpenID Connect discovery was unavailable",
             "Check issuer reachability and its discovery document, then retry startup.",

@@ -367,6 +367,90 @@ fn serve_names_the_member_but_not_the_reference_of_a_missing_secret() {
     );
 }
 
+/// The JSON log lines `serve` wrote on standard output.
+fn log_lines(outcome: &Outcome) -> Vec<Value> {
+    outcome
+        .stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("each log line is JSON"))
+        .collect()
+}
+
+#[test]
+fn serve_names_the_remedy_when_the_policy_refuses_the_issuer_or_declared_keys() {
+    for (issuer, jwks_source, endpoint) in [
+        (
+            "https://169.254.169.254",
+            "type: discovery",
+            "issuer endpoint",
+        ),
+        (
+            "https://127.0.0.1:8111",
+            "type: uri\n        uri: https://169.254.169.254/keys",
+            "configured JWKS endpoint",
+        ),
+    ] {
+        let project = Project::new();
+        project.rewrite(
+            "      issuer: https://127.0.0.1:8111\n",
+            &format!("      issuer: {issuer}\n"),
+        );
+        project.rewrite(
+            "type: uri\n        uri: http://127.0.0.1:8111/jwks.json",
+            jwks_source,
+        );
+        let outcome = project.serve_failing("info");
+        assert_eq!(outcome.code, Some(1), "{}", outcome.output());
+        let lines = log_lines(&outcome);
+        let refusal = lines.last().expect("the refusal is logged");
+        assert_eq!(refusal["level"], "ERROR");
+        let message = refusal["fields"]["message"].as_str().expect("message");
+        assert!(
+            message.contains(&format!(
+                "the inbound resource server could not be configured: {endpoint} refused by the \
+                 issuer network policy: cloud metadata addresses are never fetched"
+            )),
+            "{message}"
+        );
+        assert!(
+            !outcome.output().contains("169.254.169.254"),
+            "{}",
+            outcome.output()
+        );
+    }
+}
+
+#[test]
+fn development_serve_warns_that_allow_insecure_http_is_in_force() {
+    let project = Project::new();
+    project.rewrite(
+        "      issuer: https://127.0.0.1:8111\n",
+        "      issuer: http://10.0.0.5:8111\n      allowInsecureHttp: true\n",
+    );
+    // A missing secret stops startup after the posture is logged.
+    std::fs::remove_file(project.directory.path().join("secrets").join("audit-key"))
+        .expect("secret removes");
+    let output = Command::new(env!("CARGO_BIN_EXE_breg-mcp"))
+        .args(["--posture", "development"])
+        .args(["--runtime-config", path_text(&project.config), "serve"])
+        .env("BREG_MCP_LOG", "info")
+        .output()
+        .expect("breg-mcp runs");
+    let outcome = Outcome::of(&output);
+    assert_eq!(outcome.code, Some(1), "{}", outcome.output());
+    let lines = log_lines(&outcome);
+    assert!(
+        lines.iter().any(|line| line["level"] == "WARN"
+            && line["fields"]["error_code"] == "platform.posture.insecure-issuer-http"
+            && line["fields"]["pointer"] == "/resourceServer/issuers/main/allowInsecureHttp"
+            && line["fields"]["message"]
+                == "development-only setting in use; production refuses it"),
+        "{lines:?}"
+    );
+    let refusal = lines.last().expect("the refusal is logged");
+    assert_eq!(refusal["level"], "ERROR", "{lines:?}");
+}
+
 /// `BREG_MCP_LOG` is a closed level, not a filter: `error`, `warn`, or
 /// `info`, with the log as JSON lines on standard output. Anything else is
 /// refused by `serve` with exit status 2 before any work, so a typo can

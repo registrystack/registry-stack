@@ -339,8 +339,14 @@ pub enum IssuerBuildError {
         field: String,
         error: OidcError,
     },
+    /// Discovery, or the startup check of a declared key endpoint, failed.
+    /// `refusal` is the issuer network policy's text when the policy refused
+    /// the endpoint: it names the endpoint and the remedy, never the address.
+    /// Any other failure carries no text, because its description may carry
+    /// values.
     Discovery {
         field: String,
+        refusal: Option<String>,
     },
     Secret {
         field: String,
@@ -549,31 +555,32 @@ impl ResourceServerConfig {
                     field: format!("{base}.clientActorKinds"),
                 }
             })?;
-            let network =
-                IssuerNetworkPolicy::new(provider.issuer.as_str(), provider.allow_insecure_http)
-                    .map_err(|error| IssuerBuildError::NetworkPolicy {
-                        field: format!("{base}.issuer"),
-                        error,
-                    })?;
+            IssuerNetworkPolicy::new(provider.issuer.as_str(), provider.allow_insecure_http)
+                .map_err(|error| IssuerBuildError::NetworkPolicy {
+                    field: format!("{base}.issuer"),
+                    error,
+                })?;
             let fetcher = match &provider.jwks_source {
-                JwksSource::Uri { uri } => JwksFetcher::new_with_fetch_url_policy(
-                    uri.to_string(),
-                    JwksFetcherConfig::defaults(),
-                    network.declared_jwks_fetch_policy(),
-                ),
-                JwksSource::Discovery {} => {
+                source @ (JwksSource::Uri { .. } | JwksSource::Discovery {}) => {
+                    // A declared key endpoint is checked against the issuer
+                    // network policy now, as a discovered one is.
+                    let field = match source.uri() {
+                        Some(_) => format!("{base}.jwksSource.uri"),
+                        None => format!("{base}.discovery"),
+                    };
                     let (discovery, policy) = fetch_discovery_for_issuer(
                         &OidcDiscoveryConfig {
                             issuer: provider.issuer.to_string(),
-                            jwks_uri_override: None,
+                            jwks_uri_override: source.uri().map(ToOwned::to_owned),
                             discovery_timeout: Duration::from_secs(5),
                             max_doc_bytes: 1024 * 1024,
                         },
                         provider.allow_insecure_http,
                     )
                     .await
-                    .map_err(|_| IssuerBuildError::Discovery {
-                        field: format!("{base}.discovery"),
+                    .map_err(|error| IssuerBuildError::Discovery {
+                        field,
+                        refusal: error.policy_refusal(),
                     })?;
                     JwksFetcher::new_with_fetch_url_policy(
                         discovery.jwks_uri,
@@ -1100,6 +1107,50 @@ mod tests {
         assert_eq!(options.required_scopes, vec!["address-correction:self"]);
         assert_eq!(options.resource_name, "Address correction");
         options.validate().expect("neutral options validate");
+    }
+
+    #[tokio::test]
+    async fn issuer_build_carries_the_remedy_when_the_policy_refuses_the_issuer_or_declared_keys() {
+        for (issuer, jwks_source, field, endpoint) in [
+            (
+                "https://169.254.169.254",
+                "{type: discovery}",
+                "resourceServer.issuers.main.discovery",
+                "issuer endpoint",
+            ),
+            (
+                "https://login.example.test",
+                "{type: uri, uri: https://169.254.169.254/keys}",
+                "resourceServer.issuers.main.jwksSource.uri",
+                "configured JWKS endpoint",
+            ),
+        ] {
+            let config = resource_server_with(
+                "https://gateway.example.test/mcp",
+                issuer,
+                &format!("      jwksSource: {jwks_source}\n"),
+            );
+            let error = config
+                .build_issuer_entries(&SecretResolver::disabled(), Some(&development_witness()))
+                .await
+                .expect_err("the issuer network policy refuses the endpoint");
+            let IssuerBuildError::Discovery {
+                field: refused_field,
+                refusal: Some(refusal),
+            } = error
+            else {
+                panic!("expected a policy refusal, got {error:?}");
+            };
+            assert_eq!(refused_field, field);
+            assert!(
+                refusal.contains(&format!(
+                    "{endpoint} refused by the issuer network policy: cloud metadata addresses \
+                     are never fetched"
+                )),
+                "{refusal}"
+            );
+            assert!(!refusal.contains("169.254.169.254"), "{refusal}");
+        }
     }
 
     #[test]

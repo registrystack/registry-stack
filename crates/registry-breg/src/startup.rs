@@ -751,10 +751,19 @@ impl OperationalEvent {
                     message = record.message
                 );
             }
-            Self::StoppedWithError(StartupError::RuntimeConfig(
-                cause @ (RuntimeConfigError::InvalidDeliveryKey { .. }
-                | RuntimeConfigError::DuplicateCompletionRecipient { .. }),
-            )) => {
+            // An issuer network policy refusal names the endpoint and the
+            // remedy, never the address.
+            Self::StoppedWithError(StartupError::RuntimeConfig(cause))
+                if matches!(
+                    cause,
+                    RuntimeConfigError::InvalidDeliveryKey { .. }
+                        | RuntimeConfigError::DuplicateCompletionRecipient { .. }
+                ) || matches!(
+                    cause,
+                    RuntimeConfigError::IssuerEntry { refusal, .. }
+                        if matches!(**refusal, RuntimeConfigError::InvalidOidcPolicy(_))
+                ) =>
+            {
                 let error = record
                     .error
                     .expect("stopped-with-error records have a closed error");
@@ -2489,7 +2498,13 @@ pub fn map_runtime_config_error(error: RuntimeConfigError) -> StartupError {
         RuntimeConfigError::InvalidCursor => StartupError::Cursor,
         RuntimeConfigError::InvalidOidc => StartupError::Oidc,
         RuntimeConfigError::InvalidStaticJwks(cause) => StartupError::StaticKeySet(cause),
-        RuntimeConfigError::IssuerEntry { refusal, .. } => map_runtime_config_error(*refusal),
+        // A policy refusal is the operator's configuration to correct, so it
+        // keeps the entry it names and reaches the operator as a diagnostic.
+        RuntimeConfigError::IssuerEntry { refusal, .. }
+            if !matches!(*refusal, RuntimeConfigError::InvalidOidcPolicy(_)) =>
+        {
+            map_runtime_config_error(*refusal)
+        }
         other => StartupError::RuntimeConfig(other),
     }
 }
