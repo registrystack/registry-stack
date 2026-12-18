@@ -244,8 +244,8 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
         "          POSTGRES_DB: evidence",
     ),
     (
-        "Evidence credential status ledger PostgreSQL suites",
-        "cargo test --locked -p registry-evidence --features postgres-test --test status_ledger --test status_transitions --test status_privacy",
+        "Evidence credential status PostgreSQL suites",
+        "cargo test --locked -p registry-evidence --features postgres-test --lib --test cli --test status_ledger --test status_transitions --test status_privacy --test status_publication --test status_operator --test status_reconciliation",
     ),
     (
         "Evidence OID4VCI store PostgreSQL suite",
