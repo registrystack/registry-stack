@@ -793,6 +793,15 @@ impl Store {
         self.idle_lifetime.unwrap_or(UNBOUNDED_IDLE)
     }
 
+    /// The PostgreSQL backend, for tests that reach its connections.
+    #[cfg(all(test, feature = "postgres-test"))]
+    pub(crate) fn postgres_backend(&self) -> Option<&Postgres> {
+        match &self.backend {
+            Backend::Memory(_) => None,
+            Backend::Postgres(postgres) => Some(postgres),
+        }
+    }
+
     /// Whether the store can be reached: what readiness reports.
     pub(crate) async fn ready(&self) -> bool {
         if self.reach().is_err() {
@@ -1861,11 +1870,15 @@ impl Store {
     /// short. Returns how many sign-ins and sessions ended.
     ///
     /// Each batch waits on the database for [`postgres::STATEMENT_BOUND`] at
-    /// most. A sweep that fails closes its connection, which may still be
-    /// inside a statement, and the next sweep takes a fresh one.
+    /// most, the first one its wait for the connection included. A sweep that
+    /// fails closes its connection, which may still be inside a statement,
+    /// and the next sweep takes a fresh one.
     async fn sweep_postgres(&self, postgres: &Postgres) -> Result<(usize, usize), StoreError> {
-        let mut client = self.connection(postgres).await?;
-        let swept = self.sweep_batches(postgres, &mut client).await;
+        let first = tokio::time::Instant::now() + postgres::STATEMENT_BOUND;
+        let mut client = tokio::time::timeout_at(first, self.connection(postgres))
+            .await
+            .map_err(|_| self.unavailable(Vec::new()))??;
+        let swept = self.sweep_batches(postgres, &mut client, first).await;
         if swept.is_err() {
             postgres::discard(client);
         }
@@ -1876,8 +1889,14 @@ impl Store {
         &self,
         postgres: &Postgres,
         client: &mut deadpool_postgres::Object,
+        first: tokio::time::Instant,
     ) -> Result<(usize, usize), StoreError> {
-        let within = || tokio::time::Instant::now() + postgres::STATEMENT_BOUND;
+        let mut first = Some(first);
+        let mut within = || {
+            first
+                .take()
+                .unwrap_or_else(|| tokio::time::Instant::now() + postgres::STATEMENT_BOUND)
+        };
         let keys = postgres.keys();
         let batch = SWEEP_BATCH as usize;
         let mut sign_ins = 0;

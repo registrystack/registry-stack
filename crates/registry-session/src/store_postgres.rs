@@ -83,7 +83,8 @@ pub(crate) const RENEWAL_LIMIT: usize = POOL_SIZE / 2;
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long readiness, and each batch of a background sweep, waits for the
-/// database to answer once it holds a connection.
+/// database in all. Readiness and the first batch of a sweep count their wait
+/// for a connection inside it; a later batch reuses the sweep's connection.
 pub(crate) const STATEMENT_BOUND: Duration = Duration::from_secs(5);
 
 /// The database could not be asked. Carries no value.
@@ -199,13 +200,15 @@ impl Postgres {
     }
 
     /// Whether the database answers a statement now, within
-    /// [`STATEMENT_BOUND`]. A connection that does not answer in time is
-    /// closed, never returned to the pool.
+    /// [`STATEMENT_BOUND`] counted from the call, the wait for a connection
+    /// included. A connection that does not answer in time is closed, never
+    /// returned to the pool.
     pub(crate) async fn ready(&self) -> bool {
-        let Ok(client) = self.client().await else {
+        let deadline = Instant::now() + STATEMENT_BOUND;
+        let Ok(Ok(client)) = timeout_at(deadline, self.client()).await else {
             return false;
         };
-        match tokio::time::timeout(STATEMENT_BOUND, client.batch_execute("SELECT 1")).await {
+        match timeout_at(deadline, client.batch_execute("SELECT 1")).await {
             Ok(answer) => answer.is_ok(),
             Err(_) => {
                 discard(client);
@@ -1791,6 +1794,20 @@ mod tests {
 
     /// The store backend over `schema`, as a replica runs it.
     async fn backend(schema: &Scratch, port: Option<u16>) -> Arc<Postgres> {
+        Arc::new(owned_backend(schema, port).await)
+    }
+
+    /// A store over `schema` as a replica runs it, on the system clock.
+    async fn store_over(schema: &Scratch, port: Option<u16>) -> Arc<crate::store::Store> {
+        Arc::new(crate::store::Store::postgres(
+            Arc::new(crate::clock::SystemClock),
+            owned_backend(schema, port).await,
+            100,
+            100,
+        ))
+    }
+
+    async fn owned_backend(schema: &Scratch, port: Option<u16>) -> Postgres {
         let manager = Manager::from_config(
             backend_config(schema, port),
             NoTls,
@@ -1818,7 +1835,7 @@ mod tests {
                 "read the database clock",
             )
         };
-        Arc::new(Postgres::with_pool(pool, keys(), read_time))
+        Postgres::with_pool(pool, keys(), read_time)
     }
 
     /// The renewals of one session queue inside the replica: while one holds
@@ -1968,6 +1985,84 @@ mod tests {
         assert!(guarded(postgres.ready(), "ready again in time").await);
         schema.drop().await;
     }
+    /// Readiness answers within one bound in all, its wait for a connection
+    /// and its statement together: a connection that frees up late leaves
+    /// the statement only the time that remains.
+    #[tokio::test]
+    async fn readiness_answers_within_one_bound_across_its_connection_wait_and_statement() {
+        let schema = Scratch::migrated("ready_whole").await;
+        let relay = Relay::start().await;
+        let postgres = backend(&schema, Some(relay.port)).await;
+        let mut held = Vec::with_capacity(POOL_SIZE);
+        for _ in 0..POOL_SIZE {
+            held.push(ok(
+                guarded(postgres.client(), "a connection in time").await,
+                "a connection",
+            ));
+        }
+        relay.pause(true);
+        let started = Instant::now();
+        let ready = tokio::spawn({
+            let postgres = postgres.clone();
+            async move { postgres.ready().await }
+        });
+        tokio::time::sleep(STATEMENT_BOUND - Duration::from_secs(1)).await;
+        drop(held.pop());
+        let answered = ok(
+            guarded(ready, "readiness answers in time").await,
+            "readiness ends",
+        );
+        assert!(!answered);
+        assert!(
+            started.elapsed() <= STATEMENT_BOUND + Duration::from_secs(1),
+            "readiness took {:?}",
+            started.elapsed()
+        );
+        relay.pause(false);
+        drop(held);
+        assert!(guarded(postgres.ready(), "ready again in time").await);
+        schema.drop().await;
+    }
+
+    /// A cleanup batch answers within one bound in all, its wait for the
+    /// sweep's connection included: a connection that frees up late leaves
+    /// the first batch only the time that remains.
+    #[tokio::test]
+    async fn a_reap_answers_within_one_bound_across_its_connection_wait_and_first_batch() {
+        let schema = Scratch::migrated("reap_whole").await;
+        let relay = Relay::start().await;
+        let store = store_over(&schema, Some(relay.port)).await;
+        let postgres = ok(store.postgres_backend().ok_or(()), "a PostgreSQL store");
+        let mut held = Vec::with_capacity(POOL_SIZE);
+        for _ in 0..POOL_SIZE {
+            held.push(ok(
+                guarded(postgres.client(), "a connection in time").await,
+                "a connection",
+            ));
+        }
+        relay.pause(true);
+        let started = Instant::now();
+        let reap = tokio::spawn({
+            let store = store.clone();
+            async move { store.reap().await }
+        });
+        tokio::time::sleep(STATEMENT_BOUND - Duration::from_secs(1)).await;
+        drop(held.pop());
+        let ended = ok(
+            guarded(reap, "the reap answers in time").await,
+            "the reap ends",
+        );
+        assert_eq!(ended, (0, 0));
+        assert!(
+            started.elapsed() <= STATEMENT_BOUND + Duration::from_secs(1),
+            "the reap took {:?}",
+            started.elapsed()
+        );
+        relay.pause(false);
+        drop(held);
+        schema.drop().await;
+    }
+
     /// A sweep behind a statement that holds its table answers by its
     /// deadline, the database lets go of the abandoned statement too, and the
     /// next sweep runs once the table is free, with no restart.
