@@ -14,6 +14,9 @@
   refused credentials, a missing database, a missing schema and a migration
   role without `CREATE`. Cleanup now logs the count of unreadable expired
   sign-ins, as it does for sessions.
+- The Session guide gives sizing guidance for `session.maximumSessions` and
+  `session.maximumPendingSignIns`, measured at 10,000 and 1,000,000 stored
+  rows. No query or index changed.
 
 ## 0.60.0
 
