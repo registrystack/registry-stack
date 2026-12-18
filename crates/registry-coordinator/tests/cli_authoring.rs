@@ -792,6 +792,30 @@ fn a_refused_command_line_names_the_argument_and_the_fix_for_that_mistake() {
     assert!(action.contains("coordinatorctl package"), "{action}");
 }
 
+/// Apply refuses a malformed operator reference before it reads the runtime
+/// file, and never echoes the value.
+#[test]
+fn apply_refuses_a_malformed_operator_reference() {
+    for initial in [&[][..], &["--initial-only"][..]] {
+        let arguments = [
+            &["--runtime-config", "/absent/runtime.yaml", "apply"],
+            initial,
+        ]
+        .concat();
+        let malformed = [
+            arguments.as_slice(),
+            &["--operator-reference", "value-canary with spaces"],
+        ]
+        .concat();
+        let (message, action) = usage_error(&malformed);
+        assert_eq!(message, "invalid value for --operator-reference");
+        assert_eq!(
+            action,
+            "Correct the value of --operator-reference; `coordinatorctl apply --help` describes it."
+        );
+    }
+}
+
 #[test]
 fn check_locates_a_missing_binding_without_printing_configured_values() {
     let root = tempfile::tempdir().unwrap();

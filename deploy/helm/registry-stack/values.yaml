@@ -277,6 +277,8 @@ coordinator:
     enabled: false
     name: ""
     kind: plan
+    # Recorded as a keyed hash by apply and apply-initial when set.
+    operatorReference: ""
     ttlSecondsAfterFinished: 86400
     activeDeadlineSeconds: 1800
   # Casework's completion hook is admitted automatically when Casework is

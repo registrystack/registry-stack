@@ -5,7 +5,7 @@ use crate::{
     access::invalid_context,
     definition::{ActingFor, PartyInput, Workflow},
     protocol::{AdapterSet, ReconciliationOutcome},
-    reason::{validate_reason, CoordinatorReason},
+    reason::{validate_reason, CoordinatorReason, OperatorReference},
     runtime::{ConnectionConfig, RuntimeConfig},
 };
 use registry_platform_audit::AuditRequest;
@@ -255,6 +255,24 @@ impl Store {
             .failing(FailedCheck::Operation));
         }
         Ok(())
+    }
+    /// The keyed hash the activation ledger records for an operator
+    /// reference, scoped to one activation so the same reference never links
+    /// two activations.
+    pub fn activation_operator_reference_hash(
+        &self,
+        activation_id: Uuid,
+        reference: &OperatorReference,
+    ) -> String {
+        self.security
+            .audit_profile
+            .key_hasher()
+            .audit_reference_hash(
+                "coordinator-activation-operator-reference-v1",
+                &activation_id.to_string(),
+                reference.as_str(),
+            )
+            .expect("static audit class and nonempty reference")
     }
     pub(super) fn reference(&self, class: &str, value: &str) -> String {
         self.security

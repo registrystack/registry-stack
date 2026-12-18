@@ -14747,6 +14747,15 @@
               "environment": null
             },
             {
+              "display": "--operator-reference <REFERENCE>",
+              "description": "Change or ticket record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Recorded only as an activation-scoped keyed hash in the activation ledger and audit",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
               "display": "--format <FORMAT>",
               "description": "Output format for local reports and authenticated API responses: readable text, or one JSON report",
               "always_required": false,

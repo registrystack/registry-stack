@@ -328,6 +328,13 @@ class HelmServiceBundleTest(unittest.TestCase):
             "operations/coordinator-plan.yaml", "operations/coordinator-apply-initial.yaml",
             "operations/coordinator-deployment-status.yaml",
         } <= manifest["files"].keys())
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        operations = {v["coordinator"]["operation"]["kind"]: v["coordinator"]["operation"]
+                      for tool, args, v in calls
+                      if tool == "helm" and "templates/coordinator-operation-job.yaml" in args}
+        # Only the activation carries a reference: the placeholder the operator replaces.
+        self.assertEqual({kind: operation.get("operatorReference") for kind, operation in operations.items()},
+                         {"plan": None, "apply-initial": "reviewed-change-reference", "deployment-status": None})
         maps = json.loads((self.output / "configmaps.json").read_text())
         coordinator = next(item for item in maps["items"]
                            if item["metadata"]["name"] == "coordinator-runtime")

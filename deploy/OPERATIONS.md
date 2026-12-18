@@ -264,8 +264,9 @@ runtime ConfigMap. Keep credentials in the existing runtime and migration
 Secrets. If the browser needs the workflow API, declare the Session module
 with a dedicated Coordinator audience and include its loopback relay target.
 
-Use the v0.56.1 Coordinator image or later, which provides
-`coordinatorctl apply --initial-only`.
+Use the Coordinator image from the same release as the chart. The reviewed
+initial Job runs `coordinatorctl apply --initial-only --operator-reference`,
+which earlier images refuse.
 The operator checks the reviewed database and workflow set before it
 activates a fresh deployment. An immutable activation receipt binds the
 reviewed bundle to the precise activation ID. If initial apply committed
@@ -281,9 +282,9 @@ blocks the next `install`. Inspect its outcome. Confirm that
 If `deployment-status` shows an activation, do not delete the Job: it is
 the recovery evidence described above.
 
-The Coordinator activation records no operator reference, so an `install`
-that activates only Coordinator, while BReg reopens its active package,
-needs no `--operator-reference`. A BReg activation still needs one.
+The Coordinator activation records the operator reference as a keyed hash,
+as a BReg activation does, so an `install` that activates Coordinator needs
+`--operator-reference`, even when BReg only reopens its active package.
 
 The operator checks
 `deployment-status`, then waits for Coordinator readiness before it opens

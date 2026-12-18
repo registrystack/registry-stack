@@ -268,7 +268,7 @@ When the issuer runs in this cluster behind its own ingress, as the [ThunderID r
 
 Session uses the same three settings: `session.hostAliases`, `session.caBundleKey` and `session.networkPolicy.dependencyEgress`.
 
-Pass the `--database-id` below the same value as `identity.databaseId` in `runtime.yaml`. The claim check refuses an install when the two differ. Pass `--operator-reference` with the change or ticket reference for this installation. BReg records a keyed hash of it with the first activation, so its runtime audit profile must be keyed. Running `install` again later, for example to reopen after `stop`, activates nothing and needs no reference.
+Pass the `--database-id` below the same value as `identity.databaseId` in `runtime.yaml`. The claim check refuses an install when the two differ. Pass `--operator-reference` with the change or ticket reference for this installation. BReg records a keyed hash of it with the first activation, so its runtime audit profile must be keyed. Coordinator, when the bundle includes it, records a keyed hash of it with its first activation too. Running `install` again later, for example to reopen after `stop`, activates nothing and needs no reference.
 
 Install in three steps, in this order. First prepare the database, storage and inputs:
 

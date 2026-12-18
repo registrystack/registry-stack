@@ -267,7 +267,7 @@ async fn native_proposal_event_admits_one_run_without_conferring_apply_authority
     let runtime = RuntimeConfig::load(&config).unwrap();
     let workflows = deployment::load_workflows(deployment::config(&runtime).unwrap()).unwrap();
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
-    deployment::apply(&migration, &runtime, &workflows, &[])
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
     drop(migration);

@@ -421,7 +421,7 @@ async fn coordinator(
     let loaded = RuntimeConfig::load(&config).unwrap();
     let workflows = deployment::load_workflows(deployment::config(&loaded).unwrap()).unwrap();
     let migration = deployment::open_ctl(&loaded, true).await.unwrap();
-    deployment::apply(&migration, &loaded, &workflows, &[])
+    deployment::apply(&migration, &loaded, &workflows, &[], None)
         .await
         .unwrap();
     drop(migration);

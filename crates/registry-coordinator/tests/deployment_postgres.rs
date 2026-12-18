@@ -612,7 +612,7 @@ async fn assert_reapply_preserves_schema_and_work(
     assert_eq!(before["ledger"], json!([8]));
     assert_eq!(before["schemaVersion"], 8);
     for _ in 0..2 {
-        deployment::apply(migration, runtime, workflows, &[])
+        deployment::apply(migration, runtime, workflows, &[], None)
             .await
             .unwrap();
         deployment::check(store, runtime, workflows.digest())
@@ -857,7 +857,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         "the set digest names the workflows, not one package"
     );
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
-    let applied = deployment::apply(&migration, &runtime, &workflows, &[])
+    let applied = deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
     assert_eq!(applied.workflows_digest, workflows_digest);
@@ -2386,7 +2386,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     );
     let migration = deployment::open_ctl(&recovery_runtime, true).await.unwrap();
     assert_eq!(
-        deployment::apply(&migration, &changed_binding, &recovery_flows, &[])
+        deployment::apply(&migration, &changed_binding, &recovery_flows, &[], None)
             .await
             .unwrap_err()
             .code,
@@ -2404,7 +2404,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
             .unwrap();
         admin.execute(&format!("UPDATE {namespace}.runs SET cancel_requested=true,state='attention',restore_review_required=$2 WHERE run_id=$1"), &[&run_id, &!uncertain]).await.unwrap();
         assert_eq!(
-            deployment::apply(&migration, &changed_binding, &recovery_flows, &[])
+            deployment::apply(&migration, &changed_binding, &recovery_flows, &[], None)
                 .await
                 .unwrap_err()
                 .code,
@@ -2602,7 +2602,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     assert_eq!(tombstone["recovery"]["retryAllowed"], false);
     assert_eq!(tombstone["recovery"]["reason"], "payload-erased");
     assert!(tombstone["run"]["output"].is_null());
-    deployment::apply(&migration, &recovery_runtime, &recovery_flows, &[])
+    deployment::apply(&migration, &recovery_runtime, &recovery_flows, &[], None)
         .await
         .unwrap();
     let operator = registry_coordinator::store::Actor {
@@ -2701,7 +2701,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     assert!(recovery_runtime
         .binding_digest_for(&retired_definition.workflow)
         .is_err());
-    deployment::apply(&migration, &recovery_runtime, &recovery_flows, &[])
+    deployment::apply(&migration, &recovery_runtime, &recovery_flows, &[], None)
         .await
         .unwrap();
     let retired_inspection = http
@@ -2802,10 +2802,10 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         false
     );
     stop_service(&mut normal_child).await;
-    deployment::apply(&migration, &changed_binding, &recovery_flows, &[])
+    deployment::apply(&migration, &changed_binding, &recovery_flows, &[], None)
         .await
         .unwrap();
-    deployment::apply(&migration, &recovery_runtime, &recovery_flows, &[])
+    deployment::apply(&migration, &recovery_runtime, &recovery_flows, &[], None)
         .await
         .unwrap();
     let held = http
@@ -2901,6 +2901,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         &changed_definition_runtime,
         &changed_definition_flows,
         &[],
+        None,
     )
     .await
     .unwrap();
@@ -2961,9 +2962,15 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     .await
     .unwrap();
     assert_eq!(planned["workflows"][0]["change"], "replace", "{planned}");
-    deployment::apply(&migration, &changed_definition_runtime, &next_flows, &[])
-        .await
-        .unwrap();
+    deployment::apply(
+        &migration,
+        &changed_definition_runtime,
+        &next_flows,
+        &[],
+        None,
+    )
+    .await
+    .unwrap();
     // The existing fixture service owns its durable audit writer. Reuse that
     // custody while pinning the replacement service view to the new package.
     let next_store = recovery_store
@@ -3704,7 +3711,7 @@ async fn ordinary_start_refuses_raw_party_headers_before_workflow_authorization(
         let governed = f.pin(&TwoFlowFixture::governed_project(), "governed");
         let (_, runtime, workflows) = f.runtime("ordinary.yaml", json!([delayed, governed]));
         let migration = deployment::open_ctl(&runtime, true).await.unwrap();
-        deployment::apply(&migration, &runtime, &workflows, &[])
+        deployment::apply(&migration, &runtime, &workflows, &[], None)
             .await
             .unwrap();
         let state = runtime_http_state(&runtime, &workflows).await;
@@ -3836,7 +3843,7 @@ async fn call_context_on_request_phase_only() {
     let delayed = f.pin(&f.delayed_project, "context-delayed");
     let (_, runtime, workflows) = f.runtime("context.yaml", json!([delayed]));
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
-    deployment::apply(&migration, &runtime, &workflows, &[])
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
     let router = http::router(runtime_http_state(&runtime, &workflows).await);
@@ -4142,7 +4149,7 @@ async fn retried_start_with_another_pair_is_an_idempotency_mismatch() {
     register["authorization"]["clientAssertionAudience"] = json!(issuer.issuer());
     let (_, runtime, workflows) = f.runtime("context-read.yaml", json!([delayed]));
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
-    deployment::apply(&migration, &runtime, &workflows, &[])
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
     drop(migration);
@@ -4272,7 +4279,7 @@ async fn a_listed_client_token_for_an_unlisted_subject_is_refused_at_start_and_c
     let delayed = f.pin(&f.delayed_project, "subject-pinned-delayed");
     let (_, runtime, workflows) = f.runtime("subject-pinned.yaml", json!([delayed]));
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
-    deployment::apply(&migration, &runtime, &workflows, &[])
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
     let (origin, server) = serve_runtime(&runtime, &workflows).await;
@@ -4360,7 +4367,7 @@ async fn start_input_is_not_bound_to_the_caller_subject() {
     let delayed = f.pin(&f.delayed_project, "unbound-input-delayed");
     let (_, runtime, workflows) = f.runtime("unbound-input.yaml", json!([delayed]));
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
-    deployment::apply(&migration, &runtime, &workflows, &[])
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
     let (origin, server) = serve_runtime(&runtime, &workflows).await;
@@ -4397,7 +4404,7 @@ async fn clients_sharing_a_subject_keep_distinct_run_ownership_and_admission_key
     let delayed = f.pin(&f.delayed_project, "client-owned-delayed");
     let (_, runtime, workflows) = f.runtime("client-owned.yaml", json!([delayed.clone()]));
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
-    deployment::apply(&migration, &runtime, &workflows, &[])
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
     let state = runtime_http_state(&runtime, &workflows).await;
@@ -4558,7 +4565,7 @@ async fn check_now_answers_an_inspector_and_refuses_a_missing_wait_run_or_grant(
     let delayed = f.pin(&f.delayed_project, "check-now-delayed");
     let (_, runtime, workflows) = f.runtime("check-now.yaml", json!([delayed]));
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
-    deployment::apply(&migration, &runtime, &workflows, &[])
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
     let (origin, server) = serve_runtime(&runtime, &workflows).await;
@@ -4686,7 +4693,7 @@ async fn plan_refuses_missing_and_wrong_product_bindings_before_reporting_instal
     let delayed = f.pin(&f.delayed_project, "plan-binding-delayed");
     let (_, runtime, workflows) = f.runtime("plan-binding.yaml", json!([delayed]));
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
-    deployment::apply(&migration, &runtime, &workflows, &[])
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
     deployment::plan(&migration, &runtime, &workflows, &[])
@@ -4769,6 +4776,85 @@ async fn initial_only_apply_refuses_an_activation_since_plan_and_keeps_ordinary_
         committed["activation"]["activationId"]
     );
     assert_eq!(f.activations().await, 2);
+    f.stop().await;
+}
+
+/// Apply records the operator reference only as a keyed hash scoped to the
+/// activation. The plain reference reaches no ledger column and no audit line.
+/// An apply without a reference records no hash.
+#[tokio::test]
+async fn apply_records_only_an_activation_scoped_hash_of_the_operator_reference() {
+    const REFERENCE: &str = "OPS-REFERENCE-CANARY-1042";
+    let f = TwoFlowFixture::start().await;
+    let pin = f.pin(&f.delayed_project, "delayed");
+    let path = f.write_runtime_file("runtime.yaml", &[(DELAYED, &pin)]);
+    let unnamed = local_cli(&path, "apply", true);
+    assert!(
+        unnamed["activation"]["operatorReferenceHash"].is_null(),
+        "{unnamed}"
+    );
+    let first = local_cli_args(&path, &["apply", "--operator-reference", REFERENCE], true);
+    let second = local_cli_args(&path, &["apply", "--operator-reference", REFERENCE], true);
+    let rows: Vec<Value> = f
+        .admin
+        .query(
+            &format!(
+                "SELECT to_jsonb(a) FROM {}.coordinator_activations a ORDER BY apply_order",
+                f.namespace
+            ),
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(rows.len(), 3);
+    assert!(rows[0]["operator_reference_hash"].is_null(), "{}", rows[0]);
+    let rows = &rows[1..];
+    let key = registry_platform_audit::AuditProfile::production_from_secret_bytes(
+        zeroize::Zeroizing::new(vec![83; 32]),
+    )
+    .unwrap()
+    .key_hasher();
+    for (row, report) in rows.iter().zip([&first, &second]) {
+        let activation_id = row["activation_id"].as_str().unwrap();
+        let hash = row["operator_reference_hash"]
+            .as_str()
+            .expect("the activation records the operator reference hash");
+        assert_eq!(
+            hash,
+            key.audit_reference_hash(
+                "coordinator-activation-operator-reference-v1",
+                activation_id,
+                REFERENCE,
+            )
+            .unwrap()
+        );
+        assert_ne!(hash, REFERENCE);
+        assert!(!row.to_string().contains(REFERENCE), "{row}");
+        assert_eq!(report["activation"]["operatorReferenceHash"], hash);
+        assert!(!report.to_string().contains(REFERENCE), "{report}");
+    }
+    assert_ne!(
+        rows[0]["operator_reference_hash"], rows[1]["operator_reference_hash"],
+        "the same reference never links two activations"
+    );
+    let journal = fs::read_to_string(f.root_path.join("audit.apply.jsonl")).unwrap();
+    assert!(!journal.contains(REFERENCE));
+    let requests: Vec<Value> = journal
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|entry| entry["phase"] == "request")
+        .collect();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0]["record"]["operatorReference"].is_null());
+    for (request, row) in requests[1..].iter().zip(rows) {
+        assert_eq!(
+            request["record"]["operatorReference"],
+            row["operator_reference_hash"]
+        );
+    }
     f.stop().await;
 }
 
@@ -5027,7 +5113,7 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
     // Install both workflows in one activation.
     let (both_path, runtime, workflows) = f.runtime("both.yaml", json!([delayed_v1, governed_v1]));
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
-    let applied = deployment::apply(&migration, &runtime, &workflows, &[])
+    let applied = deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
     assert_eq!(
@@ -5342,7 +5428,7 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
         digest(&delayed_v1)
     );
     assert_eq!(planned["workflows"][1]["change"], "unchanged");
-    let applied = deployment::apply(&migration, &upgraded_runtime, &upgraded, &[])
+    let applied = deployment::apply(&migration, &upgraded_runtime, &upgraded, &[], None)
         .await
         .unwrap();
     assert_eq!(
@@ -5458,7 +5544,7 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
 
     // Rolling flow A back leaves flow B where it was.
     let governed_before = f.run_rows(GOVERNED).await;
-    let applied = deployment::apply(&migration, &runtime, &workflows, &[])
+    let applied = deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
     assert_eq!(
@@ -5483,9 +5569,15 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
         (vec![DELAYED.to_owned()], "deployment.refused"),
         (vec!["retired-flow".to_owned()], "deployment.refused"),
     ] {
-        let error = deployment::apply(&migration, &only_delayed_runtime, &only_delayed, &remove)
-            .await
-            .unwrap_err();
+        let error = deployment::apply(
+            &migration,
+            &only_delayed_runtime,
+            &only_delayed,
+            &remove,
+            None,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.code, code, "{remove:?}");
     }
     let refused = local_cli(&only_path, "plan", false);
@@ -5519,6 +5611,7 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
         &only_delayed_runtime,
         &only_delayed,
         &[GOVERNED.to_owned()],
+        None,
     )
     .await
     .unwrap();
@@ -5555,7 +5648,7 @@ async fn deployment_operators_act_on_every_flow_without_a_flow_list() {
     let governed = f.pin(&TwoFlowFixture::governed_project(), "governed");
     let (_, runtime, workflows) = f.runtime("delayed.yaml", json!([delayed.clone()]));
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
-    deployment::apply(&migration, &runtime, &workflows, &[])
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
     let store = deployment::open(&runtime, false).await.unwrap();
@@ -5639,7 +5732,7 @@ async fn deployment_operators_act_on_every_flow_without_a_flow_list() {
     // Add the governed flow. No policy changes, and the deployment operator
     // still takes every deployment-wide action against both workflows.
     let (_, both_runtime, both) = f.runtime("both.yaml", json!([delayed, governed]));
-    deployment::apply(&migration, &both_runtime, &both, &[])
+    deployment::apply(&migration, &both_runtime, &both, &[], None)
         .await
         .unwrap();
     drop(migration);
@@ -5831,7 +5924,7 @@ async fn the_service_waits_out_an_unreachable_database_and_stops_on_a_moved_acti
     f.doc["deployment"]["auditFile"] = audit;
     let (_, runtime, workflows) = f.runtime("delayed.yaml", json!([delayed.clone()]));
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
-    deployment::apply(&migration, &runtime, &workflows, &[])
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
     let store = deployment::open(&runtime, false).await.unwrap();
@@ -5905,7 +5998,7 @@ async fn the_service_waits_out_an_unreachable_database_and_stops_on_a_moved_acti
     // Applying another set of packages moves the activation under the service.
     let resumed = seen.len();
     let (_, both_runtime, both) = f.runtime("both.yaml", json!([delayed, governed]));
-    deployment::apply(&migration, &both_runtime, &both, &[])
+    deployment::apply(&migration, &both_runtime, &both, &[], None)
         .await
         .unwrap();
     assert!(!await_service_exit(&mut child).await.success());
@@ -5943,7 +6036,7 @@ async fn a_rotated_key_set_refuses_starts_and_readiness_on_the_old_runtime_file(
     let delayed = f.pin(&f.delayed_project, "delayed");
     let (_, runtime, workflows) = f.runtime("delayed.yaml", json!([delayed.clone()]));
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
-    deployment::apply(&migration, &runtime, &workflows, &[])
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
     let (origin, server) = serve_runtime(&runtime, &workflows).await;
@@ -5957,7 +6050,7 @@ async fn a_rotated_key_set_refuses_starts_and_readiness_on_the_old_runtime_file(
     f.doc["deployment"]["auditFile"] = json!(f.root_path.join("rotated-audit.jsonl"));
     let (_, rotated, rotated_flows) = f.runtime("rotated.yaml", json!([delayed]));
     let rotation = deployment::open_ctl(&rotated, true).await.unwrap();
-    deployment::apply(&rotation, &rotated, &rotated_flows, &[])
+    deployment::apply(&rotation, &rotated, &rotated_flows, &[], None)
         .await
         .unwrap();
     let secrets = f.custody_secrets().await;
@@ -6060,7 +6153,7 @@ async fn a_rotated_key_set_stops_a_service_on_the_old_runtime_file_before_it_dis
     f.doc["deployment"]["auditFile"] = audit;
     let (_, runtime, workflows) = f.runtime("delayed.yaml", json!([delayed.clone()]));
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
-    deployment::apply(&migration, &runtime, &workflows, &[])
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
     // The service polls once as it starts and then every five seconds, so no
@@ -6101,7 +6194,7 @@ async fn a_rotated_key_set_stops_a_service_on_the_old_runtime_file_before_it_dis
     f.doc["deployment"]["auditFile"] = json!(f.root_path.join("rotated-audit.jsonl"));
     let (_, rotated, rotated_flows) = f.runtime("rotated.yaml", json!([delayed]));
     let rotation = deployment::open_ctl(&rotated, true).await.unwrap();
-    deployment::apply(&rotation, &rotated, &rotated_flows, &[])
+    deployment::apply(&rotation, &rotated, &rotated_flows, &[], None)
         .await
         .unwrap();
     f.admin
@@ -6193,7 +6286,7 @@ async fn a_terminated_service_finishes_the_attempt_in_flight_and_leases_nothing_
     f.doc["deployment"]["auditFile"] = audit;
     let (_, runtime, workflows) = f.runtime("delayed.yaml", json!([delayed]));
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
-    deployment::apply(&migration, &runtime, &workflows, &[])
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
     let http = reqwest::Client::new();
@@ -6326,7 +6419,7 @@ async fn the_metrics_listener_counts_closed_series_and_leaves_the_gauge_stale_in
     f.doc["deployment"]["auditFile"] = audit;
     let (_, runtime, workflows) = f.runtime("delayed.yaml", json!([delayed]));
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
-    deployment::apply(&migration, &runtime, &workflows, &[])
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
     let http = reqwest::Client::new();
@@ -6517,7 +6610,7 @@ async fn restoring_a_two_flow_backup_keeps_every_flow_and_its_runs() {
     let governed = f.pin(&TwoFlowFixture::governed_project(), "governed");
     let (_, runtime, workflows) = f.runtime("both.yaml", json!([delayed, governed]));
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
-    deployment::apply(&migration, &runtime, &workflows, &[])
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
     drop(migration);
@@ -6593,7 +6686,7 @@ async fn restoring_a_two_flow_backup_keeps_every_flow_and_its_runs() {
     // The dump carries no grants; applying the same retained packages again
     // restores them without changing either flow.
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
-    let applied = deployment::apply(&migration, &runtime, &workflows, &[])
+    let applied = deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
     assert_eq!(
@@ -6677,7 +6770,7 @@ async fn generated_typed_client_journeys(projects: &[&str]) {
         let pin = f.pin(&project, "sdk-package");
         let (_, runtime, workflows) = f.runtime("sdk-runtime.yaml", json!([pin]));
         let migration = deployment::open_ctl(&runtime, true).await.unwrap();
-        deployment::apply(&migration, &runtime, &workflows, &[])
+        deployment::apply(&migration, &runtime, &workflows, &[], None)
             .await
             .unwrap();
         drop(migration);
@@ -7206,7 +7299,7 @@ async fn assert_retained_definition_refusal_holds_run_alone(
     let delayed_v1 = f.pin(&f.delayed_project, "held-delayed-v1");
     let (path, runtime, workflows) = f.runtime("held.yaml", json!([delayed_v1]));
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
-    deployment::apply(&migration, &runtime, &workflows, &[])
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
 
@@ -7346,7 +7439,7 @@ async fn assert_retained_definition_refusal_holds_run_alone(
     // The first apply's store still owns the apply audit companion.
     drop(migration);
     let migration = deployment::open_ctl(&runtime_v2, true).await.unwrap();
-    let applied = deployment::apply(&migration, &runtime_v2, &workflows_v2, &[])
+    let applied = deployment::apply(&migration, &runtime_v2, &workflows_v2, &[], None)
         .await
         .expect("apply is not refused because a run is held");
     assert_eq!(changes(&applied), pairs(&[(DELAYED, "replace")]));
@@ -8451,7 +8544,7 @@ async fn an_unreadable_snapshot_or_store_outage_fails_the_check_and_holds_nothin
     let delayed = f.pin(&f.delayed_project, "outage-delayed");
     let (path, runtime, workflows) = f.runtime("outage.yaml", json!([delayed]));
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
-    deployment::apply(&migration, &runtime, &workflows, &[])
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
     let (origin, server) = serve_runtime(&runtime, &workflows).await;
@@ -8538,7 +8631,7 @@ async fn access_profile_roles_and_workflow_grants_enforce_every_route_boundary()
     );
     let (_, runtime, workflows) = f.runtime("access-matrix.yaml", json!([delayed, governed]));
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
-    deployment::apply(&migration, &runtime, &workflows, &[])
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
     let (origin, server) = serve_runtime(&runtime, &workflows).await;
@@ -8862,7 +8955,7 @@ async fn operator_reason_validation_returns_value_free_pointer_problems() {
     let delayed = f.pin(&f.delayed_project, "reason-validation-delayed");
     let (_, runtime, workflows) = f.runtime("reason-validation.yaml", json!([delayed]));
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
-    deployment::apply(&migration, &runtime, &workflows, &[])
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
     let (origin, server) = serve_runtime(&runtime, &workflows).await;
@@ -9250,7 +9343,7 @@ async fn retention_http_preview_erase_and_strict_dry_run_parsing() {
     let migration = deployment::open_ctl(&runtime, true)
         .await
         .unwrap_or_else(|error| panic!("open_ctl failed: {}", error.code));
-    deployment::apply(&migration, &runtime, &workflows, &[])
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap_or_else(|error| panic!("deployment apply failed: {}", error.code));
     let (origin, server) = serve_runtime(&runtime, &workflows).await;

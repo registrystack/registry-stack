@@ -4,6 +4,7 @@ use crate::{
     access::{AccessConfig, ActsAs, Authenticator, ProfileGrants},
     definition::{Definition, MAX_SNAPSHOT_BYTES},
     protected_state::StateKeys,
+    reason::OperatorReference,
     runtime::RuntimeConfig,
     store::{HeldRun, Store, StoreSecurity, AUDIT_SCHEMA},
     CoordinatorError, Result,
@@ -1660,8 +1661,9 @@ pub async fn apply(
     runtime: &RuntimeConfig,
     workflows: &Workflows,
     remove: &[String],
+    operator_reference: Option<&OperatorReference>,
 ) -> Result<Applied> {
-    apply_with_initial_guard(store, runtime, workflows, remove, false).await
+    apply_with_initial_guard(store, runtime, workflows, remove, false, operator_reference).await
 }
 
 /// Activate a fresh deployment without replacing any committed activation.
@@ -1669,8 +1671,9 @@ pub async fn apply_initial(
     store: &Store,
     runtime: &RuntimeConfig,
     workflows: &Workflows,
+    operator_reference: Option<&OperatorReference>,
 ) -> Result<Applied> {
-    apply_with_initial_guard(store, runtime, workflows, &[], true).await
+    apply_with_initial_guard(store, runtime, workflows, &[], true, operator_reference).await
 }
 
 async fn apply_with_initial_guard(
@@ -1679,15 +1682,21 @@ async fn apply_with_initial_guard(
     workflows: &Workflows,
     remove: &[String],
     initial_only: bool,
+    operator_reference: Option<&OperatorReference>,
 ) -> Result<Applied> {
     let d = config(runtime)?;
     workflows.validate(runtime)?;
+    // The ledger and audit keep the operator's reference only as a keyed hash
+    // scoped to this activation, so the text never reaches either.
+    let activation_id = Uuid::new_v4();
+    let operator_reference_hash = operator_reference
+        .map(|reference| store.activation_operator_reference_hash(activation_id, reference));
     let audit = store
         .audit_writer()
         .begin(
             AUDIT_SCHEMA,
             Uuid::new_v4().to_string(),
-            serde_json::json!({"action":"activation.apply","workflowsDigest":workflows.digest(),"workflows":workflows.package_digests(),"removeWorkflows":remove}),
+            serde_json::json!({"action":"activation.apply","workflowsDigest":workflows.digest(),"workflows":workflows.package_digests(),"removeWorkflows":remove,"operatorReference":operator_reference_hash}),
             serde_json::json!({"outcome":"unknown"}),
         )
         .await
@@ -1768,10 +1777,10 @@ async fn apply_with_initial_guard(
         ));
     }
     let request = NewActivation {
-        activation_id: Uuid::new_v4(),
+        activation_id,
         package_digest: workflows.digest(),
         database_id: &d.database_id,
-        operator_reference_hash: None,
+        operator_reference_hash: operator_reference_hash.as_deref(),
         backup_references: &[],
         role_mode: RoleMode::Split,
         posture: runtime.posture(),

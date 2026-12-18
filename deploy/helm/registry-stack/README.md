@@ -628,6 +628,9 @@ administrator credential. `<product>.operation` then renders one Job:
 Coordinator, and `plan`, `apply` or `status` for Messaging. Set
 `serve: false` while it runs. The `apply-initial` Job ignores
 `ttlSecondsAfterFinished` and mounts the migration Secret, like `apply`.
+Set `coordinator.operation.operatorReference` to the change or ticket
+identifier for a Coordinator `apply` or `apply-initial`. The activation
+ledger records it as a keyed hash.
 
 The network policies follow the workflow. When Coordinator is served, BReg,
 Casework and Messaging admit it, Casework may reach Coordinator's completion
