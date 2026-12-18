@@ -201,6 +201,9 @@ After every other check passes, check the status in this order and stop at the f
 5. Read entry `idx`. `0` is valid, `1` is revoked, `2` is suspended. An index past the end of the
    list is an error.
 
+A fetch tells the provider that some verifier checked that list, not which credential: the list
+holds many credentials and you ask for all of it.
+
 A suspended or revoked credential is refused under every policy. Any other failure (no answer, a
 redirect, a list that is too large, expired or signed by another key) leaves the status
 unavailable, never valid. An unavailable status is refused unless the policy says
