@@ -31,9 +31,19 @@ fn stage_package(root: &Path) -> PathBuf {
 /// Run `scheduling serve` over a `stdout` audit destination with `RUST_LOG`
 /// set to `rust_log`, or removed when it is `None`.
 fn serve_with_stdout_audit(rust_log: Option<&str>) -> std::process::Output {
+    serve(rust_log, |_| {}, &[])
+}
+
+/// Run `scheduling` with `arguments` before `serve`, over the runtime
+/// document `edit` changes.
+fn serve(
+    rust_log: Option<&str>,
+    edit: impl FnOnce(&mut serde_json::Value),
+    arguments: &[&str],
+) -> std::process::Output {
     let root = canonical_tempdir();
     let package = stage_package(root.path());
-    let runtime = serde_json::json!({
+    let mut runtime = serde_json::json!({
         "apiVersion": registry_scheduling_core::SCHEDULING_RUNTIME_API_VERSION,
         "kind": "SchedulingRuntimeConfig",
         "package": {"root": package},
@@ -54,6 +64,7 @@ fn serve_with_stdout_audit(rust_log: Option<&str>) -> std::process::Output {
         "destinations": {},
         "retention": {"receiptRetentionDays": 7}
     });
+    edit(&mut runtime);
     let runtime_path = root.path().join("runtime.yaml");
     std::fs::write(
         &runtime_path,
@@ -71,7 +82,9 @@ fn serve_with_stdout_audit(rust_log: Option<&str>) -> std::process::Output {
     command
         .arg("--runtime-config")
         .arg(&runtime_path)
+        .args(arguments)
         .arg("serve")
+        .env_remove("REGISTRY_STACK_POSTURE")
         .env(
             "SCHEDULING_TEST_RUNTIME_URL",
             "postgres://scheduling@127.0.0.1:1/scheduling",
@@ -123,5 +136,28 @@ fn an_invalid_rust_log_falls_back_to_info() {
     assert!(
         stderr.contains("verified Scheduling package"),
         "an info record reaches stderr with an invalid RUST_LOG: {stderr}"
+    );
+}
+
+#[test]
+fn development_startup_warns_that_an_issuer_admits_plain_http() {
+    let output = serve(
+        None,
+        |runtime| {
+            let issuer = &mut runtime["authentication"]["oidc"]["issuers"]["main"];
+            issuer["issuer"] = serde_json::json!("http://10.0.0.5:8091");
+            issuer["allowInsecureHttp"] = serde_json::json!(true);
+        },
+        &["--posture", "development"],
+    );
+
+    // The posture is logged before the database, which nothing listens for.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.lines().any(|line| line.contains("WARN")
+            && line.contains("development-only setting in use; production refuses it")
+            && line.contains("platform.posture.insecure-issuer-http")
+            && line.contains("/authentication/oidc/issuers/main/allowInsecureHttp")),
+        "{stderr}"
     );
 }

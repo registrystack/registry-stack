@@ -640,6 +640,11 @@ pub enum RuntimeConfigError {
     /// or read.
     #[error("the OIDC issuer's signing keys could not be loaded")]
     Oidc,
+    /// The issuer network policy refused the issuer or a configured key
+    /// endpoint. The text names the endpoint and the remedy, never the
+    /// address.
+    #[error("the OIDC issuer's signing keys could not be loaded: {0}")]
+    OidcPolicy(String),
     /// An issuer entry the load checks passed could not be built. The text
     /// names the entry and what it lacked.
     #[error("the issuer configuration is inconsistent: {0}")]
@@ -666,6 +671,14 @@ fn parse_static_key_set(
         )),
         _ => RuntimeConfigError::Oidc,
     })
+}
+
+/// An issuer whose keys could not be loaded, carrying the remedy when the
+/// issuer network policy refused it.
+fn oidc_refusal(error: OidcError) -> RuntimeConfigError {
+    error
+        .policy_refusal()
+        .map_or(RuntimeConfigError::Oidc, RuntimeConfigError::OidcPolicy)
 }
 
 fn refused(findings: &[Finding]) -> String {
@@ -774,33 +787,29 @@ impl RuntimeConfig {
     ) -> Result<std::sync::Arc<JwksFetcher>, RuntimeConfigError> {
         let provider = &self.issuer(id)?.core().provider;
         let document_field = format!("authentication.oidc.issuers.{id}.jwksSource.documentRef");
-        let network =
-            IssuerNetworkPolicy::new(provider.issuer.as_str(), provider.allow_insecure_http)
-                .map_err(|_| RuntimeConfigError::Oidc)?;
+        IssuerNetworkPolicy::new(provider.issuer.as_str(), provider.allow_insecure_http)
+            .map_err(oidc_refusal)?;
         let fetcher = match &provider.jwks_source {
-            JwksSource::Discovery {} => {
+            source @ (JwksSource::Uri { .. } | JwksSource::Discovery {}) => {
+                // A declared key endpoint is checked against the issuer
+                // network policy now, as a discovered one is.
                 let (discovery, policy) = fetch_discovery_for_issuer(
                     &OidcDiscoveryConfig {
                         issuer: provider.issuer.to_string(),
-                        jwks_uri_override: None,
+                        jwks_uri_override: source.uri().map(ToOwned::to_owned),
                         discovery_timeout: std::time::Duration::from_secs(5),
                         max_doc_bytes: 1024 * 1024,
                     },
                     provider.allow_insecure_http,
                 )
                 .await
-                .map_err(|_| RuntimeConfigError::Oidc)?;
+                .map_err(oidc_refusal)?;
                 JwksFetcher::new_with_fetch_url_policy(
                     discovery.jwks_uri,
                     JwksFetcherConfig::defaults(),
                     policy,
                 )
             }
-            JwksSource::Uri { uri } => JwksFetcher::new_with_fetch_url_policy(
-                uri.to_string(),
-                JwksFetcherConfig::defaults(),
-                network.declared_jwks_fetch_policy(),
-            ),
             JwksSource::Static { document_ref } | JwksSource::TestIssuer { document_ref } => {
                 let document = secrets
                     .resolve_public_document(document_ref)
@@ -1693,6 +1702,7 @@ pub fn startup_report_with_posture(
         }
         RuntimeConfigError::SecretProviders(_)
         | RuntimeConfigError::Oidc
+        | RuntimeConfigError::OidcPolicy(_)
         | RuntimeConfigError::Inconsistent(_)
         | RuntimeConfigError::OidcJwksSecret(_)
         | RuntimeConfigError::CallContext(_) => None,
@@ -1800,6 +1810,7 @@ pub(crate) mod tests {
                 .collect(),
             RuntimeConfigError::SecretProviders(message) => vec![message],
             RuntimeConfigError::Oidc => vec!["oidc".to_owned()],
+            RuntimeConfigError::OidcPolicy(message) => vec![message],
             RuntimeConfigError::Inconsistent(message) => vec![message],
             RuntimeConfigError::OidcJwksSecret(message) => vec![message],
             RuntimeConfigError::CallContext(error) => vec![error.to_string()],
@@ -2064,6 +2075,81 @@ pub(crate) mod tests {
             ),
             Err(RuntimeConfigError::OidcJwksSecret(_))
         ));
+    }
+
+    /// The starter runtime with its issuer entry naming `issuer` and the
+    /// lines `extra` beside it.
+    fn with_issuer(issuer: &str, extra: &str) -> String {
+        let text = STARTER_RUNTIME.replace(
+            "        issuer: https://identity.example.test/realms/registry\n",
+            &format!("        issuer: {issuer}\n{extra}"),
+        );
+        assert_ne!(text, STARTER_RUNTIME, "the starter names the issuer");
+        text
+    }
+
+    #[tokio::test]
+    async fn startup_names_the_remedy_when_the_policy_refuses_the_issuer_or_declared_keys() {
+        let root = tempfile::tempdir().unwrap();
+        let resolver = SecretResolver::new(
+            [registry_platform_config::SecretProvider::File],
+            root.path(),
+        )
+        .unwrap();
+        for (issuer, extra, endpoint) in [
+            ("https://169.254.169.254", "", "issuer endpoint"),
+            (
+                "https://identity.example.test/realms/registry",
+                "        jwksSource: {type: uri, uri: https://169.254.169.254/keys}\n",
+                "configured JWKS endpoint",
+            ),
+        ] {
+            let config = parse(&with_issuer(issuer, extra)).unwrap();
+            let error = config
+                .jwks_fetcher("main", &resolver)
+                .await
+                .expect_err("the issuer network policy refuses the endpoint");
+            let rendered = error.to_string();
+            assert!(
+                rendered.starts_with("the OIDC issuer's signing keys could not be loaded: "),
+                "{rendered}"
+            );
+            assert!(
+                rendered.contains(&format!(
+                    "{endpoint} refused by the issuer network policy: cloud metadata addresses \
+                     are never fetched"
+                )),
+                "{rendered}"
+            );
+            assert!(!rendered.contains("169.254.169.254"), "{rendered}");
+        }
+    }
+
+    #[test]
+    fn plain_http_beyond_loopback_needs_allow_insecure_http() {
+        let development = DeclaredPosture {
+            posture: Posture::Development,
+            source: PostureSource::Flag,
+        };
+        let refused = parse_with_posture(&with_issuer("http://10.0.0.5:8091", ""), development)
+            .expect_err("plain http beyond loopback is refused without the opt-in");
+        assert!(
+            refused.to_string().contains("allowInsecureHttp"),
+            "{refused}"
+        );
+        let config = parse_with_posture(
+            &with_issuer("http://10.0.0.5:8091", "        allowInsecureHttp: true\n"),
+            development,
+        )
+        .expect("the opt-in admits plain http in development");
+        assert!(
+            config
+                .issuer("main")
+                .unwrap()
+                .core()
+                .provider
+                .allow_insecure_http
+        );
     }
 
     #[test]

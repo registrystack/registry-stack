@@ -582,6 +582,60 @@ async fn production_and_development_refusals_preserve_status_and_posture_detail(
     }
 }
 
+#[test]
+fn startup_names_the_remedy_when_the_policy_refuses_the_issuer_or_declared_keys() {
+    let binary = PathBuf::from(env!("CARGO_BIN_EXE_registry-mcp"));
+    let gateway_key =
+        generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("gateway fixture private key");
+    for (issuer, jwks_uri, field, endpoint) in [
+        (
+            "https://169.254.169.254",
+            None,
+            "resourceServer.issuers.main.discovery",
+            "issuer endpoint",
+        ),
+        (
+            "https://login.example.invalid",
+            Some("https://169.254.169.254/keys"),
+            "resourceServer.issuers.main.jwksSource.uri",
+            "configured JWKS endpoint",
+        ),
+    ] {
+        let scratch = private_scratch().expect("serve scratch directory");
+        let runtime = support::write_runtime(
+            scratch.path(),
+            support::free_address(),
+            issuer,
+            jwks_uri.unwrap_or("https://login.example.invalid/jwks"),
+            "http://127.0.0.1:1/token",
+            "http://127.0.0.1:1/",
+            &gateway_key,
+        );
+        if jwks_uri.is_none() {
+            let text = std::fs::read_to_string(&runtime).expect("runtime reads");
+            let mut value: serde_json::Value = serde_json::from_str(&text).expect("runtime JSON");
+            value["resourceServer"]["issuers"]["main"]["jwksSource"] =
+                serde_json::json!({"type": "discovery"});
+            std::fs::write(&runtime, serde_json::to_vec_pretty(&value).unwrap())
+                .expect("runtime writes");
+        }
+        let output = support::ServiceProcess::start(&binary, &runtime).finish();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(!output.status.success(), "{stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "MCP startup failed at {field}: {endpoint} refused by the issuer network \
+                 policy: cloud metadata addresses are never fetched"
+            )),
+            "{stderr}"
+        );
+        assert!(stderr.contains("as the refusal says"), "{stderr}");
+        assert!(!stderr.contains("169.254.169.254"), "{stderr}");
+        assert!(!stdout.contains("169.254.169.254"), "{stdout}");
+    }
+}
+
 fn private_scratch() -> std::io::Result<tempfile::TempDir> {
     use std::os::unix::fs::PermissionsExt as _;
 

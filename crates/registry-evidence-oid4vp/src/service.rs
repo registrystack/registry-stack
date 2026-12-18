@@ -397,6 +397,9 @@ impl VerifierService {
     }
 }
 
+const POLICY_REFUSAL_ACTION: &str =
+    "Correct the issuer or jwksSource.uri of the issuer entry as the refusal says.";
+
 fn issuer_unavailable(role: &str, error: &AuthSetupError) -> StartupError {
     let (pointer, error) = if let AuthSetupError::Entry { id, member, source } = error {
         (format!("{role}/issuers/{id}/{member}"), source.as_ref())
@@ -410,10 +413,16 @@ fn issuer_unavailable(role: &str, error: &AuthSetupError) -> StartupError {
             "evidence.oid4vp.invalid-issuer", pointer, message.clone(),
             "Correct the issuer entries and check the runtime file again.",
         ),
-        AuthSetupError::Issuer => return StartupError::new(
+        AuthSetupError::Issuer(None) => return StartupError::new(
             "evidence.oid4vp.invalid-issuer", pointer, "the issuer or its key source is invalid",
             "Correct the issuer and its key source.",
         ),
+        // The issuer network policy refused an endpoint: its text names the
+        // endpoint and the remedy, never the address.
+        AuthSetupError::Issuer(Some(refusal)) => return StartupError::new(
+            "evidence.oid4vp.invalid-issuer", pointer, refusal.clone(), POLICY_REFUSAL_ACTION,
+        ),
+        AuthSetupError::Discovery(Some(refusal)) => (refusal.clone(), POLICY_REFUSAL_ACTION),
         AuthSetupError::StaticKeySet(refusal) => (
             refusal.clone(),
             "Replace the document behind jwksSource.documentRef with a public key set that follows the rule named here.",

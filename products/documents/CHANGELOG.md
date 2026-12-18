@@ -23,6 +23,7 @@
   object fetches), and replaced nullable `IS NULL OR` predicates in operator
   and paginated list queries with direct sargable filters.
 - BREAKING: a project whose operator profile (`actsAs: operator`) declares any `actorKind` other than `human` is refused at load with `documents.project.operator-not-human` at that profile's `actorKind`. Operators replay and discard held work, and only a named person makes such a change, so a service token never reaches the operator routes. Migration: set `actorKind: human` on every operator profile and give its console a person's sign-in. `documentsctl check` reports the profile before you package.
+- When the issuer network policy refuses an issuer or a `jwksSource.uri`, the startup refusal now names the endpoint and the fix instead of only saying the signing keys could not be loaded. A `jwksSource.uri` on a cloud metadata or link-local address now refuses startup instead of the first key fetch (#2138).
 
 ## 0.60.0
 

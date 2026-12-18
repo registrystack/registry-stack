@@ -1411,3 +1411,41 @@ async fn a_deferred_scope_claim_is_absent_from_explicit_settings() {
         );
     }
 }
+
+#[tokio::test]
+async fn startup_names_the_remedy_when_the_policy_refuses_the_issuer_or_declared_keys() {
+    for (issuer, jwks_source, endpoint) in [
+        (
+            "https://169.254.169.254",
+            "{type: discovery}",
+            "issuer endpoint",
+        ),
+        (
+            "https://issuer.invalid",
+            "{type: uri, uri: https://169.254.169.254/keys}",
+            "configured JWKS endpoint",
+        ),
+    ] {
+        let harness = Harness::new(&Options::default()).await;
+        let entry = format!(
+            "    first:\n      issuer: {issuer}\n      audience: resource\n      jwksSource: {jwks_source}\n      allowedClients: [portal]\n"
+        );
+        write_issuer_sets(&harness, &entry, &entry);
+        let error = harness
+            .try_service()
+            .await
+            .expect_err("the issuer network policy refuses the endpoint");
+        let diagnostic = error.diagnostic();
+        assert_eq!(diagnostic.code, "evidence.oid4vp.issuer-unavailable");
+        assert_eq!(diagnostic.path, "/applicantTokens/issuers/first/jwksSource");
+        assert!(
+            diagnostic.message.contains(&format!(
+                "{endpoint} refused by the issuer network policy: cloud metadata addresses are never fetched"
+            )),
+            "{}",
+            diagnostic.message
+        );
+        assert!(!diagnostic.message.contains("169.254.169.254"));
+        assert!(!diagnostic.suggested_action.contains("169.254.169.254"));
+    }
+}

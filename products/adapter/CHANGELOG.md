@@ -107,6 +107,7 @@
   A retry sends the URL the attempt started with. The outcome still comes
   only from the provider status. Opening checkout from the typed payment API
   is not available yet (#3399).
+- When the issuer network policy refuses an issuer or a `jwksSource.uri`, the startup refusal now names the endpoint and the fix, never the address. A `jwksSource.uri` on a cloud metadata or link-local address now refuses startup instead of the first key fetch (#2138).
 
 ## 0.60.0
 

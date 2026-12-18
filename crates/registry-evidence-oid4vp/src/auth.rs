@@ -61,18 +61,29 @@ pub enum AuthSetupError {
         member: &'static str,
         source: Box<AuthSetupError>,
     },
-    #[error("the issuer or its key source is invalid")]
-    Issuer,
+    /// The issuer was refused, with the issuer network policy's text when the
+    /// policy refused it. The text names the endpoint and the remedy, never
+    /// the address.
+    #[error("the issuer or its key source is invalid{}", refusal_suffix(.0))]
+    Issuer(Option<String>),
     #[error("{0}")]
     Configuration(String),
-    #[error("the issuer key set could not be discovered")]
-    Discovery,
+    /// Discovery or the key endpoint check failed, with the issuer network
+    /// policy's text when the policy refused an endpoint.
+    #[error("the issuer key set could not be discovered{}", refusal_suffix(.0))]
+    Discovery(Option<String>),
     #[error("the static key set secret could not be read")]
     StaticKeySecret,
     /// The validator's account of the rule the document broke. It names a key
     /// position and a member, never a value.
     #[error("the static key set is not a valid JWKS: {0}")]
     StaticKeySet(String),
+}
+
+fn refusal_suffix(refusal: &Option<String>) -> String {
+    refusal
+        .as_deref()
+        .map_or_else(String::new, |text| format!(": {text}"))
 }
 
 /// Verifies bearer tokens for one role and extracts the caller.
@@ -156,11 +167,11 @@ impl TokenAuthenticator {
                 .await
                 .map_err(|error| {
                     let member = match error {
-                        AuthSetupError::Issuer => "issuer",
+                        AuthSetupError::Issuer(_) => "issuer",
                         AuthSetupError::StaticKeySecret | AuthSetupError::StaticKeySet(_) => {
                             "jwksSource/documentRef"
                         }
-                        AuthSetupError::Discovery => "jwksSource",
+                        AuthSetupError::Discovery(_) => "jwksSource",
                         _ => "jwksSource",
                     };
                     at(member, error)
@@ -192,18 +203,15 @@ impl TokenAuthenticator {
         secrets: &SecretResolver,
     ) -> Result<JwksFetcher, AuthSetupError> {
         let issuer = provider.issuer.to_string();
-        let network = IssuerNetworkPolicy::new(&issuer, provider.allow_insecure_http)
-            .map_err(|_| AuthSetupError::Issuer)?;
+        IssuerNetworkPolicy::new(&issuer, provider.allow_insecure_http)
+            .map_err(|error| AuthSetupError::Issuer(error.policy_refusal()))?;
         let fetcher = match &provider.jwks_source {
-            JwksSource::Uri { uri } => JwksFetcher::new_with_fetch_url_policy(
-                uri.to_string(),
-                JwksFetcherConfig::defaults(),
-                network.declared_jwks_fetch_policy(),
-            ),
-            JwksSource::Discovery {} => {
+            source @ (JwksSource::Uri { .. } | JwksSource::Discovery {}) => {
+                // A declared key endpoint is checked against the issuer network
+                // policy now, as a discovered one is.
                 let discovery = OidcDiscoveryConfig {
                     issuer: issuer.clone(),
-                    jwks_uri_override: None,
+                    jwks_uri_override: source.uri().map(ToOwned::to_owned),
                     discovery_timeout: Duration::from_secs(5),
                     max_doc_bytes: 1024 * 1024,
                 };
@@ -212,7 +220,7 @@ impl TokenAuthenticator {
                     provider.allow_insecure_http,
                 )
                 .await
-                .map_err(|_| AuthSetupError::Discovery)?;
+                .map_err(|error| AuthSetupError::Discovery(error.policy_refusal()))?;
                 JwksFetcher::new_with_fetch_url_policy(
                     document.jwks_uri,
                     JwksFetcherConfig::defaults(),

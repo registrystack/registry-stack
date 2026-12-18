@@ -32,8 +32,8 @@ use registry_platform_httputil::destination::{
 use registry_platform_oidc::call_context::{CallContextVerifier, CallContextVerifierConfigError};
 use registry_platform_oidc::{
     fetch_discovery_for_issuer, public_jwks_document, AccessTokenAlgorithm, DeclaredKinds,
-    IssuerNetworkPolicy, JwksFetcher, JwksFetcherConfig, OidcDiscoveryConfig, StaticJwksError,
-    TokenVerifierConfig,
+    IssuerNetworkPolicy, JwksFetcher, JwksFetcherConfig, OidcDiscoveryConfig, OidcError,
+    StaticJwksError, TokenVerifierConfig,
 };
 use registry_platform_yaml::{
     lookalike_local_id_pairs, Diagnostic, LocalId, Related, Report, RetiredApiVersion, Severity,
@@ -480,6 +480,11 @@ pub enum RuntimeConfigError {
     UnsafePackageRoot,
     #[error("runtime configuration contains an invalid OIDC binding")]
     InvalidOidc,
+    /// The issuer network policy refused the issuer or a declared key
+    /// endpoint. The text names the endpoint and the remedy, never the
+    /// address.
+    #[error("runtime configuration contains an invalid OIDC binding: {0}")]
+    InvalidOidcPolicy(String),
     #[error("authentication.callContext is required when an access profile grants mandateChecks")]
     MandateChecksWithoutCallContext,
     #[error(transparent)]
@@ -594,7 +599,9 @@ impl RuntimeConfigError {
             Self::InvalidPackage => "breg.runtime.invalid-package",
             Self::PackageRootUnavailable => "breg.runtime.package-root-unavailable",
             Self::UnsafePackageRoot => "breg.runtime.unsafe-package-root",
-            Self::InvalidOidc | Self::InvalidStaticJwks(_) => "breg.runtime.invalid-oidc",
+            Self::InvalidOidc | Self::InvalidOidcPolicy(_) | Self::InvalidStaticJwks(_) => {
+                "breg.runtime.invalid-oidc"
+            }
             Self::InvalidOidcLeeway { .. } => "breg.runtime.invalid-oidc-leeway",
             Self::IssuerEntry { refusal, .. } => refusal.code(),
             Self::IssuerSet(problems) => problems
@@ -652,7 +659,9 @@ impl RuntimeConfigError {
             Self::DatabaseTransport(error) => error.database_pointer(),
             Self::InvalidPackage => "/package",
             Self::PackageRootUnavailable | Self::UnsafePackageRoot => "/package/root",
-            Self::InvalidOidc | Self::InvalidStaticJwks(_) => ISSUERS_POINTER,
+            Self::InvalidOidc | Self::InvalidOidcPolicy(_) | Self::InvalidStaticJwks(_) => {
+                ISSUERS_POINTER
+            }
             Self::MandateChecksWithoutCallContext => "/authentication/callContext",
             Self::CallContext(_) => "/authentication/callContext/jwksSource/documentRef",
             Self::InvalidOidcLeeway { pointer } | Self::IssuerEntry { pointer, .. } => pointer,
@@ -723,6 +732,9 @@ impl RuntimeConfigError {
             Self::UnsafePackageRoot => "Point package.root at a path with no symbolic link in it.",
             Self::InvalidOidc => {
                 "Correct each authentication.oidc.issuers entry and authentication.authorityClaims: use an https issuer, loopback http, or (in development only) set allowInsecureHttp: true on the entry of a declared non-loopback http issuer; keep values bounded without whitespace, list entries distinct, and claim names non-repeating."
+            }
+            Self::InvalidOidcPolicy(_) => {
+                "Correct the issuer or jwksSource.uri of the authentication.oidc.issuers entry as the refusal says."
             }
             Self::MandateChecksWithoutCallContext => "Add authentication.callContext with Session's trust domain and public key set.",
             Self::CallContext(_) => "Mount Session's public ES256 key set at the file named by authentication.callContext.jwksSource.documentRef.",
@@ -2102,6 +2114,7 @@ impl RuntimeConfig {
                     .await
                     .map_err(|refusal| match refusal {
                         RuntimeConfigError::InvalidOidc
+                        | RuntimeConfigError::InvalidOidcPolicy(_)
                         | RuntimeConfigError::InvalidStaticJwks(_) => {
                             RuntimeConfigError::IssuerEntry {
                                 pointer: entry_pointer(&entry.id),
@@ -3404,10 +3417,15 @@ impl OidcVerifierConfig {
         }
     }
 
+    /// Discovery at the issuer, with the JWKS URI a `uri` key source
+    /// declares in place of the discovered one.
     pub fn discovery_config(&self) -> OidcDiscoveryConfig {
         OidcDiscoveryConfig {
             issuer: self.issuer.clone(),
-            jwks_uri_override: None,
+            jwks_uri_override: match &self.jwks_source {
+                OidcJwksSource::Uri { uri } => Some(uri.clone()),
+                OidcJwksSource::Discovery | OidcJwksSource::Static { .. } => None,
+            },
             discovery_timeout: self.jwks_cache.request_timeout,
             max_doc_bytes: self.jwks_cache.max_document_bytes,
         }
@@ -3446,24 +3464,17 @@ impl OidcVerifierConfig {
     }
 
     pub(crate) async fn key_source(&self, resolver: &SecretResolver) -> Result<Arc<JwksFetcher>> {
-        let network = IssuerNetworkPolicy::new(&self.issuer, self.allow_insecure_http)
-            .map_err(|_| RuntimeConfigError::InvalidOidc)?;
+        IssuerNetworkPolicy::new(&self.issuer, self.allow_insecure_http).map_err(oidc_refusal)?;
         match &self.jwks_source {
-            OidcJwksSource::Discovery => {
+            OidcJwksSource::Discovery | OidcJwksSource::Uri { .. } => {
+                // A declared key endpoint is checked against the issuer
+                // network policy now, as a discovered one is.
                 let (discovery, policy) =
                     fetch_discovery_for_issuer(&self.discovery_config(), self.allow_insecure_http)
                         .await
-                        .map_err(|_| RuntimeConfigError::InvalidOidc)?;
+                        .map_err(oidc_refusal)?;
                 Ok(Arc::new(JwksFetcher::new_with_fetch_url_policy(
                     discovery.jwks_uri,
-                    self.jwks_fetcher_config(),
-                    policy,
-                )))
-            }
-            OidcJwksSource::Uri { uri } => {
-                let policy = network.declared_jwks_fetch_policy();
-                Ok(Arc::new(JwksFetcher::new_with_fetch_url_policy(
-                    uri.clone(),
                     self.jwks_fetcher_config(),
                     policy,
                 )))
@@ -3515,6 +3526,15 @@ impl fmt::Debug for OidcVerifierConfig {
             .field("jwks_source", &self.jwks_source.kind())
             .finish()
     }
+}
+
+/// An issuer whose key source could not be built, carrying the remedy when
+/// the issuer network policy refused it.
+fn oidc_refusal(error: OidcError) -> RuntimeConfigError {
+    error.policy_refusal().map_or(
+        RuntimeConfigError::InvalidOidc,
+        RuntimeConfigError::InvalidOidcPolicy,
+    )
 }
 
 fn signing_algorithm_of(algorithm: AccessTokenAlgorithm) -> SigningAlgorithm {

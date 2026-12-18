@@ -4683,6 +4683,67 @@ async fn a_private_member_in_a_static_key_set_is_named_in_the_startup_refusal() 
 }
 
 #[tokio::test]
+async fn startup_names_the_remedy_when_the_policy_refuses_the_issuer_or_declared_keys() {
+    let fixture = RuntimeFixture::new();
+    let base = valid_runtime(&fixture.secret_root, &fixture.package_root);
+    for (raw, endpoint) in [
+        (
+            base.replace("https://issuer.example", "https://169.254.169.254")
+                .replace(
+                    "        jwksCache:\n",
+                    "        jwksSource:\n          type: discovery\n        jwksCache:\n",
+                ),
+            "issuer endpoint",
+        ),
+        (
+            base.replace(
+                "        jwksCache:\n",
+                "        jwksSource:\n          type: uri\n          uri: https://169.254.169.254/keys\n        jwksCache:\n",
+            ),
+            "configured JWKS endpoint",
+        ),
+    ] {
+        let expected = format!(
+            "{endpoint} refused by the issuer network policy: cloud metadata addresses are \
+             never fetched"
+        );
+        let config = parse_runtime_config_with_env(&raw, env_lookup, PRODUCTION_POSTURE)
+            .expect("runtime shell parses");
+        let error = primary_key_source(&config)
+            .await
+            .expect_err("the issuer network policy refuses the endpoint");
+        let rendered = error.render_human(None);
+        assert!(rendered.contains("breg.runtime.invalid-oidc"), "{rendered}");
+        assert!(
+            rendered.contains("/authentication/oidc/issuers/primary"),
+            "{rendered}"
+        );
+        assert!(rendered.contains(&expected), "{rendered}");
+        assert!(!rendered.contains("169.254.169.254"), "{rendered}");
+
+        // Startup reports it as the configuration refusal it is, whose
+        // diagnostics the operator reads, and the operational log carries
+        // the remedy.
+        let startup = registry_breg::startup::map_runtime_config_error(error.clone());
+        assert_eq!(
+            startup,
+            registry_breg::startup::StartupError::RuntimeConfig(error)
+        );
+        let logs = registry_platform_testing::CapturedDiagnosticLogs::default();
+        tracing::dispatcher::with_default(&logs.subscriber(), || {
+            registry_breg::startup::OperationalEvent::StoppedWithError(startup).emit();
+        });
+        let log = logs.text();
+        assert!(
+            log.contains("the Registry runtime configuration was refused"),
+            "{log}"
+        );
+        assert!(log.contains(&expected), "{log}");
+        assert!(!log.contains("169.254.169.254"), "{log}");
+    }
+}
+
+#[tokio::test]
 async fn issuer_entry_refusals_keep_their_startup_class_and_locate_static_jwks_errors() {
     assert!(matches!(
         registry_breg::startup::map_runtime_config_error(invalid_oidc_in_primary()),
