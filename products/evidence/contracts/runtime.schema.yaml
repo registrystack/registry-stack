@@ -448,6 +448,18 @@ properties:
         minimum: 120
         maximum: 604800
         default: 86400
+      stalenessBoundHours:
+        description: >-
+          Longest time a published list stays valid after the oldest last successful source
+          observation of the reconciliation extracts, so a list is never served as current
+          past what the sources last confirmed. Each list's `exp` is the earlier of `iat`
+          plus `listLifetimeSeconds` and that observation plus this bound. Once the bound has
+          passed, no list is signed again and readiness reports `credentialStatus: stale`.
+          Without a recorded observation there is no cap. Defaults to 36.
+        type: integer
+        minimum: 1
+        maximum: 720
+        default: 36
   outboundTls:
     description: >-
       Groups outbound TLS trust for calls to configured sources; it can add private certificate

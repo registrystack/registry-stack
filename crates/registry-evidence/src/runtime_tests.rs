@@ -111,13 +111,13 @@ const REGISTRY_LOOKUP_PROBLEM_TYPE: &str =
     "https://source.invalid/problems/registry-lookup-unresolved";
 const REGISTRY_LOOKUP_PROBLEM_CODE: &str = "registry.lookup-unresolved";
 
-struct AcceptanceRuntime {
+pub(crate) struct AcceptanceRuntime {
     _temporary: TempDir,
     bundle_root: PathBuf,
     runtime_path: PathBuf,
-    runtime: Arc<EvidenceRuntime>,
+    pub(crate) runtime: Arc<EvidenceRuntime>,
     server: MockServer,
-    audit_path: PathBuf,
+    pub(crate) audit_path: PathBuf,
 }
 
 struct PreparedAcceptance {
@@ -11087,7 +11087,7 @@ fn acceptance_case_time(
         .expect("fixed observation time parses")
 }
 
-async fn acceptance_runtime() -> AcceptanceRuntime {
+pub(crate) async fn acceptance_runtime() -> AcceptanceRuntime {
     acceptance_runtime_with(authenticator()).await
 }
 

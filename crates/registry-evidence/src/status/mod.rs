@@ -19,6 +19,8 @@ mod observations;
 mod pools;
 mod provenance;
 mod pseudonym;
+mod publish;
+mod publisher;
 mod retention;
 mod schema;
 mod transition;
@@ -48,6 +50,11 @@ pub use provenance::{
 };
 pub use pseudonym::{
     HolderKeyDigest, HolderKeyThumbprint, PseudonymError, StatusPseudonym, StatusSubject,
+};
+pub use publish::{encode_status_list, ListSnapshot};
+pub use publisher::{
+    PublicationReport, PublicationSettings, ServedList, StatusListClaim, StatusListClaims,
+    StatusListPublisher,
 };
 pub use retention::{check_observation_retention, retention_floor, RetentionBelowFloor};
 pub use schema::{SchemaName, DEFAULT_SCHEMA};

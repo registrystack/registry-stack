@@ -23,7 +23,7 @@ use axum::{
     extract::State,
     http::{
         header::{
-            ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, ETAG,
+            ACCEPT, ALLOW, AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, ETAG,
             IF_NONE_MATCH, RETRY_AFTER, VARY,
         },
         HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode,
@@ -40,6 +40,9 @@ use registry_platform_crypto::parse_json_strict;
 use registry_platform_httpsec::CspBuilder;
 use registry_platform_oidc::call_context::{
     ACTING_FOR_ACTOR_HEADER, ACTING_FOR_HEADER, TXN_TOKEN_HEADER,
+};
+use registry_platform_ratelimit::token_bucket::{
+    TokenBucketConfig, TokenBucketError, TokenBucketLimiter,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -60,6 +63,7 @@ use crate::{
     problem::{FailureProblem, PlainCode, ProblemCode, RefusalCode},
     public_check::{parse_request as parse_public_check_request, PUBLIC_CHECK_ROUTE},
     runtime::{EvidenceRuntime, RuntimeFailure},
+    status::{ServedList, StatusListId},
     EVIDENCE_JWS_MEDIA_TYPE, EVIDENCE_REQUEST_BATCH_MEDIA_TYPE,
     EVIDENCE_SD_JWT_VC_BATCH_MEDIA_TYPE, EVIDENCE_SD_JWT_VC_MEDIA_TYPE,
     EVIDENCE_UNSIGNED_MEDIA_TYPE,
@@ -75,12 +79,20 @@ const READY_ROUTE: &str = "/ready";
 const JWKS_ROUTE: &str = "/.well-known/evidence/jwks.json";
 const JWT_VC_ISSUER_ROUTE: &str = "/.well-known/jwt-vc-issuer";
 pub(crate) const PROTECTED_RESOURCE_METADATA_ROUTE: &str = "/.well-known/oauth-protected-resource";
+pub(crate) const STATUS_LIST_ROUTE: &str = "/status/v1/lists/{list_id}";
+const STATUS_LIST_PATH_PREFIX: &str = "/status/v1/lists/";
+const STATUS_LIST_MEDIA_TYPE: &str = "application/statuslist+jwt";
+/// The status list route's own budget. The route takes no credential, so its
+/// one limiter key is a fixed label and no caller can add a key.
+const STATUS_LIST_LIMITER_KEY: &str = "status-list";
+const STATUS_LIST_REQUESTS_PER_MINUTE: u32 = 6_000;
+const STATUS_LIST_BURST: u32 = 600;
 
 /// Every route template this listener registers.
 ///
 /// Operational telemetry labels requests with a member of this set or with a
 /// single fixed unmatched label, so a caller cannot introduce a label value.
-pub(crate) const ROUTE_TEMPLATES: [&str; 11] = [
+pub(crate) const ROUTE_TEMPLATES: [&str; 12] = [
     EVIDENCE_ROUTE,
     EVIDENCE_BATCH_ROUTE,
     DEFINITIONS_ROUTE,
@@ -92,6 +104,7 @@ pub(crate) const ROUTE_TEMPLATES: [&str; 11] = [
     JWT_VC_ISSUER_ROUTE,
     PROTECTED_RESOURCE_METADATA_ROUTE,
     PUBLIC_CHECK_ROUTE,
+    STATUS_LIST_ROUTE,
 ];
 
 const JSON_MEDIA_TYPE: &str = "application/json";
@@ -113,6 +126,15 @@ struct ServerState {
     request_slots: Arc<Semaphore>,
     evaluations: EvaluationTracker,
     evaluation_time: Option<chrono::DateTime<chrono::Utc>>,
+    status_list_limiter: Arc<TokenBucketLimiter>,
+}
+
+impl ServerState {
+    /// The instant a request is answered at: the fixed test instant when one
+    /// is set.
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        self.evaluation_time.unwrap_or_else(chrono::Utc::now)
+    }
 }
 
 /// Build the complete Version 1 application from one immutable runtime.
@@ -166,6 +188,13 @@ fn build_app_with_tracker_at(
         request_slots: Arc::new(Semaphore::new(maximum_concurrent_requests)),
         evaluations: evaluations.clone(),
         evaluation_time,
+        status_list_limiter: Arc::new(
+            TokenBucketLimiter::new(TokenBucketConfig {
+                requests_per_minute: STATUS_LIST_REQUESTS_PER_MINUTE,
+                burst: STATUS_LIST_BURST,
+            })
+            .expect("the status list budget is positive"),
+        ),
     });
     let public_origin = &state.runtime.bundle().config.service.public_origin;
     let authentication_challenge = authentication_challenge(public_origin.as_str());
@@ -174,6 +203,10 @@ fn build_app_with_tracker_at(
     // it. Unregistered, its path falls to the unknown-route fallback and is
     // indistinguishable from any other unknown path.
     let public_check_active = state.runtime.bundle().public_check_activation().is_some();
+    // The status list route exists only while a status list publisher is
+    // attached, which startup does exactly when `credentialStatus` is
+    // configured. Unregistered, its path is an unknown route.
+    let status_lists = state.runtime.status_lists().cloned();
 
     let mut routes = Router::new()
         .route(EVIDENCE_ROUTE, post(create_evidence))
@@ -200,6 +233,14 @@ fn build_app_with_tracker_at(
                 .layer(public_check_cors()),
         );
     }
+    if status_lists.is_some() {
+        routes = routes.route(
+            STATUS_LIST_ROUTE,
+            get(status_list)
+                .head(status_list_method_not_allowed)
+                .fallback(status_list_method_not_allowed),
+        );
+    }
     let routes = routes
         .fallback(unknown_route)
         .method_not_allowed_fallback(unknown_route)
@@ -209,7 +250,9 @@ fn build_app_with_tracker_at(
             attach_authentication_challenge,
         ));
     let metrics = Arc::new(
-        Metrics::new(rate_limiter, source_diagnostics).with_declared_scope(declared_scope),
+        Metrics::new(rate_limiter, source_diagnostics)
+            .with_declared_scope(declared_scope)
+            .with_status_lists(status_lists),
     );
     (
         response_layers(routes, Arc::clone(&metrics), posture),
@@ -954,12 +997,95 @@ async fn ready(State(state): State<Arc<ServerState>>, request: Request<Body>) ->
         Ok(true) => {
             let mut body = state.runtime.posture().ready_member();
             body.insert("status".to_owned(), serde_json::Value::from("ready"));
+            if let Some(publisher) = state.runtime.status_lists() {
+                let freshness = if publisher.is_stale(state.now()) {
+                    "stale"
+                } else {
+                    "current"
+                };
+                body.insert(
+                    "credentialStatus".to_owned(),
+                    serde_json::Value::from(freshness),
+                );
+            }
             axum::Json(body).into_response()
         }
         Ok(false) | Err(_) => {
             problem_response(PlainCode::ServiceUnavailable, "not-ready", &operation)
         }
     }
+}
+
+/// Serve one signed status list (status-list-profile.yaml, route).
+///
+/// The route takes no credential and reads no request header. It serves only
+/// the token the publisher holds in memory, never reaching the ledger, and
+/// writes no audit record: a list carries no subject.
+async fn status_list(State(state): State<Arc<ServerState>>, request: Request<Body>) -> Response {
+    let operation = operation_id(request.extensions());
+    match state
+        .status_list_limiter
+        .check(STATUS_LIST_LIMITER_KEY, 1)
+        .await
+    {
+        Ok(()) => {}
+        Err(TokenBucketError::Exceeded { .. }) => {
+            return refusal_response(
+                RefusalCode::RateLimited,
+                "rate-limit",
+                FailedCheck::RateLimit,
+                &operation,
+            )
+        }
+        Err(_) => return problem_response(PlainCode::ServiceUnavailable, "rate-limit", &operation),
+    }
+    if request.uri().query().is_some() {
+        return empty_response(StatusCode::NOT_IMPLEMENTED);
+    }
+    let Some(list_id) = request
+        .uri()
+        .path()
+        .strip_prefix(STATUS_LIST_PATH_PREFIX)
+        .and_then(|segment| StatusListId::parse(segment).ok())
+    else {
+        return problem_response(PlainCode::ResourceNotFound, "status-list", &operation);
+    };
+    let Some(publisher) = state.runtime.status_lists() else {
+        return problem_response(PlainCode::ResourceNotFound, "status-list", &operation);
+    };
+    match publisher.served(&list_id, state.now()) {
+        ServedList::Token {
+            token,
+            max_age_seconds,
+        } => {
+            let mut response = (StatusCode::OK, Body::from(token)).into_response();
+            response.headers_mut().insert(
+                CONTENT_TYPE,
+                HeaderValue::from_static(STATUS_LIST_MEDIA_TYPE),
+            );
+            response.headers_mut().insert(
+                CACHE_CONTROL,
+                HeaderValue::from_str(&format!("public, max-age={max_age_seconds}"))
+                    .expect("a decimal max-age is a valid header value"),
+            );
+            response
+        }
+        ServedList::Unknown => {
+            problem_response(PlainCode::ResourceNotFound, "status-list", &operation)
+        }
+        ServedList::Unavailable => {
+            problem_response(PlainCode::ServiceUnavailable, "status-list", &operation)
+        }
+    }
+}
+
+/// Every method but GET on the status list route.
+async fn status_list_method_not_allowed() -> Response {
+    let mut response = empty_response(StatusCode::METHOD_NOT_ALLOWED);
+    response
+        .headers_mut()
+        .insert(ALLOW, HeaderValue::from_static("GET"));
+    response
 }
 
 async fn jwks(State(state): State<Arc<ServerState>>, request: Request<Body>) -> Response {

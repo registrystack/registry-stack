@@ -321,6 +321,9 @@ pub(crate) struct Statements {
     pub(crate) purge_observations: String,
     pub(crate) set_staleness_clock: String,
     pub(crate) staleness_clock: String,
+    pub(crate) list_ids: String,
+    pub(crate) list_entries: String,
+    pub(crate) oldest_staleness_clock: String,
 }
 
 impl Statements {
@@ -449,6 +452,20 @@ impl Statements {
             staleness_clock: format!(
                 "SELECT count(*), min(last_observed_at) FROM {s}.staleness_clock \
                  WHERE mapping_block = ANY($1::text[])"
+            ),
+            list_ids: format!("SELECT list_id FROM {s}.lists ORDER BY list_id"),
+            // One statement, so the entry count and every entry come from
+            // one committed state. A list with no allocation yields one row
+            // with a null index.
+            list_entries: format!(
+                "SELECT lists.entry_count, allocations.idx, allocations.status \
+                 FROM {s}.lists AS lists \
+                 LEFT JOIN {s}.allocations AS allocations \
+                   ON allocations.list_id = lists.list_id \
+                 WHERE lists.list_id = $1"
+            ),
+            oldest_staleness_clock: format!(
+                "SELECT min(last_observed_at) FROM {s}.staleness_clock"
             ),
         }
     }

@@ -1227,6 +1227,21 @@ fn public_metadata_response_headers() -> Value {
     Value::Object(headers.clone())
 }
 
+fn status_list_response_headers() -> Value {
+    let mut headers = response_headers(None);
+    headers
+        .as_object_mut()
+        .expect("response headers are an object")
+        .insert(
+            "Cache-Control".to_string(),
+            json!({
+                "description": "Public, for no longer than the list's ttl and no longer than the token has left.",
+                "schema": {"type": "string", "pattern": "^public, max-age=[0-9]+$"}
+            }),
+        );
+    headers
+}
+
 fn conditional_metadata_parameter() -> Value {
     json!({
         "name": "If-None-Match",
@@ -1452,7 +1467,12 @@ fn openapi_document(
                 "developmentSettings": {"type": "array", "items": {
                     "type": "object", "additionalProperties": false, "required": ["code"],
                     "properties": {"code": {"type": "string"}, "pointer": {"type": "string"}}
-                }}
+                }},
+                "credentialStatus": {
+                    "type": "string",
+                    "enum": ["current", "stale"],
+                    "description": "Present only when credential status is configured. `stale` once the staleness bound has passed since the oldest last successful source observation; no status list is signed again until a newer observation is recorded."
+                }
             }
         }),
     );
@@ -1762,6 +1782,47 @@ fn openapi_document(
                             "content": {"application/json": {"schema": {"$ref": "#/components/schemas/JwtVcIssuerMetadata"}}}
                         },
                         "304": {"description": "The issuer metadata is unchanged", "headers": public_metadata_response_headers()}
+                    }
+                }
+            },
+            "/status/v1/lists/{list_id}": {
+                "get": {
+                    "operationId": "getStatusList",
+                    "summary": "Fetch one signed status list",
+                    "description": "Present only when credential status is configured. The Status List Token (draft-ietf-oauth-status-list-22, JWT form) for one list, signed with the credential signing key. The route is public, takes no credential, follows no redirect, and has its own rate limit. It serves only the published list: there is no lookup by credential, index, subject or holder key. A request with a query string is answered 501, and every method other than GET 405.",
+                    "security": [],
+                    "parameters": [{
+                        "name": "list_id",
+                        "in": "path",
+                        "required": true,
+                        "description": "The list identifier: 22 base64url characters.",
+                        "schema": {"type": "string", "pattern": "^[A-Za-z0-9_-]{22}$"}
+                    }],
+                    "responses": {
+                        "200": {
+                            "description": "The current Status List Token",
+                            "headers": status_list_response_headers(),
+                            "content": {"application/statuslist+jwt": {"schema": {"type": "string"}}}
+                        },
+                        "404": {
+                            "description": "No such list",
+                            "headers": response_headers(None),
+                            "content": problem_content(&["resource.not-found"])
+                        },
+                        "405": {"description": "The method is not GET", "headers": response_headers(None)},
+                        "429": {
+                            "description": "The route's rate limit is spent",
+                            "headers": response_headers(Some(("Retry-After", json!({
+                                "schema": {"type": "string", "enum": ["1"]}
+                            })))),
+                            "content": problem_content(&["evidence.rate-limited"])
+                        },
+                        "501": {"description": "The request carries a query string", "headers": response_headers(None)},
+                        "503": {
+                            "description": "The list has no token valid now",
+                            "headers": response_headers(None),
+                            "content": problem_content(&["service.unavailable"])
+                        }
                     }
                 }
             },
@@ -2360,6 +2421,7 @@ mod tests {
                 "/health",
                 "/openapi.json",
                 "/ready",
+                "/status/v1/lists/{list_id}",
                 "/v1/evidence",
                 "/v1/evidence-definitions",
                 "/v1/evidence/batch",
@@ -2456,17 +2518,25 @@ mod tests {
             json!(["ES256"])
         );
 
-        for operations in paths.values() {
+        for (path, operations) in paths {
             for operation in operations
                 .as_object()
                 .expect("each Version 1 path is an object of operations")
                 .values()
             {
-                for response in operation["responses"]
+                for (status, response) in operation["responses"]
                     .as_object()
                     .expect("responses is an object")
-                    .values()
                 {
+                    // A served status list is public and cacheable for at
+                    // most its ttl, so its max-age varies with the token.
+                    if path == "/status/v1/lists/{list_id}" && status == "200" {
+                        assert_eq!(
+                            response["headers"]["Cache-Control"]["schema"]["pattern"],
+                            json!("^public, max-age=[0-9]+$")
+                        );
+                        continue;
+                    }
                     let expected = if response["headers"]["ETag"].is_object() {
                         json!(["public, max-age=600"])
                     } else {
