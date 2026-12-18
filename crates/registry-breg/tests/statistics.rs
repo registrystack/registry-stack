@@ -6,12 +6,13 @@ use chrono::NaiveDate;
 use registry_breg::contract::FieldTypeSource;
 use registry_breg::statistics::{
     apply_protected_disclosure, build_exact_cells, canonical_document_and_digest, current_period,
-    document_csv, dominance_predicate_sql, maximum_decimal_characters, maximum_measure_characters,
-    period_for_code, period_range, Cell, CellDisclosureInput, CellStatus, CellSuppression,
-    CellValue, Contributor, DatasetDocument, DimensionDomain, DisclosureDocument, DisclosureMethod,
-    ExactDocument, GroupedCell, LiveDocument, Measure, PeriodDocument, PeriodGranularity,
-    PeriodKind, ReleaseDocument, ReleaseStatus, StatisticsDocument, StatisticsError, SumDisclosure,
-    SuppressionReason, TOTAL_CODE, UNKNOWN_CODE,
+    document_csv, dominance_predicate_sql, group_cube_cells, maximum_decimal_characters,
+    maximum_measure_characters, period_for_code, period_range, Cell, CellDisclosureInput,
+    CellStatus, CellValue, Contributor, CubeCellSuppression, DatasetDocument, DimensionDomain,
+    DisclosureDocument, DisclosureMethod, ExactDocument, GroupedCell, LiveDocument, Measure,
+    PeriodDocument, PeriodGranularity, PeriodKind, ReleaseDocument, ReleaseStatus,
+    StatisticsDocument, StatisticsError, StatisticsTable, SumDisclosure, SuppressionReason,
+    STATISTICS_DOCUMENT_FORMAT_V2, TOTAL_CODE, TOTAL_TABLE_ID, UNKNOWN_CODE,
 };
 use registry_breg::statistics::{CellFilter, CellFilterRefusal, MAX_SELECTED_CODES};
 
@@ -247,10 +248,7 @@ fn grouped_rows_are_zero_filled_and_totals_are_read_from_total_rows() {
     assert_eq!(cell_value(&cells, &["B", "true"]), Some(0));
     assert_eq!(cell_value(&cells, &["B", TOTAL_CODE]), Some(0));
     assert!(cells.iter().all(|cell| cell.status == CellStatus::Exact));
-    assert_eq!(
-        dimensions[0].document().codes,
-        ["A", "B", UNKNOWN_CODE, TOTAL_CODE]
-    );
+    assert_eq!(dimensions[0].document().codes, ["A", "B", UNKNOWN_CODE]);
 }
 
 #[test]
@@ -559,8 +557,8 @@ fn canonical_document_is_stable_has_allocated_version_and_no_self_digest() {
 #[test]
 fn csv_is_rfc4180_and_carries_period_bounds_on_every_row() {
     let mut document = release_document();
-    document.dimensions[0].codes = vec!["north,\"one".to_owned(), TOTAL_CODE.to_owned()];
-    document.cells[0]
+    document.dimensions[0].codes = vec!["north,\"one".to_owned()];
+    document.tables[0].cells[0]
         .dimensions
         .insert("region".to_owned(), "north,\"one".to_owned());
     let csv = String::from_utf8(document_csv(&document).unwrap()).unwrap();
@@ -594,15 +592,20 @@ fn release_without_history_snapshot_is_canonical_and_csv_readable() {
 fn live_document_uses_the_same_wire_shape_without_disclosure() {
     let period = current_period(PeriodGranularity::Month, date(2025, 1, 15)).unwrap();
     let document = StatisticsDocument {
+        format: STATISTICS_DOCUMENT_FORMAT_V2.to_owned(),
         dataset: dataset_document(),
         periods: vec![PeriodDocument::from(&period)],
         dimensions: vec![],
-        cells: vec![Cell {
-            period: "2025-01".to_owned(),
-            dimensions: BTreeMap::new(),
-            measure: "count".to_owned(),
-            value: count(3),
-            status: CellStatus::Exact,
+        tables: vec![StatisticsTable {
+            id: TOTAL_TABLE_ID.to_owned(),
+            dimensions: vec![],
+            cells: vec![Cell {
+                period: "2025-01".to_owned(),
+                dimensions: BTreeMap::new(),
+                measure: "count".to_owned(),
+                value: count(3),
+                status: CellStatus::Exact,
+            }],
         }],
         release: None,
         live: Some(LiveDocument {
@@ -694,7 +697,7 @@ fn candidates_consistent_with_published_total(
 fn dataset_document() -> DatasetDocument {
     DatasetDocument {
         id: "enrolments".to_owned(),
-        unit: "household".to_owned(),
+        unit_type: "household".to_owned(),
         measures: count_measures(),
         period_kind: PeriodKind::Flow,
         granularity: PeriodGranularity::Month,
@@ -706,19 +709,24 @@ fn dataset_document() -> DatasetDocument {
 fn release_document() -> StatisticsDocument {
     let period = period_for_code(PeriodGranularity::Month, "2025-01", date(2025, 2, 1)).unwrap();
     StatisticsDocument {
+        format: STATISTICS_DOCUMENT_FORMAT_V2.to_owned(),
         dataset: dataset_document(),
         periods: vec![PeriodDocument::from(&period)],
         dimensions: vec![registry_breg::statistics::DimensionDocument {
             field: "region".to_owned(),
             vocabulary: "regions".to_owned(),
-            codes: vec!["north".to_owned(), TOTAL_CODE.to_owned()],
+            codes: vec!["north".to_owned()],
         }],
-        cells: vec![Cell {
-            period: "2025-01".to_owned(),
-            dimensions: BTreeMap::from([("region".to_owned(), "north".to_owned())]),
-            measure: "count".to_owned(),
-            value: count(5),
-            status: CellStatus::Rounded,
+        tables: vec![StatisticsTable {
+            id: "region".to_owned(),
+            dimensions: vec!["region".to_owned()],
+            cells: vec![Cell {
+                period: "2025-01".to_owned(),
+                dimensions: BTreeMap::from([("region".to_owned(), "north".to_owned())]),
+                measure: "count".to_owned(),
+                value: count(5),
+                status: CellStatus::Rounded,
+            }],
         }],
         release: Some(ReleaseDocument {
             period: "2025-01".to_owned(),
@@ -861,9 +869,9 @@ fn the_cell_limit_counts_cells_as_served_including_measures() {
 fn csv_places_the_measure_column_after_the_dimensions() {
     let mut document = release_document();
     document.dataset.measures = two_measures();
-    let first = document.cells[0].clone();
-    document.cells[0].measure = "parcels".to_owned();
-    document.cells.push(Cell {
+    let first = document.tables[0].cells[0].clone();
+    document.tables[0].cells[0].measure = "parcels".to_owned();
+    document.tables[0].cells.push(Cell {
         measure: "holdings".to_owned(),
         ..first
     });
@@ -886,7 +894,7 @@ fn csv_places_the_measure_column_after_the_dimensions() {
 #[test]
 fn a_cell_for_an_undeclared_measure_is_refused() {
     let mut document = release_document();
-    document.cells[0].measure = "undeclared".to_owned();
+    document.tables[0].cells[0].measure = "undeclared".to_owned();
     assert!(matches!(
         canonical_document_and_digest(&document),
         Err(StatisticsError::InvalidDocument(message)) if message.contains("measure")
@@ -900,8 +908,8 @@ fn a_cell_for_an_undeclared_measure_is_refused() {
 #[test]
 fn a_repeated_period_dimensions_and_measure_cell_is_refused() {
     let mut document = release_document();
-    let duplicate = document.cells[0].clone();
-    document.cells.push(duplicate);
+    let duplicate = document.tables[0].cells[0].clone();
+    document.tables[0].cells.push(duplicate);
     assert!(matches!(
         canonical_document_and_digest(&document),
         Err(StatisticsError::InvalidDocument(message)) if message.contains("more than once")
@@ -912,9 +920,9 @@ fn a_repeated_period_dimensions_and_measure_cell_is_refused() {
 fn the_same_period_and_dimensions_under_two_measures_are_distinct_cells() {
     let mut document = release_document();
     document.dataset.measures = two_measures();
-    let first = document.cells[0].clone();
-    document.cells[0].measure = "parcels".to_owned();
-    document.cells.push(Cell {
+    let first = document.tables[0].cells[0].clone();
+    document.tables[0].cells[0].measure = "parcels".to_owned();
+    document.tables[0].cells.push(Cell {
         measure: "holdings".to_owned(),
         ..first
     });
@@ -925,7 +933,7 @@ fn the_same_period_and_dimensions_under_two_measures_are_distinct_cells() {
 fn the_document_states_its_measures_in_declared_order_and_no_singular_measure() {
     let mut document = release_document();
     document.dataset.measures = two_measures();
-    document.cells[0].measure = "parcels".to_owned();
+    document.tables[0].cells[0].measure = "parcels".to_owned();
     let canonical = canonical_document_and_digest(&document).unwrap();
     let value: serde_json::Value = serde_json::from_slice(&canonical.bytes).unwrap();
     assert_eq!(
@@ -960,8 +968,10 @@ fn the_superseded_singular_measure_shape_does_not_parse() {
     let mut value: serde_json::Value = serde_json::from_slice(&canonical.bytes).unwrap();
     value["dataset"]["measure"] = serde_json::json!("count");
     value["dataset"].as_object_mut().unwrap().remove("measures");
-    for cell in value["cells"].as_array_mut().unwrap() {
-        cell.as_object_mut().unwrap().remove("measure");
+    for table in value["tables"].as_array_mut().unwrap() {
+        for cell in table["cells"].as_array_mut().unwrap() {
+            cell.as_object_mut().unwrap().remove("measure");
+        }
     }
     assert!(serde_json::from_value::<StatisticsDocument>(value).is_err());
 }
@@ -972,12 +982,13 @@ fn the_canonical_bytes_of_a_count_only_document_are_pinned() {
     assert_eq!(
         String::from_utf8(canonical.bytes).unwrap(),
         concat!(
-            r#"{"cells":[{"dimensions":{"region":"north"},"measure":"count","period":"2025-01","status":"rounded","value":5}],"#,
-            r#""dataset":{"definitionDigest":"definition-sha256","granularity":"month","id":"enrolments","measures":[{"id":"count","type":"count"}],"periodKind":"flow","population":"programme eq 'cash-transfer'","unit":"household"},"#,
-            r#""dimensions":[{"codes":["north","_T"],"field":"region","vocabulary":"regions"}],"#,
-            r#""disclosure":{"method":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,"roundingRule":"nearest-multiple-halves-up","totals":"rounded-independently"},"#,
+            r#"{"dataset":{"definitionDigest":"definition-sha256","granularity":"month","id":"enrolments","measures":[{"id":"count","type":"count"}],"periodKind":"flow","population":"programme eq 'cash-transfer'","unitType":"household"},"#,
+            r#""dimensions":[{"codes":["north"],"field":"region","vocabulary":"regions"}],"#,
+            r#""disclosure":{"contributor":{"type":"each-record"},"method":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,"roundingRule":"nearest-multiple-halves-up","totals":"rounded-independently"},"#,
+            r#""format":"id.registrystack.org/formats/breg/statistics/v2","#,
             r#""periods":[{"code":"2025-01","end":"2025-02-01","ended":true,"referenceDate":"2025-01-31","start":"2025-01-01"}],"#,
-            r#""release":{"computedAt":"2025-02-01T00:00:00Z","packageDigest":"package-sha256","period":"2025-01","snapshot":"opaque-snapshot","status":"final","version":7}}"#,
+            r#""release":{"computedAt":"2025-02-01T00:00:00Z","packageDigest":"package-sha256","period":"2025-01","snapshot":"opaque-snapshot","status":"final","version":7},"#,
+            r#""tables":[{"cells":[{"dimensions":{"region":"north"},"measure":"count","period":"2025-01","status":"rounded","value":5}],"dimensions":["region"],"id":"region"}]}"#,
         )
     );
 }
@@ -1190,10 +1201,15 @@ fn live_document(measures: Vec<Measure>, cells: Vec<Cell>) -> StatisticsDocument
     let mut dataset = dataset_document();
     dataset.measures = measures;
     StatisticsDocument {
+        format: STATISTICS_DOCUMENT_FORMAT_V2.to_owned(),
         dataset,
         periods: vec![PeriodDocument::from(&period)],
         dimensions: vec![],
-        cells,
+        tables: vec![StatisticsTable {
+            id: TOTAL_TABLE_ID.to_owned(),
+            dimensions: vec![],
+            cells,
+        }],
         release: None,
         live: Some(LiveDocument {
             evaluated_at: "2025-01-15".to_owned(),
@@ -1235,10 +1251,19 @@ fn a_document_states_a_count_as_an_integer_and_a_sum_or_mean_as_a_string() {
             {"id": "average", "type": "mean", "field": "amount", "scale": 1},
         ])
     );
-    assert_eq!(value["cells"][0]["value"], serde_json::json!(3));
-    assert_eq!(value["cells"][1]["value"], serde_json::json!("-12.50"));
-    assert_eq!(value["cells"][2]["value"], serde_json::Value::Null);
-    assert_eq!(value["cells"][2]["status"], "not-applicable");
+    assert_eq!(
+        value["tables"][0]["cells"][0]["value"],
+        serde_json::json!(3)
+    );
+    assert_eq!(
+        value["tables"][0]["cells"][1]["value"],
+        serde_json::json!("-12.50")
+    );
+    assert_eq!(
+        value["tables"][0]["cells"][2]["value"],
+        serde_json::Value::Null
+    );
+    assert_eq!(value["tables"][0]["cells"][2]["status"], "not-applicable");
     let decoded: StatisticsDocument = serde_json::from_slice(&canonical.bytes).unwrap();
     assert_eq!(decoded, document);
 }
@@ -1491,7 +1516,7 @@ fn both_disclosure_documents_serialize_to_their_exact_bytes() {
     });
     assert_eq!(
         serde_json::to_string(&minimum).unwrap(),
-        r#"{"method":"minimum-count-and-rounding","minimumCount":5,"roundingBase":10,"roundingRule":"nearest-multiple-halves-up","totals":"rounded-independently"}"#
+        r#"{"method":"minimum-count-and-rounding","minimumCount":5,"roundingBase":10,"roundingRule":"nearest-multiple-halves-up","totals":"rounded-independently","contributor":{"type":"each-record"}}"#
     );
     let exact = DisclosureDocument::from(DisclosureMethod::ExactPublicValues);
     assert_eq!(
@@ -1508,7 +1533,21 @@ fn both_disclosure_documents_serialize_to_their_exact_bytes() {
 fn exact_release_with_measure(measure: Measure, cell: Cell) -> StatisticsDocument {
     let mut document = release_document();
     document.dataset.measures = vec![measure];
-    document.cells = vec![cell];
+    let dims: Vec<String> = cell.dimensions.keys().cloned().collect();
+    if dims.is_empty() {
+        document.dimensions.clear();
+        document.tables = vec![StatisticsTable {
+            id: TOTAL_TABLE_ID.to_owned(),
+            dimensions: vec![],
+            cells: vec![cell],
+        }];
+    } else {
+        document.tables = vec![StatisticsTable {
+            id: dims.join("."),
+            dimensions: dims,
+            cells: vec![cell],
+        }];
+    }
     document.disclosure = Some(DisclosureDocument::from(
         DisclosureMethod::ExactPublicValues,
     ));
@@ -1566,8 +1605,8 @@ fn a_release_document_whose_cells_disagree_with_its_method_is_refused() {
     );
 
     let mut suppressed = release_document();
-    suppressed.cells[0].value = None;
-    suppressed.cells[0].status = CellStatus::Suppressed;
+    suppressed.tables[0].cells[0].value = None;
+    suppressed.tables[0].cells[0].status = CellStatus::Suppressed;
     suppressed.disclosure = Some(DisclosureDocument::from(
         DisclosureMethod::ExactPublicValues,
     ));
@@ -1582,16 +1621,22 @@ fn a_release_document_whose_cells_disagree_with_its_method_is_refused() {
         field: "amount".to_owned(),
         scale: 2,
     }];
-    summed.cells = vec![measure_cell("total", decimal("12.50"), CellStatus::Exact)];
     summed.dimensions.clear();
+    summed.tables = vec![StatisticsTable {
+        id: TOTAL_TABLE_ID.to_owned(),
+        dimensions: vec![],
+        cells: vec![measure_cell("total", decimal("12.50"), CellStatus::Exact)],
+    }];
     assert_eq!(
         canonical(&summed),
-        invalid("a minimum-count-and-rounding release states its contributor and sum rules exactly when it carries a sum")
+        invalid(
+            "a minimum-count-and-rounding release states sum rules exactly when it carries a sum"
+        )
     );
 
     let mut not_applicable = release_document();
-    not_applicable.cells[0].value = None;
-    not_applicable.cells[0].status = CellStatus::NotApplicable;
+    not_applicable.tables[0].cells[0].value = None;
+    not_applicable.tables[0].cells[0].status = CellStatus::NotApplicable;
     assert_eq!(
         canonical(&not_applicable),
         invalid("a minimum-count-and-rounding release carries no not-applicable cell")
@@ -1729,7 +1774,7 @@ fn a_release_document_with_a_distinct_count_validates() {
         },
         distinct_count_measure(),
     ];
-    document.cells.push(Cell {
+    document.tables[0].cells.push(Cell {
         period: "2025-01".to_owned(),
         dimensions: BTreeMap::from([("region".to_owned(), "north".to_owned())]),
         measure: "owners".to_owned(),
@@ -1744,11 +1789,8 @@ fn a_release_document_with_a_distinct_count_validates() {
         scale: 2,
     });
     let error = canonical_document_and_digest(&document)
-        .expect_err("a sum is released only with the contributor and sum rules");
-    assert!(
-        error.to_string().contains("contributor and sum rules"),
-        "{error}"
-    );
+        .expect_err("a sum is released only with sum rules");
+    assert!(error.to_string().contains("sum rules"), "{error}");
 }
 
 #[test]
@@ -1940,8 +1982,12 @@ fn a_ratio_and_a_percentile_are_refused_in_a_rounded_release_and_admitted_elsewh
         let id = measure.id().to_owned();
         let mut rounded = release_document();
         rounded.dataset.measures = vec![measure.clone()];
-        rounded.cells = vec![measure_cell(&id, decimal("1.00"), CellStatus::Rounded)];
         rounded.dimensions.clear();
+        rounded.tables = vec![StatisticsTable {
+            id: TOTAL_TABLE_ID.to_owned(),
+            dimensions: vec![],
+            cells: vec![measure_cell(&id, decimal("1.00"), CellStatus::Rounded)],
+        }];
         assert_eq!(
             canonical_document_and_digest(&rounded).map(|_| ()),
             Err(StatisticsError::InvalidDocument(
@@ -1953,9 +1999,8 @@ fn a_ratio_and_a_percentile_are_refused_in_a_rounded_release_and_admitted_elsewh
             measure.clone(),
             measure_cell(&id, decimal("1.00"), CellStatus::Exact),
         );
-        exact.dimensions.clear();
         canonical_document_and_digest(&exact).expect("an exact release carries it");
-        exact.cells = vec![measure_cell(&id, None, CellStatus::NotApplicable)];
+        exact.tables[0].cells = vec![measure_cell(&id, None, CellStatus::NotApplicable)];
         canonical_document_and_digest(&exact).expect("a cell with no value is not-applicable");
 
         let live = live_document(
@@ -2083,7 +2128,7 @@ fn input(contributors: Option<u64>, dominant: bool) -> CellDisclosureInput {
 fn protect(
     cells: &mut [Cell],
     inputs: &[CellDisclosureInput],
-) -> Result<Vec<CellSuppression>, StatisticsError> {
+) -> Result<Vec<CubeCellSuppression>, StatisticsError> {
     apply_protected_disclosure(
         cells,
         inputs,
@@ -2093,7 +2138,7 @@ fn protect(
     )
 }
 
-fn reasons(suppressions: &[CellSuppression]) -> Vec<(usize, SuppressionReason)> {
+fn reasons(suppressions: &[CubeCellSuppression]) -> Vec<(usize, SuppressionReason)> {
     suppressions.iter().map(|s| (s.cell, s.reason)).collect()
 }
 
@@ -2343,7 +2388,11 @@ fn sum_release_document(disclosure: DisclosureDocument, cells: Vec<Cell>) -> Sta
     let mut document = release_document();
     document.dataset.measures = sum_measures();
     document.dimensions = Vec::new();
-    document.cells = cells;
+    document.tables = vec![StatisticsTable {
+        id: TOTAL_TABLE_ID.to_owned(),
+        dimensions: vec![],
+        cells,
+    }];
     document.disclosure = Some(disclosure);
     document
 }
@@ -2390,14 +2439,17 @@ fn the_release_document_of_a_sum_names_the_contributor_and_the_rules_but_never_p
     ] {
         assert!(!canonical.contains(forbidden), "{forbidden} in {canonical}");
     }
-    // A count-only release states nothing about sums.
+    // A count-only release still states its contributor, and states no sum rules.
     let count_only = DisclosureDocument::for_release(&sum_minimum(), None);
     assert_eq!(count_only, DisclosureDocument::from(sum_minimum()));
+    let count_only_text = serde_json::to_string(&count_only).unwrap();
     assert!(
-        !serde_json::to_string(&count_only)
-            .unwrap()
-            .contains("contributor"),
-        "a count-only release states no contributor"
+        count_only_text.contains(r#""contributor":{"type":"field","field":"owner"}"#),
+        "every protected release states its contributor: {count_only_text}"
+    );
+    assert!(
+        !count_only_text.contains("dominanceRule") && !count_only_text.contains("sumTotals"),
+        "a count-only release states no sum rules: {count_only_text}"
     );
 }
 
@@ -2420,10 +2472,10 @@ fn validate_document_admits_sums_only_with_the_sum_members_and_a_fitting_status(
     assert!(
         canonical_document_and_digest(&sum_release_document(bare, sum_document_cells())).is_err()
     );
-    // the members without a sum
+    // the sum rules without a sum
     let mut counts_only = sum_release_document(with_sum.clone(), sum_document_cells());
     counts_only.dataset.measures = count_measures();
-    counts_only.cells.truncate(1);
+    counts_only.tables[0].cells.truncate(1);
     assert!(canonical_document_and_digest(&counts_only).is_err());
     // a mean is never released under this method
     let mut mean = sum_release_document(with_sum.clone(), sum_document_cells());
@@ -2505,7 +2557,8 @@ fn selection_measures() -> Vec<Measure> {
     ]
 }
 
-/// Every cell of one period over `selection_domains` and `selection_measures`.
+/// Every cell of one period over `selection_domains` and `selection_measures`,
+/// grouped into canonical tables.
 fn full_selection_document() -> StatisticsDocument {
     let mut cells = Vec::new();
     for measure in ["parcels", "owners"] {
@@ -2520,19 +2573,27 @@ fn full_selection_document() -> StatisticsDocument {
             }
         }
     }
-    let mut document = live_document(selection_measures(), cells);
+    let dim_ids: Vec<String> = selection_domains()
+        .iter()
+        .map(|d| d.field.clone())
+        .collect();
+    let tables = group_cube_cells(&dim_ids, cells).expect("cube groups into tables");
+    let mut document = live_document(selection_measures(), Vec::new());
     document.dimensions = selection_domains()
         .iter()
         .map(DimensionDomain::document)
         .collect();
+    document.tables = tables;
     document
 }
 
 fn select(
+    table: Option<&str>,
     measure: Option<&str>,
     dimensions: &[(&str, &str)],
 ) -> Result<CellFilter, CellFilterRefusal> {
     CellFilter::parse(
+        table,
         measure,
         dimensions.iter().copied(),
         &selection_measures(),
@@ -2543,31 +2604,41 @@ fn select(
 #[test]
 fn a_cell_selection_keeps_exactly_the_matching_cells_of_the_full_document() {
     let full = full_selection_document();
-    let filter = select(Some("owners"), &[("region", "_T,north,north")]).unwrap();
+    let filter = select(
+        Some("region.active"),
+        Some("owners"),
+        &[("region", "_U,north,north")],
+    )
+    .unwrap();
     // Normalized to declaration order without repeats.
+    assert_eq!(filter.table.as_deref(), Some("region.active"));
     assert_eq!(filter.measure, Some(vec!["owners".to_owned()]));
     assert_eq!(
         filter.dimension["region"],
-        vec!["north".to_owned(), TOTAL_CODE.to_owned()]
+        vec!["north".to_owned(), UNKNOWN_CODE.to_owned()]
     );
     let mut selected = full.clone();
-    filter.apply(&mut selected);
+    filter.apply(&mut selected).unwrap();
+    assert_eq!(selected.tables.len(), 1);
+    assert_eq!(selected.tables[0].id, "region.active");
     let expected = full
+        .table("region.active")
+        .unwrap()
         .cells
         .iter()
         .filter(|cell| {
             cell.measure == "owners"
-                && ["north", TOTAL_CODE].contains(&cell.dimensions["region"].as_str())
+                && ["north", UNKNOWN_CODE].contains(&cell.dimensions["region"].as_str())
         })
         .cloned()
         .collect::<Vec<_>>();
-    // An unnamed dimension keeps every code, the total included.
-    assert_eq!(expected.len(), 6);
-    assert_eq!(selected.cells, expected);
+    // An unnamed dimension of the selected table keeps every code of that table (false, true).
+    assert_eq!(expected.len(), 4);
+    assert_eq!(selected.tables[0].cells, expected);
     assert_eq!(selected.selection.as_ref(), Some(&filter));
     assert_eq!(
         filter.cells_per_period(&selection_measures(), &selection_domains()),
-        6
+        4
     );
     assert_eq!(
         (
@@ -2584,7 +2655,7 @@ fn a_cell_selection_keeps_exactly_the_matching_cells_of_the_full_document() {
     let echoed = serde_json::to_value(&selected).unwrap()["selection"].clone();
     assert_eq!(
         echoed,
-        serde_json::json!({"measure":["owners"],"dimension":{"region":["north","_T"]}})
+        serde_json::json!({"table":"region.active","measure":["owners"],"dimension":{"region":["north","_U"]}})
     );
     assert!(String::from_utf8(document_csv(&selected).unwrap())
         .unwrap()
@@ -2594,11 +2665,13 @@ fn a_cell_selection_keeps_exactly_the_matching_cells_of_the_full_document() {
 }
 
 #[test]
-fn naming_every_dimension_selects_one_cell_per_measure_and_period() {
-    let filter = select(None, &[("region", "south"), ("active", "_T")]).unwrap();
+fn naming_every_dimension_of_a_table_selects_one_cell_per_measure_and_period() {
+    let filter = select(Some("region"), None, &[("region", "south")]).unwrap();
     let mut document = full_selection_document();
-    filter.apply(&mut document);
-    assert_eq!(document.cells.len(), 2);
+    filter.apply(&mut document).unwrap();
+    assert_eq!(document.tables.len(), 1);
+    assert_eq!(document.tables[0].id, "region");
+    assert_eq!(document.cell_count(), 2);
     assert_eq!(
         filter.cells_per_period(&selection_measures(), &selection_domains()),
         2
@@ -2607,11 +2680,11 @@ fn naming_every_dimension_selects_one_cell_per_measure_and_period() {
 
 #[test]
 fn an_empty_selection_leaves_the_document_unchanged() {
-    let filter = select(None, &[]).unwrap();
+    let filter = select(None, None, &[]).unwrap();
     assert!(filter.is_empty());
     let full = full_selection_document();
     let mut document = full.clone();
-    filter.apply(&mut document);
+    filter.apply(&mut document).unwrap();
     assert_eq!(document, full);
     assert!(serde_json::to_value(&document)
         .unwrap()
@@ -2619,34 +2692,68 @@ fn an_empty_selection_leaves_the_document_unchanged() {
         .is_none());
     assert_eq!(
         filter.cells_per_period(&selection_measures(), &selection_domains()),
-        full.cells.len()
+        full.cell_count()
     );
 }
 
 #[test]
 fn a_cell_selection_names_the_parameter_it_refuses() {
     let too_many = vec!["north"; MAX_SELECTED_CODES + 1].join(",");
-    for (measure, dimensions, parameter) in [
-        (Some("unknown"), vec![], "measure"),
-        (Some("parcels,"), vec![], "measure"),
-        (None, vec![("secret-field", "north")], "dimension"),
-        (None, vec![("region", "west")], "dimension.region"),
-        (None, vec![("region", "")], "dimension.region"),
+    for (table, measure, dimensions, parameter) in [
+        (None, Some("unknown"), vec![], "measure"),
+        (None, Some("parcels,"), vec![], "measure"),
+        (None, None, vec![("region", "north")], "dimension"),
+        (Some("active"), None, vec![("region", "north")], "dimension"),
         (
+            Some("region"),
+            None,
+            vec![("secret-field", "north")],
+            "dimension",
+        ),
+        (
+            Some("region"),
+            None,
+            vec![("region", "_T")],
+            "dimension.region",
+        ),
+        (
+            Some("region"),
+            None,
+            vec![("region", "west")],
+            "dimension.region",
+        ),
+        (
+            Some("region"),
+            None,
+            vec![("region", "")],
+            "dimension.region",
+        ),
+        (
+            Some("region"),
             None,
             vec![("region", too_many.as_str())],
             "dimension.region",
         ),
         (
+            Some("region"),
             None,
             vec![("region", "north"), ("region", "south")],
             "dimension.region",
         ),
     ] {
-        let refusal = select(measure, &dimensions).unwrap_err();
-        assert_eq!(refusal.parameter(), parameter, "{measure:?} {dimensions:?}");
+        let refusal = select(table, measure, &dimensions).unwrap_err();
+        assert_eq!(
+            refusal.parameter(),
+            parameter,
+            "{table:?} {measure:?} {dimensions:?}"
+        );
     }
+    assert_eq!(
+        select(Some("unknown.table"), None, &[]).unwrap_err(),
+        CellFilterRefusal::TableNotPublished
+    );
     assert!(select(
+        Some("region"),
         None,
         &[(
             "region",

@@ -30,14 +30,15 @@ use crate::model::{
 use crate::mutation::BoundValue;
 use crate::statistics::{
     apply_protected_disclosure, build_exact_cells, canonical_document,
-    canonical_document_and_digest, code_list_digest, code_lists_for_dataset, current_period,
-    dominance_predicate_sql, maximum_measure_characters, period_for_code, period_range, Cell,
-    CellDisclosureInput, CellFilter, CellSuppression, CellValue, Contributor, DatasetDocument,
-    DimensionDomain, DisclosureDocument, DisclosureMethod, ExactDocument, GroupedCell,
-    LiveDocument, Measure, Period, PeriodDocument, PeriodGranularity, PeriodKind,
+    canonical_document_and_digest, code_list_digest, code_lists_for_dataset, cube_table_specs,
+    current_period, decode_and_verify_stored_document, dominance_predicate_sql, group_cube_cells,
+    group_cube_cells_with_suppressions, maximum_measure_characters, period_for_code, period_range,
+    Cell, CellDisclosureInput, CellFilter, CellSuppression, CellValue, Contributor,
+    DatasetDocument, DimensionDomain, DisclosureDocument, DisclosureMethod, ExactDocument,
+    GroupedCell, LiveDocument, Measure, Period, PeriodDocument, PeriodGranularity, PeriodKind,
     PeriodVersionHeader, ReadPeriods, ReleaseCodeList, ReleaseDocument, ReleaseStatus,
-    ReleaseVersionHeader, StatisticsDocument, StatisticsError, WithdrawalDocument,
-    WithdrawalReason, MAX_CELLS_PER_RESPONSE,
+    ReleaseVersionHeader, StatisticsDocument, StatisticsError, StatisticsTable, WithdrawalDocument,
+    WithdrawalReason, MAX_CELLS_PER_RESPONSE, STATISTICS_DOCUMENT_FORMAT_V2,
 };
 
 use super::read::{
@@ -500,7 +501,7 @@ impl PostgresStatisticsService {
             ..
         } = prepared;
         let canonical = canonical_document_and_digest(&document).map_err(map_statistics_error)?;
-        let result_count = document.cells.len();
+        let result_count = document.cell_count();
         self.trace_for_test("publish.canonical");
         let snapshot_uuid = snapshot
             .as_deref()
@@ -669,7 +670,7 @@ impl PostgresStatisticsService {
             .checked_add(1)
             .ok_or(StatisticsServiceError::Unavailable)?;
         let mut cells = computation.cells;
-        let suppressions = match &dataset.disclosure {
+        let cube_suppressions = match &dataset.disclosure {
             method @ DisclosureMethod::MinimumCountAndRounding { .. } => {
                 let inputs = computation
                     .inputs
@@ -690,10 +691,18 @@ impl PostgresStatisticsService {
             }
             DisclosureMethod::ExactPublicValues => Vec::new(),
         };
-        let document = document_for(
+        let dim_ids: Vec<String> = dataset
+            .dimensions
+            .iter()
+            .map(|dimension| dimension.field.clone())
+            .collect();
+        let (tables, suppressions) =
+            group_cube_cells_with_suppressions(&dim_ids, cells, &cube_suppressions)
+                .map_err(map_statistics_error)?;
+        let document = document_for_tables(
             dataset,
             vec![period.clone()],
-            cells,
+            tables,
             Some(ReleaseDocument {
                 period: period.code.clone(),
                 version: u64::try_from(version).map_err(|_| StatisticsServiceError::Unavailable)?,
@@ -780,7 +789,7 @@ impl PostgresStatisticsService {
         // it passes the checks publish applies before storing one.
         canonical_document(&document).map_err(map_statistics_error)?;
         Ok(StatisticsDryRunOutcome {
-            result_count: document.cells.len(),
+            result_count: document.cell_count(),
             document,
             suppressions,
         })
@@ -1566,20 +1575,29 @@ impl PostgresStatisticsService {
             .get::<_, Option<Vec<u8>>>(9)
             .ok_or(StatisticsServiceError::Unavailable)?;
         let header = header_from_row(dataset, request.period_code, &row, None)?;
-        let document: StatisticsDocument =
-            serde_json::from_slice(&bytes).map_err(|_| StatisticsServiceError::Unavailable)?;
-        let canonical = canonical_document_and_digest(&document).map_err(map_statistics_error)?;
-        if canonical.bytes != bytes
-            || header.content_digest.as_deref() != Some(canonical.content_digest.as_str())
-            || document.dataset.id != dataset.id
-            || document.dataset.definition_digest != dataset.definition_digest
-            || document.periods.len() != 1
-            || document.periods[0].code != request.period_code
+        let expected_digest = header
+            .content_digest
+            .as_deref()
+            .ok_or(StatisticsServiceError::Unavailable)?;
+        let verified = decode_and_verify_stored_document(&bytes, expected_digest)
+            .map_err(map_statistics_error)?;
+        if verified.document.dataset.id != dataset.id
+            || verified.document.dataset.definition_digest != dataset.definition_digest
+            || verified.document.periods.len() != 1
+            || verified.document.periods[0].code != request.period_code
         {
             return Err(StatisticsServiceError::Unavailable);
         }
+        let response_bytes = if verified.is_current_format {
+            bytes
+        } else {
+            canonical_document(&verified.document).map_err(map_statistics_error)?
+        };
         transaction.commit().await.map_err(unavailable)?;
-        Ok(StatisticsStoredDocument { header, bytes })
+        Ok(StatisticsStoredDocument {
+            header,
+            bytes: response_bytes,
+        })
     }
 
     pub async fn list_releases(
@@ -1748,7 +1766,20 @@ impl PostgresStatisticsService {
             .await
             .map_err(unavailable)?;
         let mut versions = BTreeMap::new();
-        let mut cells = Vec::new();
+        let dim_ids: Vec<String> = dataset
+            .dimensions
+            .iter()
+            .map(|dimension| dimension.field.clone())
+            .collect();
+        let mut merged_tables: Vec<StatisticsTable> = cube_table_specs(&dim_ids)
+            .into_iter()
+            .map(|(id, dimensions)| StatisticsTable {
+                id,
+                dimensions,
+                cells: Vec::new(),
+            })
+            .collect();
+        let mut total_cells = 0_usize;
         for row in rows {
             let period_code = row.get::<_, String>(0);
             let version = row.get::<_, i64>(1);
@@ -1756,22 +1787,27 @@ impl PostgresStatisticsService {
             let snapshot = snapshot_reference(row.get::<_, Option<String>>(3))?;
             let content_digest = row.get::<_, String>(4);
             let bytes = row.get::<_, Vec<u8>>(5);
-            let document: StatisticsDocument =
-                serde_json::from_slice(&bytes).map_err(|_| StatisticsServiceError::Unavailable)?;
-            let canonical =
-                canonical_document_and_digest(&document).map_err(map_statistics_error)?;
-            if canonical.bytes != bytes || canonical.content_digest != content_digest {
-                return Err(StatisticsServiceError::Unavailable);
-            }
+            let verified = decode_and_verify_stored_document(&bytes, &content_digest)
+                .map_err(map_statistics_error)?;
+            let document = verified.document;
             if document.dataset.definition_digest != dataset.definition_digest
                 || document.dataset.id != dataset.id
                 || document.periods.len() != 1
                 || document.periods[0].code != period_code
+                || document.tables.len() != merged_tables.len()
             {
                 return Err(StatisticsServiceError::Unavailable);
             }
-            cells.extend(document.cells);
-            if cells.len() > MAX_CELLS_PER_RESPONSE {
+            for (target, source) in merged_tables.iter_mut().zip(document.tables) {
+                if target.id != source.id || target.dimensions != source.dimensions {
+                    return Err(StatisticsServiceError::Unavailable);
+                }
+                total_cells = total_cells
+                    .checked_add(source.cells.len())
+                    .ok_or(StatisticsServiceError::Unavailable)?;
+                target.cells.extend(source.cells);
+            }
+            if total_cells > MAX_CELLS_PER_RESPONSE {
                 return Err(StatisticsServiceError::QueryInvalid {
                     field_path: "period",
                 });
@@ -1788,13 +1824,16 @@ impl PostgresStatisticsService {
             );
         }
         transaction.commit().await.map_err(unavailable)?;
-        let mut document = document_for(
+        let mut document = document_for_tables(
             dataset,
             periods,
-            cells,
+            merged_tables,
             None,
             None,
-            Some(DisclosureDocument::for_release(&dataset.disclosure, None)),
+            Some(DisclosureDocument::for_release(
+                &dataset.disclosure,
+                dataset.sum_disclosure.as_ref(),
+            )),
             None,
         )?;
         for period in &mut document.periods {
@@ -2740,11 +2779,30 @@ fn document_for(
     disclosure: Option<DisclosureDocument>,
     exact: Option<ExactDocument>,
 ) -> Result<StatisticsDocument, StatisticsServiceError> {
+    let dim_ids: Vec<String> = dataset
+        .dimensions
+        .iter()
+        .map(|dimension| dimension.field.clone())
+        .collect();
+    let tables = group_cube_cells(&dim_ids, cells).map_err(map_statistics_error)?;
+    document_for_tables(dataset, periods, tables, release, live, disclosure, exact)
+}
+
+fn document_for_tables(
+    dataset: &CompiledStatisticalDataset,
+    periods: Vec<Period>,
+    tables: Vec<StatisticsTable>,
+    release: Option<ReleaseDocument>,
+    live: Option<LiveDocument>,
+    disclosure: Option<DisclosureDocument>,
+    exact: Option<ExactDocument>,
+) -> Result<StatisticsDocument, StatisticsServiceError> {
     let domains = dimensions(dataset);
     Ok(StatisticsDocument {
+        format: STATISTICS_DOCUMENT_FORMAT_V2.to_owned(),
         dataset: DatasetDocument {
             id: dataset.id.clone(),
-            unit: dataset.unit_entity_id.clone(),
+            unit_type: dataset.unit_entity_id.clone(),
             measures: dataset.measures.clone(),
             period_kind: period_kind(dataset),
             granularity: granularity(dataset),
@@ -2753,7 +2811,7 @@ fn document_for(
         },
         periods: periods.iter().map(PeriodDocument::from).collect(),
         dimensions: domains.iter().map(DimensionDomain::document).collect(),
-        cells,
+        tables,
         release,
         live,
         exact,

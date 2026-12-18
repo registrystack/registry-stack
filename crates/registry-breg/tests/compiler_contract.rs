@@ -7394,6 +7394,7 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
             "statistical-dataset.release-refused",
             "statistical-dataset.version-conflict",
             "statistical-dataset.version-withdrawn",
+            "statistics.table-not-published",
             "unsupported.media-type",
             "write.outside-boundary"
         ])

@@ -5,6 +5,9 @@
 #[path = "support/postgres_harness.rs"]
 #[allow(dead_code)]
 mod postgres_harness;
+#[path = "support/statistics_tables.rs"]
+#[allow(dead_code)]
+mod statistics_tables;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -568,7 +571,7 @@ async fn statistical_http_full_journey_preserves_visibility_release_and_withdraw
         category_cells(&stored_document, &prior_period),
         disclosed_cells
     );
-    assert_eq!(stored_document["cells"].as_array().map(Vec::len), Some(3));
+    assert_eq!(statistics_tables::all_cells(&stored_document).len(), 3);
     let stored_text = std::str::from_utf8(&stored_bytes).expect("stored release is UTF-8");
     for exact_count in [6, 1, 7] {
         assert!(
@@ -650,7 +653,7 @@ async fn statistical_http_full_journey_preserves_visibility_release_and_withdraw
     assert!(latest_json.get("live").is_none());
     assert!(latest_json.get("disclosure").is_some());
     assert_eq!(category_cells(&latest_json, &prior_period), disclosed_cells);
-    assert_eq!(latest_json["cells"].as_array().map(Vec::len), Some(3));
+    assert_eq!(statistics_tables::all_cells(&latest_json).len(), 3);
 
     let unmatched_accept = send(
         &app,
@@ -670,7 +673,9 @@ async fn statistical_http_full_journey_preserves_visibility_release_and_withdraw
     let csv = send(
         &app,
         Method::GET,
-        &format!("/v1/statistics/records-by-category/releases/{prior_period}?accessProfile=reader"),
+        &format!(
+            "/v1/statistics/records-by-category/releases/{prior_period}?accessProfile=reader&table=category"
+        ),
         Some(reader.clone()),
         &[("accept", "text/csv")],
         Vec::new(),
@@ -680,6 +685,7 @@ async fn statistical_http_full_journey_preserves_visibility_release_and_withdraw
     assert_eq!(csv.headers()["content-type"], "text/csv; charset=utf-8");
     let csv_text = String::from_utf8(body_bytes(csv).await).expect("CSV is UTF-8");
     assert!(csv_text.starts_with("period,periodStart,periodEnd,category,measure,value,status\r\n"));
+    assert!(!csv_text.contains("_T"), "{csv_text}");
 
     let unauthorized_publish = publish(
         &app,
@@ -3186,11 +3192,16 @@ async fn live_and_series_refuse_period_and_response_cell_caps() {
         document["periods"][0]["end"] = json!(end.to_string());
         document["periods"][0]["referenceDate"] = json!(period.to_string());
         document["release"]["period"] = json!(period.to_string());
-        for cell in document["cells"]
+        for table in document["tables"]
             .as_array_mut()
-            .expect("template cells are an array")
+            .expect("template tables are an array")
         {
-            cell["period"] = json!(period.to_string());
+            for cell in table["cells"]
+                .as_array_mut()
+                .expect("template cells are an array")
+            {
+                cell["period"] = json!(period.to_string());
+            }
         }
         let document: registry_breg::statistics::StatisticsDocument =
             serde_json::from_value(document).expect("series fixture document decodes");
@@ -3350,6 +3361,7 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
             ("query", "accessProfile", false),
             ("query", "from", false),
             ("query", "to", false),
+            ("query", "table", false),
             ("query", "measure", false),
             ("query", "dimension.category", false),
             ("header", "Accept", false),
@@ -3379,6 +3391,7 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
             ("query", "from", true),
             ("query", "status", false),
             ("query", "to", true),
+            ("query", "table", false),
             ("query", "measure", false),
             ("query", "dimension.category", false),
             ("header", "Accept", false),
@@ -3393,6 +3406,7 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
             ("path", "period", true),
             ("query", "accessProfile", false),
             ("query", "status", false),
+            ("query", "table", false),
             ("query", "measure", false),
             ("query", "dimension.category", false),
             ("header", "Accept", false),
@@ -3407,6 +3421,7 @@ async fn generated_openapi_validates_the_actual_statistical_http_wire_contract()
             ("path", "period", true),
             ("path", "version", true),
             ("query", "accessProfile", false),
+            ("query", "table", false),
             ("query", "measure", false),
             ("query", "dimension.category", false),
             ("header", "Accept", false),
@@ -5292,15 +5307,13 @@ async fn a_dry_run_reports_minimum_count_suppressions_and_stores_nothing() {
             ["_T", 5, "rounded"]
         ])
     );
-    let withheld = document["cells"]
-        .as_array()
-        .unwrap()
+    let withheld = statistics_tables::table_cells(document, "category")
         .iter()
         .position(|cell| cell["dimensions"]["category"] == "b")
         .expect("the b cell exists");
     assert_eq!(
         body["suppressions"],
-        json!([{"cell": withheld, "reason": "minimum-count"}])
+        json!([{"table": "category", "cell": withheld, "reason": "minimum-count"}])
     );
 
     // Nothing is stored and no version is reserved.
@@ -5471,7 +5484,8 @@ async fn a_minimum_count_of_three_publishes_the_threshold_and_marks_a_rounded_ze
         document["disclosure"],
         json!({
             "method":"minimum-count-and-rounding","minimumCount":3,"roundingBase":7,
-            "roundingRule":"nearest-multiple-halves-up","totals":"rounded-independently"
+            "roundingRule":"nearest-multiple-halves-up","totals":"rounded-independently",
+            "contributor":{"type":"each-record"}
         })
     );
     // Three is published (rounded to zero), two is withheld, the empty `c`
@@ -6033,30 +6047,35 @@ async fn body_json(response: Response<Body>) -> Value {
 }
 
 fn total_cell(document: &Value, period: &str) -> u64 {
-    document["cells"]
-        .as_array()
-        .expect("cells are an array")
+    statistics_tables::total_cells(document)
         .iter()
-        .find(|cell| cell["period"] == period && cell["dimensions"]["category"] == "_T")
+        .find(|cell| cell["period"] == period)
         .and_then(|cell| cell["value"].as_u64())
         .expect("period total cell is present")
 }
 
-/// Each cell of one period as `[category, value, status]`, in document order.
+/// Each cell of one period as `[category, value, status]`, with the `_total`
+/// table appended as `"_T"` for compact comparison.
 fn category_cells(document: &Value, period: &str) -> Value {
-    document["cells"]
-        .as_array()
-        .expect("cells are an array")
+    let mut rows: Vec<Value> = statistics_tables::table_cells(document, "category")
         .iter()
         .filter(|cell| cell["period"] == period)
         .map(|cell| {
-            json!([
-                cell["dimensions"]["category"],
-                cell["value"],
-                cell["status"]
-            ])
+            let code = cell["dimensions"]["category"]
+                .as_str()
+                .expect("category code");
+            assert_ne!(code, "_T", "_T must not appear in cell dimensions: {cell}");
+            json!([code, cell["value"], cell["status"]])
         })
-        .collect()
+        .collect();
+    for cell in statistics_tables::total_cells(document)
+        .iter()
+        .filter(|cell| cell["period"] == period)
+    {
+        assert_eq!(cell["dimensions"], json!({}));
+        rows.push(json!(["_T", cell["value"], cell["status"]]));
+    }
+    Value::Array(rows)
 }
 
 fn month_code(date: NaiveDate) -> String {
@@ -6355,21 +6374,19 @@ async fn get_json(app: &axum::Router, uri: &str, claims: VerifiedRequestClaims) 
     body_json(response).await
 }
 
-/// The cells of a document whose `category` is `code`, in document order.
+/// The cells of a document's `category` table whose `category` is `code`, in document order.
 fn cells_with_category(document: &Value, code: &str) -> Value {
-    document["cells"]
-        .as_array()
-        .expect("cells are an array")
+    statistics_tables::table_cells(document, "category")
         .iter()
         .filter(|cell| cell["dimensions"]["category"] == code)
         .cloned()
         .collect()
 }
 
-/// Every member but the cells and the echoed selection.
+/// Every member but the tables and the echoed selection.
 fn outside_the_cells(mut document: Value) -> Value {
     let members = document.as_object_mut().expect("a document is an object");
-    members.remove("cells");
+    members.remove("tables");
     members.remove("selection");
     without_evaluated_at(document)
 }
@@ -6392,52 +6409,73 @@ async fn a_cell_selection_answers_exactly_the_matching_cells_of_the_full_read() 
     let expected = cells_with_category(&full, "b");
     let selected = get_json(
         &app,
-        &format!("{live}&dimension.category=b"),
+        &format!("{live}&table=category&dimension.category=b"),
         claims("analyst-wide", false),
     )
     .await;
     assert_eq!(
         selected["selection"],
-        json!({"dimension":{"category":["b"]}})
+        json!({"table":"category","dimension":{"category":["b"]}})
     );
-    assert_eq!(selected["cells"], expected);
+    assert_eq!(statistics_tables::table_ids(&selected), vec!["category"]);
+    assert_eq!(
+        Value::Array(statistics_tables::table_cells(&selected, "category").to_vec()),
+        expected
+    );
     assert_eq!(outside_the_cells(selected), outside_the_cells(full.clone()));
 
     // A list is echoed in declaration order without repeats.
     let reordered = get_json(
         &app,
-        &format!("{live}&dimension.category=b,a,b"),
+        &format!("{live}&table=category&dimension.category=b,a,b"),
         claims("analyst-wide", false),
     )
     .await;
     assert_eq!(
         reordered["selection"],
-        json!({"dimension":{"category":["a","b"]}})
+        json!({"table":"category","dimension":{"category":["a","b"]}})
     );
 
-    // Naming every dimension and the measure leaves one cell per period.
-    let measure = full["cells"][0]["measure"]
+    // Naming the table, every dimension of the table, and the measure leaves one cell per period.
+    let measure = statistics_tables::table_cells(&full, "category")[0]["measure"]
         .as_str()
         .expect("a cell names its measure")
         .to_owned();
     let single = get_json(
         &app,
-        &format!("{live}&measure={measure}&dimension.category=a"),
+        &format!("{live}&table=category&measure={measure}&dimension.category=a"),
         claims("analyst-wide", false),
     )
     .await;
     assert_eq!(
         single["selection"],
-        json!({"measure":[measure],"dimension":{"category":["a"]}})
+        json!({"table":"category","measure":[measure],"dimension":{"category":["a"]}})
     );
-    assert_eq!(single["cells"], cells_with_category(&full, "a"));
-    assert_eq!(single["cells"].as_array().expect("cells").len(), 2);
+    assert_eq!(
+        Value::Array(statistics_tables::table_cells(&single, "category").to_vec()),
+        cells_with_category(&full, "a")
+    );
+    assert_eq!(statistics_tables::table_cells(&single, "category").len(), 2);
+
+    // `measure=` without `table` applies to every table returned.
+    let measure_only = get_json(
+        &app,
+        &format!("{live}&measure={measure}"),
+        claims("analyst-wide", false),
+    )
+    .await;
+    assert_eq!(measure_only["selection"], json!({"measure":[measure]}));
+    assert_eq!(
+        statistics_tables::table_ids(&measure_only),
+        vec!["category", "_total"]
+    );
+    assert_eq!(measure_only["tables"], full["tables"]);
 
     // CSV carries the same projection: a header row and one row per cell.
     let csv = send(
         &app,
         Method::GET,
-        &format!("{live}&dimension.category=b"),
+        &format!("{live}&table=category&dimension.category=b"),
         Some(claims("analyst-wide", false)),
         &[("accept", "text/csv")],
         Vec::new(),
@@ -6485,14 +6523,19 @@ async fn a_cell_selection_answers_exactly_the_matching_cells_of_the_full_read() 
         );
         let selected = get_json(
             &app,
-            &format!("{uri}&dimension.category=b"),
+            &format!("{uri}&table=category&dimension.category=b"),
             claims("reader", false),
         )
         .await;
-        assert_eq!(selected["cells"], expected, "{uri}");
+        assert_eq!(statistics_tables::table_ids(&selected), vec!["category"]);
+        assert_eq!(
+            Value::Array(statistics_tables::table_cells(&selected, "category").to_vec()),
+            expected,
+            "{uri}"
+        );
         assert_eq!(
             selected["selection"],
-            json!({"dimension":{"category":["b"]}}),
+            json!({"table":"category","dimension":{"category":["b"]}}),
             "{uri}"
         );
         assert_eq!(
@@ -6507,17 +6550,32 @@ async fn a_cell_selection_answers_exactly_the_matching_cells_of_the_full_read() 
     );
     let refusals = [
         (
-            format!("{live}&dimension.zz-canary=a"),
+            format!("{live}&table=category&dimension.zz-canary=a"),
             "analyst-wide",
             "dimension",
         ),
         (
-            format!("{live}&dimension.category=zz"),
+            format!("{live}&dimension.category=a"),
+            "analyst-wide",
+            "dimension",
+        ),
+        (
+            format!("{live}&table=_total&dimension.category=a"),
+            "analyst-wide",
+            "dimension",
+        ),
+        (
+            format!("{live}&table=category&dimension.category=zz"),
             "analyst-wide",
             "dimension.category",
         ),
         (
-            format!("{live}&dimension.category=a&dimension.category=b"),
+            format!("{live}&table=category&dimension.category=_T"),
+            "analyst-wide",
+            "dimension.category",
+        ),
+        (
+            format!("{live}&table=category&dimension.category=a&dimension.category=b"),
             "analyst-wide",
             "dimension.category",
         ),
@@ -6527,12 +6585,12 @@ async fn a_cell_selection_answers_exactly_the_matching_cells_of_the_full_read() 
             "measure",
         ),
         (
-            format!("{version}&dimension.category=zz"),
+            format!("{version}&table=category&dimension.category=zz"),
             "reader",
             "dimension.category",
         ),
         (
-            format!("{version}&dimension.zz-canary=a"),
+            format!("{version}&table=category&dimension.zz-canary=a"),
             "reader",
             "dimension",
         ),
@@ -6735,7 +6793,7 @@ async fn a_batch_read_answers_each_item_as_its_own_read() {
     assert_eq!(published.status(), StatusCode::CREATED);
     let header = body_json(published).await;
     let release_uri = format!(
-        "/v1/statistics/records-by-category/releases/{prior}/versions/1?accessProfile=analyst-wide&dimension.category=a"
+        "/v1/statistics/records-by-category/releases/{prior}/versions/1?accessProfile=analyst-wide&table=category&dimension.category=a"
     );
     let release_get = get_json(&app, &release_uri, claims("analyst-wide", false)).await;
     let before = answered_operations(&database).len();
@@ -6746,11 +6804,11 @@ async fn a_batch_read_answers_each_item_as_its_own_read() {
         json!([
             {"dataset":"records-by-category","operation":"read-release-version",
                 "accessProfile":"analyst-wide","period":prior,"version":1,
-                "dimension":{"category":["a"]}},
+                "table":"category","dimension":{"category":["a"]}},
             {"dataset":"records-withheld","operation":"read-live","accessProfile":"analyst-wide",
                 "from":prior,"to":current},
             {"dataset":"records-by-category","operation":"read-live","accessProfile":"analyst-wide",
-                "from":prior,"to":current,"dimension":{"category":["zz"]}}
+                "from":prior,"to":current,"table":"category","dimension":{"category":["zz"]}}
         ]),
     )
     .await;
@@ -6956,6 +7014,7 @@ async fn a_batch_predicted_over_the_cell_cap_is_refused_before_any_read() {
         "no item ran"
     );
     let mut narrow = read;
+    narrow["table"] = json!("category");
     narrow["dimension"] = json!({"category":["c00"]});
     let response = batch_read(
         &app,
@@ -6968,7 +7027,7 @@ async fn a_batch_predicted_over_the_cell_cap_is_refused_before_any_read() {
     for result in results.as_array().expect("results are a list") {
         assert_eq!(result["status"], 200, "{result}");
         assert_eq!(
-            result["document"]["cells"].as_array().expect("cells").len(),
+            statistics_tables::table_cells(&result["document"], "category").len(),
             151
         );
     }
@@ -7598,4 +7657,864 @@ async fn release_hook_deliveries_sign_identifier_only_bytes_and_refuse_callback_
     drop(requests);
     receiver.abort();
     database.cleanup().await;
+}
+
+/// On real PostgreSQL, a multi-dimension protected release with true zeros, a
+/// nullable dimension (`_U`), suppression and rounded totals produces tables
+/// whose cells are in bijection with the computed cube, with `_T` absent from
+/// JSON and CSV, and a single table's CSV sums directly without filtering a
+/// total row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tabled_release_bijection_with_zeros_nulls_suppression_rounded_totals_and_csv_sum() {
+    let mut source = statistics_registry_source();
+    source["vocabularies"]["category"]["values"] = json!(["a", "b", "c"]);
+    source["recordTypes"]["record"]["fields"] = json!([
+        {"id":"subject","type":"string","maximumLength":128,"required":true,"classification":"internal"},
+        {"id":"active","type":"boolean","required":true,"classification":"internal"},
+        {"id":"category","type":"vocabulary-code","vocabulary":"category","required":true,"classification":"internal"},
+        {"id":"event-date","type":"date","required":true,"classification":"internal"},
+        {"id":"jurisdiction","type":"vocabulary-code","vocabulary":"jurisdiction","required":false,"classification":"internal"}
+    ]);
+    source["statisticalDatasets"]["records-by-category"]["dimensions"] =
+        json!(["category", "jurisdiction"]);
+    source["statisticalDatasets"]["records-by-category"]["disclosure"] = json!({
+        "type":"minimum-count-and-rounding","minimumCount":3,"roundingBase":5,
+        "contributor":{"type":"each-record"}
+    });
+    let compiled = Arc::new(compile_statistics_registry(source));
+    let database = TestDatabase::create(4).await;
+    let (migration, migration_task) = database.connect_migration().await;
+    install_compiled_schema(&migration, &compiled, &database.runtime_role)
+        .await
+        .expect("compiled schema installs");
+    let identity = initialize_compiled_registry_state_for_test(
+        &migration,
+        &database.runtime_role,
+        &compiled,
+        RegistryStateTestIdentity {
+            package_id: PACKAGE_ID,
+            database_id: DATABASE_ID,
+            label: "package-statistics-tables-bijection-1",
+        },
+    )
+    .await
+    .expect("runtime identity initializes");
+    migration_task.abort();
+
+    let today = Utc::now().date_naive();
+    let prior_date = today
+        .with_day(1)
+        .expect("current month has a first day")
+        .checked_sub_days(Days::new(1))
+        .expect("previous month exists");
+    let prior = month_code(prior_date);
+
+    // Seed 10 active records in the prior month:
+    //   a/north: 6 (rounds to 5)
+    //   a/south: 0 (true zero -> exact 0)
+    //   a/_U:    3 (at threshold -> rounds to 5)
+    //   b/north: 1 (below threshold -> suppressed)
+    //   b/south: 0, b/_U: 0, c/*: 0 (true zeros -> exact 0)
+    let entity = &compiled.entities()["record"];
+    let table = quote_identifier(&entity.physical_table);
+    let subject = quote_identifier(&entity.fields["subject"].physical_name);
+    let active = quote_identifier(&entity.fields["active"].physical_name);
+    let category = quote_identifier(&entity.fields["category"].physical_name);
+    let event_date = quote_identifier(&entity.fields["event-date"].physical_name);
+    let jurisdiction = quote_identifier(&entity.fields["jurisdiction"].physical_name);
+    let sql = format!(
+        "INSERT INTO registry_data.{table}
+             (record_id, record_revision, record_lifecycle, active_package_revision,
+              {subject}, {active}, {category}, {event_date}, {jurisdiction})
+         VALUES ($1::text::uuid, 1, 'active', $2, $1, true, $3, $4, $5)"
+    );
+    let rows: [(&str, Option<&str>); 10] = [
+        ("a", Some("north")),
+        ("a", Some("north")),
+        ("a", Some("north")),
+        ("a", Some("north")),
+        ("a", Some("north")),
+        ("a", Some("north")),
+        ("a", None),
+        ("a", None),
+        ("a", None),
+        ("b", Some("north")),
+    ];
+    for (index, (cat, jur)) in rows.iter().enumerate() {
+        let id = format!("00000000-0000-4000-8000-{:012}", index + 1);
+        database
+            .admin
+            .execute(&sql, &[&id, &identity.activation_id, cat, &prior_date, jur])
+            .await
+            .expect("bijection fixture row inserts");
+    }
+
+    let pool = database.runtime_config.build_pool().expect("pool builds");
+    let lock_key = RegistryLockKey::derive(PACKAGE_ID).expect("lock key derives");
+    let audit = database.audit(
+        AuditProfile::production_from_secret_bytes(vec![0x7d; 32].into())
+            .expect("audit profile is keyed"),
+    );
+    let app = statistics_router(
+        pool,
+        compiled,
+        identity,
+        lock_key,
+        audit,
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        None,
+    );
+
+    let published = publish(
+        &app,
+        &prior,
+        "bijection-final",
+        "final",
+        claims("publisher", false),
+    )
+    .await;
+    assert_eq!(published.status(), StatusCode::CREATED);
+
+    let response = send(
+        &app,
+        Method::GET,
+        &format!(
+            "/v1/statistics/records-by-category/releases/{prior}/versions/1?accessProfile=reader"
+        ),
+        Some(claims("reader", false)),
+        &[],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = body_bytes(response).await;
+    let text = std::str::from_utf8(&bytes).expect("UTF-8 JSON");
+    assert!(
+        !text.contains("\"_T\""),
+        "_T must not appear in JSON: {text}"
+    );
+    let document: Value = serde_json::from_slice(&bytes).expect("JSON");
+    assert_eq!(
+        document["format"],
+        "id.registrystack.org/formats/breg/statistics/v2"
+    );
+    assert_eq!(document["dataset"]["unitType"], "record");
+    assert!(document["dataset"].get("unit").is_none());
+    assert_eq!(
+        document["dimensions"],
+        json!([
+            {"field":"category","vocabulary":"category","codes":["a","b","c"]},
+            {"field":"jurisdiction","vocabulary":"jurisdiction","codes":["north","south","_U"]}
+        ])
+    );
+    assert_eq!(
+        statistics_tables::table_ids(&document),
+        vec![
+            "category.jurisdiction",
+            "category",
+            "jurisdiction",
+            "_total"
+        ]
+    );
+
+    // Map every table cell back into the flat cube coordinate `(category, jurisdiction)`
+    // and prove bijection with the hand-computed disclosed cube.
+    let mut reconstructed: BTreeMap<(String, String), Value> = BTreeMap::new();
+    for table in document["tables"].as_array().expect("tables") {
+        let table_dims: Vec<&str> = table["dimensions"]
+            .as_array()
+            .expect("table dimensions")
+            .iter()
+            .map(|d| d.as_str().expect("dim id"))
+            .collect();
+        for cell in table["cells"].as_array().expect("table cells") {
+            let dims = cell["dimensions"].as_object().expect("dimensions map");
+            assert_eq!(dims.len(), table_dims.len());
+            for dim in &table_dims {
+                assert!(dims.contains_key(*dim), "missing {dim} in {cell}");
+            }
+            let key = (
+                dims.get("category")
+                    .and_then(Value::as_str)
+                    .unwrap_or("_T")
+                    .to_owned(),
+                dims.get("jurisdiction")
+                    .and_then(Value::as_str)
+                    .unwrap_or("_T")
+                    .to_owned(),
+            );
+            let previous =
+                reconstructed.insert(key.clone(), json!([cell["value"], cell["status"]]));
+            assert!(previous.is_none(), "duplicate cube coordinate {key:?}");
+        }
+    }
+    let expected_cube: BTreeMap<(String, String), Value> = [
+        // category.jurisdiction (3 * 3 = 9 cells)
+        ("a", "north", json!([5, "rounded"])),
+        ("a", "south", json!([0, "exact"])),
+        ("a", "_U", json!([5, "rounded"])),
+        ("b", "north", json!([null, "suppressed"])),
+        ("b", "south", json!([0, "exact"])),
+        ("b", "_U", json!([0, "exact"])),
+        ("c", "north", json!([0, "exact"])),
+        ("c", "south", json!([0, "exact"])),
+        ("c", "_U", json!([0, "exact"])),
+        // category (3 cells)
+        ("a", "_T", json!([10, "rounded"])),
+        ("b", "_T", json!([null, "suppressed"])),
+        ("c", "_T", json!([0, "exact"])),
+        // jurisdiction (3 cells)
+        ("_T", "north", json!([5, "rounded"])),
+        ("_T", "south", json!([0, "exact"])),
+        ("_T", "_U", json!([5, "rounded"])),
+        // _total (1 cell)
+        ("_T", "_T", json!([10, "rounded"])),
+    ]
+    .into_iter()
+    .map(|(c, j, v)| ((c.to_owned(), j.to_owned()), v))
+    .collect();
+    assert_eq!(reconstructed, expected_cube);
+    assert_eq!(statistics_tables::all_cells(&document).len(), 16);
+
+    // CSV without `table` is refused as invalid query naming `table`.
+    let csv_without_table = send(
+        &app,
+        Method::GET,
+        &format!(
+            "/v1/statistics/records-by-category:live?accessProfile=analyst-wide&from={prior}&to={prior}"
+        ),
+        Some(claims("analyst-wide", false)),
+        &[("accept", "text/csv")],
+        Vec::new(),
+    )
+    .await;
+    assert_problem(
+        "csv without table",
+        csv_without_table,
+        (StatusCode::BAD_REQUEST, "query.invalid", Some("table")),
+        &[],
+    )
+    .await;
+
+    // Load the `category` table's CSV on live exact counts and sum the value
+    // column directly with no total row to filter.
+    let live_csv = send(
+        &app,
+        Method::GET,
+        &format!(
+            "/v1/statistics/records-by-category:live?accessProfile=analyst-wide&from={prior}&to={prior}&table=category"
+        ),
+        Some(claims("analyst-wide", false)),
+        &[("accept", "text/csv")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(live_csv.status(), StatusCode::OK);
+    let csv_text = String::from_utf8(body_bytes(live_csv).await).expect("CSV UTF-8");
+    assert!(!csv_text.contains("_T"), "{csv_text}");
+    let mut lines = csv_text.lines();
+    assert_eq!(
+        lines.next(),
+        Some("period,periodStart,periodEnd,category,measure,value,status")
+    );
+    let mut csv_sum = 0_u64;
+    let mut row_count = 0_usize;
+    for line in lines {
+        let fields: Vec<&str> = line.split(',').collect();
+        assert_eq!(fields.len(), 7, "{line}");
+        csv_sum += fields[5].parse::<u64>().expect("numeric count value");
+        row_count += 1;
+    }
+    assert_eq!(row_count, 3);
+    assert_eq!(csv_sum, 10);
+
+    // CSV for `_total` has no dimension columns and carries the single grand total row.
+    let total_csv = send(
+        &app,
+        Method::GET,
+        &format!(
+            "/v1/statistics/records-by-category:live?accessProfile=analyst-wide&from={prior}&to={prior}&table=_total"
+        ),
+        Some(claims("analyst-wide", false)),
+        &[("accept", "text/csv")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(total_csv.status(), StatusCode::OK);
+    let total_csv_text = String::from_utf8(body_bytes(total_csv).await).expect("CSV UTF-8");
+    let total_lines: Vec<&str> = total_csv_text.lines().collect();
+    assert_eq!(total_lines.len(), 2, "{total_csv_text}");
+    assert_eq!(
+        total_lines[0],
+        "period,periodStart,periodEnd,measure,value,status"
+    );
+    assert!(
+        total_lines[1].ends_with(",count,10,exact"),
+        "{total_csv_text}"
+    );
+
+    database.assert_every_audit_request_answered_once();
+    database.cleanup().await;
+}
+
+/// A legacy flat-cells stored release without `format` still verifies its
+/// stored bytes against `content_digest` and serves in the v2 tabled form;
+/// tampering the stored legacy bytes fails integrity verification.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stored_legacy_flat_document_verifies_digest_and_serves_v2_tables() {
+    let (database, app, prior) = dry_run_fixture(
+        statistics_registry_source(),
+        "package-statistics-legacy-flat-1",
+    )
+    .await;
+
+    // Publish version 1 (v2 tabled) so header metadata and package/definition digests exist.
+    let published = publish(
+        &app,
+        &prior,
+        "legacy-base",
+        "provisional",
+        claims("publisher", false),
+    )
+    .await;
+    assert_eq!(published.status(), StatusCode::CREATED);
+    let v1_doc = get_json(
+        &app,
+        &format!(
+            "/v1/statistics/records-by-category/releases/{prior}/versions/1?accessProfile=reader"
+        ),
+        claims("reader", false),
+    )
+    .await;
+
+    // Build a canonical legacy flat-cells document (no `format`, `dataset.unit`, `_T` in cells).
+    let period_info = &v1_doc["periods"][0];
+    let legacy_value = json!({
+        "dataset": {
+            "id": v1_doc["dataset"]["id"],
+            "unit": "record",
+            "measures": v1_doc["dataset"]["measures"],
+            "periodKind": v1_doc["dataset"]["periodKind"],
+            "granularity": v1_doc["dataset"]["granularity"],
+            "population": v1_doc["dataset"]["population"],
+            "definitionDigest": v1_doc["dataset"]["definitionDigest"]
+        },
+        "periods": [period_info],
+        "dimensions": [
+            {"field": "category", "vocabulary": "category", "codes": ["a", "b", "_T"]}
+        ],
+        "cells": [
+            {"period": prior, "dimensions": {"category": "a"}, "measure": "count", "value": 5, "status": "rounded"},
+            {"period": prior, "dimensions": {"category": "b"}, "measure": "count", "value": null, "status": "suppressed"},
+            {"period": prior, "dimensions": {"category": "_T"}, "measure": "count", "value": 5, "status": "rounded"}
+        ],
+        "release": {
+            "period": prior,
+            "version": 2,
+            "status": "final",
+            "snapshot": v1_doc["release"]["snapshot"],
+            "computedAt": v1_doc["release"]["computedAt"],
+            "packageDigest": v1_doc["release"]["packageDigest"]
+        },
+        "disclosure": {
+            "method": "minimum-count-and-rounding",
+            "minimumCount": 5,
+            "roundingBase": 5,
+            "roundingRule": "nearest-multiple-halves-up",
+            "totals": "rounded-independently"
+        }
+    });
+    let legacy_bytes = registry_platform_canonical_json::canonicalize_json(&legacy_value)
+        .expect("legacy flat document canonicalizes");
+    let legacy_digest = format!(
+        "sha256:{}",
+        registry_breg::statistics::sha256_hex(&legacy_bytes)
+    );
+
+    database
+        .admin
+        .execute(
+            "INSERT INTO registry_internal.registry_statistical_release_versions
+                 (dataset_id, period_code, release_version, release_status,
+                  history_head_position, snapshot_reference, computed_at,
+                  package_digest, definition_digest, content_digest, code_lists)
+             SELECT dataset_id, period_code, 2, 'final',
+                    history_head_position, snapshot_reference, computed_at,
+                    package_digest, definition_digest, $2, code_lists
+               FROM registry_internal.registry_statistical_release_versions
+              WHERE dataset_id = 'records-by-category' AND period_code = $1
+                AND release_version = 1",
+            &[&prior, &legacy_digest],
+        )
+        .await
+        .expect("legacy release header inserts");
+    database
+        .admin
+        .execute(
+            "INSERT INTO registry_internal.registry_statistical_release_contents
+                 (dataset_id, period_code, release_version, document)
+             VALUES ('records-by-category', $1, 2, $2)",
+            &[&prior, &legacy_bytes],
+        )
+        .await
+        .expect("legacy release content inserts");
+
+    // Version read, latest read, and series read all upgrade to the v2 tabled shape.
+    for uri in [
+        format!("/v1/statistics/records-by-category/releases/{prior}/versions/2?accessProfile=reader"),
+        format!("/v1/statistics/records-by-category/releases/{prior}?accessProfile=reader"),
+        format!("/v1/statistics/records-by-category/releases:series?accessProfile=reader&from={prior}&to={prior}"),
+    ] {
+        let doc = get_json(&app, &uri, claims("reader", false)).await;
+        assert_eq!(
+            doc["format"],
+            "id.registrystack.org/formats/breg/statistics/v2",
+            "{uri}"
+        );
+        assert_eq!(doc["dataset"]["unitType"], "record", "{uri}");
+        assert!(doc["dataset"].get("unit").is_none(), "{uri}");
+        assert_eq!(
+            statistics_tables::table_ids(&doc),
+            vec!["category", "_total"],
+            "{uri}"
+        );
+        assert_eq!(
+            category_cells(&doc, &prior),
+            json!([
+                ["a", 5, "rounded"],
+                ["b", null, "suppressed"],
+                ["_T", 5, "rounded"]
+            ]),
+            "{uri}"
+        );
+        assert_eq!(
+            doc["dimensions"],
+            json!([{"field":"category","vocabulary":"category","codes":["a","b"]}]),
+            "{uri}"
+        );
+    }
+
+    // Table selection and CSV work over upgraded legacy releases.
+    let csv = send(
+        &app,
+        Method::GET,
+        &format!(
+            "/v1/statistics/records-by-category/releases/{prior}/versions/2?accessProfile=reader&table=category"
+        ),
+        Some(claims("reader", false)),
+        &[("accept", "text/csv")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(csv.status(), StatusCode::OK);
+    let csv_text = String::from_utf8(body_bytes(csv).await).expect("CSV UTF-8");
+    assert!(!csv_text.contains("_T"), "{csv_text}");
+    assert_eq!(csv_text.lines().count(), 3, "{csv_text}");
+
+    // Tampering with the stored legacy bytes fails digest verification.
+    let mut tampered = legacy_bytes.clone();
+    tampered.push(b' ');
+    database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_statistical_release_contents
+                SET document = $2
+              WHERE dataset_id = 'records-by-category' AND period_code = $1 AND release_version = 2",
+            &[&prior, &tampered],
+        )
+        .await
+        .expect("tampered bytes update");
+    let corrupted = send(
+        &app,
+        Method::GET,
+        &format!(
+            "/v1/statistics/records-by-category/releases/{prior}/versions/2?accessProfile=reader"
+        ),
+        Some(claims("reader", false)),
+        &[],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(corrupted.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    database.assert_every_audit_request_answered_once();
+    database.cleanup().await;
+}
+
+/// Two independent publications of identical data (seeded in opposite row
+/// orders) produce identical tabled documents and deterministic content digests.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_publications_of_identical_data_produce_the_same_content_digest() {
+    let compiled = Arc::new(compiled_registry());
+    let today = Utc::now().date_naive();
+    let prior_date = today
+        .with_day(1)
+        .expect("current month has a first day")
+        .checked_sub_days(Days::new(1))
+        .expect("previous month exists");
+    let prior = month_code(prior_date);
+    let forward = default_seed_rows(today, prior_date);
+    let mut reversed = forward.clone();
+    reversed.reverse();
+
+    let mut parsed_docs = Vec::new();
+    for (index, rows) in [forward, reversed].into_iter().enumerate() {
+        let database = TestDatabase::create(4).await;
+        let (migration, migration_task) = database.connect_migration().await;
+        install_compiled_schema(&migration, &compiled, &database.runtime_role)
+            .await
+            .expect("compiled schema installs");
+        let identity = initialize_compiled_registry_state_for_test(
+            &migration,
+            &database.runtime_role,
+            &compiled,
+            RegistryStateTestIdentity {
+                package_id: PACKAGE_ID,
+                database_id: DATABASE_ID,
+                label: "package-statistics-deterministic-digest-1",
+            },
+        )
+        .await
+        .expect("runtime identity initializes");
+        migration_task.abort();
+
+        let pool = database.runtime_config.build_pool().expect("pool builds");
+        let lock_key = RegistryLockKey::derive(PACKAGE_ID).expect("lock key derives");
+        seed_rows(&pool, lock_key, &identity, &compiled, &rows).await;
+        let audit = database.audit(
+            AuditProfile::production_from_secret_bytes(vec![0x7e; 32].into())
+                .expect("audit profile is keyed"),
+        );
+        let app = statistics_router(
+            pool,
+            compiled.clone(),
+            identity,
+            lock_key,
+            audit,
+            Arc::new(std::sync::Mutex::new(Vec::new())),
+            None,
+        );
+        let published = publish(
+            &app,
+            &prior,
+            &format!("deterministic-publish-{index}"),
+            "final",
+            claims("publisher", false),
+        )
+        .await;
+        assert_eq!(published.status(), StatusCode::CREATED);
+        let header = body_json(published).await;
+        let stored_bytes: Vec<u8> = database
+            .admin
+            .query_one(
+                "SELECT document FROM registry_internal.registry_statistical_release_contents
+                  WHERE dataset_id = 'records-by-category' AND period_code = $1 AND release_version = 1",
+                &[&prior],
+            )
+            .await
+            .expect("stored document reads")
+            .get(0);
+        let expected_digest = format!(
+            "sha256:{}",
+            registry_breg::statistics::sha256_hex(&stored_bytes)
+        );
+        assert_eq!(header["contentDigest"], expected_digest);
+        let doc: registry_breg::statistics::StatisticsDocument =
+            serde_json::from_slice(&stored_bytes).expect("stored v2 document decodes");
+        let recomputed = registry_breg::statistics::canonical_document_and_digest(&doc)
+            .expect("stored v2 document recanonicalizes");
+        assert_eq!(recomputed.bytes, stored_bytes);
+        assert_eq!(recomputed.content_digest, expected_digest);
+        parsed_docs.push(doc);
+        database.cleanup().await;
+    }
+
+    // Every dataset, period, dimension, table, and disclosure member matches
+    // across both independent databases regardless of seed order.
+    assert_eq!(parsed_docs[0].format, parsed_docs[1].format);
+    assert_eq!(parsed_docs[0].dataset, parsed_docs[1].dataset);
+    assert_eq!(parsed_docs[0].periods, parsed_docs[1].periods);
+    assert_eq!(parsed_docs[0].dimensions, parsed_docs[1].dimensions);
+    assert_eq!(parsed_docs[0].tables, parsed_docs[1].tables);
+    assert_eq!(parsed_docs[0].disclosure, parsed_docs[1].disclosure);
+    assert_eq!(
+        parsed_docs[0].release.as_ref().unwrap().package_digest,
+        parsed_docs[1].release.as_ref().unwrap().package_digest
+    );
+
+    // Align only the per-database wall clock (`computedAt`) and genesis
+    // `snapshot` UUID, then verify identical canonical bytes and contentDigest.
+    let fixed_computed_at = "2026-01-15T12:00:00Z".to_owned();
+    let fixed_snapshot = parsed_docs[0].release.as_ref().unwrap().snapshot.clone();
+    for doc in &mut parsed_docs {
+        let release = doc.release.as_mut().expect("release metadata");
+        release.computed_at = fixed_computed_at.clone();
+        release.snapshot = fixed_snapshot.clone();
+    }
+    let first = registry_breg::statistics::canonical_document_and_digest(&parsed_docs[0])
+        .expect("first canonical");
+    let second = registry_breg::statistics::canonical_document_and_digest(&parsed_docs[1])
+        .expect("second canonical");
+    assert_eq!(first.content_digest, second.content_digest);
+    assert_eq!(first.bytes, second.bytes);
+}
+
+/// Unknown tables return `404 statistics.table-not-published` without echoing
+/// caller input across single and batch reads; unauthorized callers still get
+/// 403; dataset metadata exposes `unitType` and `disclosure` contributor; and
+/// `table` narrows `predicted_cells` for the response cell cap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn table_not_published_404_metadata_disclosure_cell_cap_and_denied_access() {
+    let mut source = statistics_registry_source();
+    // Add an exact public dataset alongside the protected dataset.
+    source["recordTypes"]["public-item"] = json!({
+        "primaryDataset": "statistics-http",
+        "route": "public-items",
+        "mutationMode": "mutable",
+        "classification": "public",
+        "fields": [
+            {"id":"active","type":"boolean","required":true,"classification":"public"},
+            {"id":"category","type":"vocabulary-code","vocabulary":"category","required":true,"classification":"public"},
+            {"id":"event-date","type":"date","required":true,"classification":"public"}
+        ]
+    });
+    source["statisticalDatasets"]["public-counts"] = json!({
+        "recordType": "public-item",
+        "population": "active eq true",
+        "period": {"type":"flow","field":"event-date","granularity":"month","firstPeriod":"2025-01"},
+        "dimensions": ["category"],
+        "disclosure": {"type":"exact-public-values"}
+    });
+    source["accessProfiles"]["publisher"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "recordType": "public-item",
+            "operations": ["list"],
+            "readableFields": ["active", "category", "event-date"],
+            "filterableFields": ["active", "category", "event-date"],
+            "allowCount": true,
+            "rowBoundaries": "unrestricted"
+        }));
+    source["accessProfiles"]["publisher"]["permissions"]["datasets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"dataset":"public-counts","operations":["publish","read-releases"]}));
+    source["accessProfiles"]["reader"]["permissions"]["datasets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"dataset":"public-counts","operations":["read-releases"]}));
+
+    let (database, app, prior) = dry_run_fixture(source, "package-statistics-table-404-1").await;
+
+    // 1. Metadata exposes `unitType`, no `_T` in dimensions, and `disclosure` without thresholds.
+    let metadata = get_json(
+        &app,
+        "/v1/registry?accessProfile=reader",
+        claims("reader", false),
+    )
+    .await;
+    let datasets = metadata["statisticalDatasets"]
+        .as_array()
+        .expect("statisticalDatasets");
+    let protected = datasets
+        .iter()
+        .find(|d| d["id"] == "records-by-category")
+        .expect("protected dataset");
+    assert_eq!(protected["unitType"], "record");
+    assert!(protected.get("unit").is_none());
+    assert_eq!(
+        protected["disclosure"],
+        json!({
+            "method": "minimum-count-and-rounding",
+            "contributor": {"type": "each-record"}
+        })
+    );
+    assert!(protected["disclosure"].get("minimumCount").is_none());
+    assert!(protected["disclosure"].get("roundingBase").is_none());
+    let exact = datasets
+        .iter()
+        .find(|d| d["id"] == "public-counts")
+        .expect("exact dataset");
+    assert_eq!(exact["unitType"], "public-item");
+    assert_eq!(
+        exact["disclosure"],
+        json!({"method": "exact-public-values"})
+    );
+
+    // 2. Publish version 1 and verify unknown table -> 404 statistics.table-not-published everywhere.
+    let published = publish(
+        &app,
+        &prior,
+        "table-404-final",
+        "final",
+        claims("publisher", false),
+    )
+    .await;
+    assert_eq!(published.status(), StatusCode::CREATED);
+
+    let canary = "zz-unpublished-canary";
+    for (uri, profile) in [
+        (
+            format!("/v1/statistics/records-by-category:live?accessProfile=analyst-wide&from={prior}&to={prior}&table={canary}"),
+            "analyst-wide",
+        ),
+        (
+            format!("/v1/statistics/records-by-category/releases/{prior}?accessProfile=reader&table={canary}"),
+            "reader",
+        ),
+        (
+            format!("/v1/statistics/records-by-category/releases/{prior}/versions/1?accessProfile=reader&table={canary}"),
+            "reader",
+        ),
+        (
+            format!("/v1/statistics/records-by-category/releases:series?accessProfile=reader&from={prior}&to={prior}&table={canary}"),
+            "reader",
+        ),
+    ] {
+        let response = send(
+            &app,
+            Method::GET,
+            &uri,
+            Some(claims(profile, false)),
+            &[],
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+        let problem = body_json(response).await;
+        assert_eq!(problem["code"], "statistics.table-not-published", "{uri}: {problem}");
+        assert!(
+            !problem.to_string().contains(canary),
+            "404 problem echoed caller table id: {problem}"
+        );
+    }
+
+    // Batch read item also returns 404 statistics.table-not-published without echoing caller input.
+    let batch = batch_read(
+        &app,
+        claims("analyst-wide", false),
+        json!([
+            {"dataset":"records-by-category","operation":"read-live","accessProfile":"analyst-wide",
+                "from":prior,"to":prior,"table":canary},
+            {"dataset":"records-by-category","operation":"read-live","accessProfile":"analyst-wide",
+                "from":prior,"to":prior,"table":"_total"}
+        ]),
+    )
+    .await;
+    assert_eq!(batch.status(), StatusCode::OK);
+    let results = body_json(batch).await["results"].clone();
+    assert_eq!(results[0]["status"], 404);
+    assert_eq!(
+        results[0]["problem"]["code"],
+        "statistics.table-not-published"
+    );
+    assert!(!results[0].to_string().contains(canary));
+    assert_eq!(results[1]["status"], 200);
+    assert_eq!(
+        statistics_tables::table_ids(&results[1]["document"]),
+        vec!["_total"]
+    );
+
+    // 3. Denied access stays 403 even with an unknown table.
+    let denied = send(
+        &app,
+        Method::GET,
+        &format!(
+            "/v1/statistics/records-by-category:live?accessProfile=reader&from={prior}&to={prior}&table={canary}"
+        ),
+        Some(claims("reader", false)),
+        &[],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body_json(denied).await["code"], "profile.not-authorized");
+
+    let audit_text = serde_json::to_string(&database.audit_entries()).expect("audit serializes");
+    assert!(
+        !audit_text.contains(canary),
+        "audit journal echoed caller table id"
+    );
+    database.assert_every_audit_request_answered_once();
+    database.cleanup().await;
+
+    // 4. `table` narrows `predicted_cells` in a batch read: 151 days * 51 cells
+    // fits once, fails twice (15,402 > 10,000) and fails twice for `table=category`
+    // (15,100 > 10,000), while `table=_total` predicts 302 cells and succeeds.
+    let cap_db = TestDatabase::create(2).await;
+    let (migration, migration_task) = cap_db.connect_migration().await;
+    let compiled = Arc::new(cap_registry());
+    install_compiled_schema(&migration, &compiled, &cap_db.runtime_role)
+        .await
+        .expect("cap schema installs");
+    let identity = initialize_compiled_registry_state_for_test(
+        &migration,
+        &cap_db.runtime_role,
+        &compiled,
+        RegistryStateTestIdentity {
+            package_id: PACKAGE_ID,
+            database_id: DATABASE_ID,
+            label: "package-statistics-table-cap-1",
+        },
+    )
+    .await
+    .expect("cap identity initializes");
+    migration_task.abort();
+    let cap_app = statistics_router(
+        cap_db.runtime_config.build_pool().expect("pool builds"),
+        compiled,
+        identity,
+        RegistryLockKey::derive(PACKAGE_ID).expect("lock key derives"),
+        cap_db.audit(
+            AuditProfile::production_from_secret_bytes(vec![0x7f; 32].into())
+                .expect("audit profile is keyed"),
+        ),
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        None,
+    );
+    let today = Utc::now().date_naive();
+    let from = today
+        .checked_sub_days(Days::new(150))
+        .expect("151-day range start");
+    let base_item = json!({
+        "dataset": "daily-by-category",
+        "operation": "read-live",
+        "accessProfile": "analyst",
+        "from": from.to_string(),
+        "to": today.to_string()
+    });
+    let mut category_item = base_item.clone();
+    category_item["table"] = json!("category");
+    let category_batch = batch_read(
+        &cap_app,
+        claims("analyst", true),
+        json!([category_item.clone(), category_item]),
+    )
+    .await;
+    assert_eq!(category_batch.status(), StatusCode::BAD_REQUEST);
+
+    let mut total_item = base_item;
+    total_item["table"] = json!("_total");
+    let total_batch = batch_read(
+        &cap_app,
+        claims("analyst", true),
+        json!([total_item.clone(), total_item]),
+    )
+    .await;
+    assert_eq!(total_batch.status(), StatusCode::OK);
+    let total_results = body_json(total_batch).await["results"].clone();
+    for result in total_results.as_array().expect("results") {
+        assert_eq!(result["status"], 200, "{result}");
+        assert_eq!(
+            statistics_tables::table_ids(&result["document"]),
+            vec!["_total"]
+        );
+        assert_eq!(
+            statistics_tables::total_cells(&result["document"]).len(),
+            151
+        );
+    }
+    cap_db.assert_every_audit_request_answered_once();
+    cap_db.cleanup().await;
 }

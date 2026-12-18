@@ -712,7 +712,6 @@ fn maximum_release_document_bytes(
             if dimension.include_unknown {
                 codes.push(crate::statistics::UNKNOWN_CODE.to_owned());
             }
-            codes.push(crate::statistics::TOTAL_CODE.to_owned());
             let vocabulary = match &dimension.domain {
                 CompiledStatisticalDimensionDomain::Boolean => "boolean",
                 CompiledStatisticalDimensionDomain::Vocabulary { vocabulary } => vocabulary,
@@ -724,13 +723,28 @@ fn maximum_release_document_bytes(
             })
         })
         .collect::<Vec<_>>();
+    let dimension_ids = dimensions
+        .iter()
+        .map(|dimension| dimension.field.clone())
+        .collect::<Vec<_>>();
+    let empty_tables = crate::statistics::cube_table_specs(&dimension_ids)
+        .into_iter()
+        .map(|(id, fields)| {
+            json!({
+                "id": id,
+                "dimensions": fields,
+                "cells": [],
+            })
+        })
+        .collect::<Vec<_>>();
     // Include both optional route envelopes. A response uses at most one, so
     // this remains an upper bound while accounting exactly for authored names,
-    // population text, domains, and disclosure parameters.
+    // population text, domains, tables, and disclosure parameters.
     let envelope = canonicalize_json(&json!({
+        "format": crate::statistics::STATISTICS_DOCUMENT_FORMAT_V2,
         "dataset": {
             "id": source.id,
-            "unit": source.record_type,
+            "unitType": source.record_type,
             "measures": measures,
             "periodKind": period_kind,
             "granularity": granularity,
@@ -751,7 +765,7 @@ fn maximum_release_document_bytes(
             },
         }],
         "dimensions": dimension_documents,
-        "cells": [],
+        "tables": empty_tables,
         "release": {
             "period": "9999-12-31",
             "version": MAX_EXACT_JSON_INTEGER,
@@ -774,9 +788,6 @@ fn maximum_release_document_bytes(
             .codes
             .iter()
             .map(|code| canonical_json_string_bytes(code))
-            .chain(std::iter::once(canonical_json_string_bytes(
-                crate::statistics::TOTAL_CODE,
-            )))
             .chain(
                 dimension
                     .include_unknown
@@ -813,10 +824,10 @@ fn maximum_release_document_bytes(
     .expect("statistical cell size envelope canonicalizes")
     .len();
     let cell_bytes = empty_cell.checked_sub(2)?.checked_add(dimension_object)?;
-    let cells_bytes = 2_usize
-        .checked_add(cell_count.checked_mul(cell_bytes)?)?
+    let cells_bytes = cell_count
+        .checked_mul(cell_bytes)?
         .checked_add(cell_count.saturating_sub(1))?;
-    envelope.checked_sub(2)?.checked_add(cells_bytes)
+    envelope.checked_add(cells_bytes)
 }
 
 fn canonical_json_string_bytes(value: &str) -> usize {

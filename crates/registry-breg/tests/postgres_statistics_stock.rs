@@ -7,6 +7,9 @@ mod pilot_acceptance_harness;
 #[path = "support/postgres_harness.rs"]
 #[allow(dead_code)]
 mod postgres_harness;
+#[path = "support/statistics_tables.rs"]
+#[allow(dead_code)]
+mod statistics_tables;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -178,7 +181,7 @@ async fn facility_statistics_match_count_twins_and_release_evaluation_date() {
             prior.reference_date.to_string()
         );
     }
-    assert_eq!(stock_documents[0]["cells"], stock_documents[1]["cells"]);
+    assert_eq!(stock_documents[0]["tables"], stock_documents[1]["tables"]);
     let installation=create(&harness,"installations",&north,"installation",json!({
         "installationCode":"I-STATS","permit":first_north_permit,"administrativeBoundary":"north-district",
         "centroid":{"type":"Point","coordinates":[30.5,-9.5]},"areaValue":"1.0000","areaUnit":"hectare",
@@ -289,12 +292,7 @@ async fn partial_vocabulary_population_matches_the_authorized_list_count() {
     )
     .await;
     assert_eq!(statistics["dataset"]["population"], population);
-    let total = statistics["cells"]
-        .as_array()
-        .expect("statistics cells are an array")
-        .iter()
-        .find(|cell| cell["dimensions"]["administrative-boundary"] == "_T")
-        .expect("total cell exists");
+    let total = &statistics_tables::total_cells(&statistics)[0];
     assert_eq!(total["value"], counted["count"]);
     assert_eq!(total["value"], 2);
     database.cleanup().await;
@@ -384,18 +382,28 @@ async fn two_dimension_totals_and_unknown_cells_match_hand_computed_counts() {
         .await,
     )
     .await;
-    let observed: BTreeMap<(String, String), u64> = document["cells"]
-        .as_array()
-        .expect("statistics cells are an array")
-        .iter()
+    assert_eq!(
+        statistics_tables::table_ids(&document),
+        vec!["permit-type.region", "permit-type", "region", "_total"]
+    );
+    let observed: BTreeMap<(String, String), u64> = statistics_tables::all_cells(&document)
+        .into_iter()
         .map(|cell| {
+            let dims = cell["dimensions"].as_object().expect("dimensions object");
+            assert!(
+                dims.values().all(|code| code != "_T"),
+                "_T must not appear in cell dimensions: {cell}"
+            );
             (
                 (
-                    cell["dimensions"]["permit-type"]
-                        .as_str()
-                        .unwrap()
+                    dims.get("permit-type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("_T")
                         .to_owned(),
-                    cell["dimensions"]["region"].as_str().unwrap().to_owned(),
+                    dims.get("region")
+                        .and_then(Value::as_str)
+                        .unwrap_or("_T")
+                        .to_owned(),
                 ),
                 cell["value"].as_u64().expect("live cells are exact"),
             )
@@ -419,7 +427,7 @@ async fn two_dimension_totals_and_unknown_cells_match_hand_computed_counts() {
     .map(|(kind, jurisdiction, value)| ((kind.to_owned(), jurisdiction.to_owned()), value))
     .collect();
     assert_eq!(observed, expected);
-    assert_eq!(document["cells"].as_array().unwrap().len(), 12);
+    assert_eq!(statistics_tables::all_cells(&document).len(), 12);
     database.cleanup().await;
 }
 
@@ -493,7 +501,8 @@ async fn twelve_dimensions_run_as_one_cube_and_every_total_is_served() {
         .await,
     )
     .await;
-    let cells = document["cells"].as_array().expect("cells are an array");
+    assert_eq!(document["tables"].as_array().unwrap().len(), 4096);
+    let cells = statistics_tables::all_cells(&document);
     assert_eq!(cells.len(), 4096);
     assert!(cells.iter().all(|cell| cell["value"] == 3));
     database.cleanup().await;
@@ -573,12 +582,7 @@ async fn a_stock_counts_a_record_on_its_last_day_whichever_way_the_validity_is_n
             .await,
         )
         .await;
-        let total = statistics["cells"]
-            .as_array()
-            .expect("statistics cells are an array")
-            .iter()
-            .find(|cell| cell["dimensions"]["administrative-boundary"] == "_T")
-            .expect("total cell exists");
+        let total = &statistics_tables::total_cells(&statistics)[0];
         assert_eq!(
             total["value"], 2,
             "{dataset} counts the two permits whose last day is today and not the two that ended yesterday: {statistics}"
@@ -939,15 +943,29 @@ async fn get(harness: &PilotHarness, uri: &str, token: &str) -> Value {
 }
 
 fn cell<'a>(document: &'a Value, boundary: &str, boolean: &str) -> &'a Value {
-    document["cells"]
-        .as_array()
-        .unwrap()
+    let (table_id, dims): (&str, Vec<(&str, &str)>) = match (boundary, boolean) {
+        ("_T", "_T") => ("_total", Vec::new()),
+        (b, "_T") => (
+            "administrative-boundary",
+            vec![("administrative-boundary", b)],
+        ),
+        ("_T", e) => ("expiring-soon", vec![("expiring-soon", e)]),
+        (b, e) => (
+            "administrative-boundary.expiring-soon",
+            vec![("administrative-boundary", b), ("expiring-soon", e)],
+        ),
+    };
+    statistics_tables::table_cells(document, table_id)
         .iter()
         .find(|cell| {
-            cell["dimensions"]["administrative-boundary"] == boundary
-                && cell["dimensions"]["expiring-soon"] == boolean
+            cell["dimensions"].as_object().is_some_and(|map| {
+                map.len() == dims.len()
+                    && dims
+                        .iter()
+                        .all(|(field, code)| map.get(*field).and_then(Value::as_str) == Some(*code))
+            })
         })
-        .unwrap()
+        .unwrap_or_else(|| panic!("no cell for ({boundary}, {boolean}) in table `{table_id}`"))
 }
 
 async fn assert_count_twins(
@@ -957,15 +975,13 @@ async fn assert_count_twins(
     document: &Value,
     population: &str,
 ) {
-    let unit = document["dataset"]["unit"].as_str().unwrap();
+    let unit = document["dataset"]["unitType"].as_str().unwrap();
     let entity = &harness.registry.entities()[unit];
-    for cell in document["cells"].as_array().unwrap() {
+    for cell in statistics_tables::all_cells(document) {
         let mut filter = population.to_owned();
         for (field, code) in cell["dimensions"].as_object().unwrap() {
             let code = code.as_str().unwrap();
-            if code == "_T" {
-                continue;
-            }
+            assert_ne!(code, "_T", "_T must not appear in cell dimensions: {cell}");
             let api = &entity
                 .stored_fields
                 .iter()

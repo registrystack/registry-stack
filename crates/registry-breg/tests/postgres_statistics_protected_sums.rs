@@ -15,6 +15,9 @@
 #[path = "support/postgres_harness.rs"]
 #[allow(dead_code)]
 mod postgres_harness;
+#[path = "support/statistics_tables.rs"]
+#[allow(dead_code)]
+mod statistics_tables;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -173,24 +176,46 @@ async fn the_dry_run_names_the_reason_of_every_withheld_cell_and_publish_stores_
     assert_eq!(document["release"]["version"], 1);
     assert_eq!(document["release"]["status"], "final");
 
-    // Every withheld cell has its reason, in cell order, and no other cell does.
+    // Every withheld cell has its reason, in table order then cell order, and no other cell does.
+    let table_order = statistics_tables::table_ids(&document);
+    assert_eq!(
+        table_order,
+        vec!["district.category", "district", "category", "_total"]
+    );
     let suppressions = dry_body["suppressions"].as_array().expect("an array");
-    let indexes: Vec<u64> = suppressions
+    let positions: Vec<(usize, u64)> = suppressions
         .iter()
-        .map(|entry| entry["cell"].as_u64().expect("a cell index"))
+        .map(|entry| {
+            let table_id = entry["table"].as_str().expect("a table id");
+            let table_index = table_order
+                .iter()
+                .position(|candidate| *candidate == table_id)
+                .unwrap_or_else(|| panic!("unknown table `{table_id}`"));
+            (table_index, entry["cell"].as_u64().expect("a cell index"))
+        })
         .collect();
     assert!(
-        indexes.windows(2).all(|pair| pair[0] < pair[1]),
-        "{indexes:?}"
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "{positions:?}"
     );
     let mut reasons: BTreeMap<(String, String, String), String> = BTreeMap::new();
     for entry in suppressions {
-        let cell = &document["cells"][entry["cell"].as_u64().unwrap() as usize];
+        let table_id = entry["table"].as_str().expect("a table id");
+        let cell = &statistics_tables::table_cells(&document, table_id)
+            [entry["cell"].as_u64().unwrap() as usize];
         assert_eq!(cell["status"], "suppressed");
+        let dims = cell["dimensions"].as_object().expect("dimensions object");
+        assert!(dims.values().all(|code| code != "_T"));
         reasons.insert(
             (
-                cell["dimensions"]["district"].as_str().unwrap().to_owned(),
-                cell["dimensions"]["category"].as_str().unwrap().to_owned(),
+                dims.get("district")
+                    .and_then(Value::as_str)
+                    .unwrap_or("_T")
+                    .to_owned(),
+                dims.get("category")
+                    .and_then(Value::as_str)
+                    .unwrap_or("_T")
+                    .to_owned(),
                 cell["measure"].as_str().unwrap().to_owned(),
             ),
             entry["reason"].as_str().unwrap().to_owned(),
@@ -232,7 +257,7 @@ async fn the_dry_run_names_the_reason_of_every_withheld_cell_and_publish_stores_
     // The suppression reasons are part of the dry run's answer by design, so
     // the search covers the document it carries.
     assert_no_protected_input(&serde_json::to_vec(&document).expect("document serializes"));
-    for cell in document["cells"].as_array().unwrap() {
+    for cell in statistics_tables::all_cells(&document) {
         let keys: BTreeSet<&str> = cell
             .as_object()
             .unwrap()
@@ -468,9 +493,8 @@ async fn a_dataset_without_dimensions_releases_its_grand_total_through_the_dry_r
     // 21 parcels of seven contributors (six owners and the unowned parcels).
     // The largest two contributions are 140.00 and 50.00 of an area of
     // 310.00, and 50 and 40 of 213 units: neither sum is dominated.
-    let cells: BTreeMap<String, Value> = document["cells"]
-        .as_array()
-        .expect("cells are an array")
+    assert_eq!(statistics_tables::table_ids(&document), vec!["_total"]);
+    let cells: BTreeMap<String, Value> = statistics_tables::total_cells(&document)
         .iter()
         .map(|cell| {
             assert_eq!(cell["dimensions"], json!({}));
@@ -560,7 +584,10 @@ async fn assert_counted_release(contributor: Value, expected: Vec<CountExpected>
     let body = body_json(dry).await;
     assert_eq!(dry_status, StatusCode::OK, "{body}");
     let mut document = body["document"].clone();
-    assert_eq!(document["cells"].as_array().unwrap().len(), expected.len());
+    assert_eq!(
+        statistics_tables::all_cells(&document).len(),
+        expected.len()
+    );
     for (district, category, value, status, reason) in expected {
         let found = cell_of(&document, district, category, "parcels");
         assert_eq!(
@@ -574,12 +601,13 @@ async fn assert_counted_release(contributor: Value, expected: Vec<CountExpected>
             "{contributor} {district}/{category}"
         );
     }
-    // The release document keeps its count-only disclosure members.
+    // Every protected release states its disclosure contributor.
     assert_eq!(
         document["disclosure"],
         json!({
             "method":"minimum-count-and-rounding","minimumCount":3,"roundingBase":5,
-            "roundingRule":"nearest-multiple-halves-up","totals":"rounded-independently"
+            "roundingRule":"nearest-multiple-halves-up","totals":"rounded-independently",
+            "contributor": contributor
         })
     );
     assert_no_protected_input(&serde_json::to_vec(&document).unwrap());
@@ -656,6 +684,18 @@ async fn each_record_counts_records_and_withholds_only_by_the_count() {
     .await;
 }
 
+fn table_and_dims<'a>(
+    district: &'a str,
+    category: &'a str,
+) -> (&'static str, Vec<(&'static str, &'a str)>) {
+    match (district, category) {
+        ("_T", "_T") => ("_total", Vec::new()),
+        (d, "_T") => ("district", vec![("district", d)]),
+        ("_T", c) => ("category", vec![("category", c)]),
+        (d, c) => ("district.category", vec![("district", d), ("category", c)]),
+    }
+}
+
 /// The reason the dry run gives for one cell, if it withheld it.
 fn reason_of<'a>(
     body: &'a Value,
@@ -663,13 +703,17 @@ fn reason_of<'a>(
     category: &str,
     measure: &str,
 ) -> Option<&'a str> {
+    let (table_id, _) = table_and_dims(district, category);
     let target = cell_of(&body["document"], district, category, measure);
     body["suppressions"]
         .as_array()
         .expect("suppressions are an array")
         .iter()
         .find(|entry| {
-            &body["document"]["cells"][entry["cell"].as_u64().unwrap() as usize] == target
+            entry["table"] == table_id
+                && &statistics_tables::table_cells(&body["document"], table_id)
+                    [entry["cell"].as_u64().unwrap() as usize]
+                    == target
         })
         .map(|entry| entry["reason"].as_str().expect("a reason"))
 }
@@ -690,16 +734,21 @@ fn assert_no_protected_input(bytes: &[u8]) {
 }
 
 fn cell_of<'a>(document: &'a Value, district: &str, category: &str, measure: &str) -> &'a Value {
-    document["cells"]
-        .as_array()
-        .expect("cells are an array")
+    let (table_id, dims) = table_and_dims(district, category);
+    statistics_tables::table_cells(document, table_id)
         .iter()
         .find(|cell| {
             cell["measure"] == measure
-                && cell["dimensions"]["district"] == district
-                && cell["dimensions"]["category"] == category
+                && cell["dimensions"].as_object().is_some_and(|map| {
+                    map.len() == dims.len()
+                        && dims.iter().all(|(field, code)| {
+                            map.get(*field).and_then(Value::as_str) == Some(*code)
+                        })
+                })
         })
-        .unwrap_or_else(|| panic!("no cell for {district}/{category} {measure}"))
+        .unwrap_or_else(|| {
+            panic!("no cell for {district}/{category} {measure} in table `{table_id}`")
+        })
 }
 
 fn field_contributor() -> Value {

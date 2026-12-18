@@ -21,6 +21,7 @@ const product = { id: 'births', member: 'births', audience: 'urn:example:births'
 
 const digestOf = text => 'sha256:' + createHash('sha256').update(text).digest('hex')
 export const definitionDigest = digestOf('births definition')
+const documentFormat = 'id.registrystack.org/formats/breg/statistics/v2'
 
 // The statistics reads BReg publishes for the dataset, with its own document and release
 // header schemas, trimmed to the members this fixture's documents use.
@@ -29,13 +30,14 @@ function statisticsPaths() {
   const problem = { description: 'Problem', content: { 'application/problem+json': { schema: { type: 'object' } } } }
   const refusals = { 400: problem, 401: problem, 403: problem, 404: problem, 410: problem, 503: problem }
   const document = {
-    type: 'object', additionalProperties: false, required: ['dataset', 'periods', 'dimensions', 'cells'],
+    type: 'object', additionalProperties: false, required: ['format', 'dataset', 'periods', 'dimensions', 'tables'],
     properties: {
+      format: { const: documentFormat },
       dataset: {
         type: 'object', additionalProperties: false,
-        required: ['id', 'unit', 'measures', 'periodKind', 'granularity', 'population', 'definitionDigest'],
+        required: ['id', 'unitType', 'measures', 'periodKind', 'granularity', 'population', 'definitionDigest'],
         properties: {
-          id: { type: 'string' }, unit: { type: 'string' },
+          id: { type: 'string' }, unitType: { type: 'string' },
           measures: { type: 'array', minItems: 1, items: {
             type: 'object', additionalProperties: false, required: ['id', 'type'],
             properties: { id: { type: 'string', pattern: '^[a-z][a-z0-9_-]{0,63}$' }, type: { const: 'count' } },
@@ -61,12 +63,18 @@ function statisticsPaths() {
         type: 'object', additionalProperties: false, required: ['field', 'vocabulary', 'codes'],
         properties: { field: { type: 'string' }, vocabulary: { type: 'string' }, codes: { type: 'array', items: { type: 'string' } } },
       } },
-      cells: { type: 'array', items: {
-        type: 'object', additionalProperties: false, required: ['period', 'dimensions', 'measure', 'value', 'status'],
+      tables: { type: 'array', items: {
+        type: 'object', additionalProperties: false, required: ['id', 'dimensions', 'cells'],
         properties: {
-          period: { type: 'string' }, dimensions: { type: 'object', additionalProperties: { type: 'string' } },
-          measure: { type: 'string' }, value: { type: ['integer', 'null'] },
-          status: { type: 'string', enum: ['exact', 'suppressed', 'rounded', 'not-applicable'] },
+          id: { type: 'string' }, dimensions: { type: 'array', items: { type: 'string' } },
+          cells: { type: 'array', items: {
+            type: 'object', additionalProperties: false, required: ['period', 'dimensions', 'measure', 'value', 'status'],
+            properties: {
+              period: { type: 'string' }, dimensions: { type: 'object', additionalProperties: { type: 'string' } },
+              measure: { type: 'string' }, value: { type: ['integer', 'null'] },
+              status: { type: 'string', enum: ['exact', 'suppressed', 'rounded', 'not-applicable'] },
+            },
+          } },
         },
       } },
       release: {
@@ -79,11 +87,12 @@ function statisticsPaths() {
       exact: { type: 'object', additionalProperties: false, required: ['evaluatedAt', 'accessProfile'],
         properties: { evaluatedAt: { type: 'string' }, accessProfile: { type: 'string' } } },
       disclosure: {
-        type: 'object', additionalProperties: false, required: ['method', 'minimumCount', 'roundingBase', 'roundingRule', 'totals'],
+        type: 'object', additionalProperties: false, required: ['method', 'minimumCount', 'roundingBase', 'roundingRule', 'totals', 'contributor'],
         properties: {
           method: { const: 'minimum-count-and-rounding' }, minimumCount: { type: 'integer', minimum: 2 },
           roundingBase: { type: 'integer', minimum: 2 }, roundingRule: { const: 'nearest-multiple-halves-up' },
           totals: { const: 'rounded-independently' },
+          contributor: { type: 'object', additionalProperties: false, required: ['type'], properties: { type: { const: 'each-record' } } },
         },
       },
     },
@@ -141,7 +150,7 @@ type StatisticsDocument = {
   dataset: { definitionDigest: string }
   periods: { code: string }[]
   dimensions: { field: string; codes: string[] }[]
-  cells: unknown[]
+  tables: { id: string; cells: unknown[] }[]
   release?: { period: string; version: number; status: string }
 }
 
@@ -162,7 +171,7 @@ async function summary(read: () => Promise<{ data: unknown; headers: Headers }>)
       definitionDigest: document.dataset.definitionDigest,
       periods: document.periods.map(period => period.code),
       dimensions: document.dimensions.map(dimension => ({ field: dimension.field, codes: dimension.codes })),
-      cells: document.cells.length,
+      tables: document.tables.map(table => ({ id: table.id, cells: table.cells.length })),
       digest: await digestOf(JSON.stringify(document)),
       reprDigest: headers.get('repr-digest'),
     }
@@ -301,40 +310,48 @@ function quarter(code) {
   return { code, start: day(first), end: day(next), referenceDate: day(new Date(next - 86_400_000)), ended: true }
 }
 
-// Each dimension's codes, then BReg's total code `_T`, which every dimension's domain ends with.
-// Neither field is optional, so neither carries the unknown code `_U`.
+// Each dimension's codes. Neither field is optional, so neither carries the unknown code `_U`.
 const dimensions = [
-  { field: 'district', vocabulary: 'districts', codes: ['north', 'south', '_T'] },
-  { field: 'sex', vocabulary: 'sexes', codes: ['f', 'm', '_T'] },
+  { field: 'district', vocabulary: 'districts', codes: ['north', 'south'] },
+  { field: 'sex', vocabulary: 'sexes', codes: ['f', 'm'] },
 ]
 const counts = { north: { f: 12, m: 17 }, south: { f: 21, m: 6 } }
-const countOf = (district, sex) => [district === '_T' ? ['north', 'south'] : [district]]
-  .flatMap(districts => districts)
-  .reduce((total, name) => total + (sex === '_T' ? counts[name].f + counts[name].m : counts[name][sex]), 0)
+// The count of a table's cell: every Record with the codes it names.
+const countOf = ({ district, sex }) => (district ? [district] : dimensions[0].codes)
+  .flatMap(name => (sex ? [sex] : dimensions[1].codes).map(code => counts[name][code]))
+  .reduce((total, count) => total + count, 0)
 
-// A statistical document of exactly `size` bytes, as BReg sends it: canonical JSON with one cell
-// for each combination of codes, totals included. A released version carries its release and
+// A statistical document of exactly `size` bytes, as BReg sends it: canonical JSON with one table
+// for each combination of dimensions, down to the total with none. A released version carries its release and
 // disclosure method and rounds every count to a multiple of 5; an exact read carries neither and
 // its counts are exact. The population text pads the document to its size.
 export function statisticalDocument(size, { period = '2026-Q1', version, exact } = {}) {
-  const cells = dimensions[0].codes.flatMap(district => dimensions[1].codes.map(sex => {
-    const count = countOf(district, sex)
-    return {
-      period, dimensions: { district, sex }, measure: 'births',
-      value: exact ? count : Math.floor((count + 2.5) / 5) * 5, status: exact ? 'exact' : 'rounded',
-    }
+  const tables = [['district', 'sex'], ['district'], ['sex'], []].map(fields => ({
+    id: fields.join('.') || '_total',
+    dimensions: fields,
+    cells: fields
+      .reduce((rows, field) => rows.flatMap(row => dimensions.find(dimension => dimension.field === field).codes
+        .map(code => ({ ...row, [field]: code }))), [{}])
+      .map(codes => {
+        const count = countOf(codes)
+        return {
+          period, dimensions: codes, measure: 'births',
+          value: exact ? count : Math.floor((count + 2.5) / 5) * 5, status: exact ? 'exact' : 'rounded',
+        }
+      }),
   }))
   const document = {
+    format: documentFormat,
     dataset: {
-      id: dataset, unit: 'birth', measures: [{ id: 'births', type: 'count' }], periodKind: 'flow', granularity: 'quarter',
+      id: dataset, unitType: 'birth', measures: [{ id: 'births', type: 'count' }], periodKind: 'flow', granularity: 'quarter',
       population: '', definitionDigest,
     },
     periods: [quarter(period)],
     dimensions,
-    cells,
+    tables,
     ...version !== undefined && {
       release: { period, version, status: 'final', snapshot: null, computedAt: timestamp, packageDigest: digestOf('package ' + period + ' ' + version) },
-      disclosure: { method: 'minimum-count-and-rounding', minimumCount: 5, roundingBase: 5, roundingRule: 'nearest-multiple-halves-up', totals: 'rounded-independently' },
+      disclosure: { method: 'minimum-count-and-rounding', minimumCount: 5, roundingBase: 5, roundingRule: 'nearest-multiple-halves-up', totals: 'rounded-independently', contributor: { type: 'each-record' } },
     },
     ...exact && { exact: { evaluatedAt: '2026-04-02', accessProfile: exact } },
   }
