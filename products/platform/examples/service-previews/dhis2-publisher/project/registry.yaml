@@ -68,6 +68,15 @@ accessProfiles:
     principalClaim: sub
     requiredScopes: ["registry:births:statistics:publish"]
     permissions:
+      # Publishing counts the unit Records, so the officer lists births by
+      # the fields the definition reads.
+      records:
+        - recordType: birth
+          operations: [list]
+          readableFields: [birth-date, district, sex]
+          filterableFields: [birth-date, district, sex]
+          allowCount: true
+          rowBoundaries: unrestricted
       datasets:
         - dataset: births
           operations: [publish, read-releases]
