@@ -221,7 +221,13 @@ unavailable. The command prints a `status:` line (`valid`, `suspended`, `revoked
 or `none`) for every authentic credential. A status refusal exits 1 even when the credential has
 also expired.
 
-{/* Evidence: products/evidence/contracts/status-list-profile.yaml, client_fetch;
+Not every wallet or verifier reads the list: walt.id wallet-api2 1.3.1 reports valid, suspended and
+revoked from an Evidence list, while Inji Verify and Inji Wallet built on MOSIP vc-verifier 1.10.0
+do not check status on SD-JWT VC, so they keep accepting a suspended or revoked credential until it
+expires.
+
+{/* Evidence: products/evidence/contracts/status-list-profile.yaml, client_fetch and other_verifiers;
+    products/evidence/scripts/compat/waltid-status.sh and README.md;
     products/evidence/contracts/verification-policy-v2.schema.yaml, credentialStatus;
     crates/registry-evidence-verifier/src/status_list.rs, StatusReference::for_credential,
     CredentialStatusPolicy::evaluate and decide;
