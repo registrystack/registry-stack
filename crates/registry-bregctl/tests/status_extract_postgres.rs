@@ -12,8 +12,15 @@ mod postgres_harness;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::Path;
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{header, Request};
+use axum::middleware::{self, Next};
+use axum::response::Response;
 
 use postgres_harness::TestDatabase;
 use registry_breg::api::{
@@ -55,6 +62,8 @@ const WRITER_SCOPE: &str = "records:write";
 const EXTRACT_CLIENT: &str = "status-extract-client";
 const WRITER_CLIENT: &str = "writer-client";
 const REGISTRY_ID: &str = "status-extract-registry";
+const ANOTHER_REVISION: &str =
+    "sha256:0000000000000000000000000000000000000000000000000000000000000000";
 /// Three snapshot pages at the Record API's page size of 100.
 const LIVE_RECORDS: usize = 205;
 
@@ -177,6 +186,24 @@ async fn serve(
     authorization: &TestAuthorizationServer,
     hook_destinations: Option<Arc<ActivatedEventDestinationRegistry>>,
 ) -> Served {
+    listen(app(
+        database,
+        registry,
+        identity,
+        authorization,
+        hook_destinations,
+    ))
+    .await
+}
+
+/// The authenticated BReg router over the test database.
+fn app(
+    database: &TestDatabase,
+    registry: Arc<registry_breg::CompiledRegistry>,
+    identity: &ExpectedRegistryIdentity,
+    authorization: &TestAuthorizationServer,
+    hook_destinations: Option<Arc<ActivatedEventDestinationRegistry>>,
+) -> axum::Router {
     let pool = database.runtime_config.build_pool().unwrap();
     let lock_key = RegistryLockKey::derive(REGISTRY_ID).unwrap();
     let audit =
@@ -254,13 +281,36 @@ async fn serve(
         )
         .expect("the authenticator matches the compiled Registry"),
     );
+    authenticated_router(service, authenticator)
+}
+
+async fn listen(app: axum::Router) -> Served {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let app = authenticated_router(service, authenticator);
     let task = tokio::spawn(async move {
         axum::serve(listener, app).await.expect("BReg serves");
     });
     Served { base_url, task }
+}
+
+/// Answer the first Registry Metadata read as BReg does, and every later one
+/// as if another package had been activated since: its revision differs.
+async fn activate_another_package_after_the_first_metadata_read(
+    State(metadata_reads): State<Arc<AtomicUsize>>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    let metadata = request.uri().path() == "/v1/registry";
+    let response = next.run(request).await;
+    if !metadata || metadata_reads.fetch_add(1, Ordering::SeqCst) == 0 {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let mut document: Value =
+        serde_json::from_slice(&axum::body::to_bytes(body, usize::MAX).await.unwrap()).unwrap();
+    document["revision"] = Value::String(ANOTHER_REVISION.to_owned());
+    parts.headers.remove(header::CONTENT_LENGTH);
+    Response::from_parts(parts, Body::from(serde_json::to_vec(&document).unwrap()))
 }
 
 /// One write through the ordinary authenticated Record API.
@@ -660,6 +710,39 @@ async fn the_extract_reads_one_snapshot_of_every_live_record() {
     let message = refusal["diagnostics"][0]["message"].as_str().unwrap();
     assert!(message.contains(other_registry.revision()) && message.contains(registry.revision()));
     assert!(!mismatched.exists());
+
+    // A package activated after the check would govern the snapshot with a
+    // profile the checks never saw, so the run reads the served revision
+    // again after the last page and publishes nothing when it moved.
+    let metadata_reads = Arc::new(AtomicUsize::new(0));
+    let activated_during = listen(
+        app(&database, registry.clone(), &identity, &authorization, None).layer(
+            middleware::from_fn_with_state(
+                metadata_reads.clone(),
+                activate_another_package_after_the_first_metadata_read,
+            ),
+        ),
+    )
+    .await;
+    let moved = scratch.path().join("moved.jsonl");
+    let output = bregctl(arguments(
+        &package,
+        &activated_during.base_url,
+        &moved,
+        &token_form,
+    ))
+    .await;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let refusal = report(&output);
+    assert_eq!(
+        refusal["diagnostics"][0]["code"],
+        "data.status-extract.package-mismatch"
+    );
+    let message = refusal["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(message.contains(ANOTHER_REVISION) && message.contains(registry.revision()));
+    assert_eq!(metadata_reads.load(Ordering::SeqCst), 2);
+    assert!(!moved.exists());
+    drop(activated_during);
 
     // A refused run leaves no file, and no temporary beside it.
     let expired_file = scratch.path().join("expired-token");

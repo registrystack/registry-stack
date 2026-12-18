@@ -375,6 +375,25 @@ pub(crate) fn run(
     if interrupted.raised() {
         return Err(vec![StatusExtractError::Interrupted]);
     }
+    // The snapshot pages name no registry revision, so a package activated
+    // after the check could have governed them with a profile the checks
+    // never saw. Read the served revision again before the file is linked:
+    // a refused run drops the writer, which leaves no file.
+    let governing_revision = runtime
+        .block_on(served_registry_revision(
+            &plan,
+            &credentials,
+            &breg_url,
+            peer_policy,
+            &mut client,
+        ))
+        .map_err(|error| vec![error])?;
+    if governing_revision != registry_revision {
+        return Err(vec![StatusExtractError::PackageMismatch {
+            package: inspected.registry().revision().to_owned(),
+            served: governing_revision,
+        }]);
+    }
     let written = writer.finish().map_err(|error| vec![error])?;
     Ok(StatusExtractOutcome {
         package_revision: inspected.package_revision().to_owned(),
