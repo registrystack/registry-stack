@@ -35,25 +35,6 @@ export const newCallId = () => randomBytes(16).toString('hex')
 // The trace context a call's requests carry, in place of any other.
 export const callTraceparent = callId => '00-' + callId + '-' + randomBytes(8).toString('hex') + '-01'
 
-// One fact about a person: text of 1 to 1024 characters with no control
-// character, as a function's binding reads it back.
-const personFact = value => typeof value === 'string' && value.length >= 1 && value.length <= 1024
-  && !/[\u0000-\u001f\u007f-\u009f]/u.test(value)
-
-// The caller of a person's page call, as the session service names them: the
-// run's subject and issuer for the actor, and the actor as the sign-in kind.
-// The preview stores no sign-in claims. It refuses facts a function could not
-// read back.
-export function pageCaller(person) {
-  const keys = typeof person === 'object' && person !== null && !Array.isArray(person) ? Object.keys(person) : undefined
-  if (keys === undefined || keys.some(key => !['subject', 'issuer', 'signInKind'].includes(key))
-    || !personFact(person.subject) || !personFact(person.issuer) || !personFact(person.signInKind)) {
-    throw new Error('The preview person needs a subject, an issuer and a sign-in kind.')
-  }
-  const { subject, issuer, signInKind } = person
-  return { kind: 'person', via: 'page', person: { subject, issuer, signInKind, claims: {} } }
-}
-
 // The caller of a call Coordinator makes on the function host.
 export const coordinatorCaller = Object.freeze({ kind: 'service', via: 'coordinator', role: null })
 
@@ -101,36 +82,19 @@ const digest = pass => createHash('sha256').update(pass).digest('base64url')
 // one person.
 export const livePassLimit = 16
 
-// The live call passes of one run, shared by every actor's gateway and the
-// internal listener. A pass is bound to one function call: the function's
-// name, the call ID, the product IDs the function declares, the call's
-// deadline and the gateway that admitted it, which forwards the product calls
-// made with it and owns the pass. A pass lives until its deadline or until
-// the function host releases it, so work the function does after answering
-// can still use it. A stream keeps its slots after swaps stop, until release
-// or the call's bound.
-export function createCallPasses({ limit = livePassLimit, perFunction = 64, total = 1024,
-  serviceCallsPerPerson = { requestsPerMinute: 120, burst: 30 },
-} = {}) {
+// The live call passes the run mints itself, shared by its gateway and the
+// internal listener. Session mints the pass of a page call; the run mints one
+// for a call that reaches the function host without Session, such as a
+// machine call. A pass is bound to one function call: the function's name,
+// the call ID, the product IDs the function declares, the call's deadline and
+// the forwarder the gateway gave it, which makes the product calls made with
+// it. A pass lives until its deadline or until the function host releases
+// it, so work the function does after answering can still use it. A stream
+// keeps its slots after swaps stop, until release or the call's bound.
+export function createCallPasses({ limit = livePassLimit, perFunction = 64, total = 1024 } = {}) {
   const bootId = newBootId()
   const passPrefix = 'rsp1_' + bootId + '_'
   const live = new Map()
-  const chargedPeople = new Map()
-  const { requestsPerMinute, burst } = serviceCallsPerPerson
-  const chargePerson = person => {
-    const now = performance.now()
-    const tokensPerMs = requestsPerMinute / 60_000
-    for (const [id, bucket] of chargedPeople) {
-      if (bucket.tokens + (now - bucket.at) * tokensPerMs >= burst) chargedPeople.delete(id)
-    }
-    const bucket = chargedPeople.get(person) ?? { tokens: burst, at: now }
-    bucket.tokens = Math.min(burst, bucket.tokens + (now - bucket.at) * tokensPerMs)
-    bucket.at = now
-    chargedPeople.set(person, bucket)
-    if (bucket.tokens < 1) return Math.max(1, Math.ceil((1 - bucket.tokens) / tokensPerMs / 1000))
-    bucket.tokens -= 1
-    return undefined
-  }
   const forgetExpired = () => {
     const now = performance.now()
     for (const [key, entry] of live) if (now >= entry.callBound) live.delete(key)
@@ -139,7 +103,7 @@ export function createCallPasses({ limit = livePassLimit, perFunction = 64, tota
     // The boot ID every pass of this run carries.
     bootId,
     // A new pass, or undefined when its owner already holds its limit.
-    mint({ owner, person, functionName, callId, products, serviceProducts = [], declarationDigest,
+    mint({ owner, functionName, callId, products, serviceProducts = [], declarationDigest,
       deadline, callBound = deadline, forward }) {
       if (typeof forward !== 'function') throw new TypeError('A call pass needs the gateway that forwards its calls.')
       forgetExpired()
@@ -150,16 +114,9 @@ export function createCallPasses({ limit = livePassLimit, perFunction = 64, tota
         if (entry.functionName === functionName) byFunction += 1
       }
       if (held >= limit || byFunction >= perFunction || live.size >= total) return undefined
-      let charged = false
-      const chargeService = () => {
-        if (person === undefined || charged) return undefined
-        const retry = chargePerson(person)
-        charged = retry === undefined
-        return retry
-      }
       const pass = passPrefix + randomBytes(32).toString('base64url')
       live.set(digest(pass), Object.freeze({ owner, functionName, callId, products: new Set(products),
-        serviceProducts: new Set(serviceProducts), declarationDigest, deadline, callBound, forward, chargeService }))
+        serviceProducts: new Set(serviceProducts), declarationDigest, deadline, callBound, forward }))
       return pass
     },
     // The call a pass belongs to, while it lives and before its deadline.
@@ -213,9 +170,11 @@ const refused = response => refuse(response, 403, 'refused', 'Forbidden')
 // The run's internal listener, on loopback and its own port, as the session
 // service's pass door. A function's clients send their product calls here as
 // `/products/<product>/<product path>` with `Authorization: Bearer <pass>`.
-// It accepts a live pass, before its deadline, for one of the products its
-// function declares, and the gateway that admitted the call forwards it with
-// the actor's own credential for that product. `DELETE /registry-call-pass`
+// It accepts a live pass the run minted, before its deadline, for one of the
+// products its function declares, and the pass's forwarder makes the call
+// with the credential of the function's service role for that product. A
+// pass Session minted goes to the foreign forwarder, which asks Session to
+// check it and uses the credential Session returns. `DELETE /registry-call-pass`
 // frees the call even after swaps stop and answers 204 for any pass of the
 // right shape, live or not. It answers a pass of the right shape that has
 // ended `session.call-ended`, a pass of another run `session.restarted`, and
@@ -282,11 +241,6 @@ export async function startCallListener({ passes, foreign, port = 0, log: writeL
     }
     // The bundle digest is audit metadata and does not govern the swap.
     if (!allowed.has(product)) return refuseCall()
-    const retry = authority === 'service' ? call.chargeService() : undefined
-    if (retry !== undefined) {
-      refuse(response, 429, 'rate-limited', 'Too many requests', { 'retry-after': String(retry) })
-      return
-    }
     call.forward(request, response, product, '/' + rest.join('/'), search.join('?'), authority).catch(() => {
       log('Function ' + call.functionName + ' call ' + call.callId + ': a call to ' + product + ' could not complete.')
       if (!response.headersSent) refuse(response, 502, 'upstream-unavailable', 'Upstream unavailable')

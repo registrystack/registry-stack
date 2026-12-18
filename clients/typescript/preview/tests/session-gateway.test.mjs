@@ -3,7 +3,7 @@ import { createServer, IncomingMessage } from 'node:http'
 import { once } from 'node:events'
 import { test } from 'node:test'
 
-import { callerHeader, pageCaller, publicCallerHeader } from '../call-pass.mjs'
+import { callerHeader, publicCallerHeader } from '../call-pass.mjs'
 import { startPreviewGateway } from '../gateway.mjs'
 
 const sessionProblemType = 'https://id.registrystack.org/problems/registry-platform/session/'
@@ -365,9 +365,9 @@ async function streamAdmission(t, stream, { publicCall = false, checked = 1000 }
   const clock = { now: 0 }
   t.mock.method(performance, 'now', () => clock.now)
   const pass = 'rsp1_abcdefgh_' + 'E'.repeat(43)
-  const caller = publicCall ? publicCallerHeader : callerHeader(pageCaller({
-    subject: 'applicant', issuer: 'https://issuer.example', signInKind: 'preview',
-  }))
+  const caller = publicCall ? publicCallerHeader : callerHeader({
+    kind: 'person', via: 'page', person: { subject: 'applicant', issuer: 'https://issuer.example', signInKind: 'preview', claims: {} },
+  })
   const { session, peer } = await gateway(t, (incoming, response) => {
     if (incoming.url === '/session/me') {
       response.writeHead(200, { 'content-type': 'application/json' })
