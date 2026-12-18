@@ -2,9 +2,11 @@
 //! Evidence under `rstack dev`: a local target for the project, its package and
 //! authority, and the loopback key set that stands in for the identity provider.
 //! The runner serves only the source mocks declared in the plan. Evidence
-//! keeps no database, so a run of Evidence alone needs neither PostgreSQL nor
-//! Docker. This module is part of `products`, which owns the run's directory,
-//! tool spawning and logs.
+//! keeps no database unless the target declares credential status, so a run
+//! of Evidence alone needs neither PostgreSQL nor Docker. With credential
+//! status, the run makes the status keys but not the database: the project
+//! supplies the database URL secrets. This module is part of `products`,
+//! which owns the run's directory, tool spawning and logs.
 
 use std::{
     io::{Read, Write},
@@ -296,9 +298,9 @@ impl ProductRunner<'_> {
 
     /// Makes the development secrets an authored target references, in the
     /// secret root the run points the target at: the signing keypair at the
-    /// target's own `publicJwkFile`, the subject-binding and audit hash keys.
-    /// Source tokens are made after the target is pointed at the run. A secret
-    /// that already exists is kept.
+    /// target's own `publicJwkFile`, the subject-binding and audit hash keys,
+    /// and the credential status keys. Source tokens are made after the target
+    /// is pointed at the run. A secret that already exists is kept.
     fn generate_authored_secrets(
         &self,
         authored_target: &Path,
@@ -347,13 +349,7 @@ impl ProductRunner<'_> {
                 )?;
             }
         }
-        for reference in [
-            &target["subjectBinding"]["secretRef"],
-            &target["audit"]["hashKeyRef"],
-        ] {
-            let Some(name) = secret_name(reference) else {
-                continue;
-            };
+        for name in authored_key_secrets(&target) {
             if !secrets.join(&name).exists() {
                 self.tool(
                     Product::Evidence,
@@ -572,6 +568,33 @@ fn set_tree_mode(path: &Path, directory_mode: u32, file_mode: u32) -> Result<()>
     Ok(())
 }
 
+/// The `secret:file/` names of the keys an authored target references that the
+/// run makes with `evidencectl keygen secret` when they are missing: the
+/// subject-binding and audit hash keys, and the credential status key rings
+/// and hook keys. The status database URLs are not keys and are never made.
+fn authored_key_secrets(target: &Value) -> BTreeSet<String> {
+    let status = &target["credentialStatus"];
+    let mut references = vec![
+        &target["subjectBinding"]["secretRef"],
+        &target["audit"]["hashKeyRef"],
+    ];
+    for ring in ["pseudonymKeys", "holderDigestKeys"] {
+        references.push(&status[ring]["current"]["keyRef"]);
+        if let Some(retained) = status[ring]["retained"].as_array() {
+            references.extend(retained.iter().map(|key| &key["keyRef"]));
+        }
+    }
+    for source in status["hookSources"].as_array().into_iter().flatten() {
+        references.push(&source["hmacSha256KeyRef"]);
+        references.push(&source["previousHmacSha256KeyRef"]);
+    }
+    references
+        .into_iter()
+        .filter_map(|reference| reference.as_str()?.strip_prefix("secret:file/"))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// The names of every `secret:file/<name>` reference under `value`.
 fn collect_file_secrets(value: &Value, names: &mut BTreeSet<String>) {
     match value {
@@ -702,6 +725,63 @@ mod tests {
             .to_string()
             .contains("do not share one authentication"));
         assert_eq!(read_yaml(&target_file).unwrap(), target);
+    }
+
+    #[test]
+    fn credential_status_keys_are_generated_but_not_the_database_urls() {
+        let names = authored_key_secrets(&json!({
+            "subjectBinding": {"secretRef": "secret:file/subject-binding-hmac-key"},
+            "audit": {"hashKeyRef": "secret:file/audit-hmac-key"},
+            "credentialStatus": {
+                "database": {
+                    "runtimeUrlRef": "secret:file/status-runtime-url",
+                    "migrationUrlRef": "secret:file/status-migration-url",
+                    "caBundleRef": "secret:file/status-ca"
+                },
+                "pseudonymKeys": {
+                    "current": {"version": 2, "keyRef": "secret:file/pseudonym-2"},
+                    "retained": [{"version": 1, "keyRef": "secret:file/pseudonym-1"}]
+                },
+                "holderDigestKeys": {
+                    "current": {"version": 1, "keyRef": "secret:file/holder-digest-1"}
+                },
+                "hookSources": [
+                    {
+                        "publisher": "https://registry.example.org",
+                        "hmacSha256KeyRef": "secret:file/hook-current",
+                        "previousHmacSha256KeyRef": "secret:file/hook-previous"
+                    },
+                    {
+                        "publisher": "https://other.example.org",
+                        "hmacSha256KeyRef": "secret:env/OTHER_HOOK_KEY"
+                    }
+                ]
+            }
+        }));
+        assert_eq!(
+            names.into_iter().collect::<Vec<_>>(),
+            [
+                "audit-hmac-key",
+                "holder-digest-1",
+                "hook-current",
+                "hook-previous",
+                "pseudonym-1",
+                "pseudonym-2",
+                "subject-binding-hmac-key",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_target_without_credential_status_generates_only_its_hash_keys() {
+        let names = authored_key_secrets(&json!({
+            "subjectBinding": {"secretRef": "secret:file/subject-binding-hmac-key"},
+            "audit": {"hashKeyRef": "secret:env/AUDIT_KEY"}
+        }));
+        assert_eq!(
+            names.into_iter().collect::<Vec<_>>(),
+            ["subject-binding-hmac-key"]
+        );
     }
 
     #[test]
