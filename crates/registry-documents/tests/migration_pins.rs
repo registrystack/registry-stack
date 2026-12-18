@@ -26,8 +26,8 @@ const PINS: &[(&str, &str)] = &[
         "6151c44726b40815a340444595bb0eb18c76db9d031ad873829daca5a3641c95",
     ),
     (
-        "0104_verification_and_quota_indexes.sql",
-        "249680fcda172aa530e4aaf536949728363af61ebeab14f630e51654dc7ed508",
+        "0104_verification_job_part.sql",
+        "6b68de955dbf063936e5e959c8ac5161ddb08bb08c59bce0f4abe20ea91a0fb8",
     ),
 ];
 

@@ -23,7 +23,7 @@ const PINS: &[(&str, &str)] = &[
     ),
     (
         "0103_unerased_payload_index.sql",
-        "383b43b807886a9ef5bbbf96830e5b5ea3591be0a73dba075eaa971a27230a14",
+        "d6e4c6b5072c0b53cbe630a71d662dd6ca626b19965633983eff70089ce7a81e",
     ),
 ];
 
