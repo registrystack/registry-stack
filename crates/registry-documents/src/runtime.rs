@@ -658,6 +658,31 @@ pub async fn activated_store_for_test(
     activated_store(config, &config.secret_resolver()?).await
 }
 
+/// As [`activated_store_for_test`], with an explicit pool size bound so suites
+/// can prove worker paths never perform nested checkouts from the same pool.
+#[cfg(feature = "postgres-test")]
+pub async fn activated_store_with_pool_size_for_test(
+    config: &RuntimeConfig,
+    max_size: usize,
+) -> Result<PostgresStore, RuntimeError> {
+    let secrets = config.secret_resolver()?;
+    let package = load_package(config)?;
+    let database_id = database_id(config)?;
+    let store = PostgresStore::connect_runtime_with_max_size(
+        &config.database,
+        &secrets,
+        config.declared_posture().posture,
+        config.development.as_ref(),
+        max_size,
+    )
+    .map_err(|source| RuntimeError::Database {
+        stage: "runtime database configuration",
+        source,
+    })?;
+    activation::check_runtime(&store, &database_id, &package.digest).await?;
+    Ok(store.for_package(&database_id, &package.digest))
+}
+
 /// The oldest `limit` dead-lettered content verification jobs, read over
 /// the runtime credential from an activated database.
 pub async fn dead_lettered_verifications(

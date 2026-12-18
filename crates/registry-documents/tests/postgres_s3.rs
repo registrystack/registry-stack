@@ -1018,3 +1018,114 @@ async fn a_dead_lettered_erasure_waits_for_a_replay() {
     assert_eq!(erasure_state(&fixture).await, "pending");
     assert_eq!(fixture.state.bytes.lock().await.len(), 1);
 }
+
+/// Regression test (DOC-1): both S3 `VerificationTransport::send` (`under_removal`
+/// and `staged_binding_in`) and `ErasureTransport::send` (`committed_objects`)
+/// reuse their open fenced transaction instead of checking out a second
+/// connection from the same pool, so both succeed on a single-connection pool
+/// (`max_size = 1`) without deadlocking.
+#[tokio::test]
+async fn s3_verification_and_erasure_transports_do_not_deadlock_on_a_single_connection_pool() {
+    let fixture = Fixture::new().await;
+    let (_prepared, api) = fixture.start().await;
+    let content = pdf(1024, 91);
+    let (document, _version) = upload(&api, &content).await;
+
+    let config = registry_documents::config::RuntimeConfig::load_with_posture(
+        &fixture.deployment.runtime,
+        support::TEST_POSTURE,
+    )
+    .unwrap();
+    let secrets = Arc::new(config.secret_resolver().unwrap());
+    let store = registry_documents::runtime::activated_store_with_pool_size_for_test(&config, 1)
+        .await
+        .unwrap();
+    let storage = Arc::new(
+        registry_documents::content::ContentStorage::activate(
+            &config.storage,
+            "registry-documents-test",
+            Arc::clone(&secrets),
+            config.peer_policy(),
+        )
+        .await
+        .unwrap(),
+    );
+    let verifier = registry_documents::verification::activate_verifier(
+        &config.content_verification,
+        config.development.as_ref(),
+        config.storage.maximum_document_bytes(),
+        &secrets,
+        config.peer_policy(),
+    )
+    .unwrap();
+    let audit = support::worker_audit();
+    let hooks =
+        registry_documents::runtime::activated_hooks(&config, fixture.deployment.schema.clone())
+            .unwrap();
+
+    // 1. S3 content verification on a max_size(1) pool.
+    let verify_dispatcher = registry_documents::verification::dispatcher(
+        registry_documents::verification::VerificationStore::new(
+            store.clone(),
+            fixture.deployment.schema.clone(),
+            audit.clone(),
+            registry_documents::verification::Graces::default(),
+            hooks,
+        ),
+    )
+    .unwrap();
+    let verify_transport = registry_documents::verification::VerificationTransport::new(
+        store.clone(),
+        Arc::clone(&storage),
+        verifier,
+        registry_documents::transfer::TransferBudget::new(16_777_216),
+    );
+    let verified = verify_dispatcher
+        .dispatch_once(&verify_transport)
+        .await
+        .expect("S3 verification succeeds on a single-connection pool");
+    assert_eq!(
+        verified,
+        registry_platform_dispatch::postgres::DispatchOutcome::Delivered
+    );
+    assert_eq!(
+        api.read(CITIZEN, &document).await.json()["version"]["status"],
+        "ready"
+    );
+
+    // 2. S3 erasure on the same max_size(1) pool.
+    assert_eq!(api.erase(CITIZEN, &document).await.status, 200);
+    erasure_due(&fixture).await;
+    let pass = registry_documents::erasure::cleanup_once(
+        &store,
+        &storage,
+        &audit,
+        registry_documents::config::Erasure::Active,
+        std::time::Duration::from_secs(3600),
+        &fixture.deployment.schema,
+        std::time::Duration::from_secs(24 * 3600),
+    )
+    .await
+    .expect("cleanup arms due erasure on a single-connection pool");
+    assert_eq!(pass.armed_erasures, 1);
+
+    let erasure_dispatcher =
+        registry_documents::erasure::dispatcher(registry_documents::erasure::ErasureStore::new(
+            store.clone(),
+            fixture.deployment.schema.clone(),
+            audit,
+        ))
+        .unwrap();
+    let erasure_transport =
+        registry_documents::erasure::ErasureTransport::new(store, Arc::clone(&storage));
+    let erased = erasure_dispatcher
+        .dispatch_once(&erasure_transport)
+        .await
+        .expect("S3 erasure succeeds on a single-connection pool");
+    assert_eq!(
+        erased,
+        registry_platform_dispatch::postgres::DispatchOutcome::Delivered
+    );
+    assert_eq!(erasure_state(&fixture).await, "erased");
+    assert!(fixture.state.bytes.lock().await.is_empty());
+}

@@ -934,7 +934,11 @@ impl VerificationTransport {
         }
     }
 
-    async fn attempt(&self, job: &LeasedJob<VerificationJob>) -> Sent<VerificationDetail> {
+    async fn attempt(
+        &self,
+        transaction: &Transaction<'_>,
+        job: &LeasedJob<VerificationJob>,
+    ) -> Sent<VerificationDetail> {
         let version_id = job.key.id();
         let binding = self.verifier.binding_digest();
         // A job under a binding the version is no longer recorded under can
@@ -966,7 +970,7 @@ impl VerificationTransport {
         // A removal that committed while this job was leased cancelled
         // nothing, since it cancels only pending jobs; the job ends here
         // before the bytes are read, and no verdict is asked for.
-        match self.under_removal(version_id).await {
+        match self.under_removal(transaction, version_id).await {
             Ok(false) => {}
             Ok(true) => {
                 return match FailureCode::new(UNDER_REMOVAL) {
@@ -988,8 +992,8 @@ impl VerificationTransport {
         }
         let content = self
             .storage
-            .read(
-                &self.store,
+            .read_in(
+                transaction,
                 version_id,
                 job.job.object_id,
                 &job.job.computed_digest,
@@ -1019,10 +1023,14 @@ impl VerificationTransport {
 }
 
 impl VerificationTransport {
-    /// Whether removal of `version_id` was requested.
-    async fn under_removal(&self, version_id: Uuid) -> Result<bool, StoreError> {
-        let client = self.store.client().await?;
-        let row = client
+    /// Whether removal of `version_id` was requested, read over the open
+    /// fenced transaction so no nested pool connection is checked out.
+    async fn under_removal(
+        &self,
+        transaction: &Transaction<'_>,
+        version_id: Uuid,
+    ) -> Result<bool, StoreError> {
+        let row = transaction
             .query_one(
                 "SELECT erasure_state <> 'none' FROM documents_versions WHERE version_id = $1",
                 &[&version_id],
@@ -1055,7 +1063,7 @@ impl DispatchTransport for VerificationTransport {
                 tracing::warn!(error = %error, "the content verification package is not active");
                 DispatchError::Unavailable
             })?;
-            let sent = self.attempt(job).await;
+            let sent = self.attempt(&transaction, job).await;
             transaction.commit().await?;
             Ok(sent)
         };

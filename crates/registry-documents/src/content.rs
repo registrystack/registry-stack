@@ -220,44 +220,108 @@ impl ContentStorage {
         digest: &str,
         length: u64,
     ) -> Result<Vec<u8>, StorageError> {
+        let client = store.client().await?;
+        self.read_with_client(client, version_id, object_id, digest, length)
+            .await
+    }
+
+    /// As [`Self::read`], reusing an already checked-out pooled `client` for
+    /// the database lookup and returning it to the pool before any object
+    /// transfer or digest check runs.
+    pub(crate) async fn read_with_client(
+        &self,
+        client: deadpool_postgres::Client,
+        version_id: Uuid,
+        object_id: Option<Uuid>,
+        digest: &str,
+        length: u64,
+    ) -> Result<Vec<u8>, StorageError> {
         let bytes = match (self, object_id) {
             (Self::Database { .. }, None) => {
-                let client = store.client().await?;
-                let row = client
-                    .query_opt(
-                        "SELECT content FROM documents_contents WHERE version_id = $1",
-                        &[&version_id],
-                    )
-                    .await?
-                    .ok_or(StorageError::Missing)?;
-                row.try_get::<_, Vec<u8>>(0)?
+                let bytes = read_database_content(&**client, version_id).await?;
+                drop(client);
+                bytes
             }
             (Self::S3 { .. }, Some(object_id)) => {
-                let recorded = staged_binding(store, version_id, object_id).await?;
-                let object = self.object(object_id).await?;
-                if object.binding_digest() != recorded {
-                    return Err(StorageError::BindingMismatch);
-                }
-                let sha = digest_hex(digest).ok_or(StorageError::Binding)?;
-                object.get(sha, length).await?
+                let recorded = staged_binding_in(&**client, version_id, object_id).await?;
+                drop(client);
+                self.read_s3_object(object_id, &recorded, digest, length)
+                    .await?
             }
             _ => return Err(StorageError::BindingMismatch),
         };
-        if !content_matches(&bytes, digest, length) {
-            return Err(StorageError::Object(ObjectStoreError::Integrity));
+        verify_content_bytes(bytes, digest, length)
+    }
+
+    /// As [`Self::read`], running the database lookup over an already-open
+    /// client or transaction without checking out a second pool connection.
+    pub(crate) async fn read_in<C: GenericClient>(
+        &self,
+        client: &C,
+        version_id: Uuid,
+        object_id: Option<Uuid>,
+        digest: &str,
+        length: u64,
+    ) -> Result<Vec<u8>, StorageError> {
+        let bytes = match (self, object_id) {
+            (Self::Database { .. }, None) => read_database_content(client, version_id).await?,
+            (Self::S3 { .. }, Some(object_id)) => {
+                let recorded = staged_binding_in(client, version_id, object_id).await?;
+                self.read_s3_object(object_id, &recorded, digest, length)
+                    .await?
+            }
+            _ => return Err(StorageError::BindingMismatch),
+        };
+        verify_content_bytes(bytes, digest, length)
+    }
+
+    async fn read_s3_object(
+        &self,
+        object_id: Uuid,
+        recorded: &str,
+        digest: &str,
+        length: u64,
+    ) -> Result<Vec<u8>, StorageError> {
+        let object = self.object(object_id).await?;
+        if object.binding_digest() != recorded {
+            return Err(StorageError::BindingMismatch);
         }
-        Ok(bytes)
+        let sha = digest_hex(digest).ok_or(StorageError::Binding)?;
+        Ok(object.get(sha, length).await?)
     }
 }
 
-/// The binding a committed object was staged under. The connection is
-/// released when this returns.
-async fn staged_binding(
-    store: &PostgresStore,
+fn verify_content_bytes(
+    bytes: Vec<u8>,
+    digest: &str,
+    length: u64,
+) -> Result<Vec<u8>, StorageError> {
+    if !content_matches(&bytes, digest, length) {
+        return Err(StorageError::Object(ObjectStoreError::Integrity));
+    }
+    Ok(bytes)
+}
+
+async fn read_database_content<C: GenericClient>(
+    client: &C,
+    version_id: Uuid,
+) -> Result<Vec<u8>, StorageError> {
+    let row = client
+        .query_opt(
+            "SELECT content FROM documents_contents WHERE version_id = $1",
+            &[&version_id],
+        )
+        .await?
+        .ok_or(StorageError::Missing)?;
+    Ok(row.try_get::<_, Vec<u8>>(0)?)
+}
+
+/// The binding a committed object was staged under.
+async fn staged_binding_in<C: GenericClient>(
+    client: &C,
     version_id: Uuid,
     object_id: Uuid,
 ) -> Result<String, StorageError> {
-    let client = store.client().await?;
     let row = client
         .query_opt(
             "SELECT binding_digest FROM documents_staged_objects

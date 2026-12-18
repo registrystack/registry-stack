@@ -6078,3 +6078,59 @@ async fn pre_migration_frozen_policy_digests_survive_rename_on_read() {
         institution_case.old_digest
     );
 }
+
+/// Regression test (DOC-1): `VerificationTransport::send` must reuse its open
+/// fenced transaction for `under_removal` and `ContentStorage::read_in` rather
+/// than checking out a nested connection from the same pool. On a single-connection
+/// pool (`max_size = 1`), any nested checkout would deadlock until the pool wait
+/// timeout expires.
+#[tokio::test]
+async fn verification_transport_does_not_deadlock_on_a_single_connection_pool() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-single-conn", APPROVE);
+    let (_prepared, api) = start(&deployment, &verifier).await;
+    let content = pdf(2048, 41);
+    let (document, _version) = upload(&api, &content).await;
+
+    let config =
+        RuntimeConfig::load_with_posture(&deployment.runtime, support::TEST_POSTURE).unwrap();
+    let secrets = Arc::new(config.secret_resolver().unwrap());
+    let store = registry_documents::runtime::activated_store_with_pool_size_for_test(&config, 1)
+        .await
+        .unwrap();
+    let storage = Arc::new(
+        ContentStorage::activate(
+            &config.storage,
+            "registry-documents-test",
+            secrets,
+            config.peer_policy(),
+        )
+        .await
+        .unwrap(),
+    );
+    let disp = dispatcher(VerificationStore::new(
+        store.clone(),
+        deployment.schema.clone(),
+        support::worker_audit(),
+        Graces::default(),
+        registry_documents::runtime::activated_hooks(&config, deployment.schema.clone()).unwrap(),
+    ))
+    .unwrap();
+    let transport = VerificationTransport::new(
+        store,
+        storage,
+        verifier.clone(),
+        TransferBudget::new(16_777_216),
+    );
+
+    let outcome = disp
+        .dispatch_once(&transport)
+        .await
+        .expect("verification attempt succeeds on a single-connection pool without deadlocking");
+    assert_eq!(
+        outcome,
+        registry_platform_dispatch::postgres::DispatchOutcome::Delivered
+    );
+    assert_eq!(verifier.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(status(&api.read(CITIZEN, &document).await), "ready");
+}

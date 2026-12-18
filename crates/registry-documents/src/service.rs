@@ -167,10 +167,6 @@ impl Cursor {
             id: Uuid::parse_str(id).ok()?,
         })
     }
-
-    fn bounds(cursor: Option<Self>) -> (Option<DateTime<Utc>>, Uuid) {
-        cursor.map_or((None, Uuid::nil()), |cursor| (Some(cursor.at), cursor.id))
-    }
 }
 
 /// The cursor of the next page when `rows` holds more than `limit` rows,
@@ -1020,15 +1016,13 @@ impl DocumentService {
             .transpose()
     }
 
-    async fn record(&self, document_id: Uuid) -> Result<Option<Record>, ServiceError> {
-        let client = self.client().await?;
-        Self::record_in(&**client, document_id).await
-    }
-
     /// Whether `caller`, by issuer, subject, and actor kind, holds an
-    /// active grant on `version_id`.
-    async fn holds_grant(&self, caller: &Caller, version_id: Uuid) -> Result<bool, ServiceError> {
-        let client = self.client().await?;
+    /// active grant on `version_id`, checked over `client`.
+    async fn holds_grant_in<C: tokio_postgres::GenericClient>(
+        client: &C,
+        caller: &Caller,
+        version_id: Uuid,
+    ) -> Result<bool, ServiceError> {
         let row = client
             .query_one(
                 "SELECT EXISTS (
@@ -1048,8 +1042,14 @@ impl DocumentService {
             .map_err(|error| unavailable("grant decode", &error))
     }
 
-    /// Decide what `caller` is to `record`.
-    async fn access(&self, caller: &Caller, record: &Record) -> Result<Access, ServiceError> {
+    /// Decide what `caller` is to `record`, reusing `client` when a grant
+    /// lookup is required.
+    async fn access_in<C: tokio_postgres::GenericClient>(
+        &self,
+        client: &C,
+        caller: &Caller,
+        record: &Record,
+    ) -> Result<Access, ServiceError> {
         if let Some((scope, _)) = &self.representative {
             return Ok(scope.access(
                 record.party_register.as_deref(),
@@ -1066,7 +1066,7 @@ impl DocumentService {
             && record
                 .releasable_digest(&self.settings.verifier_binding)
                 .is_some()
-            && self.holds_grant(caller, record.version_id).await?;
+            && Self::holds_grant_in(client, caller, record.version_id).await?;
         Ok(Access {
             standing,
             representative: false,
@@ -1239,7 +1239,7 @@ impl DocumentService {
                 .commit()
                 .await
                 .map_err(|error| unavailable("reservation commit", &error))?;
-            return self.reservation_view(caller, &record).await;
+            return self.reservation_view_in(&**client, caller, &record).await;
         }
         let lock = format!(
             "{}\n{}\n{}\n{}",
@@ -1346,15 +1346,16 @@ impl DocumentService {
             .commit()
             .await
             .map_err(|error| unavailable("reservation commit", &error))?;
-        self.reservation_view(caller, &record).await
+        self.reservation_view_in(&**client, caller, &record).await
     }
 
-    async fn reservation_view(
+    async fn reservation_view_in<C: tokio_postgres::GenericClient>(
         &self,
+        client: &C,
         caller: &Caller,
         record: &Record,
     ) -> Result<ReservationView, ServiceError> {
-        let access = self.access(caller, record).await?;
+        let access = self.access_in(client, caller, record).await?;
         Ok(ReservationView {
             document: self.present(record, access)?,
             upload_path: upload_path(record.upload_id),
@@ -1536,17 +1537,26 @@ impl DocumentService {
         })
     }
 
+    async fn current_view_in<C: tokio_postgres::GenericClient>(
+        &self,
+        client: &C,
+        caller: &Caller,
+        document_id: Uuid,
+    ) -> Result<DocumentView, ServiceError> {
+        let record = Self::record_in(client, document_id)
+            .await?
+            .ok_or_else(|| unavailable("document read", &"the document is missing"))?;
+        let access = self.access_in(client, caller, &record).await?;
+        self.present(&record, access)
+    }
+
     async fn current_view(
         &self,
         caller: &Caller,
         document_id: Uuid,
     ) -> Result<DocumentView, ServiceError> {
-        let record = self
-            .record(document_id)
-            .await?
-            .ok_or_else(|| unavailable("document read", &"the document is missing"))?;
-        let access = self.access(caller, &record).await?;
-        self.present(&record, access)
+        let client = self.client().await?;
+        self.current_view_in(&**client, caller, document_id).await
     }
 
     /// Write the content to its own fresh object, after committing the
@@ -1567,8 +1577,8 @@ impl DocumentService {
             .map_err(|error| unavailable("object storage", &error))?;
         let length =
             i64::try_from(record.length).map_err(|error| unavailable("object length", &error))?;
+        let mut client = self.client().await?;
         {
-            let mut client = self.client().await?;
             let transaction = client
                 .transaction()
                 .await
@@ -1609,7 +1619,6 @@ impl DocumentService {
                 .await
                 .map_err(|error| unavailable("staged object commit", &error))?;
         }
-        let mut client = self.client().await?;
         let transaction = client
             .transaction()
             .await
@@ -1820,11 +1829,11 @@ impl DocumentService {
         caller: &Caller,
         document_id: Uuid,
     ) -> Result<DocumentView, ServiceError> {
-        let record = self
-            .record(document_id)
+        let client = self.client().await?;
+        let record = Self::record_in(&**client, document_id)
             .await?
             .ok_or_else(|| ServiceError::concealed(FailedCheck::Visibility))?;
-        let access = self.access(caller, &record).await?;
+        let access = self.access_in(&**client, caller, &record).await?;
         if !access.sees() {
             return Err(ServiceError::concealed(FailedCheck::Visibility));
         }
@@ -1858,40 +1867,51 @@ impl DocumentService {
         caller: &Caller,
         page: &PageRequest,
     ) -> Result<DocumentPage, ServiceError> {
-        let (after, after_id) = Cursor::bounds(page.cursor);
-        let rows = {
-            let client = self.client().await?;
-            // Select one scope before pagination, including the lookahead row.
-            let kind = caller.kind.as_str();
-            let (visibility, [first, second, third]): (&str, [&(dyn ToSql + Sync); 3]) =
-                match &self.representative {
-                    Some((scope, _)) => (
-                        "document.party_register = $1 AND document.party = $2
-                         AND document.policy_id = ANY($3)",
-                        [&scope.register, &scope.party, &scope.policies],
-                    ),
-                    None => (
-                        "((document.custodian_issuer = $1 AND document.custodian_subject = $2
-                           AND document.custodian_kind = $3)
-                          OR (version.actor_issuer = $1 AND version.actor_subject = $2
-                              AND version.actor_kind = $3))",
-                        [&caller.issuer, &caller.subject, &kind],
-                    ),
-                };
-            client
+        let fetch = page.fetch();
+        let client = self.client().await?;
+        // Select one scope before pagination, including the lookahead row.
+        let kind = caller.kind.as_str();
+        let (visibility, [first, second, third]): (&str, [&(dyn ToSql + Sync); 3]) =
+            match &self.representative {
+                Some((scope, _)) => (
+                    "document.party_register = $1 AND document.party = $2
+                     AND document.policy_id = ANY($3)",
+                    [&scope.register, &scope.party, &scope.policies],
+                ),
+                None => (
+                    "((document.custodian_issuer = $1 AND document.custodian_subject = $2
+                       AND document.custodian_kind = $3)
+                      OR (version.actor_issuer = $1 AND version.actor_subject = $2
+                          AND version.actor_kind = $3))",
+                    [&caller.issuer, &caller.subject, &kind],
+                ),
+            };
+        let rows = match page.cursor {
+            Some(cursor) => client
                 .query(
                     &format!(
                         "SELECT {RECORD_COLUMNS} FROM {RECORD_FROM}
                           WHERE {visibility}
-                            AND ($4::timestamptz IS NULL
-                                 OR (document.created_at, document.document_id) > ($4, $5))
+                            AND (document.created_at, document.document_id) > ($4, $5)
                           ORDER BY document.created_at, document.document_id
                           LIMIT $6"
                     ),
-                    &[first, second, third, &after, &after_id, &page.fetch()],
+                    &[first, second, third, &cursor.at, &cursor.id, &fetch],
                 )
                 .await
-                .map_err(|error| unavailable("document list", &error))?
+                .map_err(|error| unavailable("document list", &error))?,
+            None => client
+                .query(
+                    &format!(
+                        "SELECT {RECORD_COLUMNS} FROM {RECORD_FROM}
+                          WHERE {visibility}
+                          ORDER BY document.created_at, document.document_id
+                          LIMIT $4"
+                    ),
+                    &[first, second, third, &fetch],
+                )
+                .await
+                .map_err(|error| unavailable("document list", &error))?,
         };
         let records = rows
             .iter()
@@ -1901,7 +1921,7 @@ impl DocumentService {
         let next_cursor = next_cursor(&records, page.limit, Record::cursor);
         let mut items = Vec::new();
         for record in records.iter().take(page.limit as usize) {
-            let access = self.access(caller, record).await?;
+            let access = self.access_in(&**client, caller, record).await?;
             if access.listed() {
                 items.push(self.present(record, access)?);
             }
@@ -2020,12 +2040,12 @@ impl DocumentService {
         document_id: Uuid,
         version_id: Uuid,
     ) -> Result<(Vec<u8>, crate::transfer::TransferPermit, String), Release> {
-        let record = self
-            .record(document_id)
+        let client = self.client().await?;
+        let record = Self::record_in(&**client, document_id)
             .await?
             .filter(|record| record.version_id == version_id)
             .ok_or_else(|| ServiceError::concealed(FailedCheck::Visibility))?;
-        let access = self.access(caller, &record).await?;
+        let access = self.access_in(&**client, caller, &record).await?;
         let digest = self.releasable(&record, access)?;
         let Some(permit) = self.settings.budget.try_reserve(record.length) else {
             tracing::warn!("the transfer budget is spent; the download was refused");
@@ -2033,13 +2053,7 @@ impl DocumentService {
         };
         match self
             .storage
-            .read(
-                &self.store,
-                version_id,
-                record.object_id,
-                digest,
-                record.length,
-            )
+            .read_with_client(client, version_id, record.object_id, digest, record.length)
             .await
         {
             Ok(bytes) => Ok((bytes, permit, record.media_type.clone())),
@@ -2075,11 +2089,14 @@ impl DocumentService {
             | StorageError::BindingMismatch
             | StorageError::Object(ObjectStoreError::Integrity) => integrity(version, &error),
             StorageError::Missing | StorageError::Object(ObjectStoreError::Missing) => {
-                match self.record(record.document_id).await {
+                let Ok(client) = self.client().await else {
+                    return Release::Unavailable;
+                };
+                match Self::record_in(&**client, record.document_id).await {
                     Ok(Some(current))
                         if current.version_id == version && current.status.is_erasing() =>
                     {
-                        match self.access(caller, &current).await {
+                        match self.access_in(&**client, caller, &current).await {
                             Ok(access) => match self.releasable(&current, access) {
                                 Err(problem) => Release::Refused(problem),
                                 Ok(_) => integrity(version, &error),

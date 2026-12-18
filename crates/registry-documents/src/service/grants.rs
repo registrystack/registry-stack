@@ -128,17 +128,17 @@ impl DocumentService {
     /// grants of, which only the custodian may. A caller that may not see
     /// the document is answered as if it did not exist; one that
     /// sees it without grant authority is `profile.not-authorized`.
-    async fn grantable(
+    async fn grantable_in<C: tokio_postgres::GenericClient>(
         &self,
+        client: &C,
         caller: &Caller,
         document_id: Uuid,
         managing: bool,
     ) -> Result<Record, ServiceError> {
-        let record = self
-            .record(document_id)
+        let record = Self::record_in(client, document_id)
             .await?
             .ok_or_else(|| ServiceError::concealed(FailedCheck::Visibility))?;
-        let access = self.access(caller, &record).await?;
+        let access = self.access_in(client, caller, &record).await?;
         if !access.sees() {
             return Err(ServiceError::concealed(FailedCheck::Visibility));
         }
@@ -210,7 +210,10 @@ impl DocumentService {
         version_id: Option<Uuid>,
         request: &IssueGrantRequest,
     ) -> Result<DocumentGrantView, ServiceError> {
-        let record = self.grantable(caller, document_id, true).await?;
+        let mut client = self.client().await?;
+        let record = self
+            .grantable_in(&**client, caller, document_id, true)
+            .await?;
         let version_id = version_id
             .filter(|id| *id == record.version_id)
             .ok_or_else(|| ServiceError::concealed(FailedCheck::Visibility))?;
@@ -229,7 +232,6 @@ impl DocumentService {
             .map_err(|error| unavailable("idempotency retention", &error))?;
         let key = key_digest(caller, &issue_operation(document_id), key);
         let digest = request_digest(request)?;
-        let mut client = self.client().await?;
         let transaction = client
             .transaction()
             .await
@@ -329,21 +331,19 @@ impl DocumentService {
         caller: &Caller,
         grant_id: Uuid,
     ) -> Result<DocumentGrantView, ServiceError> {
-        let document_id: Uuid = {
-            let client = self.client().await?;
-            client
-                .query_opt(
-                    "SELECT document_id FROM documents_grants WHERE grant_id = $1",
-                    &[&grant_id],
-                )
-                .await
-                .map_err(|error| unavailable("grant read", &error))?
-                .ok_or_else(|| ServiceError::concealed(FailedCheck::Visibility))?
-                .try_get(0)
-                .map_err(|error| unavailable("grant decode", &error))?
-        };
-        self.grantable(caller, document_id, true).await?;
         let mut client = self.client().await?;
+        let document_id: Uuid = client
+            .query_opt(
+                "SELECT document_id FROM documents_grants WHERE grant_id = $1",
+                &[&grant_id],
+            )
+            .await
+            .map_err(|error| unavailable("grant read", &error))?
+            .ok_or_else(|| ServiceError::concealed(FailedCheck::Visibility))?
+            .try_get(0)
+            .map_err(|error| unavailable("grant decode", &error))?;
+        self.grantable_in(&**client, caller, document_id, true)
+            .await?;
         let transaction = client
             .transaction()
             .await
@@ -417,23 +417,38 @@ impl DocumentService {
         document_id: Uuid,
         page: &PageRequest,
     ) -> Result<DocumentGrantPage, ServiceError> {
-        self.grantable(caller, document_id, false).await?;
-        let (after, after_id) = Cursor::bounds(page.cursor);
         let client = self.client().await?;
-        let rows = client
-            .query(
-                &format!(
-                    "SELECT {GRANT_COLUMNS} FROM documents_grants AS grant_record
-                      WHERE grant_record.document_id = $1
-                        AND ($2::timestamptz IS NULL
-                             OR (grant_record.issued_at, grant_record.grant_id) > ($2, $3))
-                      ORDER BY grant_record.issued_at, grant_record.grant_id
-                      LIMIT $4"
-                ),
-                &[&document_id, &after, &after_id, &page.fetch()],
-            )
-            .await
-            .map_err(|error| unavailable("grant list", &error))?;
+        self.grantable_in(&**client, caller, document_id, false)
+            .await?;
+        let fetch = page.fetch();
+        let rows = match page.cursor {
+            Some(cursor) => client
+                .query(
+                    &format!(
+                        "SELECT {GRANT_COLUMNS} FROM documents_grants AS grant_record
+                          WHERE grant_record.document_id = $1
+                            AND (grant_record.issued_at, grant_record.grant_id) > ($2, $3)
+                          ORDER BY grant_record.issued_at, grant_record.grant_id
+                          LIMIT $4"
+                    ),
+                    &[&document_id, &cursor.at, &cursor.id, &fetch],
+                )
+                .await
+                .map_err(|error| unavailable("grant list", &error))?,
+            None => client
+                .query(
+                    &format!(
+                        "SELECT {GRANT_COLUMNS} FROM documents_grants AS grant_record
+                          WHERE grant_record.document_id = $1
+                          ORDER BY grant_record.issued_at, grant_record.grant_id
+                          LIMIT $2"
+                    ),
+                    &[&document_id, &fetch],
+                )
+                .await
+                .map_err(|error| unavailable("grant list", &error))?,
+        };
+        drop(client);
         let grants = decode_grants(&rows)?;
         Ok(DocumentGrantPage {
             next_cursor: next_cursor(&grants, page.limit, Grant::cursor),
@@ -450,7 +465,6 @@ impl DocumentService {
         caller: &Caller,
         page: &PageRequest,
     ) -> Result<DocumentGrantPage, ServiceError> {
-        let (after, after_id) = Cursor::bounds(page.cursor);
         let policies: Vec<&str> = self
             .project
             .document_policies
@@ -458,42 +472,76 @@ impl DocumentService {
             .filter(|(_, policy)| policy.recipient_profiles.contains(&caller.profile_id))
             .map(|(id, _)| id.as_str())
             .collect();
+        let kind = caller.kind.as_str();
+        let fetch = page.fetch();
         let client = self.client().await?;
-        let rows = client
-            .query(
-                &format!(
-                    "SELECT {GRANT_COLUMNS}
-                       FROM documents_grants AS grant_record
-                       JOIN documents_documents AS document
-                         ON document.document_id = grant_record.document_id
-                       JOIN documents_versions AS version
-                         ON version.version_id = grant_record.version_id
-                      WHERE grant_record.grantee_issuer = $1
-                        AND grant_record.grantee_subject = $2
-                        AND grant_record.grantee_kind = $3
-                        AND grant_record.revoked_at IS NULL
-                        AND grant_record.expires_at > now()
-                        AND document.policy_id = ANY($4)
-                        AND version.eligibility = 'releasable'
-                        AND version.verified_binding_digest = $5
-                        AND ($6::timestamptz IS NULL
-                             OR (grant_record.issued_at, grant_record.grant_id) > ($6, $7))
-                      ORDER BY grant_record.issued_at, grant_record.grant_id
-                      LIMIT $8"
-                ),
-                &[
-                    &caller.issuer,
-                    &caller.subject,
-                    &caller.kind.as_str(),
-                    &policies,
-                    &self.settings.verifier_binding,
-                    &after,
-                    &after_id,
-                    &page.fetch(),
-                ],
-            )
-            .await
-            .map_err(|error| unavailable("grant list", &error))?;
+        let rows = match page.cursor {
+            Some(cursor) => client
+                .query(
+                    &format!(
+                        "SELECT {GRANT_COLUMNS}
+                           FROM documents_grants AS grant_record
+                           JOIN documents_documents AS document
+                             ON document.document_id = grant_record.document_id
+                           JOIN documents_versions AS version
+                             ON version.version_id = grant_record.version_id
+                          WHERE grant_record.grantee_issuer = $1
+                            AND grant_record.grantee_subject = $2
+                            AND grant_record.grantee_kind = $3
+                            AND grant_record.revoked_at IS NULL
+                            AND grant_record.expires_at > now()
+                            AND document.policy_id = ANY($4)
+                            AND version.eligibility = 'releasable'
+                            AND version.verified_binding_digest = $5
+                            AND (grant_record.issued_at, grant_record.grant_id) > ($6, $7)
+                          ORDER BY grant_record.issued_at, grant_record.grant_id
+                          LIMIT $8"
+                    ),
+                    &[
+                        &caller.issuer,
+                        &caller.subject,
+                        &kind,
+                        &policies,
+                        &self.settings.verifier_binding,
+                        &cursor.at,
+                        &cursor.id,
+                        &fetch,
+                    ],
+                )
+                .await
+                .map_err(|error| unavailable("grant list", &error))?,
+            None => client
+                .query(
+                    &format!(
+                        "SELECT {GRANT_COLUMNS}
+                           FROM documents_grants AS grant_record
+                           JOIN documents_documents AS document
+                             ON document.document_id = grant_record.document_id
+                           JOIN documents_versions AS version
+                             ON version.version_id = grant_record.version_id
+                          WHERE grant_record.grantee_issuer = $1
+                            AND grant_record.grantee_subject = $2
+                            AND grant_record.grantee_kind = $3
+                            AND grant_record.revoked_at IS NULL
+                            AND grant_record.expires_at > now()
+                            AND document.policy_id = ANY($4)
+                            AND version.eligibility = 'releasable'
+                            AND version.verified_binding_digest = $5
+                          ORDER BY grant_record.issued_at, grant_record.grant_id
+                          LIMIT $6"
+                    ),
+                    &[
+                        &caller.issuer,
+                        &caller.subject,
+                        &kind,
+                        &policies,
+                        &self.settings.verifier_binding,
+                        &fetch,
+                    ],
+                )
+                .await
+                .map_err(|error| unavailable("grant list", &error))?,
+        };
         drop(client);
         let grants = decode_grants(&rows)?;
         Ok(DocumentGrantPage {

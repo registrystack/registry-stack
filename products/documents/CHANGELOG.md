@@ -9,6 +9,17 @@
   `lock_timeout`). On upgrade, run `documentsctl apply` even if the package
   digest is unchanged and confirm schema version `103` with `documentsctl
   status` before restarting.
+- Content verification and erasure workers reuse their open fenced PostgreSQL
+  transaction for `under_removal`, content reads, and `committed_objects`
+  instead of checking out a nested connection from the same pool, eliminating
+  pool-exhaustion deadlocks.
+- Terminal hook delivery metadata pruning now drains up to 100 bounded batches
+  per 60-second cleanup pass (stopping early on a short or empty batch) instead
+  of capping each pass at one 256-row batch.
+- Reduced redundant PostgreSQL pool checkouts on document reads, downloads,
+  grants, and erasure requests (keeping database connections released before S3
+  object fetches), and replaced nullable `IS NULL OR` predicates in operator
+  and paginated list queries with direct sargable filters.
 - BREAKING: a project whose operator profile (`actsAs: operator`) declares any `actorKind` other than `human` is refused at load with `documents.project.operator-not-human` at that profile's `actorKind`. Operators replay and discard held work, and only a named person makes such a change, so a service token never reaches the operator routes. Migration: set `actorKind: human` on every operator profile and give its console a person's sign-in. `documentsctl check` reports the profile before you package.
 
 ## 0.60.0
