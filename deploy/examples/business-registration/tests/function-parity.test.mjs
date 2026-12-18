@@ -1128,12 +1128,12 @@ test('a webhook delivery past its deadline answers 503 with Retry-After: 1 alike
 
 // An oversized delivery with another method: two refusals, and each side gives one first.
 // rstack dev's gateway, like Session's own webhook check, reads the method before the body and
-// answers 405 with Allow: POST. The deployed edge buffers the whole body for Session's check
-// before the check runs, so Envoy answers 413 function.body-too-large first: the reference
-// side is proven in crates/registry-session/tests/binary.rs
-// (pinned_envoy_hands_real_session_each_webhook_delivery_byte_for_byte). Both are refusals
-// before any function runs, so the difference is kept.
-test('the rstack dev gateway and the deployed edge differ on which refusal an oversized delivery with another method gets', { skip }, async () => {
+// answers 405 with Allow: POST. This test proves that side only. The deployed edge buffers the
+// whole body for Session's check before the check runs, so Envoy answers 413
+// function.body-too-large first: the Session crate's binary test
+// pinned_envoy_hands_real_session_each_webhook_delivery_byte_for_byte proves that side against
+// a pinned Envoy. Both are refusals before any function runs, so the difference is kept.
+test('the rstack dev gateway refuses an oversized delivery with another method as not allowed before it is too large', { skip }, async () => {
   const oversized = 'a'.repeat(1024 * 1024 + 1)
   const put = await toDevWebhook('webhook-delivery', { method: 'PUT', body: oversized })
   assert.equal(put.status, 405)
