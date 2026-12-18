@@ -5655,6 +5655,9 @@ fn breg_authority_for(
     check_breg_grants_for(&facts, &plan.people, Some(entry))?;
     validate_automatic_review_status(plan, &facts)?;
     let principal = breg_principal_for(plan, &facts.principal_claims, Some(entry))?;
+    if let Some(preview) = preview {
+        super::preview::check_statistics_routes(plan, preview, &facts)?;
+    }
     let source = match preview {
         Some(preview) => PreviewReviewSource::select(plan, preview, &facts)?,
         None => None,

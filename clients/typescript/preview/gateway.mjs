@@ -18,6 +18,9 @@ import { coordinatorHeaders, coordinatorRun, machineTokenVerifier } from './func
 import { previewCallerHeader, previewGenerationHeader, previewMachineHeader, previewNotStartedHeader } from './host.mjs'
 import { singleLogLine } from './log.mjs'
 
+// A product answer the gateway relays, up to BReg's statistical document cap.
+const maxProductAnswerSize = 8 * 1024 * 1024
+// Any other upstream answer the gateway reads in full.
 const maxResponseSize = 4 * 1024 * 1024
 // A page's own product call.
 const maxProductBodySize = 32_768
@@ -97,17 +100,50 @@ class RequestError extends Error {
 }
 
 // A route segment that stands for one product-assigned UUID. `{revision}`
-// stands for one Record revision number.
+// stands for one Record revision number, `{version}` for one statistical
+// release version by the same rule, and `{period}` for one BReg period code.
 const placeholders = new Set(['{recordId}', '{record_id}', '{taskId}', '{runId}', '{requestId}'])
+const numbered = new Set(['{revision}', '{period}', '{version}'])
+// One custom method on a route's last segment, such as the `live` of `births:live`.
+const customMethod = /^[a-z][a-z-]{0,31}$/u
+
+function routeSegment(part, last) {
+  const [literal, method, ...more] = part.split(':')
+  return segment.test(literal) && (method === undefined || (last && more.length === 0 && customMethod.test(method)))
+}
+
+// A BReg period code: a year, quarter, month or day. As BReg does, refuse
+// year 0 and a period whose exclusive end falls after year 9999.
+const periodCode = /^(\d{4})(?:-Q([1-4])|-(\d{2})(?:-(\d{2}))?)?$/u
+
+function isPeriod(value) {
+  const [, yearText, quarter, monthText, dayText] = periodCode.exec(value) ?? []
+  const year = Number(yearText)
+  if (yearText === undefined || year < 1) return false
+  const month = monthText === undefined ? undefined : Number(monthText)
+  if (month !== undefined && (month < 1 || month > 12)) return false
+  if (dayText !== undefined) {
+    const day = Number(dayText)
+    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+    const days = month === 2 ? (leap ? 29 : 28) : [4, 6, 9, 11].includes(month) ? 30 : 31
+    if (day < 1 || day > days) return false
+  }
+  const last = month === undefined ? quarter === undefined || quarter === '4' : month === 12 && (dayText === undefined || dayText === '31')
+  return year < 9999 || !last
+}
+
+function isRevision(value) {
+  return revision.test(value) && (value.length < maximumRevision.length || value <= maximumRevision)
+}
 
 function compilePaths(paths = []) {
   if (!Array.isArray(paths)) throw new Error('Expected a list of preview routes per method.')
   return paths.map((path) => {
     const parts = typeof path === 'string' && path.length <= 256 && path.startsWith('/v1/') ? path.slice(1).split('/') : []
     if (parts.length < 2 || parts.filter(part => placeholders.has(part)).length > 1
-      || parts.filter(part => part === '{revision}').length > 1
-      || !parts.every(part => segment.test(part) || placeholders.has(part) || part === '{revision}')) {
-      throw new Error('Expected an exact /v1/ preview route with at most one {recordId}, {record_id}, {taskId}, {runId} or {requestId} and at most one {revision}.')
+      || [...numbered].some(name => parts.filter(part => part === name).length > 1)
+      || !parts.every((part, index) => placeholders.has(part) || numbered.has(part) || routeSegment(part, index === parts.length - 1))) {
+      throw new Error('Expected an exact /v1/ preview route with at most one {recordId}, {record_id}, {taskId}, {runId} or {requestId}, at most one each of {revision}, {period} and {version}, and at most one custom method on the last segment.')
     }
     return parts
   })
@@ -122,7 +158,8 @@ export function compileRoutes(routes = {}) {
       route.length === parts.length && route.every((part, index) => {
         const value = parts[index]
         if (placeholders.has(part)) return uuid.test(value)
-        if (part === '{revision}') return revision.test(value) && (value.length < maximumRevision.length || value <= maximumRevision)
+        if (part === '{revision}' || part === '{version}') return isRevision(value)
+        if (part === '{period}') return isPeriod(value)
         return part === value
       }),
     ))
@@ -268,13 +305,13 @@ function isConnectionRefused(error) {
     || (Array.isArray(error?.errors) && error.errors.length > 0 && error.errors.every(item => item?.code === 'ECONNREFUSED'))
 }
 
-async function readResponseBody(response) {
+async function readResponseBody(response, limit = maxResponseSize) {
   let length = 0
   const chunks = []
   if (!response.body) return Buffer.alloc(0)
   for await (const chunk of response.body) {
     length += chunk.length
-    if (length > maxResponseSize) throw new AnswerTooLarge('Preview upstream response exceeds its limit.')
+    if (length > limit) throw new AnswerTooLarge('Preview upstream response exceeds its limit.')
     chunks.push(chunk)
   }
   return Buffer.concat(chunks)
@@ -666,14 +703,14 @@ export function createSessionPassForwarder({ session, productId, breg, products,
       upstream = await fetch(url, {
         method: request.method, headers, body, duplex: 'half', redirect: 'error', signal: AbortSignal.timeout(remaining),
       })
-      answer = await readResponseBody(upstream)
+      answer = await readResponseBody(upstream, maxProductAnswerSize)
     } catch (error) {
       if (error?.name !== 'TimeoutError') throw error
       sendFunctionProblem(response, 504, callId, functionTimeout)
       return
     }
     const result = { ...responseSecurity }
-    for (const name of ['content-type', 'etag', 'retry-after', 'traceparent']) {
+    for (const name of ['content-type', 'etag', 'repr-digest', 'retry-after', 'traceparent']) {
       const value = upstream.headers.get(name)
       if (value !== null) result[name] = value
     }
@@ -856,9 +893,9 @@ export async function startPreviewGateway({
       redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
     }, traceparent)
-    const answer = await readResponseBody(upstream)
+    const answer = await readResponseBody(upstream, maxProductAnswerSize)
     const result = { ...responseSecurity }
-    for (const name of ['content-type', 'etag', 'retry-after']) {
+    for (const name of ['content-type', 'etag', 'repr-digest', 'retry-after']) {
       const value = upstream.headers.get(name)
       if (value !== null) result[name] = value
     }
@@ -1480,8 +1517,11 @@ export async function startPreviewGateway({
       ? 1
       : authoredModule.prefix.length + (authoredModule.prefix.endsWith('/') ? 0 : 1)
     const routeSuffix = rawPath.slice(suffixStart)
+    // A product path may carry one custom method on its last segment, as its routes may.
+    const suffixParts = routeSuffix.split('/')
+    const suffixSegment = (part, index) => product ? routeSegment(part, index === suffixParts.length - 1) : segment.test(part)
     if (!rawPath.startsWith('/') || rawTarget.length > 8192 || rawTarget.includes('#') ||
-      (!functionPrefix && rawPath !== '/' && !routeSuffix.split('/').every(part => segment.test(part)))) {
+      (!functionPrefix && rawPath !== '/' && !suffixParts.every(suffixSegment))) {
       throw new RequestError(404, 'Unknown preview route')
     }
     if (functionPrefix && !cleanFunctionPath(rawPath)) {

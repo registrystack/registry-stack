@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    bindings::SessionServiceKeyRefs, clock, issuer, plan, write_private, Issuer, Product, RunInput,
+    bindings::SessionServiceKeyRefs,
+    clock,
+    explain::{BregFacts, StatisticalReaders},
+    issuer, plan, write_private, Issuer, Product, RunInput,
 };
 use anyhow::{ensure, Context, Result};
 use registry_platform_config::service_compiler::{
@@ -139,14 +142,200 @@ pub(super) fn route_matches(pattern: &str, path: &str) -> bool {
             "{recordId}" | "{record_id}" | "{taskId}" | "{runId}" | "{requestId}" => {
                 actual.len() == 36 && uuid::Uuid::try_parse(actual).is_ok()
             }
-            "{revision}" => {
-                let bytes = actual.as_bytes();
-                matches!(bytes.first(), Some(b'1'..=b'9'))
-                    && bytes.iter().all(u8::is_ascii_digit)
-                    && actual.parse::<i64>().is_ok()
-            }
+            "{revision}" | "{version}" => revision_number(actual),
+            "{period}" => period_code(actual),
             literal => literal == actual,
         })
+}
+
+/// A Record revision or statistical release version: a positive integer
+/// within BReg's 64-bit range, without a leading zero.
+fn revision_number(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    matches!(bytes.first(), Some(b'1'..=b'9'))
+        && bytes.iter().all(u8::is_ascii_digit)
+        && value.parse::<i64>().is_ok()
+}
+
+/// A BReg statistical period code: a year `2026`, a quarter `2026-Q1`, a
+/// month `2026-03` or a day `2026-03-31`. As BReg does, refuse year 0 and a
+/// period whose exclusive end falls after year 9999.
+fn period_code(code: &str) -> bool {
+    let number = |start: usize, end: usize| {
+        code.get(start..end)
+            .filter(|part| part.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|part| part.parse::<u32>().ok())
+    };
+    let Some(year) = number(0, 4).filter(|year| *year >= 1) else {
+        return false;
+    };
+    let last = year == 9999;
+    let bytes = code.as_bytes();
+    match (bytes.len(), bytes.get(4), bytes.get(5)) {
+        (4, ..) => !last,
+        (7, Some(b'-'), Some(b'Q')) => number(6, 7)
+            .is_some_and(|quarter| (1..=4).contains(&quarter) && !(last && quarter == 4)),
+        (7, Some(b'-'), _) => {
+            number(5, 7).is_some_and(|month| (1..=12).contains(&month) && !(last && month == 12))
+        }
+        (10, Some(b'-'), _) if bytes[7] == b'-' => match (number(5, 7), number(8, 10)) {
+            (Some(month @ 1..=12), Some(day)) => {
+                let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+                let days = match month {
+                    2 if leap => 29,
+                    2 => 28,
+                    4 | 6 | 9 | 11 => 30,
+                    _ => 31,
+                };
+                (1..=days).contains(&day) && !(last && month == 12 && day == 31)
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// A custom method on the last segment of a product route, such as the
+/// `live` of `births:live`.
+fn custom_method(method: &str) -> bool {
+    (1..=32).contains(&method.len())
+        && method.as_bytes()[0].is_ascii_lowercase()
+        && method
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
+}
+
+/// The read grant a BReg statistics operation requires.
+#[derive(Clone, Copy)]
+enum StatisticsGrant {
+    Live,
+    Exact,
+    Releases,
+}
+
+impl StatisticsGrant {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Live => "read-live",
+            Self::Exact => "read-exact",
+            Self::Releases => "read-releases",
+        }
+    }
+
+    fn holders(self, readers: &StatisticalReaders) -> &BTreeSet<String> {
+        match self {
+            Self::Live => &readers.read_live,
+            Self::Exact => &readers.read_exact,
+            Self::Releases => &readers.read_releases,
+        }
+    }
+}
+
+/// The dataset and grant of one published BReg statistics read below
+/// `/v1/statistics/`. A period or version may be a placeholder or a literal.
+fn statistics_read(rest: &str) -> Option<(&str, StatisticsGrant)> {
+    let period = |part: &str| part == "{period}" || period_code(part);
+    let version = |part: &str| part == "{version}" || revision_number(part);
+    match rest.split('/').collect::<Vec<_>>()[..] {
+        [read] => match read.split_once(':')? {
+            (dataset, "live") => Some((dataset, StatisticsGrant::Live)),
+            (dataset, "exact") => Some((dataset, StatisticsGrant::Exact)),
+            _ => None,
+        },
+        [dataset, "releases" | "releases:series"] => Some((dataset, StatisticsGrant::Releases)),
+        [dataset, "releases", released] if period(released) => {
+            Some((dataset, StatisticsGrant::Releases))
+        }
+        [dataset, "releases", released, "versions", number]
+            if period(released) && version(number) =>
+        {
+            Some((dataset, StatisticsGrant::Releases))
+        }
+        _ => None,
+    }
+}
+
+/// Each BReg statistics route an actor declares reads a dataset the project
+/// publishes, with a grant the actor's pinned BReg access profile holds.
+/// Publishing and withdrawing releases stay outside preview routes.
+pub(super) fn check_statistics_routes(
+    plan: &plan::Plan,
+    build: &BuildPlan,
+    facts: &BregFacts,
+) -> plan::SemanticResult<()> {
+    statistics_routes(plan, &build.preview, facts)
+}
+
+fn statistics_routes(
+    plan: &plan::Plan,
+    preview: &Value,
+    facts: &BregFacts,
+) -> plan::SemanticResult<()> {
+    let single = preview["actor"]
+        .as_str()
+        .map(|actor| (actor, &preview["breg"], "/preview/breg".to_owned()));
+    let actors = preview["actors"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(actor, routes)| {
+            (
+                actor.as_str(),
+                &routes["breg"],
+                format!("/preview/actors/{actor}/breg"),
+            )
+        });
+    for (actor, routes, field) in single.into_iter().chain(actors) {
+        let profile = plan
+            .people
+            .get(actor)
+            .and_then(|person| person.grant_for(plan.product(Product::Breg)))
+            .map(|grant| grant.profile.as_str());
+        for (method, paths) in routes.as_object().into_iter().flatten() {
+            let field = format!("{field}/{method}");
+            let statistics = paths
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|path| path.as_str()?.strip_prefix("/v1/statistics/"));
+            for rest in statistics {
+                if method != "get" {
+                    return plan::refuse(
+                        &field,
+                        "A preview route cannot publish or withdraw a statistical release.",
+                        "Remove the statistics route from this method; preview pages read published statistics with GET.",
+                    );
+                }
+                let Some((dataset, grant)) = statistics_read(rest) else {
+                    return plan::refuse(
+                        &field,
+                        &format!("/v1/statistics/{rest} is not a published BReg statistics read."),
+                        "Use {dataset}:live, {dataset}:exact, {dataset}/releases, {dataset}/releases:series, {dataset}/releases/{period} or {dataset}/releases/{period}/versions/{version} below /v1/statistics/, with the dataset ID written out.",
+                    );
+                };
+                let Some(readers) = facts.statistical_datasets.get(dataset) else {
+                    return plan::refuse(
+                        &field,
+                        &format!("The BReg project publishes no statistical dataset {dataset}."),
+                        "Name a dataset declared under statisticalDatasets in registry.yaml.",
+                    );
+                };
+                if !profile.is_some_and(|profile| grant.holders(readers).contains(profile)) {
+                    let grant = grant.name();
+                    let holder = profile.map_or_else(
+                        || "it has no BReg access profile".to_owned(),
+                        |profile| format!("its BReg access profile {profile} does not hold it"),
+                    );
+                    return plan::refuse(
+                        &field,
+                        &format!("Preview actor {actor} reads statistical dataset {dataset} with the {grant} grant, but {holder}."),
+                        &format!("Give the actor a role whose BReg access profile holds {grant} on {dataset}, or remove the route."),
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The product paths one preview actor may reach, grouped by product and
@@ -1604,7 +1793,8 @@ fn check_session_ui_pages(
     Err(source.report_with([diagnostic]).into())
 }
 
-/// Bounded literal /v1/ paths with at most one product ID placeholder.
+/// Bounded literal /v1/ paths with at most one product ID placeholder and
+/// one custom method on the last segment.
 fn check_routes(routes: &Routes, field: &str) -> plan::SemanticResult<()> {
     for (method, routes) in routes.by_method() {
         if routes.len() > 64
@@ -1615,7 +1805,7 @@ fn check_routes(routes: &Routes, field: &str) -> plan::SemanticResult<()> {
             return plan::refuse(
                 &format!("{field}/{method}"),
                 "Preview routes need bounded literal product paths.",
-                "Use /v1/ paths with at most one {recordId}, {record_id}, {taskId}, {runId} or {requestId} segment and at most one {revision} segment, without query strings.",
+                "Use /v1/ paths with at most one {recordId}, {record_id}, {taskId}, {runId} or {requestId} segment, at most one each of {revision}, {period} and {version}, and at most one custom method such as :live on the last segment, without query strings.",
             );
         }
     }
@@ -1727,22 +1917,38 @@ pub(super) fn valid_path(path: &str, parameter: bool) -> bool {
     };
     let mut identifier = false;
     let mut revision = false;
+    let mut period = false;
+    let mut version = false;
+    let last = rest.split('/').count() - 1;
     path.len() <= 256
-        && rest.split('/').all(|part| {
+        && rest.split('/').enumerate().all(|(index, part)| {
             if parameter {
                 if placeholder(part) {
                     return !std::mem::replace(&mut identifier, true);
                 }
-                if part == "{revision}" {
-                    return !std::mem::replace(&mut revision, true);
+                let once = match part {
+                    "{revision}" => Some(&mut revision),
+                    "{period}" => Some(&mut period),
+                    "{version}" => Some(&mut version),
+                    _ => None,
+                };
+                if let Some(seen) = once {
+                    return !std::mem::replace(seen, true);
                 }
             }
-            part.len() <= 128
-                && part
+            let literal = match part.split_once(':') {
+                Some((literal, method)) if parameter && index == last && custom_method(method) => {
+                    literal
+                }
+                Some(_) => return false,
+                None => part,
+            };
+            literal.len() <= 128
+                && literal
                     .as_bytes()
                     .first()
                     .is_some_and(u8::is_ascii_alphanumeric)
-                && part
+                && literal
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
         })
@@ -4102,5 +4308,201 @@ functions:
         single["breg"] = json!({});
         single.as_object_mut().unwrap().remove("actor");
         assert!(pointer(single).starts_with("dev.yaml /preview"));
+    }
+
+    #[test]
+    fn preview_routes_admit_one_custom_method_and_statistics_placeholders() {
+        let longest = format!("/v1/statistics/births:{}", "a".repeat(32));
+        for path in [
+            "/v1/statistics/births:live",
+            "/v1/statistics/births:exact",
+            "/v1/statistics/births:live-cell",
+            "/v1/statistics/births/releases",
+            "/v1/statistics/births/releases:series",
+            "/v1/statistics/births/releases/{period}",
+            "/v1/statistics/births/releases/{period}/versions/{version}",
+            "/v1/records/permits/{recordId}/revisions/{revision}",
+            &longest,
+        ] {
+            assert!(valid_path(path, true), "{path}");
+        }
+        let too_long = format!("/v1/statistics/births:{}", "a".repeat(33));
+        for path in [
+            "/v1/statistics/births:live/releases",
+            "/v1/statistics/births:live:exact",
+            "/v1/statistics/:live",
+            "/v1/statistics/births:",
+            "/v1/statistics/births:Live",
+            "/v1/statistics/births:1live",
+            "/v1/statistics/births:live_cell",
+            "/v1/statistics/{recordId}:live",
+            "/v1/statistics/births/releases/{period}:series",
+            "/v1/statistics/births/releases/{period}/{period}",
+            "/v1/statistics/births/versions/{version}/{version}",
+            "/v1/statistics/births/releases/{dataset}",
+            &too_long,
+        ] {
+            assert!(!valid_path(path, true), "{path}");
+        }
+        assert!(!valid_path("/v1/statistics/births:live", false));
+        assert!(!valid_page("/check:live.html"));
+    }
+
+    #[test]
+    fn statistics_routes_match_bregs_period_codes_and_release_versions() {
+        let release = "/v1/statistics/births/releases/{period}/versions/{version}";
+        let path = |period: &str, version: &str| {
+            format!("/v1/statistics/births/releases/{period}/versions/{version}")
+        };
+        for period in [
+            "0001",
+            "2026",
+            "2026-Q1",
+            "2026-Q4",
+            "2026-03",
+            "2026-12",
+            "2024-02-29",
+            "2000-02-29",
+            "2026-04-30",
+            "2026-12-31",
+            "9998",
+            "9999-Q3",
+            "9999-11",
+            "9999-12-30",
+        ] {
+            assert!(route_matches(release, &path(period, "1")), "{period}");
+        }
+        for period in [
+            "0000",
+            "9999",
+            "9999-Q4",
+            "9999-12",
+            "9999-12-31",
+            "2026-Q0",
+            "2026-Q5",
+            "2026-q1",
+            "2026Q1",
+            "2026-00",
+            "2026-13",
+            "2026-3",
+            "2026-02-29",
+            "1900-02-29",
+            "2026-04-31",
+            "2026-00-10",
+            "2026-1-01",
+            "2026-W01",
+            "26",
+            "+2026",
+            "２０２６",
+            "{period}",
+        ] {
+            assert!(!route_matches(release, &path(period, "1")), "{period}");
+        }
+        assert!(route_matches(release, &path("2026", "9223372036854775807")));
+        for version in ["0", "01", "-1", "9223372036854775808", "{version}"] {
+            assert!(!route_matches(release, &path("2026", version)), "{version}");
+        }
+        assert!(route_matches(
+            "/v1/statistics/births:live",
+            "/v1/statistics/births:live"
+        ));
+        assert!(!route_matches(
+            "/v1/statistics/births:live",
+            "/v1/statistics/births:exact"
+        ));
+    }
+
+    fn statistics_facts() -> BregFacts {
+        let set = |profiles: &[&str]| {
+            profiles
+                .iter()
+                .map(|profile| (*profile).to_owned())
+                .collect()
+        };
+        BregFacts {
+            statistical_datasets: BTreeMap::from([(
+                "births".to_owned(),
+                StatisticalReaders {
+                    read_live: set(&["permit-reader"]),
+                    read_exact: BTreeSet::new(),
+                    read_releases: set(&["permit-applicant", "permit-reader"]),
+                },
+            )]),
+            ..BregFacts::default()
+        }
+    }
+
+    /// The plan check's answer for `actors` with the officer's BReg routes
+    /// replaced by `breg`.
+    fn statistics_check(breg: Value) -> plan::SemanticResult<()> {
+        let mut preview = actors();
+        preview["actors"]["officer"]["breg"] = breg;
+        let plan = native(preview.clone());
+        let built = build_with(preview, |_| {}).unwrap();
+        check_statistics_routes(&plan, &built, &statistics_facts())
+    }
+
+    #[test]
+    fn statistics_routes_need_a_published_dataset_and_the_actors_read_grant() {
+        statistics_check(json!({"get": [
+            "/v1/statistics/births:live",
+            "/v1/statistics/births/releases",
+            "/v1/statistics/births/releases:series",
+            "/v1/statistics/births/releases/{period}",
+            "/v1/statistics/births/releases/2026-Q1/versions/{version}",
+            "/v1/records/permits/{recordId}"
+        ]}))
+        .unwrap();
+        let refused = |breg: Value| statistics_check(breg).unwrap_err().to_string();
+        assert_eq!(
+            refused(json!({"get": ["/v1/statistics/births:exact"]})),
+            "dev.yaml /preview/actors/officer/breg/get: Preview actor officer reads statistical dataset births with the read-exact grant, but its BReg access profile permit-reader does not hold it. Next: Give the actor a role whose BReg access profile holds read-exact on births, or remove the route."
+        );
+        assert_eq!(
+            refused(json!({"get": ["/v1/statistics/deaths:live"]})),
+            "dev.yaml /preview/actors/officer/breg/get: The BReg project publishes no statistical dataset deaths. Next: Name a dataset declared under statisticalDatasets in registry.yaml."
+        );
+        for write in [
+            json!({"post": ["/v1/statistics/births/releases/{period}/versions"]}),
+            json!({"post": ["/v1/statistics/births/releases/{period}/versions:dry-run"]}),
+            json!({"post": ["/v1/statistics/births/releases/{period}/versions/{version}/withdrawal"]}),
+        ] {
+            assert!(refused(write).starts_with(
+                "dev.yaml /preview/actors/officer/breg/post: A preview route cannot publish or withdraw a statistical release."
+            ));
+        }
+        assert!(
+            refused(json!({"get": ["/v1/statistics/births/releases/{period}/versions"]}))
+                .starts_with("dev.yaml /preview/actors/officer/breg/get: /v1/statistics/births/releases/{period}/versions is not a published BReg statistics read.")
+        );
+    }
+
+    #[test]
+    fn a_single_actor_statistics_route_is_checked_against_its_profile() {
+        let plan = native(actors());
+        let preview = json!({"actor": "applicant", "page": "/",
+            "breg": {"get": ["/v1/statistics/births/releases/{period}", "/v1/statistics/births:live"]}});
+        assert_eq!(
+            statistics_routes(&plan, &preview, &statistics_facts()).unwrap_err().to_string(),
+            "dev.yaml /preview/breg/get: Preview actor applicant reads statistical dataset births with the read-live grant, but its BReg access profile permit-applicant does not hold it. Next: Give the actor a role whose BReg access profile holds read-live on births, or remove the route."
+        );
+        let mut plan = native(actors());
+        plan.people
+            .get_mut("applicant")
+            .unwrap()
+            .grants
+            .remove(&Product::Breg);
+        let preview = json!({"actor": "applicant", "page": "/",
+            "breg": {"get": ["/v1/statistics/births/releases"]}});
+        assert!(statistics_routes(&plan, &preview, &statistics_facts())
+            .unwrap_err()
+            .to_string()
+            .contains("read-releases grant, but it has no BReg access profile."));
+    }
+
+    #[test]
+    fn a_preview_without_statistics_routes_needs_no_statistics_facts() {
+        let built = build_with(actors(), |_| {}).unwrap();
+        check_statistics_routes(&native(actors()), &built, &BregFacts::default()).unwrap();
     }
 }
