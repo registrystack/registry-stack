@@ -238,6 +238,10 @@ if [[ "$lane" == all || "$lane" == postgres ]]; then
       --lib postgres_posture_
     cargo test --locked -p registry-bregctl --features postgres-test --test cli \
       posture_tests::
+    # The status extract test drives the bregctl binary Cargo builds for it
+    # against a router it serves in-process.
+    cargo test --locked -p registry-bregctl --features postgres-test \
+      --test status_extract_postgres
 
     # The operator proofs drive the actual bregctl binary. Build it once and
     # pass Cargo's reported executable explicitly; the tests must never find a

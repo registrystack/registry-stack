@@ -86,8 +86,15 @@ POSTGRES_POSTURE_TEST_COMMAND = (
     "cargo test --locked -p registry-bregctl --features postgres-test --test cli "
     "posture_tests::"
 )
+# The status extract test drives bregctl against an in-process BReg router,
+# so it builds under bregctl's own PostgreSQL test feature.
+POSTGRES_STATUS_EXTRACT_TEST_COMMAND = (
+    "cargo test --locked -p registry-bregctl --features postgres-test "
+    "--test status_extract_postgres"
+)
 POSTGRES_FILTERED_COMMANDS = (
     POSTGRES_POSTURE_TEST_COMMAND,
+    POSTGRES_STATUS_EXTRACT_TEST_COMMAND,
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --lib postgres_posture_",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
     "--test postgres_webhook_delivery -- --ignored --exact production_hook_replays_through_configured_bregctl",
