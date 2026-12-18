@@ -1373,13 +1373,17 @@ mod tests {
                 &rcgen::Issuer::from_params(&authority, &authority_key),
             )
             .expect("the private CA signs the server certificate");
-        let server_config = tokio_rustls::rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![server.der().clone()],
-                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server_key.serialize_der())),
-            )
-            .expect("TLS server configuration");
+        let server_config = tokio_rustls::rustls::ServerConfig::builder_with_provider(
+            registry_platform_crypto::tls::provider(),
+        )
+        .with_safe_default_protocol_versions()
+        .expect("TLS protocol versions")
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![server.der().clone()],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server_key.serialize_der())),
+        )
+        .expect("TLS server configuration");
         let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(server_config));
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -2559,7 +2563,9 @@ mod tests {
     #[tokio::test]
     async fn read_bounded_accepts_body_within_limit() {
         let base = serve(Router::new().route("/body", get(|| async { "hello" }))).await;
-        let response = crate::reqwest_client().get(format!("{base}/body")).send()
+        let response = crate::reqwest_client()
+            .get(format!("{base}/body"))
+            .send()
             .await
             .expect("request succeeds");
         let body = read_bounded(response, 5).await.expect("body within limit");
@@ -2575,7 +2581,9 @@ mod tests {
             }),
         ))
         .await;
-        let response = crate::reqwest_client().get(format!("{base}/body")).send()
+        let response = crate::reqwest_client()
+            .get(format!("{base}/body"))
+            .send()
             .await
             .expect("request succeeds");
         let err = read_bounded(response, 5)
@@ -2593,7 +2601,9 @@ mod tests {
     #[tokio::test]
     async fn read_bounded_rejects_stream_over_limit() {
         let base = serve(Router::new().route("/body", get(|| async { "123456" }))).await;
-        let response = crate::reqwest_client().get(format!("{base}/body")).send()
+        let response = crate::reqwest_client()
+            .get(format!("{base}/body"))
+            .send()
             .await
             .expect("request succeeds");
         let err = read_bounded(response, 5)

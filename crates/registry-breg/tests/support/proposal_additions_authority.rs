@@ -705,16 +705,18 @@ async fn additions_reviewer_cannot_download_a_file_missing_from_the_live_context
         b"second"
     );
     let reviewer = fixture.client_for(claims("reviewer", "zone-a")).await;
-    let context: Value = registry_platform_httputil::reqwest_client().get(format!(
-        "{}/v1/proposals/{}/review-context?accessProfile=reviewer",
-        reviewer.base_url,
-        first.id()
-    )).send()
-    .await
-    .unwrap()
-    .json()
-    .await
-    .unwrap();
+    let context: Value = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}/v1/proposals/{}/review-context?accessProfile=reviewer",
+            reviewer.base_url,
+            first.id()
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     let documents = context["context"]["fields"]["otherDocuments"]
         .as_array()
         .unwrap();
@@ -723,12 +725,14 @@ async fn additions_reviewer_cannot_download_a_file_missing_from_the_live_context
     let first_file = first.addition_slot("other").unwrap().items()[0].id();
     assert!(!path.contains(other_file));
     let forged = path.replace(first_file, other_file);
-    let refused = registry_platform_httputil::reqwest_client().get(format!(
-        "{}{forged}&accessProfile=reviewer",
-        reviewer.base_url
-    )).send()
-    .await
-    .unwrap();
+    let refused = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}{forged}&accessProfile=reviewer",
+            reviewer.base_url
+        ))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(refused.status(), 404);
     drop(reviewer);
     fixture.finish().await;

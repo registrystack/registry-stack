@@ -113,7 +113,9 @@ impl Messaging {
             ],
             &root.path().join("package.log"),
         );
-        let jwks = registry_platform_httputil::reqwest_client().get(issuer.jwks_uri()).send()
+        let jwks = registry_platform_httputil::reqwest_client()
+            .get(issuer.jwks_uri())
+            .send()
             .await
             .unwrap()
             .bytes()

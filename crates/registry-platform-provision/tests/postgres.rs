@@ -58,7 +58,9 @@ fn tls(ca: &[u8]) -> MakeRustlsConnect {
         roots.add(certificate.expect("CA PEM")).expect("CA root");
     }
     MakeRustlsConnect::new(
-        rustls::ClientConfig::builder()
+        rustls::ClientConfig::builder_with_provider(registry_platform_crypto::tls::provider())
+            .with_safe_default_protocol_versions()
+            .expect("TLS protocol versions")
             .with_root_certificates(roots)
             .with_no_client_auth(),
     )

@@ -188,13 +188,16 @@ impl MutualTlsDouble {
             tokio_rustls::rustls::server::WebPkiClientVerifier::builder(client_roots.into())
                 .build()
                 .expect("build the mandatory client verifier");
-        let server_config = ServerConfig::builder()
-            .with_client_cert_verifier(client_verifier)
-            .with_single_cert(
-                vec![server_certificate.der().clone()],
-                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server_key.serialize_der())),
-            )
-            .expect("build the mutual-TLS server");
+        let server_config =
+            ServerConfig::builder_with_provider(registry_platform_crypto::tls::provider())
+                .with_safe_default_protocol_versions()
+                .expect("TLS protocol versions")
+                .with_client_cert_verifier(client_verifier)
+                .with_single_cert(
+                    vec![server_certificate.der().clone()],
+                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server_key.serialize_der())),
+                )
+                .expect("build the mutual-TLS server");
         let acceptor = TlsAcceptor::from(Arc::new(server_config));
         let listener = TcpListener::bind("127.0.0.1:0")
             .await

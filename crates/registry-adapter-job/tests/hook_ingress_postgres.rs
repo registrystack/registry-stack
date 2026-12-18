@@ -954,7 +954,9 @@ async fn partial_head_shutdown_case(terminate: bool) {
     partial
         .write_all(b"POST /hooks/kobo HTTP/1.1\r\nHost: loopback\r\nX-Stalled: ")
         .expect("write an intentionally incomplete request head");
-    let barrier = registry_platform_httputil::reqwest_client().get(format!("http://{address}/accepted-after-partial")).send()
+    let barrier = registry_platform_httputil::reqwest_client()
+        .get(format!("http://{address}/accepted-after-partial"))
+        .send()
         .await
         .expect("the real accept loop continues past the partial connection");
     assert_eq!(barrier.status(), reqwest::StatusCode::NOT_FOUND);
@@ -1104,7 +1106,9 @@ fn free_loopback_port() -> u16 {
 }
 
 async fn scrape(port: u16) -> String {
-    registry_platform_httputil::reqwest_client().get(format!("http://127.0.0.1:{port}/metrics")).send()
+    registry_platform_httputil::reqwest_client()
+        .get(format!("http://127.0.0.1:{port}/metrics"))
+        .send()
         .await
         .expect("scrape the job metrics listener")
         .text()
@@ -1145,7 +1149,9 @@ async fn the_loop_serves_item_state_pass_age_and_hook_refusal_metrics() {
         .expect("send the unknown hook");
     assert_eq!(refused.status(), reqwest::StatusCode::NOT_FOUND);
     assert_eq!(refused.headers()["registry-posture"], "development");
-    let metrics = registry_platform_httputil::reqwest_client().get(format!("http://127.0.0.1:{port}/metrics")).send()
+    let metrics = registry_platform_httputil::reqwest_client()
+        .get(format!("http://127.0.0.1:{port}/metrics"))
+        .send()
         .await
         .unwrap();
     assert_eq!(metrics.headers()["registry-posture"], "development");

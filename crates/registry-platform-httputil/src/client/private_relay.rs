@@ -127,7 +127,8 @@ impl PrivateServiceRelay {
         report_dns_refusal: fn(&str),
         lookup: Arc<dyn Resolve>,
     ) -> Result<reqwest::Client, &'static str> {
-        let mut builder = reqwest::Client::builder();
+        let mut builder = crate::try_reqwest_client_builder()
+            .map_err(|_| crate::OutboundClientBuildError::TlsProvider.reason())?;
         #[cfg(unix)]
         if let Some(socket) = &self.socket {
             builder = builder.unix_socket(socket.clone());

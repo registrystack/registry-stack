@@ -135,7 +135,9 @@ async fn start(config: &Path, origin: &str) -> Process {
             "native Coordinator exited; inspect {}",
             log_path.display()
         );
-        if registry_platform_httputil::reqwest_client().get(format!("{origin}/ready")).send()
+        if registry_platform_httputil::reqwest_client()
+            .get(format!("{origin}/ready"))
+            .send()
             .await
             .is_ok_and(|r| r.status().is_success())
         {

@@ -571,14 +571,18 @@ mod tests {
     #[tokio::test]
     async fn mock_idp_rotation_serves_new_kid() {
         let idp = MockIdp::start().await;
-        let before = registry_platform_httputil::reqwest_client().get(idp.jwks_uri()).send()
+        let before = registry_platform_httputil::reqwest_client()
+            .get(idp.jwks_uri())
+            .send()
             .await
             .expect("jwks response")
             .json::<Value>()
             .await
             .expect("jwks json");
         idp.rotate_key();
-        let after = registry_platform_httputil::reqwest_client().get(idp.jwks_uri()).send()
+        let after = registry_platform_httputil::reqwest_client()
+            .get(idp.jwks_uri())
+            .send()
             .await
             .expect("jwks response")
             .json::<Value>()

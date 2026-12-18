@@ -6046,6 +6046,7 @@ dependencies = [
  "registry-platform-audit",
  "registry-platform-buildinfo",
  "registry-platform-config",
+ "registry-platform-crypto",
  "registry-platform-httputil",
  "registry-platform-loopback",
  "registry-platform-oidc",

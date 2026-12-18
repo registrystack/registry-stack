@@ -91,7 +91,11 @@ async fn a_prepared_runtime_serves_documents_only_to_a_verified_caller() {
     ))
     .unwrap();
     assert!(development_client.health().await.is_ok());
-    let ready = registry_platform_httputil::reqwest_client().get(base.join("ready").unwrap()).send().await.unwrap();
+    let ready = registry_platform_httputil::reqwest_client()
+        .get(base.join("ready").unwrap())
+        .send()
+        .await
+        .unwrap();
     assert_eq!(ready.status(), reqwest::StatusCode::OK);
     assert_eq!(ready.headers()["registry-posture"], "development");
     assert_eq!(

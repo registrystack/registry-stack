@@ -73,7 +73,9 @@ async fn serve_reaches_readiness_and_stops_gracefully_on_sigterm() {
     service
         .wait_until_ready(&format!("http://{address}/ready"))
         .await;
-    let ready = registry_platform_httputil::reqwest_client().get(format!("http://{address}/ready")).send()
+    let ready = registry_platform_httputil::reqwest_client()
+        .get(format!("http://{address}/ready"))
+        .send()
         .await
         .unwrap();
     assert_eq!(ready.headers()["registry-posture"], "development");
