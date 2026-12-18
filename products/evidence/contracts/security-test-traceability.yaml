@@ -1000,6 +1000,14 @@ entries:
       - {file: crates/registry-evidence-verifier/tests/status_list_conformance.rs, name: a_small_token_that_inflates_past_the_cap_is_refused}
       - {file: crates/registry-evidence-verifier/tests/status_list_conformance.rs, name: an_oversize_compressed_token_is_refused_before_it_is_parsed}
       - {file: crates/registry-evidence-verifier/tests/status_list_token_refusals.rs, name: each_malformed_token_draws_its_failure_reason}
+  - id: sec-sd-jwt-vc-v1-policy-refuses-status
+    tests:
+      - {file: crates/registry-evidence-verifier/src/verifier/status_tests.rs, name: a_version_1_policy_refuses_a_credential_carrying_status}
+      - {file: crates/registry-evidence-verifier/src/verifier/status_tests.rs, name: a_holder_bound_presentation_carries_its_status_reference_under_version_2_only}
+      - {file: crates/registry-evidence/tests/cli.rs, name: verify_refuses_a_status_list_beside_a_version_1_policy_as_unusable_input}
+  - id: sec-oid4vci-delivers-status-unchanged
+    tests:
+      - {file: crates/registry-evidence-oid4vci/tests/inji_interoperability.rs, name: a_status_bearing_credential_is_delivered_with_its_status_unchanged}
   - id: sec-status-list-fetch-bounds
     tests:
       - {file: crates/registry-evidence-client/src/status.rs, name: one_get_with_the_status_list_media_type_reads_the_token}

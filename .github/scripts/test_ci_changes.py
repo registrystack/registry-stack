@@ -6474,6 +6474,7 @@ class ScheduledVerificationTest(unittest.TestCase):
         ("production_handoff", "explain_refuses_unknown_source_members_without_disclosing_values"),
         ("production_handoff", "offline_check_makes_private_staging_under_umask_022"),
         ("production_handoff", "explicit_evidence_grade_target_applies_its_own_strict_source_rules"),
+        ("credential_status_package", "a_status_declaring_project_needs_the_target_block_and_then_passes_evidence_check"),
     )
 
     @classmethod
