@@ -9914,7 +9914,7 @@ mod credential_status_commands {
         assert_eq!(applied["outcome"], "applied");
         assert_eq!(applied["suspended"], 2);
         assert_eq!(applied["sourceSaysRevoked"], 2);
-        assert_eq!(applied["publisherNotified"], false);
+        assert!(applied.get("publisherNotified").is_none(), "{applied}");
         assert_eq!(applied["extractRemoved"], true);
 
         let decision = run(

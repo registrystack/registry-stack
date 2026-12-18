@@ -612,12 +612,9 @@ pub(crate) fn transition_audit_record(
         TransitionOutcome::Refused(Refusal::Terminal) => {
             (StatusAuditOutcome::RefusedTerminal, None)
         }
-        TransitionOutcome::Refused(Refusal::RaisePendingReinstatement) => {
-            (StatusAuditOutcome::RefusedReinstatement, None)
-        }
-        TransitionOutcome::Refused(Refusal::RevocationByReconciliation) => {
-            (StatusAuditOutcome::RefusedUnauthorized, None)
-        }
+        TransitionOutcome::Refused(
+            Refusal::RaisePendingReinstatement | Refusal::RevocationByReconciliation,
+        ) => (StatusAuditOutcome::RefusedUnauthorized, None),
     };
     let cause = match request.provenance.cause() {
         TransitionCause::Hook => StatusAuditCause::Hook,

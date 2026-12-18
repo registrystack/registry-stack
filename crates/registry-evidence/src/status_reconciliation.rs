@@ -422,9 +422,6 @@ pub struct ReconcileReport {
     /// Whether the requirement's staleness clock moved to the extract's
     /// `publishedAt`.
     pub staleness_clock_advanced: bool,
-    /// Always false: a one-shot run signals no serving process. Lists carry
-    /// the changes when the publisher next signs them.
-    pub publisher_notified: bool,
     /// Whether the extract file was removed when the run ended.
     pub extract_removed: bool,
 }
@@ -452,7 +449,6 @@ impl ReconcileReport {
             },
             rerun_with: None,
             staleness_clock_advanced: false,
-            publisher_notified: false,
             extract_removed: false,
         }
     }

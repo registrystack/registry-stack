@@ -406,7 +406,6 @@ async fn a_complete_extract_suspends_what_the_source_paused_withdrew_or_dropped_
     assert_eq!(report.absent, 1);
     assert_eq!(report.stale_or_equal, 0);
     assert!(report.staleness_clock_advanced);
-    assert!(!report.publisher_notified);
 
     assert_eq!(test.status_of(&active).await, EntryStatus::Valid);
     assert_eq!(test.status_of(&paused).await, EntryStatus::Suspended);

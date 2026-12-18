@@ -1328,10 +1328,7 @@ fn valid_pseudonym(value: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum StatusAuditEvent {
-    Allocation,
     Transition,
-    PendingReinstatement,
-    ReinstatementApproval,
 }
 
 /// What asked for a status change.
@@ -1360,9 +1357,7 @@ pub enum StatusAuditOutcome {
     Unchanged,
     Stale,
     RefusedTerminal,
-    RefusedReinstatement,
     RefusedUnauthorized,
-    Allocated,
 }
 
 /// One credential status record, written before the change it describes
@@ -1424,14 +1419,13 @@ impl EvidenceStatusAuditRecord {
 
     /// The contract's rules a typed record can still break: the reference
     /// shapes, the cause of every change, the operator reference exactly for
-    /// an operator change or an approval, and positive provenance numbers.
+    /// an operator change, and positive provenance numbers.
     pub fn validate(&self) -> Result<(), EvidenceAuditError> {
-        let operator_expected = self.cause == Some(StatusAuditCause::Operator)
-            || self.event == StatusAuditEvent::ReinstatementApproval;
+        let operator_expected = self.cause == Some(StatusAuditCause::Operator);
         let valid = valid_uri(&self.event_id)
             && valid_pseudonym(&self.entry_reference)
             && self.requirement.as_deref().is_none_or(valid_uri)
-            && (self.event == StatusAuditEvent::Allocation) == self.cause.is_none()
+            && self.cause.is_some()
             && operator_expected == self.operator.is_some()
             && self.operator.as_deref().is_none_or(valid_pseudonym)
             && self
@@ -4143,6 +4137,57 @@ mod tests {
             .should_validate_formats(true)
             .compile(&schema)
             .expect("the status audit contract compiles")
+    }
+
+    /// The contract and the record types name only the records the service
+    /// writes: transitions, and the outcomes a transition can end in.
+    #[test]
+    fn the_status_audit_contract_names_only_the_records_that_are_written() {
+        let schema: serde_norway::Value = serde_norway::from_slice(include_bytes!(
+            "../../../products/evidence/contracts/status-audit-event.schema.yaml"
+        ))
+        .expect("the status audit contract is YAML");
+        let schema = serde_json::to_value(schema).expect("the contract converts to JSON");
+        let events = ["transition"];
+        let outcomes = [
+            "applied",
+            "unchanged",
+            "stale",
+            "refused-terminal",
+            "refused-unauthorized",
+        ];
+        assert_eq!(
+            schema["properties"]["event"]["enum"],
+            serde_json::json!(events)
+        );
+        assert_eq!(
+            schema["properties"]["outcome"]["enum"],
+            serde_json::json!(outcomes)
+        );
+        for written in events {
+            assert!(serde_json::from_value::<StatusAuditEvent>(serde_json::json!(written)).is_ok());
+        }
+        for written in outcomes {
+            assert!(
+                serde_json::from_value::<StatusAuditOutcome>(serde_json::json!(written)).is_ok()
+            );
+        }
+        for never_written in [
+            "allocation",
+            "pending-reinstatement",
+            "reinstatement-approval",
+        ] {
+            assert!(
+                serde_json::from_value::<StatusAuditEvent>(serde_json::json!(never_written))
+                    .is_err()
+            );
+        }
+        for never_written in ["allocated", "refused-reinstatement"] {
+            assert!(
+                serde_json::from_value::<StatusAuditOutcome>(serde_json::json!(never_written))
+                    .is_err()
+            );
+        }
     }
 
     fn hook_transition(log: &EvidenceAuditLog) -> EvidenceStatusAuditRecord {

@@ -4,12 +4,12 @@ title: Evidence credential status audit event Version 1
 description: >-
   One audit record of the credential status module (status-list-profile.yaml),
   carried in the `record` member of the shared platform audit envelope. A
-  record is written before the change it describes takes effect: a transition,
-  a pending reinstatement, an issuance allocation, or a refused request. If
-  the record cannot be written, the change does not happen. The record names
-  a status entry only by a keyed reference under the audit pseudonymization
-  key, never by its list identifier and index, a selector value, a record
-  identifier, a holder key or its thumbprint.
+  record is written for each requested status change, applied or refused,
+  before the change takes effect. If the record cannot be written, the change
+  does not happen. The record names a status entry only by a keyed reference
+  under the audit pseudonymization key, never by its list identifier and
+  index, a selector value, a record identifier, a holder key or its
+  thumbprint.
 type: object
 additionalProperties: false
 required:
@@ -18,19 +18,15 @@ required:
   - occurredAt
   - event
   - entryReference
+  - cause
   - outcome
 properties:
   assuranceProfile: {enum: [local, production, evidence-grade]}
   eventId: {type: string, format: uri, maxLength: 512}
   occurredAt: {type: string, format: date-time}
   event:
-    description: >-
-      `allocation` records an entry allocated inside a signing transaction.
-      `transition` records a requested status change. `pending-reinstatement`
-      records a source change that would lift a suspension, which only an
-      operator approval can apply. `reinstatement-approval` records that
-      approval.
-    enum: [allocation, transition, pending-reinstatement, reinstatement-approval]
+    description: '`transition` records a requested status change.'
+    enum: [transition]
   entryReference:
     description: >-
       Keyed reference to the status entry: HMAC-SHA-256 under the audit
@@ -45,7 +41,7 @@ properties:
     format: uri
     maxLength: 512
   cause:
-    description: What asked for the change. Absent for `allocation`.
+    description: What asked for the change.
     enum: [hook, operator, reconciliation]
   from: {$ref: '#/$defs/status'}
   to: {$ref: '#/$defs/status'}
@@ -55,9 +51,9 @@ properties:
     pattern: '^[a-z][a-z0-9-]{0,63}$'
   operator:
     description: >-
-      Keyed reference to the named person who made or approved an operator
-      change, under the audit pseudonymization key. Present exactly when
-      `cause` is `operator` or `event` is `reinstatement-approval`.
+      Keyed reference to the named person who made an operator change, under
+      the audit pseudonymization key. Present exactly when `cause` is
+      `operator`.
     type: string
     pattern: '^hmac-sha256:v[1-9][0-9]*:[a-f0-9]{64}$'
   sourceRevision:
@@ -75,11 +71,9 @@ properties:
       `applied`: the entry moved. `unchanged`: it already held the status.
       `stale`: the input was older than the last applied source revision.
       `refused-terminal`: the entry is revoked, which is final.
-      `refused-reinstatement`: a hook or reconciliation tried to lift a
-      suspension, and a pending reinstatement was raised instead.
-      `refused-unauthorized`: the caller lacked the status role.
-      `allocated`: an entry was allocated for a credential.
-    enum: [applied, unchanged, stale, refused-terminal, refused-reinstatement, refused-unauthorized, allocated]
+      `refused-unauthorized`: the cause may not make the change: only an
+      operator reinstates, and a reconciliation never revokes.
+    enum: [applied, unchanged, stale, refused-terminal, refused-unauthorized]
 $defs:
   status:
     enum: [valid, suspended, revoked]

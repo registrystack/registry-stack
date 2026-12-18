@@ -706,8 +706,9 @@ pub(crate) fn status_audit_event(
             ChangeOutcome::Unchanged => StatusAuditOutcome::Unchanged,
             ChangeOutcome::Stale => StatusAuditOutcome::Stale,
             ChangeOutcome::RefusedTerminal => StatusAuditOutcome::RefusedTerminal,
-            ChangeOutcome::RefusedReinstatement => StatusAuditOutcome::RefusedReinstatement,
-            ChangeOutcome::RefusedRevocation => StatusAuditOutcome::RefusedUnauthorized,
+            ChangeOutcome::RefusedReinstatement | ChangeOutcome::RefusedRevocation => {
+                StatusAuditOutcome::RefusedUnauthorized
+            }
         },
     );
     record.requirement = Some(change.requirement_id.to_owned());
