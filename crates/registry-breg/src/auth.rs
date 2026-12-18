@@ -57,11 +57,12 @@ const REGISTERED_CLAIMS: &[&str] = &[
 ];
 
 /// Direct claims that may become Registry authority after OIDC verification.
+/// The task-grant and contextual claims are always read under their fixed
+/// `registry_*` names, so no setting here renames them.
 #[derive(Clone, Eq, PartialEq)]
 pub struct AuthorityClaimConfig {
     principal_claim: String,
     purpose_claim: Option<String>,
-    contextual_claims: ClaimNames,
     trusted_actors: BTreeMap<String, String>,
 }
 
@@ -71,7 +72,6 @@ impl AuthorityClaimConfig {
         Self {
             principal_claim: principal_claim.into(),
             purpose_claim,
-            contextual_claims: ClaimNames::default(),
             trusted_actors: BTreeMap::new(),
         }
     }
@@ -93,19 +93,8 @@ impl AuthorityClaimConfig {
         self.trusted_actors.keys().map(String::as_str)
     }
 
-    /// The claim the caller's actor kind is read from.
     #[must_use]
-    pub fn actor_kind_claim(&self) -> &str {
-        &self.contextual_claims.actor_kind
-    }
-
-    #[must_use]
-    pub fn with_contextual_claims(
-        mut self,
-        contextual_claims: ClaimNames,
-        trusted_actors: BTreeMap<String, String>,
-    ) -> Self {
-        self.contextual_claims = contextual_claims;
+    pub fn with_trusted_actors(mut self, trusted_actors: BTreeMap<String, String>) -> Self {
         self.trusted_actors = trusted_actors;
         self
     }
@@ -117,7 +106,6 @@ impl fmt::Debug for AuthorityClaimConfig {
             .debug_struct("AuthorityClaimConfig")
             .field("principal_claim", &self.principal_claim)
             .field("purpose_claim", &self.purpose_claim)
-            .field("contextual_claims", &self.contextual_claims)
             .field("trusted_actor_clients", &self.trusted_actors.keys())
             .finish()
     }
@@ -627,7 +615,7 @@ impl RegistryAuthenticator {
                 declared,
             ));
         }
-        let issuers = IssuerSet::new(entries, claims.contextual_claims.clone())
+        let issuers = IssuerSet::new(entries, ClaimNames::default())
             .map_err(|error| match error {
                 IssuerSetError::InvalidClaimNames => AuthenticationConfigError::InvalidClaimMapping,
                 IssuerSetError::Empty | IssuerSetError::DuplicateIss { .. } => {
@@ -645,7 +633,7 @@ impl RegistryAuthenticator {
             principal_claim: claims.principal_claim,
             purpose_claim: claims.purpose_claim,
             direct_claims,
-            contextual_claims: claims.contextual_claims,
+            contextual_claims: ClaimNames::default(),
             trusted_actors: claims.trusted_actors,
             recipients: registry.recipients().clone(),
             consent_decisions,
@@ -1201,10 +1189,7 @@ fn validate_claim_mapping(
                 .any(|allowed| allowed == client)
         })
     };
-    claims
-        .contextual_claims
-        .validate()
-        .map_err(|_| AuthenticationConfigError::InvalidClaimMapping)?;
+    let contextual_claims = ClaimNames::default();
     let ClaimNames {
         actor_kind,
         purpose: contextual_purpose,
@@ -1215,7 +1200,7 @@ fn validate_claim_mapping(
         grant_exp,
         grant_bounds,
         approver,
-    } = &claims.contextual_claims;
+    } = &contextual_claims;
     let contextual_claims_with_distinct_roles = [
         actor_kind,
         grant_id,

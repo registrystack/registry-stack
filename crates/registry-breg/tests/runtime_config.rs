@@ -3428,6 +3428,34 @@ fn bounds_timeouts_and_retention_are_read_under_the_shared_spellings() {
     }
 }
 
+/// Task-grant claim names are the fixed `registry_*` names Casework and the
+/// exchange issuer write, so the block that renamed them is refused with the
+/// edit to make, even when it spells every default.
+#[test]
+fn a_contextual_claim_name_block_is_refused_as_removed() {
+    let fixture = RuntimeFixture::new();
+    let base = valid_runtime(&fixture.secret_root, &fixture.package_root);
+    let claims = "    principal: registry_principal\n    purpose: registry_purpose\n";
+    let contextual = base.replace(
+        claims,
+        &format!(
+            "{claims}    contextual:\n      actorKind: registry_actor_kind\n      purpose: registry_purpose\n      grantId: registry_grant_id\n      grantSourceIssuer: registry_grant_source_issuer\n      grantClient: registry_grant_client\n      grantResource: registry_grant_resource\n      grantExp: registry_grant_exp\n      grantBounds: registry_grant_bounds\n      approver: registry_approver\n"
+        ),
+    );
+    assert_ne!(contextual, base, "the contextual block is written");
+    let error = parse_runtime_config_with_env(&contextual, env_lookup, PRODUCTION_POSTURE)
+        .expect_err("the removed block is refused");
+    assert_eq!(
+        reader_refusal(&error),
+        (
+            "config.removed-key",
+            "/authentication/authorityClaims/contextual"
+        )
+    );
+    let rendered = format!("{error} {}", error.render_human(None));
+    assert!(rendered.contains("registry_grant_id"), "{rendered}");
+}
+
 /// CFG-ID-7: each union of the runtime file names its variant in a `type`
 /// member, and the variant words are kebab-case. The `kind` member an earlier
 /// release read is refused with the member to write instead.

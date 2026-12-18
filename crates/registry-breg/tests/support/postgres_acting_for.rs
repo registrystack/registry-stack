@@ -28,9 +28,7 @@ use registry_platform_oidc::call_context::{
     ActingForContext, CallContextCall, CallContextPerson, CallContextSigner,
     CallContextSigningInput, CallContextVerifier, TXN_TOKEN_HEADER,
 };
-use registry_platform_oidc::{
-    ActorKind, ClaimNames, DeclaredKinds, JwksFetcher, JwksFetcherConfig,
-};
+use registry_platform_oidc::{ActorKind, DeclaredKinds, JwksFetcher, JwksFetcherConfig};
 use registry_platform_testing::{
     access_token_test_key, assert_json_absent_strings, oidc_verifier_config, MockIdp,
 };
@@ -464,8 +462,7 @@ impl ActingForFixture {
             RegistryAuthenticator::with_issuers(
                 &compiled,
                 issuers,
-                AuthorityClaimConfig::new("sub", purpose).with_contextual_claims(
-                    ClaimNames::default(),
+                AuthorityClaimConfig::new("sub", purpose).with_trusted_actors(
                     std::collections::BTreeMap::from([(
                         "test-agent-client".to_owned(),
                         TRUSTED_AGENT_ACTOR.to_owned(),

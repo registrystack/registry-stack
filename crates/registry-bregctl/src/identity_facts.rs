@@ -348,11 +348,6 @@ pub(crate) fn facts(
     let authentication = config.authentication();
     let scope_claim = verifier.scope_claim.as_str();
     let claim_names = authentication.authority_claim_config();
-    if claim_names.actor_kind_claim() != ACTOR_KIND_CLAIM {
-        return Err(unstatable(format!(
-            "authentication.authorityClaims.contextual.actorKind is not the default `{ACTOR_KIND_CLAIM}`, which hosted generation does not support yet. Set it to `{ACTOR_KIND_CLAIM}`"
-        )));
-    }
     if claim_names
         .purpose_claim()
         .is_some_and(|claim| claim != PURPOSE_CLAIM)

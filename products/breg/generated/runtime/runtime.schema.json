@@ -141,10 +141,6 @@
       "pattern": "^[0-9a-fA-F.:]+/[0-9]{1,3}$",
       "type": "string"
     },
-    "ClaimName": {
-      "description": "The name of one top-level claim of an access token. The reader accepts any\ntext; the runtime then refuses a name that is not a valid claim name, one\nthat repeats another contextual name, and one that is a registered or\nauthentication claim.",
-      "type": "string"
-    },
     "Classification": {
       "enum": [
         "public",
@@ -1177,21 +1173,6 @@
     "RawAuthorityClaimsConfig": {
       "additionalProperties": false,
       "properties": {
-        "contextual": {
-          "$ref": "#/$defs/RawContextualClaimNames",
-          "default": {
-            "actorKind": "registry_actor_kind",
-            "approver": "registry_approver",
-            "grantBounds": "registry_grant_bounds",
-            "grantClient": "registry_grant_client",
-            "grantExp": "registry_grant_exp",
-            "grantId": "registry_grant_id",
-            "grantResource": "registry_grant_resource",
-            "grantSourceIssuer": "registry_grant_source_issuer",
-            "purpose": "registry_purpose"
-          },
-          "description": "The claim names that carry delegated-authority context. Each name\ndefaults to its `registry_` claim; written, every name is given."
-        },
         "principal": {
           "maxLength": 128,
           "minLength": 1,
@@ -1244,50 +1225,6 @@
       },
       "required": [
         "principal"
-      ],
-      "type": "object"
-    },
-    "RawContextualClaimNames": {
-      "additionalProperties": false,
-      "properties": {
-        "actorKind": {
-          "$ref": "#/$defs/ClaimName"
-        },
-        "approver": {
-          "$ref": "#/$defs/ClaimName"
-        },
-        "grantBounds": {
-          "$ref": "#/$defs/ClaimName"
-        },
-        "grantClient": {
-          "$ref": "#/$defs/ClaimName"
-        },
-        "grantExp": {
-          "$ref": "#/$defs/ClaimName"
-        },
-        "grantId": {
-          "$ref": "#/$defs/ClaimName"
-        },
-        "grantResource": {
-          "$ref": "#/$defs/ClaimName"
-        },
-        "grantSourceIssuer": {
-          "$ref": "#/$defs/ClaimName"
-        },
-        "purpose": {
-          "$ref": "#/$defs/ClaimName"
-        }
-      },
-      "required": [
-        "actorKind",
-        "purpose",
-        "grantId",
-        "grantSourceIssuer",
-        "grantClient",
-        "grantResource",
-        "grantExp",
-        "grantBounds",
-        "approver"
       ],
       "type": "object"
     },

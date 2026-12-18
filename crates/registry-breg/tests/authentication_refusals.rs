@@ -37,7 +37,7 @@ use registry_breg::review_store::{
 };
 use registry_breg::{compile_project, parse_project_yaml, CompileProfile, CompiledRegistry};
 use registry_platform_httputil::FetchUrlPolicy;
-use registry_platform_oidc::{ClaimNames, JwksFetcher, JwksFetcherConfig, TokenVerifierConfig};
+use registry_platform_oidc::{JwksFetcher, JwksFetcherConfig, TokenVerifierConfig};
 use registry_platform_testing::{
     fixtures, oidc_verifier_config, sign_ed25519_compact_jwt, MockIdp,
 };
@@ -245,10 +245,10 @@ impl Harness {
         let mut verifier = oidc_verifier_config(idp.issuer(), vec![AUDIENCE.to_owned()]);
         verifier.allowed_clients = vec!["agent-client".to_owned()];
         let claims = AuthorityClaimConfig::new("sub", Some("registry_purpose".to_owned()))
-            .with_contextual_claims(
-                ClaimNames::default(),
-                BTreeMap::from([("agent-client".to_owned(), ACTOR_ID.to_owned())]),
-            );
+            .with_trusted_actors(BTreeMap::from([(
+                "agent-client".to_owned(),
+                ACTOR_ID.to_owned(),
+            )]));
         let authenticator =
             RegistryAuthenticator::new(&registry, verifier, key_source(&idp), claims)
                 .expect("contextual authentication config is valid");

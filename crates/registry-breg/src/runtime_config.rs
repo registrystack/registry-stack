@@ -31,9 +31,9 @@ use registry_platform_httputil::destination::{
 };
 use registry_platform_oidc::call_context::{CallContextVerifier, CallContextVerifierConfigError};
 use registry_platform_oidc::{
-    fetch_discovery_for_issuer, public_jwks_document, AccessTokenAlgorithm, ClaimNames,
-    DeclaredKinds, IssuerNetworkPolicy, JwksFetcher, JwksFetcherConfig, OidcDiscoveryConfig,
-    StaticJwksError, TokenVerifierConfig,
+    fetch_discovery_for_issuer, public_jwks_document, AccessTokenAlgorithm, DeclaredKinds,
+    IssuerNetworkPolicy, JwksFetcher, JwksFetcherConfig, OidcDiscoveryConfig, StaticJwksError,
+    TokenVerifierConfig,
 };
 use registry_platform_yaml::{
     lookalike_local_id_pairs, Diagnostic, LocalId, Related, Report, RetiredApiVersion, Severity,
@@ -200,6 +200,10 @@ const REMOVED_KEYS: &[RemovedKey] = &[
     RemovedKey {
         path: "database.pool.maxSize",
         replacement: "rename database.pool.maxSize to database.pool.maximumConnections; the value stays as it is",
+    },
+    RemovedKey {
+        path: "authentication.authorityClaims.contextual",
+        replacement: "delete authentication.authorityClaims.contextual; BReg reads the task-grant and contextual claims only under their fixed names, registry_actor_kind, registry_purpose, registry_grant_id, registry_grant_source_issuer, registry_grant_client, registry_grant_resource, registry_grant_exp, registry_grant_bounds and registry_approver, so an issuer that writes other names must write these instead",
     },
     RemovedKey {
         path: "authentication.oidc.issuer",
@@ -3793,7 +3797,6 @@ impl fmt::Debug for JwksCacheConfig {
 pub struct AuthorityClaimsConfig {
     principal: String,
     purpose: Option<String>,
-    contextual: ClaimNames,
     trusted_actors: BTreeMap<String, String>,
 }
 
@@ -3812,10 +3815,6 @@ impl AuthorityClaimsConfig {
                 return Err(RuntimeConfigError::InvalidOidc);
             }
         }
-        let contextual = ClaimNames::from(raw.contextual);
-        contextual
-            .validate()
-            .map_err(|_| RuntimeConfigError::InvalidOidc)?;
         if raw.trusted_actors.len() > MAX_LIST_ITEMS
             || raw.trusted_actors.iter().any(|(client, actor)| {
                 client.is_empty()
@@ -3831,14 +3830,13 @@ impl AuthorityClaimsConfig {
         Ok(Self {
             principal: raw.principal,
             purpose: raw.purpose,
-            contextual,
             trusted_actors: raw.trusted_actors,
         })
     }
 
     fn to_platform_config(&self) -> AuthorityClaimConfig {
         AuthorityClaimConfig::new(self.principal.clone(), self.purpose.clone())
-            .with_contextual_claims(self.contextual.clone(), self.trusted_actors.clone())
+            .with_trusted_actors(self.trusted_actors.clone())
     }
 }
 
@@ -3848,7 +3846,6 @@ impl fmt::Debug for AuthorityClaimsConfig {
             .debug_struct("AuthorityClaimsConfig")
             .field("principal", &"<redacted>")
             .field("purpose", &self.purpose.as_ref().map(|_| "<redacted>"))
-            .field("contextual", &self.contextual)
             .field("trusted_actor_clients", &self.trusted_actors.keys())
             .finish()
     }
@@ -4680,73 +4677,12 @@ struct RawAuthorityClaimsConfig {
     principal: String,
     #[serde(default)]
     purpose: Option<String>,
-    /// The claim names that carry delegated-authority context. Each name
-    /// defaults to its `registry_` claim; written, every name is given.
-    #[serde(default)]
-    contextual: RawContextualClaimNames,
     #[serde(default, deserialize_with = "external_id_map")]
     #[cfg_attr(
         feature = "schema",
         schemars(schema_with = "external_id_map_schema::<String>")
     )]
     trusted_actors: BTreeMap<String, String>,
-}
-
-#[cfg_attr(feature = "schema", derive(serde::Serialize, schemars::JsonSchema))]
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RawContextualClaimNames {
-    actor_kind: ClaimName,
-    purpose: ClaimName,
-    grant_id: ClaimName,
-    grant_source_issuer: ClaimName,
-    grant_client: ClaimName,
-    grant_resource: ClaimName,
-    grant_exp: ClaimName,
-    grant_bounds: ClaimName,
-    approver: ClaimName,
-}
-
-/// The name of one top-level claim of an access token. The reader accepts any
-/// text; the runtime then refuses a name that is not a valid claim name, one
-/// that repeats another contextual name, and one that is a registered or
-/// authentication claim.
-#[cfg_attr(feature = "schema", derive(serde::Serialize, schemars::JsonSchema))]
-#[derive(Deserialize)]
-#[serde(transparent)]
-struct ClaimName(String);
-
-impl Default for RawContextualClaimNames {
-    fn default() -> Self {
-        let names = ClaimNames::default();
-        Self {
-            actor_kind: ClaimName(names.actor_kind),
-            purpose: ClaimName(names.purpose),
-            grant_id: ClaimName(names.grant_id),
-            grant_source_issuer: ClaimName(names.grant_source_issuer),
-            grant_client: ClaimName(names.grant_client),
-            grant_resource: ClaimName(names.grant_resource),
-            grant_exp: ClaimName(names.grant_exp),
-            grant_bounds: ClaimName(names.grant_bounds),
-            approver: ClaimName(names.approver),
-        }
-    }
-}
-
-impl From<RawContextualClaimNames> for ClaimNames {
-    fn from(value: RawContextualClaimNames) -> Self {
-        Self {
-            actor_kind: value.actor_kind.0,
-            purpose: value.purpose.0,
-            grant_id: value.grant_id.0,
-            grant_source_issuer: value.grant_source_issuer.0,
-            grant_client: value.grant_client.0,
-            grant_resource: value.grant_resource.0,
-            grant_exp: value.grant_exp.0,
-            grant_bounds: value.grant_bounds.0,
-            approver: value.approver.0,
-        }
-    }
 }
 
 #[cfg_attr(feature = "schema", derive(serde::Serialize, schemars::JsonSchema))]

@@ -110,13 +110,10 @@ async fn task_action_scope_subjects_replay_and_fresh_revocation_are_enforced() {
             FetchUrlPolicy::https_or_loopback(),
         )),
         AuthorityClaimConfig::new("registry_principal", Some("registry_purpose".into()))
-            .with_contextual_claims(
-                registry_platform_oidc::ClaimNames::default(),
-                BTreeMap::from([(
-                    "agent-client".into(),
-                    "00000000-0000-4000-8000-0000000000aa".into(),
-                )]),
-            ),
+            .with_trusted_actors(BTreeMap::from([(
+                "agent-client".into(),
+                "00000000-0000-4000-8000-0000000000aa".into(),
+            )])),
     )
     .unwrap();
     let now = std::time::SystemTime::now()
@@ -474,13 +471,10 @@ async fn task_record_read_is_bound_to_the_grant_identity_by_the_profile_row_boun
             FetchUrlPolicy::https_or_loopback(),
         )),
         AuthorityClaimConfig::new("registry_principal", Some("registry_purpose".into()))
-            .with_contextual_claims(
-                registry_platform_oidc::ClaimNames::default(),
-                BTreeMap::from([(
-                    "agent-client".into(),
-                    "00000000-0000-4000-8000-0000000000aa".into(),
-                )]),
-            ),
+            .with_trusted_actors(BTreeMap::from([(
+                "agent-client".into(),
+                "00000000-0000-4000-8000-0000000000aa".into(),
+            )])),
     )
     .unwrap();
     let now = std::time::SystemTime::now()

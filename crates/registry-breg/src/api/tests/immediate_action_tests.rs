@@ -12,7 +12,7 @@ use crate::postgres::{
     RegistryLockKey,
 };
 use registry_platform_httputil::FetchUrlPolicy;
-use registry_platform_oidc::{ClaimNames, JwksFetcher, JwksFetcherConfig};
+use registry_platform_oidc::{JwksFetcher, JwksFetcherConfig};
 use registry_platform_testing::{oidc_verifier_config, MockIdp};
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -2045,10 +2045,10 @@ async fn delegated_token_is_refused_at_immediate_action_admission() {
             FetchUrlPolicy::https_or_loopback(),
         )),
         AuthorityClaimConfig::new("registry_principal", Some("registry_purpose".to_owned()))
-            .with_contextual_claims(
-                ClaimNames::default(),
-                BTreeMap::from([("agent-client".to_owned(), actor.to_owned())]),
-            ),
+            .with_trusted_actors(BTreeMap::from([(
+                "agent-client".to_owned(),
+                actor.to_owned(),
+            )])),
     )
     .expect("delegated verifier config is valid");
     let service = service_for(registry.clone(), true);
