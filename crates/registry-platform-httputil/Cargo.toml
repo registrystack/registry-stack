@@ -26,6 +26,7 @@ http.workspace = true
 ipnet.workspace = true
 registry-platform-authcommon.workspace = true
 registry-platform-canonical-json.workspace = true
+registry-platform-config.workspace = true
 registry-platform-crypto.workspace = true
 registry-platform-loopback.workspace = true
 registry-platform-posture.workspace = true

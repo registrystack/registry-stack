@@ -2401,7 +2401,7 @@ startup_checks:
     Each source route input maps to exactly one authorized selector role, profile and field;
     pack route logic receives only those named minimized values.
   - >-
-    Configured authority claim names are distinct and none names a registered JWT claim; `sub`
+    Configured authority claim names are distinct and none names a protocol or issuer-owned claim; `sub`
     is permitted for principalClaim alone, because it already carries the principal. A repeated
     or shadowing name would read one verified token member as something the issuer wrote for
     another purpose.

@@ -15,14 +15,14 @@ use base64::Engine as _;
 use jsonwebtoken::jwk::JwkSet;
 use registry_platform_audit::{AuditDestination, AuditDestinationKind, AuditProfile};
 use registry_platform_config::{
-    check_metrics_bind_address, check_metrics_bind_apart, Admitted, AllowedClients, AuditKeyConfig,
-    CallContextVerifierConfig, CallerIssuerCore, CallerIssuerEntry, CallerIssuers, ClientRule,
-    DatabaseMember, DatabaseTransport, DatabaseTransportError, DeclaredPosture, DevelopmentWitness,
-    ExplicitProductionSetting, FoundExplicitSetting, JwksSource, LoadedRuntimeConfig,
-    MetricsBindError, PackageConfig as SharedPackageConfig, Posture, PostureReport, RemovedKey,
-    RuntimeConfigLoader, RuntimeEnvelope, SecretError, SecretFileCheck, SecretReference,
-    SecretResolver, SettingOrigin, TaskGrantStatusConfig, REMOVED_DATABASE_TEST_ONLY_PLAINTEXT,
-    REMOVED_OIDC_JWKS_SOURCE_KIND,
+    check_metrics_bind_address, check_metrics_bind_apart, claims, Admitted, AllowedClients,
+    AuditKeyConfig, CallContextVerifierConfig, CallerIssuerCore, CallerIssuerEntry, CallerIssuers,
+    ClientRule, DatabaseMember, DatabaseTransport, DatabaseTransportError, DeclaredPosture,
+    DevelopmentWitness, ExplicitProductionSetting, FoundExplicitSetting, JwksSource,
+    LoadedRuntimeConfig, MetricsBindError, PackageConfig as SharedPackageConfig, Posture,
+    PostureReport, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope, SecretError, SecretFileCheck,
+    SecretReference, SecretResolver, SettingOrigin, TaskGrantStatusConfig,
+    REMOVED_DATABASE_TEST_ONLY_PLAINTEXT, REMOVED_OIDC_JWKS_SOURCE_KIND,
 };
 use registry_platform_crypto::{delivery_signature::DeliveryKeys, PublicJwk, SigningAlgorithm};
 #[cfg(feature = "schema")]
@@ -5355,23 +5355,17 @@ fn install_schema_authority_claim_exclusions(schema: &mut Value) {
         ("/$defs/RawAuthorityClaimsConfig/properties/principal", true),
         ("/$defs/RawAuthorityClaimsConfig/properties/purpose", false),
     ] {
-        let registered = [
-            "iss",
-            "aud",
-            "exp",
-            "iat",
-            "nbf",
-            "sub",
-            "client_id",
-            "azp",
-            "jti",
-            "cnf",
-        ]
-        .into_iter()
-        .filter(|name| !allow_subject || *name != "sub")
-        .collect::<Vec<_>>();
+        let refused = claims::PROTOCOL_CLAIMS
+            .into_iter()
+            .filter(|name| !allow_subject || *name != "sub")
+            .chain(claims::ISSUER_OWNED_CLAIMS)
+            .collect::<Vec<_>>();
+        let prefix = format!("^{}", claims::ISSUER_OWNED_CLAIM_PREFIX);
         if let Some(member) = schema.pointer_mut(pointer).and_then(Value::as_object_mut) {
-            member.insert("not".to_owned(), serde_json::json!({"enum": registered}));
+            member.insert(
+                "not".to_owned(),
+                serde_json::json!({"anyOf": [{"enum": refused}, {"pattern": prefix}]}),
+            );
         }
     }
 }
@@ -5493,20 +5487,8 @@ fn validate_claim_name(value: &str) -> Result<()> {
 }
 
 fn validate_authority_claim_name(value: &str) -> Result<()> {
-    const REGISTERED: &[&str] = &[
-        "iss",
-        "aud",
-        "exp",
-        "iat",
-        "nbf",
-        "sub",
-        "client_id",
-        "azp",
-        "jti",
-        "cnf",
-    ];
     validate_claim_name(value)?;
-    if REGISTERED.contains(&value) {
+    if claims::is_protocol_claim(value) || claims::is_issuer_owned_claim(value) {
         return Err(RuntimeConfigError::InvalidOidc);
     }
     Ok(())

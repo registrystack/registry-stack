@@ -152,6 +152,17 @@
 - The Session guide gives sizing guidance for `session.maximumSessions` and
   `session.maximumPendingSignIns`, measured by hand at 10,000 and 1,000,000
   stored rows. No query or index changed.
+- BREAKING: `registry-platform-config::claims` holds the two shared lists of
+  claims that never carry authority: `PROTOCOL_CLAIMS` and the issuer-owned
+  claims (`ISSUER_OWNED_CLAIMS` and the `registry_grant_` prefix). An identity
+  facts document, an `rstack dev` plan and a first-party exchange assertion
+  refuse both lists, with one exception: a first-party assertion carries the
+  person's `identity`. `may_act`, `nonce`, `scp`,
+  `sid` and `azp` are newly refused where they were not. Before upgrading,
+  rename the claim at the issuer. An identity facts refusal now names the
+  list that refuses the claim. `identity_facts::RESERVED_CLAIM_NAMES` is
+  gone: use
+  `claims::PROTOCOL_CLAIMS` and `identity_facts::ISSUER_PROFILE_CLAIMS`.
 - BREAKING (Rust API, no configuration change): `registry-platform-oidc`
   `ClaimNames` no longer implements `Deserialize` or `Serialize`, so no
   configuration format can read it. Every product reads the task-grant and

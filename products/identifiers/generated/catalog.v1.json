@@ -7069,7 +7069,7 @@
       "description": "Base Registry Engine project authoring JSON Schema.",
       "source": {
         "path": "crates/registry-breg/src/schema.rs",
-        "sha256": "4d386408c5ab30e4ff0f3155d4343da2f91045722f8259e06257ff73aa8bd457"
+        "sha256": "10f4112bf4e79608eeed6e424682e1ba9217f47347b321c1014a1e5b70365a11"
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-module.schema.json",
@@ -7087,7 +7087,7 @@
       "description": "Base Registry Engine project authoring JSON Schema.",
       "source": {
         "path": "crates/registry-breg/src/schema.rs",
-        "sha256": "4d386408c5ab30e4ff0f3155d4343da2f91045722f8259e06257ff73aa8bd457"
+        "sha256": "10f4112bf4e79608eeed6e424682e1ba9217f47347b321c1014a1e5b70365a11"
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-project.schema.json",
@@ -7177,11 +7177,11 @@
       "description": "Base Registry Engine runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-breg/src/schema.rs",
-        "sha256": "4d386408c5ab30e4ff0f3155d4343da2f91045722f8259e06257ff73aa8bd457"
+        "sha256": "10f4112bf4e79608eeed6e424682e1ba9217f47347b321c1014a1e5b70365a11"
       },
       "artifact": {
         "path": "products/breg/generated/runtime/runtime.schema.json",
-        "sha256": "6cc805043d010cab4d3d47d4e887cc14b8926aec16f204ff0c4e281220bf3cff",
+        "sha256": "b977b4a38ce1edfb73318de8c499aa4c6e5c4a2249cda1d88ec2b5e789205158",
         "mediaType": "application/schema+json"
       }
     },
@@ -7537,11 +7537,11 @@
       "description": "Evidence frozen Version 1 contract and configuration schemas, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/bundle.schema.yaml",
-        "sha256": "1f990fcb3aee3f9a334f431678bc170f09f2266f863a024e3ff10936af2f311b"
+        "sha256": "05642f31f54b502aea54dd1ad654ec99e6e87f8c9a4a6c836ed7f0516090c384"
       },
       "artifact": {
         "path": "products/evidence/contracts/bundle.schema.yaml",
-        "sha256": "1f990fcb3aee3f9a334f431678bc170f09f2266f863a024e3ff10936af2f311b",
+        "sha256": "05642f31f54b502aea54dd1ad654ec99e6e87f8c9a4a6c836ed7f0516090c384",
         "mediaType": "application/yaml"
       }
     },
@@ -7681,11 +7681,11 @@
       "description": "Evidence OID4VCI delivery runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-evidence-oid4vci/src/schema.rs",
-        "sha256": "c5961b898a660417c39ce3a0552c53bfc397fe269588a3971f51214264e2ff0d"
+        "sha256": "fbaf2b8550f975b73128d8b54d516e079cfef7dbad3fb805c049a7fc93edcb36"
       },
       "artifact": {
         "path": "products/evidence/generated/oid4vci-runtime/oid4vci-runtime.schema.json",
-        "sha256": "9648aced227106dbfddecbc2acf7fc43d538948f4a9c002b72840cf284f33b43",
+        "sha256": "728f920c43fe8b6ac2e7274ac28e3bac8876e743f1be7d2f1ba4e908a24a6e5b",
         "mediaType": "application/schema+json"
       }
     },
@@ -7811,7 +7811,7 @@
       },
       "artifact": {
         "path": "crates/registry-evidencectl/schemas/authoring/target.schema.json",
-        "sha256": "d7b870c316b7dc29fa2864adf8661e4797295c35968f1bcac99e5523b7b41052",
+        "sha256": "03e095c3be953256656db6f2a145a13016c63e6cff63dea1760d5f3e9c1683f0",
         "mediaType": "application/schema+json"
       }
     },

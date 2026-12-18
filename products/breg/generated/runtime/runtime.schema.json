@@ -1177,16 +1177,37 @@
           "maxLength": 128,
           "minLength": 1,
           "not": {
-            "enum": [
-              "iss",
-              "aud",
-              "exp",
-              "iat",
-              "nbf",
-              "client_id",
-              "azp",
-              "jti",
-              "cnf"
+            "anyOf": [
+              {
+                "enum": [
+                  "iss",
+                  "aud",
+                  "exp",
+                  "nbf",
+                  "iat",
+                  "jti",
+                  "azp",
+                  "client_id",
+                  "scope",
+                  "scp",
+                  "cnf",
+                  "act",
+                  "may_act",
+                  "nonce",
+                  "at_hash",
+                  "c_hash",
+                  "sid",
+                  "sub_jwk",
+                  "authorization_details",
+                  "registry_assertion_issuer",
+                  "registry_posture",
+                  "registry_approver",
+                  "identity"
+                ]
+              },
+              {
+                "pattern": "^registry_grant_"
+              }
             ]
           },
           "pattern": "^[\\x21-\\x7E]+$",
@@ -1196,17 +1217,38 @@
           "maxLength": 128,
           "minLength": 1,
           "not": {
-            "enum": [
-              "iss",
-              "aud",
-              "exp",
-              "iat",
-              "nbf",
-              "sub",
-              "client_id",
-              "azp",
-              "jti",
-              "cnf"
+            "anyOf": [
+              {
+                "enum": [
+                  "iss",
+                  "sub",
+                  "aud",
+                  "exp",
+                  "nbf",
+                  "iat",
+                  "jti",
+                  "azp",
+                  "client_id",
+                  "scope",
+                  "scp",
+                  "cnf",
+                  "act",
+                  "may_act",
+                  "nonce",
+                  "at_hash",
+                  "c_hash",
+                  "sid",
+                  "sub_jwk",
+                  "authorization_details",
+                  "registry_assertion_issuer",
+                  "registry_posture",
+                  "registry_approver",
+                  "identity"
+                ]
+              },
+              {
+                "pattern": "^registry_grant_"
+              }
             ]
           },
           "pattern": "^[\\x21-\\x7E]+$",

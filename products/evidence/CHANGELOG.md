@@ -80,6 +80,13 @@
 - The deployment target takes an optional `credentialStatus` block, which
   `evidencectl package` projects unchanged into the runtime file, so a
   requirement that declares status packages from its target.
+- BREAKING: `principalClaim`, `requesterTagsClaim`, `evidenceAudienceClaim`
+  and `actorClaim` refuse a protocol claim (such as `azp`, `act`, `scope`,
+  `nonce`, `scp` or `sid`) and an issuer-owned claim (`identity`,
+  `registry_approver`, `registry_posture`, `registry_assertion_issuer` or a
+  `registry_grant_*` name), with the same refusal as before.
+  `principalClaim` may still be `sub`. Before upgrading, rename the claim at
+  the issuer and in the bundle.
 - BREAKING: The bundle and the authoring target no longer accept
   `authentication.oidc.claims`, and the OID4VCI runtime file no longer accepts
   `offers.claims`. Evidence and the OID4VCI service read the task-grant and

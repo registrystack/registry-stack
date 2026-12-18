@@ -589,7 +589,9 @@ entries:
       - {file: crates/registry-evidence/tests/support/source_contracts_pack.rs, name: none_and_custom_scheme_authentication_have_exact_distinct_wire_shapes}
       - {file: crates/registry-evidence/tests/support/source_contracts_current.rs, name: current_pack_outcomes_keep_unresolved_distinct_and_refuse_malformed_results}
   - id: sec-authority-claim-names-closed
-    tests: [{file: crates/registry-evidence/src/config.rs, name: authority_claim_names_must_be_distinct_and_must_not_shadow_registered_claims}]
+    tests:
+      - {file: crates/registry-evidence/src/config.rs, name: authority_claim_names_must_be_distinct_and_must_not_shadow_registered_claims}
+      - {file: crates/registry-evidence/src/config.rs, name: protocol_and_issuer_owned_claims_are_refused_as_authority_at_load}
   - id: sec-path-binding-unreachable-selector-set
     tests: [{file: crates/registry-evidence/tests/support/source_contracts_current.rs, name: current_authorized_route_inputs_refuse_unfillable_selector_sets}]
   - id: sec-path-selector-refused-before-source

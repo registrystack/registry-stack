@@ -43,7 +43,10 @@ const REFUSAL_WARNING_INTERVAL: Duration = Duration::from_secs(60);
 /// left, keeps that window short whatever the ordinary token ceiling allows.
 const MAX_TASK_GRANT_TOKEN_LIFETIME_SECONDS: i64 = 900;
 
-const REGISTERED_CLAIMS: &[&str] = &[
+/// Registered claims an issuer's scope claim may not name. Authority claims
+/// follow the shared protocol and issuer-owned lists instead, which also
+/// hold the usual scope claims.
+const NON_SCOPE_CLAIMS: &[&str] = &[
     "iss",
     "aud",
     "exp",
@@ -1124,7 +1127,7 @@ fn validate_verifier_profile(
         || config.allowed_algorithms.len() != 1
         || !admits_one_access_token_type(&config.allowed_typ)
         || !valid_claim_name(&config.scope_claim)
-        || REGISTERED_CLAIMS.contains(&config.scope_claim.as_str())
+        || NON_SCOPE_CLAIMS.contains(&config.scope_claim.as_str())
         || config.scope_separator.is_control()
         || config.scope_separator.is_alphanumeric()
     {
@@ -1400,10 +1403,13 @@ fn valid_claim_name(value: &str) -> bool {
             .any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
 }
 
-/// Whether a direct authority claim name is valid and does not shadow a registered JWT claim.
-/// Authoring preflight shares the same rule as runtime authority configuration.
+/// Whether a direct authority claim name is valid and is neither a shared
+/// protocol claim nor an issuer-owned claim. Authoring preflight shares the
+/// same rule as runtime authority configuration.
 pub fn valid_authority_claim_name(value: &str) -> bool {
-    valid_claim_name(value) && !REGISTERED_CLAIMS.contains(&value)
+    valid_claim_name(value)
+        && !registry_platform_config::claims::is_protocol_claim(value)
+        && !registry_platform_config::claims::is_issuer_owned_claim(value)
 }
 
 fn valid_config_value(value: &str) -> bool {

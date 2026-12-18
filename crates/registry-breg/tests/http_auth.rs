@@ -3436,6 +3436,49 @@ async fn constructor_rejects_empty_duplicate_reserved_and_incomplete_mappings() 
 }
 
 #[tokio::test]
+async fn constructor_refuses_protocol_and_issuer_owned_claims_as_authority() {
+    let harness = Harness::new().await;
+    // Another scope claim, so `scope` is refused as a protocol claim rather
+    // than as the configured scope claim.
+    let mut verifier = verifier_config(&harness.idp);
+    verifier.scope_claim = "registry_scopes".to_owned();
+    for name in [
+        "act",
+        "may_act",
+        "scope",
+        "nonce",
+        "sid",
+        "identity",
+        "registry_grant_extra",
+    ] {
+        for claims in [
+            AuthorityClaimConfig::new(name, Some("purpose".to_owned())),
+            AuthorityClaimConfig::new("registry_principal", Some(name.to_owned())),
+        ] {
+            let error = authenticator_with_verifier(
+                &harness.registry,
+                &harness.idp,
+                verifier.clone(),
+                claims,
+            )
+            .expect_err("a protocol or issuer-owned claim carries no authority");
+            assert_eq!(
+                error,
+                AuthenticationConfigError::InvalidClaimMapping,
+                "{name}"
+            );
+        }
+    }
+    authenticator_with_verifier(
+        &harness.registry,
+        &harness.idp,
+        verifier,
+        AuthorityClaimConfig::new("registry_principal", Some("acr".to_owned())),
+    )
+    .expect("an assurance claim may carry the purpose");
+}
+
+#[tokio::test]
 async fn constructor_rejects_claims_that_shadow_the_fixed_contextual_names() {
     let harness = Harness::new().await;
     let principal_collision =

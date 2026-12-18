@@ -3099,6 +3099,7 @@ dependencies = [
  "ipnet",
  "registry-platform-authcommon",
  "registry-platform-canonical-json",
+ "registry-platform-config",
  "registry-platform-crypto",
  "registry-platform-loopback",
  "registry-platform-posture",

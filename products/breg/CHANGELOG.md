@@ -124,6 +124,12 @@
   single-root lookups bind an exact equality predicate instead of
   `$p::uuid IS NULL OR ...`) and add JSONB `@>` containment predicates for
   non-Decimal, non-null exact filters.
+- BREAKING: `authentication.authorityClaims` and access-profile row claims
+  refuse a protocol claim (such as `act`, `scope`, `nonce`, `scp` or `sid`)
+  and an issuer-owned claim (`identity`, `registry_approver`,
+  `registry_posture`, `registry_assertion_issuer` or a `registry_grant_*`
+  name), with the same refusal as before. `principal` may still be `sub`.
+  Before upgrading, rename the claim at the issuer and in the runtime file.
 - Changed: A task-grant request takes its purpose from the verified grant's
   `registry_purpose`. `authentication.authorityClaims.purpose` now names only
   the purpose claim on direct tokens. A deployment whose purpose claim has
