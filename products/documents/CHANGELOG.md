@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- BREAKING: a project whose operator profile (`actsAs: operator`) declares any `actorKind` other than `human` is refused at load with `documents.project.operator-not-human` at that profile's `actorKind`. Operators replay and discard held work, and only a named person makes such a change, so a service token never reaches the operator routes. Migration: set `actorKind: human` on every operator profile and give its console a person's sign-in. `documentsctl check` reports the profile before you package.
+
 ## 0.60.0
 
 - On upgrade, run [`documentsctl apply`](../../docs/site/src/content/docs/operate/documents.mdx#check-apply-and-start) even if the package digest is unchanged. Confirm schema version `102` with `documentsctl status` before restarting. This migration is separate from the `v1alpha2` rename. It adds register and party columns without backfilling existing documents.

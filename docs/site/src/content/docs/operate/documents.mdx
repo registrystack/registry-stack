@@ -604,8 +604,8 @@ Operators act over HTTP on all three queues (one item at a time), or on the host
 
 ### Declare an operator profile
 
-Declare an access profile with `actsAs: operator` (no `institution`, never listed in any other
-policy role, never holds custody, grants, or receives documents) and list it on each policy's
+Declare an access profile with `actsAs: operator` and `actorKind: human` (no `institution`, never
+listed in any other policy role, never holds custody, grants, or receives documents) and list it on each policy's
 required `operatorProfiles` (read stuck work) and `recoveryProfiles` (subset allowed to replay or
 discard):
 
@@ -625,11 +625,13 @@ documentPolicies:
 ```
 
 Admit the client in `allowedClients` and issue tokens matching the profile's scope and actor kind.
+The project refuses an operator profile for a service (`documents.project.operator-not-human`):
+only a person replays or discards held work.
 
 {/* Evidence: products/documents/examples/starter/documents.yaml, operations;
     crates/registry-documents-core/src/project.rs, ActsAs::Operator, operator_profiles,
     recovery_profiles, documents.project.recovery-profile-not-operator,
-    documents.project.operator-institution;
+    documents.project.operator-institution, documents.project.operator-not-human;
     products/documents/contracts/security-invariant-matrix.yaml, DOCUMENTS-SEC-57. */}
 
 ### List and read stuck work

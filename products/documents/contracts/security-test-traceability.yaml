@@ -510,3 +510,7 @@ entries:
     tests:
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_discarded_hook_delivery_is_never_sent_again_and_keeps_its_attempts}
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_read_only_operator_may_not_act_on_an_erasure_and_another_policy_s_items_are_not_found}
+  - id: DOCUMENTS-SEC-72
+    tests:
+      - {path: crates/registry-documents-core/src/project.rs, name: an_operator_profile_for_a_service_is_refused}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_service_token_is_refused_by_the_operator_routes_and_changes_nothing}
