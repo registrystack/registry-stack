@@ -498,7 +498,9 @@ async fn a_start_refuses_a_store_it_cannot_use_and_grants_a_runtime_role() {
 /// real binary, naming the member at fault and no value: credentials the
 /// server refuses, a database it does not have, a migration role that may
 /// not reach or create in its schema, and a runtime role whose search order
-/// resolves another schema than the one the migration role prepared.
+/// finds the store's tables nowhere or in another schema than the one the
+/// migration role prepared. A search order that names another schema first
+/// but still resolves the tables in the prepared one starts.
 #[tokio::test]
 async fn a_start_explains_database_setup_errors() {
     let schema = Arc::new(StoreSchema::create().await);
@@ -562,19 +564,58 @@ async fn a_start_explains_database_setup_errors() {
     values(&stderr);
     restore();
 
-    // A schema of the same shape that the runtime role finds first.
+    // An empty schema alone on the runtime role's search order: the store's
+    // tables resolve nowhere.
     let elsewhere = format!("{}_elsewhere", schema.name);
     let admin = schema.client().await;
     admin
         .batch_execute(&format!("CREATE SCHEMA {elsewhere}"))
         .await
         .expect("create another schema");
-    let stderr = refused_with(
-        "session-store-runtime-url",
+    let searching = |path: String| {
         runtime_url.replace(
             &format!("search_path%3D{}", schema.name),
-            &format!("search_path%3D{elsewhere}"),
+            &format!("search_path%3D{path}"),
+        )
+    };
+    let stderr = refused_with("session-store-runtime-url", searching(elsewhere.clone())).await;
+    assert!(
+        stderr.contains(
+            "the runtime connection over session.store.database.runtimeUrlRef does not find the session tables on its search_path"
         ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(&elsewhere), "{stderr}");
+    values(&stderr);
+    restore();
+
+    // The empty schema first and the prepared one after it, as a
+    // `"$user", session` search order with a `$user` schema has it: the
+    // tables still resolve in the prepared schema, and Session starts.
+    support::write_secret(
+        &secrets,
+        "session-store-runtime-url",
+        searching(format!("{elsewhere}%2C{}", schema.name)).as_bytes(),
+    );
+    drop(process(&harness, "extra-schema-first").await);
+    restore();
+
+    // A second schema that holds tables of the same names, ahead of the
+    // prepared one: the runtime role would read and write those.
+    let shadow = format!("{}_shadow", schema.name);
+    admin
+        .batch_execute(&format!(
+            "CREATE SCHEMA {shadow}; \
+             CREATE TABLE {shadow}.sessions (LIKE {name}.sessions); \
+             CREATE TABLE {shadow}.pending_sign_ins (LIKE {name}.pending_sign_ins); \
+             CREATE TABLE {shadow}.review_tokens (LIKE {name}.review_tokens)",
+            name = schema.name
+        ))
+        .await
+        .expect("create a shadowing schema");
+    let stderr = refused_with(
+        "session-store-runtime-url",
+        searching(format!("{shadow}%2C{}", schema.name)),
     )
     .await;
     assert!(
@@ -583,7 +624,7 @@ async fn a_start_explains_database_setup_errors() {
         ),
         "{stderr}"
     );
-    assert!(!stderr.contains(&elsewhere), "{stderr}");
+    assert!(!stderr.contains(&shadow), "{stderr}");
     values(&stderr);
     restore();
 
@@ -627,7 +668,8 @@ async fn a_start_explains_database_setup_errors() {
 
     admin
         .batch_execute(&format!(
-            "DROP SCHEMA {elsewhere} CASCADE; DROP SCHEMA {name}_empty CASCADE; DROP ROLE {role}",
+            "DROP SCHEMA {elsewhere} CASCADE; DROP SCHEMA {shadow} CASCADE; \
+             DROP SCHEMA {name}_empty CASCADE; DROP ROLE {role}",
             name = schema.name
         ))
         .await
