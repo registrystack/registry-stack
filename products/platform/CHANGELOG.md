@@ -217,6 +217,14 @@
   names.
   `registry-platform-crypto` parses, signs and verifies ML-DSA-44, ML-DSA-65
   and ML-DSA-87 JWKs. Client assertions still refuse ML-DSA keys.
+- `registry-platform-oidc` gains `OidcError::policy_refusal`, the operator's
+  text for an issuer network policy refusal (the endpoint and its remedy,
+  never the address). Every runtime that builds its issuer key sources at
+  startup now carries it into its startup refusal, as the 0.42.0 entry
+  promised. A `jwksSource.uri` is checked against the policy at startup, so
+  a cloud metadata or link-local key endpoint refuses startup instead of the
+  first key fetch; a name that does not resolve yet is still reported at the
+  key fetch (#2138).
 
 ## 0.60.0
 

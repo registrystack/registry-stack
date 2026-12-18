@@ -200,10 +200,18 @@ pub async fn fetch_discovery_for_issuer(
         }
         let policy = network.declared_jwks_fetch_policy();
         let url = Url::parse(jwks_uri).map_err(|_| OidcError::InvalidUrl)?;
-        policy
+        if let Err(error) = policy
             .validate_for_immediate_fetch_with_timeout(&url, cfg.discovery_timeout)
             .await
-            .map_err(|error| refusal(OidcEndpoint::DeclaredJwks, error))?;
+        {
+            // Nothing is fetched here. A name that does not resolve or a slow
+            // lookup is left to the key fetcher, which validates the endpoint
+            // again before every fetch and reports the failure then.
+            let refused = refusal(OidcEndpoint::DeclaredJwks, error);
+            if refused.policy_refusal().is_some() {
+                return Err(refused);
+            }
+        }
         return Ok((
             DiscoveryDocument {
                 issuer: cfg.issuer.clone(),
@@ -2255,6 +2263,58 @@ mod tests {
             OidcEndpoint::DiscoveredCrossOriginJwks,
             "must use https",
             "93.184.216.35",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_policy_refusal_gives_the_operator_its_remedy_and_other_failures_give_none() {
+        let cfg = declared_override("https://issuer.example", "https://169.254.169.254/keys");
+        let refused = fetch_discovery_for_issuer(&cfg, false)
+            .await
+            .expect_err("a declared metadata key endpoint is refused");
+        let text = refused
+            .policy_refusal()
+            .expect("a policy refusal names its remedy");
+        assert_eq!(
+            text,
+            "configured JWKS endpoint refused by the issuer network policy: cloud metadata \
+             addresses are never fetched"
+        );
+        assert!(!text.contains("169.254.169.254"));
+        assert_eq!(
+            OidcError::InsecureHttpRequiresOptIn
+                .policy_refusal()
+                .as_deref(),
+            Some("the issuer uses plain http beyond loopback; set allowInsecureHttp: true")
+        );
+        for other in [
+            OidcError::FetchUrl(FetchUrlError::NoAddresses),
+            OidcError::HttpStatus(503),
+            OidcError::Parse,
+            OidcError::IssuerMismatch {
+                expected: "https://expected.example".to_owned(),
+                actual: "https://actual.example".to_owned(),
+            },
+        ] {
+            assert_eq!(other.policy_refusal(), None, "{other:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_declared_jwks_name_that_does_not_resolve_is_left_to_the_key_fetch() {
+        // Startup checks a declared key endpoint against the policy, but
+        // fetches nothing from it: a name that does not resolve yet is
+        // reported by the key fetcher, as before the check existed.
+        let cfg = declared_override("https://issuer.example", "https://keys.invalid/jwks");
+        let (document, policy) = fetch_discovery_for_issuer(&cfg, false)
+            .await
+            .expect("an unresolved declared key endpoint is not a policy refusal");
+        assert_eq!(document.jwks_uri, "https://keys.invalid/jwks");
+        assert_eq!(
+            policy,
+            IssuerNetworkPolicy::new("https://issuer.example", false)
+                .unwrap()
+                .declared_jwks_fetch_policy()
         );
     }
 
