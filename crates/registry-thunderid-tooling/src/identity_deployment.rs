@@ -472,8 +472,9 @@ const MAXIMUM_CLAIM_VALUES: usize = 32;
 const MAXIMUM_CLAIM_VALUE_BYTES: usize = 512;
 
 /// Check the static claims a user or machine client states, each at its own
-/// path: the name, the bounds on the value, and the single-valued unit and
-/// actor kind. Every offending claim is reported; no message repeats a value.
+/// path: the name, the bounds on the value, each list value stated once, and
+/// the single-valued unit and actor kind. Every offending claim is reported;
+/// no message repeats a value.
 fn check_claims(
     pointer: &str,
     claims: &BTreeMap<String, ClaimValue>,
@@ -526,6 +527,9 @@ fn check_claims(
                         "State a list of 1 to 32 strings.",
                     );
                 }
+                // A product reads a list claim's values as a set, so a
+                // repeat adds nothing: refuse it, as a set list is refused.
+                let mut seen = BTreeSet::new();
                 for (index, member) in many.iter().enumerate() {
                     if !bounded(member) {
                         error(
@@ -533,6 +537,13 @@ fn check_claims(
                             INVALID,
                             "a list value is empty or longer than 512 bytes",
                             "State each value as a string of 1 to 512 bytes.",
+                        );
+                    } else if !seen.insert(member) {
+                        error(
+                            &format!("{at}/{index}"),
+                            "identity.deployment.duplicate-claim-value",
+                            "the list value repeats an earlier value of the same claim",
+                            "List each value once.",
                         );
                     }
                 }
