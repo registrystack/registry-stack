@@ -134,8 +134,16 @@ Function passes stay in memory and expire on restart.
    If a URL omits these settings, Session defaults to `keepalives_idle=15`, `keepalives_interval=5`, `keepalives_retries=3` and `tcp_user_timeout=30` (timeouts in seconds, including Linux `tcp_user_timeout`).
    If the system already trusts the database certificate, omit `caBundleRef`. Otherwise, put the CA certificate in the file it names.
    At startup Session creates the tables and grants the runtime role access. The runtime pool has a fixed limit of 16 connections.
-   Give both roles the same `search_path`. Session refuses to start when the runtime role finds the session tables in no schema, or in another schema than the one the migration role prepared. Other schemas may come first on the runtime role's `search_path` if none of them holds a table of the same name.
-   A start that fails names the URL (`session.store.database.migrationUrlRef` or `runtimeUrlRef`) or the role at fault, and the fix for each of these causes: a password the server refused, a connection it refused for another reason (a role that may not log in, no `pg_hba.conf` entry for the host, or a TLS setting it does not accept), a database it does not have, a runtime role that finds the session tables in no schema or in another schema, a runtime role that cannot read them, no schema the migration role may use (it needs `USAGE` and `CREATE` on it), or no `CREATE` privilege for the migration role.
+   Give both roles the same `search_path`. Session refuses to start when the runtime role finds the session tables in no schema, or outside the schema the migration role prepared. Other schemas may come first on the runtime role's `search_path` if none of them holds a table of the same name.
+   A start that fails names the URL (`session.store.database.migrationUrlRef` or `runtimeUrlRef`) or the role at fault.
+   It also names the fix when:
+
+   - the server refused the password,
+   - the server refused the connection otherwise: the role may not log in, `pg_hba.conf` has no entry for the host, or the TLS setting is refused,
+   - the server has no such database,
+   - the runtime role finds the session tables in no schema or in another schema, or cannot read them,
+   - the migration role has no schema it may use (it needs `USAGE` and `CREATE` on it), or no `CREATE` privilege.
+
    A database that does not answer is named by its URL only.
 2. Put 32 random bytes in the file named by `sealingKeys.current.keyRef`. Keep it separate from database backups.
    Keep the same key and version across restarts.
@@ -148,7 +156,7 @@ It never shortens the idle lifetime. The absolute lifetime still applies.
 
 Readiness answers within 5 seconds, its wait for a database connection included.
 Each cleanup batch waits at most 5 seconds for the database. The first batch of a cleanup run counts its wait for a connection inside those 5 seconds, and later batches reuse that connection.
-A connection that does not answer in time is closed and replaced. Each cleanup statement also carries a database statement timeout of the time its batch had left, so the database ends a statement Session gave up on shortly after Session stops waiting. A batch that runs out of time logs the error `a session store cleanup batch ran out of time`, and any other failure logs `the session store is unavailable`. Session recovers by itself once the database answers again.
+A connection that does not answer in time is closed and replaced. Each cleanup statement also carries a database statement timeout of the time its batch had left. The database then ends any statement Session gave up on, shortly after Session stops waiting. A batch that runs out of time logs the error `a session store cleanup batch ran out of time`. Any other store failure logs `the session store is unavailable`. Session recovers by itself once the database answers again.
 Checks that need the same session's token renewed wait for one renewal inside Session and take no database connection while they wait, so renewals of other sessions keep moving.
 Cleanup logs one error with a count when it removes sessions or sign-ins that no configured key opens. Their refresh tokens cannot be revoked.
 
