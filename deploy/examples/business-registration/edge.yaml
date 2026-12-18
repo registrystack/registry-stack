@@ -25,6 +25,8 @@ static_resources:
               common_tls_context:
                 tls_params:
                   tls_minimum_protocol_version: TLSv1_2
+                  # Hybrid post-quantum key exchange first, classical after it.
+                  ecdh_curves: [X25519MLKEM768, X25519, P-256]
                 tls_certificates:
                   - certificate_chain:
                       filename: /run/tls/issuer.crt
