@@ -2040,7 +2040,6 @@ impl DedicatedApplyConnection {
     pub(crate) async fn activate_role_change(
         &mut self,
         registry: &CompiledRegistry,
-        compatibility: Option<&crate::proposal_retention::ProposalActivationCompatibilityInventory>,
         predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
         events: crate::proposal_events::ActivationEventCapture<'_>,
         current: Option<&ExpectedRegistryIdentity>,
@@ -2081,7 +2080,6 @@ impl DedicatedApplyConnection {
         finish_proposal_activation_in(
             &transaction,
             registry,
-            compatibility,
             predecessor,
             &crate::proposal_retention::OpenWorkStatements::new(),
             events,
@@ -2339,7 +2337,6 @@ impl DedicatedApplyConnection {
     pub(crate) async fn activate_verified_package(
         &mut self,
         registry: &CompiledRegistry,
-        compatibility: Option<&crate::proposal_retention::ProposalActivationCompatibilityInventory>,
         predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
         statements: &crate::proposal_retention::OpenWorkStatements,
         events: crate::proposal_events::ActivationEventCapture<'_>,
@@ -2370,7 +2367,6 @@ impl DedicatedApplyConnection {
         finish_proposal_activation_in(
             &transaction,
             registry,
-            compatibility,
             predecessor,
             statements,
             events,
@@ -2895,31 +2891,15 @@ async fn reviewed_migration_progress_in(
 /// The activation transaction's work: closed catalog verification, the
 /// applied ledger outcome, and the registry state transition. Answers the
 /// supersession record of every import authority the activation retired.
-#[allow(clippy::too_many_arguments)] // Proposal carry needs the verified predecessor and statements beside the ledger inputs.
 async fn finish_proposal_activation_in(
     transaction: &tokio_postgres::Transaction<'_>,
     registry: &CompiledRegistry,
-    compatibility: Option<&crate::proposal_retention::ProposalActivationCompatibilityInventory>,
     predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
     statements: &crate::proposal_retention::OpenWorkStatements,
     events: crate::proposal_events::ActivationEventCapture<'_>,
     current: Option<&ExpectedRegistryIdentity>,
     target: &ExpectedRegistryIdentity,
 ) -> Result<()> {
-    if let Some(current) = current {
-        crate::proposal_retention::install_activation_compatibility(
-            transaction,
-            registry,
-            current,
-            &target.package_digest,
-            &target.activation_id,
-            compatibility,
-        )
-        .await
-        .map_err(|_| PostgresKernelError::RegistryUnavailable)?;
-    } else if compatibility.is_some() {
-        return Err(PostgresKernelError::RegistryUnavailable);
-    }
     // Activating the active package again, as a role change does, changes no
     // Action: the database names the package, so it is its own verified
     // predecessor.
@@ -2941,12 +2921,6 @@ async fn finish_proposal_activation_in(
         same_package.as_ref().or(predecessor),
         statements,
         events,
-    )
-    .await
-    .map_err(|_| PostgresKernelError::RegistryUnavailable)?;
-    crate::proposal_retention::verify_activation_compatibility_freshness(
-        transaction,
-        compatibility,
     )
     .await
     .map_err(|_| PostgresKernelError::RegistryUnavailable)?;

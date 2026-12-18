@@ -105,8 +105,6 @@ pub struct ReconcileRequest<'a> {
     /// that transition is recorded through.
     pub audit: ReconcileAudit<'a>,
     pub operator_reference: &'a str,
-    pub proposal_activation_compatibility_inventory:
-        Option<&'a crate::proposal_retention::ProposalActivationCompatibilityInventory>,
     /// Where a completed activation captures the `blocked` events of the
     /// Proposals it blocks.
     pub events: crate::proposal_events::ActivationEventCapture<'a>,
@@ -587,7 +585,6 @@ async fn reconcile_under_lock(
             let transition = connection
                 .activate_verified_package(
                     request.target_package.registry(),
-                    request.proposal_activation_compatibility_inventory,
                     verified_predecessor_baseline(request.current_catalog),
                     &crate::proposal_retention::open_work_statements(
                         request.target_package.reviewed_migration_plan(),

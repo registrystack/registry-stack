@@ -1172,15 +1172,13 @@ async fn compatible_activation_preserves_application_refused_review_delivery() {
             "required":false,
             "classification":"internal"
         }));
-    let (incompatible_package, incompatible_identity) =
-        proposal_activation::activate_with_compatibility(
-            &fixture,
-            &compatible_registry,
-            &compatible_identity,
-            &incompatible,
-            None,
-        )
-        .await;
+    let (incompatible_package, incompatible_identity) = proposal_activation::activate_unverified(
+        &fixture,
+        &compatible_registry,
+        &compatible_identity,
+        &incompatible,
+    )
+    .await;
     let incompatible_registry = incompatible_package.registry().clone();
     let row = fixture
         .database
@@ -1213,12 +1211,11 @@ async fn compatible_activation_preserves_application_refused_review_delivery() {
         assert_eq!(withdrawn[field], before[field], "immutable {field}");
     }
 
-    let _ = proposal_activation::activate_with_compatibility(
+    let _ = proposal_activation::activate_unverified(
         &fixture,
         &incompatible_registry,
         &incompatible_identity,
         &successor,
-        None,
     )
     .await;
     let restored = fixture

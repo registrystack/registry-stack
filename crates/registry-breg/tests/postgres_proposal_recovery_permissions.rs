@@ -1121,12 +1121,11 @@ async fn a_role_change_does_not_carry_a_submission_the_replaced_activation_left_
 
     let changed = changed_action_source(&source);
     assert_changed_action_revision(&original, &compile(&changed));
-    let (package, identity) = proposal_activation::activate_with_compatibility(
+    let (package, identity) = proposal_activation::activate_unverified(
         &fixture,
         &fixture.registry,
         &fixture.identity,
         &changed,
-        None,
     )
     .await;
     assert_eq!(

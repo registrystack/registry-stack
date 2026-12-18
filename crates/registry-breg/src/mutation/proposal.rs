@@ -1626,22 +1626,16 @@ impl MutationTransaction {
         if document.header.state == "submitted" {
             replay_party_refusal(&document, &binding)?;
         }
-        if document.blocked_reason.is_some() || document.header.state != "submitted" {
+        if document.header.state != "submitted" {
             return Err(MutationError::PreconditionFailed);
         }
         let workflow = proposal_store::load(tx, &document.action_id, id, false).await?;
         let proposal = workflow
             .current_proposal()
             .ok_or(MutationError::PreconditionFailed)?;
-        if !crate::proposal_retention::submission_is_compatible(
-            tx,
-            &self.expected,
-            registry.registry_id(),
-            action,
-            id,
-            proposal,
-        )
-        .await?
+        if crate::proposal_retention::submission_admission(tx, &self.expected, action, id, proposal)
+            .await?
+            .is_none()
         {
             return Err(MutationError::PreconditionFailed);
         }
@@ -1974,7 +1968,9 @@ impl MutationTransaction {
                         | ProposalOperation::Rebase
                         | ProposalOperation::Message
                 ) {
-                    let compatible = if matches!(
+                    // Apply and Retry pass the one gate on a frozen
+                    // submission, which also refuses a blocked one.
+                    let admitted = if matches!(
                         operation,
                         ProposalOperation::Apply | ProposalOperation::Retry
                     ) {
@@ -1982,7 +1978,6 @@ impl MutationTransaction {
                             admission = crate::proposal_retention::submission_admission(
                                 tx,
                                 &self.expected,
-                                registry.registry_id(),
                                 action,
                                 id,
                                 frozen,
@@ -1993,13 +1988,12 @@ impl MutationTransaction {
                             false
                         }
                     } else {
-                        document.current_action_revision() == action.definition_revision
+                        (document.blocked_reason.is_none()
+                            || (operation == ProposalOperation::Revise
+                                && revisable_application_block(document)))
+                            && document.current_action_revision() == action.definition_revision
                     };
-                    if (document.blocked_reason.is_some()
-                        && !(operation == ProposalOperation::Revise
-                            && revisable_application_block(document)))
-                        || !compatible
-                    {
+                    if !admitted {
                         return Err(MutationError::PreconditionFailed);
                     }
                 }

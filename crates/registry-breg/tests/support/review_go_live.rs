@@ -107,7 +107,6 @@ fn reviewed_source(automatic: bool, recovery_contract: bool, competing_action: b
 async fn activate(
     fixture: &client_http::ClientFixture,
     source: &Value,
-    authority: &Authority,
 ) -> (
     registry_breg::package::VerifiedPackage,
     ExpectedRegistryIdentity,
@@ -117,12 +116,11 @@ async fn activate(
         .as_array_mut()
         .unwrap()
         .push(json!({"id":"extra","type":"boolean","required":false,"classification":"internal"}));
-    proposal_activation::activate_with_compatibility(
+    proposal_activation::activate_unverified(
         fixture,
         &fixture.registry,
         &fixture.identity,
         &successor,
-        Some(&authority.registry),
     )
     .await
 }
@@ -295,7 +293,7 @@ async fn assert_go_live_blocked_proposals(automatic: bool) {
     let awaiting_review = submitted(&fixture, &format!("{mode}-awaiting-review")).await;
     let draft = draft(&fixture, &format!("{mode}-draft")).await;
 
-    let (package, active) = activate(&fixture, &source, &authority).await;
+    let (package, active) = activate(&fixture, &source).await;
     let (http, mutations) =
         active_package_client(&fixture, package.registry(), &active, &authority, claims()).await;
     let metadata = http.client.registry_contract(Some("clerk")).await.unwrap();
@@ -492,7 +490,7 @@ async fn activation_cancels_unsent_review_before_worker_delivery() {
     let authority = Authority::start(false, true).await;
     let (fixture, source) = automatic_fixture(&authority).await;
     let id = submitted(&fixture, "activation-pending-canary").await;
-    let _ = activate(&fixture, &source, &authority).await;
+    let _ = activate(&fixture, &source).await;
     let client = fixture.pool.get_for_test().await.unwrap();
     let ran = run_one_submission(
         &**client,
@@ -519,7 +517,7 @@ async fn activation_closes_queued_application_jobs() {
     let id = submitted(&fixture, "activation-queued-canary").await;
     approve(&fixture, &authority).await;
     assert_eq!(application_jobs(&fixture, id).await, ["queued"]);
-    let _ = activate(&fixture, &source, &authority).await;
+    let _ = activate(&fixture, &source).await;
     assert_eq!(application_jobs(&fixture, id).await, ["cancelled"]);
     assert_eq!(job(&fixture, id).await["state"], "cancelling");
     fixture.finish().await;
@@ -532,7 +530,7 @@ async fn activation_blocked_application_remains_counted_without_queue_age() {
     let (fixture, source) = automatic_fixture(&authority).await;
     let id = submitted(&fixture, "activation-metrics-canary").await;
     approve(&fixture, &authority).await;
-    let _ = activate(&fixture, &source, &authority).await;
+    let _ = activate(&fixture, &source).await;
     let response = registry_breg::metrics::metrics_app(
         Arc::new(registry_breg::metrics::Metrics::with_pool_for_test(
             fixture.pool.clone(),
@@ -568,7 +566,7 @@ async fn activation_blocked_retry_names_package_change() {
     let (fixture, source) = automatic_fixture(&authority).await;
     let id = submitted(&fixture, "activation-recovery-canary").await;
     approve(&fixture, &authority).await;
-    let (package, active) = activate(&fixture, &source, &authority).await;
+    let (package, active) = activate(&fixture, &source).await;
     let operator = recovery(&fixture, package.registry(), &active);
     blocked_refusal(operator.retry_application(scope(id)).await);
     fixture.finish().await;
@@ -595,7 +593,7 @@ async fn late_approval_after_activation(automatic: bool, already_terminal: bool)
     let id = submitted(&fixture, "activation-late-result-canary").await;
     send(&fixture, &authority).await;
     let accepted = authority.state.accepted.lock().unwrap().clone().unwrap();
-    let (package, active) = activate(&fixture, &source, &authority).await;
+    let (package, active) = activate(&fixture, &source).await;
     if already_terminal {
         authority
             .state
@@ -662,22 +660,16 @@ async fn rollback_does_not_revive_cancelled_review_or_application() {
         .as_array_mut()
         .unwrap()
         .push(json!("review-note"));
-    let (package, active) = proposal_activation::activate_with_compatibility(
+    let (package, active) = proposal_activation::activate_unverified(
         &fixture,
         &fixture.registry,
         &fixture.identity,
         &successor,
-        Some(&authority.registry),
     )
     .await;
-    let (rollback, rolled_back) = proposal_activation::activate_with_compatibility(
-        &fixture,
-        package.registry(),
-        &active,
-        &source,
-        Some(&authority.registry),
-    )
-    .await;
+    let (rollback, rolled_back) =
+        proposal_activation::activate_unverified(&fixture, package.registry(), &active, &source)
+            .await;
     assert_eq!(
         rollback.registry().actions().actions[0].definition_revision,
         fixture.registry.actions().actions[0].definition_revision
@@ -715,7 +707,7 @@ async fn activation_delivers_existing_producer_cancellation() {
     let (fixture, source) = automatic_fixture(&authority).await;
     let id = submitted(&fixture, "activation-cancellation-canary").await;
     send(&fixture, &authority).await;
-    let _ = activate(&fixture, &source, &authority).await;
+    let _ = activate(&fixture, &source).await;
     let mut client = fixture.pool.get_for_test().await.unwrap();
     assert!(
         run_one_cancellation(
@@ -768,12 +760,11 @@ async fn late_approval_after_rollback(finish_cancellation: bool, automatic: bool
         .as_array_mut()
         .unwrap()
         .push(json!("review-note"));
-    let (package, active) = proposal_activation::activate_with_compatibility(
+    let (package, active) = proposal_activation::activate_unverified(
         &fixture,
         &fixture.registry,
         &fixture.identity,
         &successor,
-        Some(&authority.registry),
     )
     .await;
     if finish_cancellation {
@@ -790,14 +781,9 @@ async fn late_approval_after_rollback(finish_cancellation: bool, automatic: bool
         .await
         .unwrap());
     }
-    let (rollback, rolled_back) = proposal_activation::activate_with_compatibility(
-        &fixture,
-        package.registry(),
-        &active,
-        &source,
-        Some(&authority.registry),
-    )
-    .await;
+    let (rollback, rolled_back) =
+        proposal_activation::activate_unverified(&fixture, package.registry(), &active, &source)
+            .await;
     let row = fixture.database.admin.query_one(
         "SELECT blocked_reason FROM registry_internal.registry_proposal_state WHERE proposal_id=$1", &[&id],
     ).await.unwrap();
@@ -1188,7 +1174,7 @@ async fn operator_cancels_a_package_blocked_proposal_from_stored_state() {
     let id = submitted(&fixture, "operator-cancel-blocked").await;
     approve(&fixture, &authority).await;
     assert_eq!(application_jobs(&fixture, id).await, ["queued"]);
-    let (package, active) = activate(&fixture, &source, &authority).await;
+    let (package, active) = activate(&fixture, &source).await;
     let blocked = proposal_trace(&fixture, id).await;
     assert_eq!(blocked["blocked"], "package-changed");
     let operator = recovery(&fixture, package.registry(), &active);
@@ -1305,7 +1291,7 @@ async fn operator_cancels_a_blocked_proposal_whose_action_left_the_active_packag
     let authority = Authority::start(false, true).await;
     let (fixture, source) = automatic_fixture(&authority).await;
     let id = submitted(&fixture, "operator-cancel-removed-action").await;
-    let (package, active) = activate(&fixture, &source, &authority).await;
+    let (package, active) = activate(&fixture, &source).await;
     let blocked = proposal_trace(&fixture, id).await;
     assert_eq!(blocked["blocked"], "package-changed");
     // The service's view of the active package declares neither the Action
@@ -1364,7 +1350,7 @@ async fn activation_records_one_blocked_event_per_newly_blocked_proposal() {
         proposal_trace(&fixture, submitted_id).await,
         proposal_trace(&fixture, draft_id).await,
     ];
-    let (package, active) = activate(&fixture, &source, &authority).await;
+    let (package, active) = activate(&fixture, &source).await;
     let blocked_events = |events: Vec<(String, Value)>| {
         events
             .into_iter()
@@ -1407,14 +1393,8 @@ async fn activation_records_one_blocked_event_per_newly_blocked_proposal() {
         proposal_trace(&fixture, submitted_id).await,
         proposal_trace(&fixture, draft_id).await,
     ];
-    proposal_activation::activate_with_compatibility(
-        &fixture,
-        package.registry(),
-        &active,
-        &successor,
-        Some(&authority.registry),
-    )
-    .await;
+    proposal_activation::activate_unverified(&fixture, package.registry(), &active, &successor)
+        .await;
     assert_eq!(&proposal_trace(&fixture, submitted_id).await, &traces[0]);
     assert_eq!(
         blocked_events(lifecycle_events(&fixture, submitted_id).await).len(),
@@ -1456,7 +1436,7 @@ async fn retention_list_names_the_block_of_a_current_version_only() {
         "an unblocked Proposal omits blockedReason: {before:?}"
     );
 
-    let (package, active) = activate(&fixture, &source, &authority).await;
+    let (package, active) = activate(&fixture, &source).await;
     let after = listed(
         retention(&fixture, package.registry(), &active)
             .list(Some("correct-name"), None, 100)
@@ -1486,7 +1466,7 @@ async fn activation_blocked_resubmit_names_package_change_instead_of_resending()
         "UPDATE registry_internal.registry_proposal_review_submissions SET last_error_code='result-unknown-to-authority' WHERE proposal_id=$1",
         &[&id],
     ).await.unwrap();
-    let (package, active) = activate(&fixture, &source, &authority).await;
+    let (package, active) = activate(&fixture, &source).await;
     blocked_refusal(
         recovery(&fixture, package.registry(), &active)
             .resubmit(scope(id))
@@ -1689,7 +1669,7 @@ async fn upgrade_preserves_terminal_status_for_a_previous_named_initiator() {
     check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id())
         .await
         .unwrap();
-    let (package, active) = activate(&fixture, &source, &authority).await;
+    let (package, active) = activate(&fixture, &source).await;
     let (http, _) =
         active_package_client(&fixture, package.registry(), &active, &authority, claims()).await;
     let metadata = http.client.registry_contract(Some("clerk")).await.unwrap();
@@ -1941,6 +1921,10 @@ async fn previous_accepted_review_cancellation(withdraw_by_owner: bool) {
         let cancelled = client.execute_proposal(&cancel).await.unwrap().value;
         assert_eq!(cancelled.state(), BRegProposalState::Cancelled);
         assert_eq!(job(&fixture, id).await["state"], "cancelling");
+        assert!(
+            proposal_trace(&fixture, id).await["reviews"][0][1] == true,
+            "Cancel withdraws the Review only while leaving Submitted"
+        );
         check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id())
             .await
             .expect("an owner withdrawal leaves only the retained cancellation to dispatch");
@@ -1956,12 +1940,11 @@ async fn previous_accepted_review_cancellation(withdraw_by_owner: bool) {
         .push(json!("review-note"));
     successor["actions"]["correct-name"]["execution"]["proposal"]["retention"] =
         json!({"mode":"operator-erase"});
-    let (package, active) = proposal_activation::activate_with_compatibility(
+    let (package, active) = proposal_activation::activate_unverified(
         &fixture,
         &fixture.registry,
         &fixture.identity,
         &successor,
-        Some(&authority.registry),
     )
     .await;
     let cancelling = job(&fixture, id).await;
@@ -2238,7 +2221,7 @@ async fn activation_fences_inflight_submission_and_recovers_only_to_cancel() {
     };
     let first = submit();
     authority.state.gates[0].reached().await;
-    let _ = activate(&fixture, &source, &authority).await;
+    let _ = activate(&fixture, &source).await;
     authority.state.gates[0].release.notify_one();
     let first = tokio::time::timeout(Duration::from_secs(5), first)
         .await
@@ -2320,22 +2303,16 @@ async fn failed_review_stays_withdrawn_after_rollback(accepted: bool) {
         .as_array_mut()
         .unwrap()
         .push(json!("review-note"));
-    let (package, active) = proposal_activation::activate_with_compatibility(
+    let (package, active) = proposal_activation::activate_unverified(
         &fixture,
         &fixture.registry,
         &fixture.identity,
         &successor,
-        Some(&authority.registry),
     )
     .await;
-    let (rollback, rolled_back) = proposal_activation::activate_with_compatibility(
-        &fixture,
-        package.registry(),
-        &active,
-        &source,
-        Some(&authority.registry),
-    )
-    .await;
+    let (rollback, rolled_back) =
+        proposal_activation::activate_unverified(&fixture, package.registry(), &active, &source)
+            .await;
     let row = fixture.database.admin.query_one(
         "SELECT blocked_reason FROM registry_internal.registry_proposal_state WHERE proposal_id=$1", &[&id],
     ).await.unwrap();
@@ -2526,21 +2503,19 @@ async fn activated_automatic_proposal_preserves_requester_recovery(rollback: boo
         .as_array_mut()
         .unwrap()
         .push(json!("review-note"));
-    let (mut package, mut active) = proposal_activation::activate_with_compatibility(
+    let (mut package, mut active) = proposal_activation::activate_unverified(
         &fixture,
         &fixture.registry,
         &fixture.identity,
         &successor,
-        Some(&authority.registry),
     )
     .await;
     if rollback {
-        (package, active) = proposal_activation::activate_with_compatibility(
+        (package, active) = proposal_activation::activate_unverified(
             &fixture,
             package.registry(),
             &active,
             &source,
-            Some(&authority.registry),
         )
         .await;
         assert_eq!(
@@ -3696,12 +3671,11 @@ async fn a_changed_action_replaces_an_application_block_with_a_package_change() 
         .as_array_mut()
         .unwrap()
         .push(json!({"id":"extra","type":"boolean","required":false,"classification":"internal"}));
-    let (package, identity) = proposal_activation::activate_with_compatibility(
+    let (package, identity) = proposal_activation::activate_unverified(
         &fixture,
         &fixture.registry,
         &fixture.identity,
         &changed,
-        None,
     )
     .await;
     let blocked = active_proposal(&fixture, package.registry(), &identity, &authority, id).await;

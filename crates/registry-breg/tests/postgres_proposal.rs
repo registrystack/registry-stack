@@ -2188,10 +2188,9 @@ async fn manual_apply_unique_conflict_and_stale_revision_offer_party_recovery() 
             (&incompatible, "package-changed"),
             (&next, "package-changed"),
         ] {
-            let (package, current_identity) = proposal_activation::activate_with_compatibility(
-                &fixture, &registry, &identity, candidate, None,
-            )
-            .await;
+            let (package, current_identity) =
+                proposal_activation::activate_unverified(&fixture, &registry, &identity, candidate)
+                    .await;
             registry = package.registry().clone();
             identity = current_identity;
             let current = successor_client(&fixture, registry.clone(), identity.clone()).await;
@@ -7574,6 +7573,18 @@ async fn client_with_audit_key(
     audit_key: u8,
     caller: VerifiedRequestClaims,
 ) -> client_http::ClientHttp {
+    configured_client(fixture, registry, identity, audit_key, caller, |m| m).await
+}
+async fn configured_client(
+    fixture: &client_http::ClientFixture,
+    registry: registry_breg::CompiledRegistry,
+    identity: registry_breg::postgres::ExpectedRegistryIdentity,
+    audit_key: u8,
+    caller: VerifiedRequestClaims,
+    configure: impl FnOnce(
+        registry_breg::postgres::PostgresRecordMutationService,
+    ) -> registry_breg::postgres::PostgresRecordMutationService,
+) -> client_http::ClientHttp {
     use registry_breg::api::{HttpService, ReadRuntimeIdentity};
     use registry_breg::postgres::{
         PostgresRecordMutationService, PostgresRecordReadService, RegistryLockKey,
@@ -7604,7 +7615,7 @@ async fn client_with_audit_key(
         audit.clone(),
         cursors.clone(),
     );
-    let mutations = PostgresRecordMutationService::new(
+    let mutations = configure(PostgresRecordMutationService::new(
         fixture.pool.clone(),
         registry.clone(),
         identity.clone(),
@@ -7612,7 +7623,7 @@ async fn client_with_audit_key(
         lock,
         std::time::Duration::from_secs(2),
         audit,
-    );
+    ));
     let service = HttpService::new(
         registry,
         ReadRuntimeIdentity {
@@ -9220,11 +9231,7 @@ async fn apply_receipt_replay_refuses_a_task_grant_expiring_at_the_idempotency_l
 
 #[cfg(feature = "tooling")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn compatible_legacy_review_closure_survives_status_apply_successors_and_role_reactivation() {
-    use registry_breg::migration::{
-        apply_verified_package, ActivationDeployment, ApplyPrecondition, ApplyRoles, ApplyTimeouts,
-        ApplyVerifiedPackageRequest,
-    };
+async fn a_legacy_review_closure_carries_through_status_successors_role_repair_and_apply() {
     let mut source = registry_source(true);
     source["reviewAuthorities"] =
         json!({"local-review": {"protocol":"id.registrystack.org/protocols/review/v1"}});
@@ -9242,10 +9249,11 @@ async fn compatible_legacy_review_closure_survives_status_apply_successors_and_r
     )
     .await;
     let configured = authority.registry.clone();
-    let fixture = client_http::ClientFixture::start_with_mutations(
-        compile(source.clone()),
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
         claims("author", "zone-a"),
         move |mutations| mutations.with_review_result_source(configured),
+        None,
     )
     .await;
     let runtime = fixture.pool.get_for_test().await.unwrap();
@@ -9285,8 +9293,7 @@ async fn compatible_legacy_review_closure_survives_status_apply_successors_and_r
         .await
         .unwrap();
     assert_eq!(row.get::<_, String>(0), "pending");
-    // The ordinary durable handoff completes before proof preparation. The
-    // activation factory performs GETs only and never sends creation payloads.
+    // The ordinary durable handoff accepts and decides the Review.
     assert!(
         registry_breg::review_store::run_review_authority_once_for_test(
             &fixture.pool,
@@ -9399,14 +9406,17 @@ async fn compatible_legacy_review_closure_survives_status_apply_successors_and_r
     let mut next = source.clone();
     next["actions"]["correct-name"]["execution"]["proposal"]["review"]["policy"]["digest"] =
         json!(format!("sha256:{}", "c".repeat(64)));
-    let (package_b, identity_b) = proposal_activation::activate_with_compatibility(
-        &fixture,
-        &fixture.registry,
-        &fixture.identity,
-        &proposal_activation::stating(&next, "correct-name", "continue"),
-        Some(&authority.registry),
-    )
-    .await;
+    // Only the review policy changes, and the reviewed migration states
+    // that open Proposals continue: activation carries the approved one.
+    let (package_b, identity_b, published_b) =
+        proposal_activation::activate_published_over_verified_predecessor(
+            &fixture,
+            &fixture.registry,
+            &fixture.identity,
+            &published.predecessor(),
+            &proposal_activation::stating(&next, "correct-name", "continue"),
+        )
+        .await;
     let inspection =
         successor_client(&fixture, package_b.registry().clone(), identity_b.clone()).await;
     let contract = inspection
@@ -9465,50 +9475,20 @@ async fn compatible_legacy_review_closure_survives_status_apply_successors_and_r
     drop(inspection);
     let mut third = next.clone();
     third["actions"]["correct-name"]["label"] = json!("Current correction label");
-    let (package_c, identity_c) = proposal_activation::activate_with_compatibility(
-        &fixture,
-        package_b.registry(),
-        &identity_b,
-        &third,
-        Some(&authority.registry),
-    )
-    .await;
-    let inventory = registry_breg::proposal_retention::prepare_proposal_activation_compatibility(
-        &fixture.pool,
-        &identity_c,
-        &package_c,
-        &authority.registry,
-        std::time::Duration::from_secs(2),
-    )
-    .await
-    .unwrap();
-    // A role-only same-package activation repairs a deliberately missing
-    // runtime read grant. It appends proof under a new activation identity.
-    fixture.database.admin.batch_execute(&format!("REVOKE SELECT ON registry_internal.registry_proposal_activation_compatibility FROM \"{}\"",
-        fixture.database.runtime_role.as_str())).await.unwrap();
-    let identity_d = apply_verified_package(
-        ApplyVerifiedPackageRequest::new(
-            &fixture.database.migration_config,
-            &package_c,
-            ActivationDeployment::new("local", "proposal-role-repair", &identity_c.database_id),
-            ApplyPrecondition::RoleChange {
-                current: &identity_c,
-            },
-            ApplyRoles::new(
-                &fixture.database.migration_role,
-                &fixture.database.runtime_role,
-            ),
-            ApplyTimeouts::new(
-                std::time::Duration::from_secs(2),
-                std::time::Duration::from_secs(10),
-            )
-            .unwrap(),
-            fixture.database.activation_audit(),
+    // A display-only successor carries the submission with no statement.
+    let (package_c, identity_c) =
+        proposal_activation::activate_successor_over_verified_predecessor(
+            &fixture,
+            package_b.registry(),
+            &identity_b,
+            &published_b.predecessor(),
+            &third,
         )
-        .with_proposal_activation_compatibility(&inventory),
-    )
-    .await
-    .unwrap();
+        .await;
+    // A role-only same-package activation repairs a deliberately missing
+    // runtime read grant, and carries the submission under its new identity.
+    let identity_d =
+        proposal_activation::reactivate_for_role_change(&fixture, &package_c, &identity_c).await;
     assert_eq!(identity_d.package_digest, identity_c.package_digest);
     assert_ne!(identity_d.activation_id, identity_c.activation_id);
     let row=fixture.database.admin.query_one("SELECT count(*)::bigint FROM registry_internal.registry_proposal_activation_compatibility",&[]).await.unwrap();
@@ -9529,7 +9509,10 @@ async fn compatible_legacy_review_closure_survives_status_apply_successors_and_r
     );
     let before = authority.counts();
     assert_eq!(before.0, 1);
-    assert_eq!(before.1, 3);
+    assert_eq!(
+        before.1, 0,
+        "activation reads nothing from the Review authority"
+    );
     let registry = std::sync::Arc::new(package_c.registry().clone());
     let audit = registry_breg::audit::test_support::capturing(
         registry_platform_audit::AuditProfile::production_from_secret_bytes(vec![0x61; 32].into())
@@ -9591,37 +9574,34 @@ async fn compatible_legacy_review_closure_survives_status_apply_successors_and_r
     fixture.finish().await;
 }
 
+/// A v0.60.0 activation wrote accepted-Review closure rows. After upgrade
+/// such a row reads as a carry row for its activation, and Apply still
+/// refuses the submission while its Review round is withdrawn.
 #[cfg(feature = "tooling")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn compatibility_inventory_refuses_rebound_frozen_review_subject_context_and_result() {
-    use sha2::{Digest, Sha256};
-    let mut source = registry_source(true);
+async fn a_v0_60_0_closure_row_reads_as_a_carry_row_and_a_withdrawn_review_stays_refused() {
+    let mut source = registry_source(false);
     source["reviewAuthorities"] =
         json!({"local-review": {"protocol":"id.registrystack.org/protocols/review/v1"}});
-    let old_policy =
+    let policy =
         json!({"id":"name-correction","version":"1","digest":format!("sha256:{}","b".repeat(64))});
-    source["actions"]["correct-name"]["execution"]["proposal"]["review"] = json!({"type":"required","authority":"local-review","source":"proposal-test","policy":old_policy});
-    let authority = proposal_review_authority::LocalAuthority::start(
-        serde_json::from_value(old_policy).unwrap(),
-    )
-    .await;
+    source["actions"]["correct-name"]["execution"]["proposal"]["review"] = json!({"type":"required","authority":"local-review","source":"proposal-test","policy":policy});
+    let authority =
+        proposal_review_authority::LocalAuthority::start(serde_json::from_value(policy).unwrap())
+            .await;
     let configured = authority.registry.clone();
-    let fixture = client_http::ClientFixture::start_with_mutations(
-        compile(source.clone()),
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
         claims("author", "zone-a"),
         move |mutations| mutations.with_review_result_source(configured),
+        None,
     )
     .await;
-    let draft = start(
-        &fixture,
-        "Frozen closure tamper must refuse",
-        "tamper-start",
-    )
-    .await;
+    let draft = start(&fixture, "Closure row", "closure-row-start").await;
     let submit = fixture
         .http
         .client
-        .prepare_proposal(&draft, "submit", json!({}), &key("tamper-submit"))
+        .prepare_proposal(&draft, "submit", json!({}), &key("closure-row-submit"))
         .unwrap();
     let submitted = fixture
         .http
@@ -9630,215 +9610,179 @@ async fn compatibility_inventory_refuses_rebound_frozen_review_subject_context_a
         .await
         .unwrap()
         .value;
-    assert!(
-        registry_breg::review_store::run_review_authority_once_for_test(
-            &fixture.pool,
-            &authority.registry,
-            &fixture.mutations,
-        )
-        .await
-        .unwrap()
-    );
-    assert!(
-        registry_breg::review_store::run_review_authority_once_for_test(
-            &fixture.pool,
-            &authority.registry,
-            &fixture.mutations,
-        )
-        .await
-        .unwrap()
-    );
-    let mut next = source;
+    for _ in 0..2 {
+        assert!(
+            registry_breg::review_store::run_review_authority_once_for_test(
+                &fixture.pool,
+                &authority.registry,
+                &fixture.mutations,
+            )
+            .await
+            .unwrap()
+        );
+    }
+    let mut next = source.clone();
     next["actions"]["correct-name"]["execution"]["proposal"]["review"]["policy"]["digest"] =
         json!(format!("sha256:{}", "c".repeat(64)));
-    let candidate = proposal_activation::verified_successor(
+    let (package, identity) = proposal_activation::activate_successor_over_verified_predecessor(
         &fixture,
         &fixture.registry,
         &fixture.identity,
+        &published.predecessor(),
         &proposal_activation::stating(&next, "correct-name", "continue"),
     )
     .await;
-    let saved=fixture.database.admin.query_one("SELECT p.snapshot,q.create_request,q.expected_submission_digest,r.completed_at,q.accepted_binding,r.result
-        FROM registry_internal.registry_proposal_submissions p JOIN registry_internal.registry_proposal_review_submissions q USING(action_id,proposal_id,submission_version)
-        JOIN registry_internal.registry_proposal_review_results r USING(action_id,proposal_id,submission_version)",&[]).await.unwrap();
-    let original: Value = saved.get(0);
-    let create: Value = saved.get(1);
-    let expected: String = saved.get(2);
-    let completed: chrono::DateTime<chrono::Utc> = saved.get(3);
-    let accepted_binding: Value = saved.get(4);
-    let retained_result: Value = saved.get(5);
-    let packet_key = registry_breg::proposal_workflow::ProposalKey::new(
-        registry_breg::proposal_workflow::EntityId::new("correct-name").unwrap(),
-        registry_breg::proposal_workflow::RecordId::new(submitted.id()).unwrap(),
+    let admin = &fixture.database.admin;
+    let id = uuid::Uuid::parse_str(submitted.id()).unwrap();
+    // Rewrite the carry row as v0.60.0 stored it: a whole closure proof.
+    assert_eq!(
+        admin
+            .execute(
+                "UPDATE registry_internal.registry_proposal_activation_compatibility
+                    SET closure_digest=$2, expected_policy='{}'::jsonb,
+                        accepted_binding='{}'::jsonb, proof_observed_at=now(),
+                        proof_valid_until=now() + interval '30 seconds'
+                  WHERE proposal_id=$1 AND activation_id::text=$3",
+                &[
+                    &id,
+                    &format!("sha256:{}", "d".repeat(64)),
+                    &identity.activation_id
+                ],
+            )
+            .await
+            .unwrap(),
+        1,
+        "the activation carried the submission under one ledger row"
     );
-    // This packet has a valid recomputed digest and matching state/queued
-    // digest. The independently authenticated old queued Review remains Required.
-    let mut downgraded = original.clone();
-    downgraded["reviewRequirement"] = json!({"type":"none"});
-    let mut digest_input = json!({"schema":"breg.proposal/v1","inputs":downgraded["inputs"],"inputTargets":downgraded["inputTargets"],
-        "proposal":packet_key,"submissionVersion":downgraded["submissionVersion"],"inputRevision":downgraded["inputRevision"],
-        "contractFingerprint":downgraded["contractFingerprint"],"originatingPackage":downgraded["originatingPackage"],
-        "review":downgraded["reviewRequirement"],"application":downgraded["applicationPolicy"],"systemGrantRevision":downgraded["systemGrantRevision"],
-        "planningBinding":downgraded["planningBinding"],"effects":downgraded["effects"]});
-    if let Some(value) = downgraded.get("applicationPreconditions") {
-        digest_input["applicationPreconditions"] = value.clone();
-    }
-    if let Some(value) = downgraded.get("attachments") {
-        digest_input["attachments"] = value.clone();
-    }
-    let bytes = registry_platform_canonical_json::canonicalize_json(&digest_input).unwrap();
-    let digest = format!(
-        "sha256:{}",
-        Sha256::digest(bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    );
-    downgraded["effectDigest"] = json!(digest);
-    let frozen: registry_breg::proposal_workflow::ProposalSnapshot =
-        serde_json::from_value(downgraded.clone()).unwrap();
-    frozen
-        .verify_digest(&packet_key)
-        .expect("negative reaches closure validation after valid packet digest");
-    fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_submissions SET snapshot=$1,effect_digest=$2",&[&downgraded,&digest]).await.unwrap();
-    fixture
-        .database
-        .admin
-        .execute(
-            "UPDATE registry_internal.registry_proposal_review_submissions SET proposal_digest=$1",
-            &[&digest],
-        )
-        .await
-        .unwrap();
-    let proof = registry_breg::proposal_retention::prepare_proposal_activation_compatibility(
-        &fixture.pool,
-        &fixture.identity,
-        &candidate,
-        &authority.registry,
-        std::time::Duration::from_secs(2),
+    let review = authority.registry.clone();
+    let current = configured_client(
+        &fixture,
+        package.registry().clone(),
+        identity.clone(),
+        0x61,
+        claims("author", "zone-a"),
+        move |mutations| mutations.with_review_result_source(review),
     )
     .await;
-    assert!(
-        proof.is_err(),
-        "frozen Review=None cannot reuse an authenticated Required closure"
-    );
-    fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_submissions SET snapshot=$1,effect_digest=$2",&[&original,&submitted.effect_digest().unwrap()]).await.unwrap();
-    fixture
-        .database
-        .admin
+    let contract = current
+        .client
+        .registry_contract(Some("clerk"))
+        .await
+        .unwrap();
+    let get = contract.value.select_proposal_get("clerk").unwrap();
+    let apply = |observed: &registry_breg_client::BRegProposal, name: &str| {
+        current
+            .client
+            .prepare_proposal(
+                observed,
+                "apply",
+                json!({"submissionVersion":observed.submission_version(),
+                    "effectDigest":observed.effect_digest().unwrap()}),
+                &key(name),
+            )
+            .unwrap()
+    };
+
+    // Every path that withdraws a submitted Proposal's Review also leaves
+    // Submitted or blocks it; activation blocks and withdraws together.
+    admin
         .execute(
-            "UPDATE registry_internal.registry_proposal_review_submissions SET proposal_digest=$1",
-            &[&submitted.effect_digest().unwrap()],
+            "UPDATE registry_internal.registry_proposal_review_submissions SET withdrawn=true
+              WHERE proposal_id=$1",
+            &[&id],
         )
         .await
         .unwrap();
-    for (field, value) in [
-        (
-            "subject",
-            json!({"source":"another-source","type":"proposal","id":submitted.id(),"version":"1","digest":submitted.effect_digest().unwrap()}),
-        ),
-        (
-            "context",
-            json!({"mode":"current-source","binding":{"reference":"breg:wrong:correct-name:other:1"}}),
-        ),
-        ("policy-id", json!("other-policy")),
-        ("policy-version", json!("2")),
-        (
-            "policy-digest",
-            json!(registry_review_client::ContentDigest::for_bytes(
-                b"other-policy"
-            )),
-        ),
-    ] {
-        let mut altered = create.clone();
-        if let Some(policy_field) = field.strip_prefix("policy-") {
-            altered["policy"][policy_field] = value;
-        } else {
-            altered[field] = value;
-        }
-        let request: registry_review_client::ReviewCreateRequest =
-            serde_json::from_value(altered.clone()).unwrap();
-        let recomputed = registry_review_client::submission_digest(
-            "proposal-producer",
-            "proposal-test",
-            &request,
-        )
-        .unwrap();
-        // Keep the local digest evidence internally consistent: the frozen
-        // expected policy must independently reject the substituted request.
-        let mut altered_binding = accepted_binding.clone();
-        altered_binding["submissionDigest"] = json!(recomputed);
-        let mut altered_result = retained_result.clone();
-        altered_result["submissionDigest"] = json!(recomputed);
-        fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_review_submissions SET create_request=$1,expected_submission_digest=$2,accepted_binding=$3",
-            &[&altered,&recomputed.as_str(),&altered_binding]).await.unwrap();
-        fixture
-            .database
-            .admin
-            .execute(
-                "UPDATE registry_internal.registry_proposal_review_results SET result=$1",
-                &[&altered_result],
-            )
-            .await
-            .unwrap();
-        let calls = authority.counts();
-        assert!(
-            registry_breg::proposal_retention::prepare_proposal_activation_compatibility(
-                &fixture.pool,
-                &fixture.identity,
-                &candidate,
-                &authority.registry,
-                std::time::Duration::from_secs(2)
-            )
-            .await
-            .is_err(),
-            "rebound {field} refuses"
-        );
-        assert_eq!(
-            authority.counts(),
-            calls,
-            "reject {field} before remote proof"
-        );
-        fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_review_submissions SET create_request=$1,expected_submission_digest=$2,accepted_binding=$3",&[&create,&expected,&accepted_binding]).await.unwrap();
-        fixture
-            .database
-            .admin
-            .execute(
-                "UPDATE registry_internal.registry_proposal_review_results SET result=$1",
-                &[&retained_result],
-            )
-            .await
-            .unwrap();
-    }
-    fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_review_results SET completed_at=completed_at+interval '1 microsecond'",&[]).await.unwrap();
-    assert!(
-        registry_breg::proposal_retention::prepare_proposal_activation_compatibility(
-            &fixture.pool,
-            &fixture.identity,
-            &candidate,
-            &authority.registry,
-            std::time::Duration::from_secs(2)
-        )
-        .await
-        .is_err(),
-        "result column timestamp must equal immutable result"
-    );
-    fixture
-        .database
-        .admin
+    admin
         .execute(
-            "UPDATE registry_internal.registry_proposal_review_results SET completed_at=$1",
-            &[&completed],
+            "UPDATE registry_internal.registry_proposal_state
+                SET blocked_reason='package-changed', blocked_detail='statement-missing'
+              WHERE proposal_id=$1",
+            &[&id],
         )
         .await
         .unwrap();
-    let count:i64=fixture.database.admin.query_one("SELECT count(*)::bigint FROM registry_internal.registry_proposal_activation_compatibility",&[]).await.unwrap().get(0);
-    assert_eq!(count, 0, "no negative proof persists compatibility");
+    let observed = current
+        .client
+        .get_proposal(&get, submitted.id())
+        .await
+        .unwrap()
+        .value;
+    assert!(
+        !observed
+            .link("apply")
+            .unwrap()
+            .availability()
+            .unwrap()
+            .available,
+        "a withdrawn Review authorizes no Apply under a closure row"
+    );
+    let response = registry_platform_httputil::reqwest_client()
+        .post(format!(
+            "{}/v1/proposals/{}/apply?accessProfile=clerk",
+            current.base_url,
+            submitted.id()
+        ))
+        .header("idempotency-key", "closure-row-withdrawn-apply")
+        .header(
+            "if-match",
+            serde_json::to_value(&observed).unwrap()["links"]["apply"]["ifMatch"]
+                .as_str()
+                .unwrap(),
+        )
+        .json(&json!({"submissionVersion":observed.submission_version(),
+            "effectDigest":observed.effect_digest().unwrap()}))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
     assert_eq!(
-        authority.counts().1,
-        0,
-        "tampered closure refuses before HTTP proof reads"
+        status,
+        reqwest::StatusCode::PRECONDITION_FAILED,
+        "the gate refuses the blocked submission whose Review activation withdrew"
     );
+    assert_eq!(
+        admin
+            .query_one(
+                "SELECT state FROM registry_internal.registry_proposal_state WHERE proposal_id=$1",
+                &[&id],
+            )
+            .await
+            .unwrap()
+            .get::<_, String>(0),
+        "submitted"
+    );
+
+    admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_review_submissions SET withdrawn=false
+              WHERE proposal_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_state
+                SET blocked_reason=NULL, blocked_detail=NULL WHERE proposal_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    let observed = current
+        .client
+        .get_proposal(&get, submitted.id())
+        .await
+        .unwrap()
+        .value;
+    let applied = current
+        .client
+        .execute_proposal(&apply(&observed, "closure-row-apply"))
+        .await
+        .expect("the closure row admits the approved submission")
+        .value;
+    assert_eq!(applied.state(), BRegProposalState::Applied);
+    drop(current);
     fixture.finish().await;
 }
 
@@ -10027,173 +9971,6 @@ async fn a_refused_apply_block_stays_until_a_changed_action_replaces_it() {
     let rebased = client.execute_proposal(&rebase).await.unwrap().value;
     assert_eq!(rebased.state(), BRegProposalState::Draft);
     fixture.finish().await;
-}
-
-#[cfg(feature = "tooling")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn incompatible_or_expired_inventory_cannot_activate_or_change_proposals_and_records() {
-    use registry_breg::migration::{
-        apply_verified_package, ActivationDeployment, ApplyPrecondition, ApplyRoles, ApplyTimeouts,
-        ApplyVerifiedPackageRequest,
-    };
-    use std::time::Duration;
-    for expired in [false, true] {
-        let mut source = registry_source(true);
-        source["reviewAuthorities"] =
-            json!({"local-review": {"protocol":"id.registrystack.org/protocols/review/v1"}});
-        let old_policy = json!({"id":"name-correction","version":"1","digest":format!("sha256:{}","b".repeat(64))});
-        source["actions"]["correct-name"]["execution"]["proposal"]["review"] = json!({"type":"required","authority":"local-review","source":"proposal-test","policy":old_policy});
-        let authority = proposal_review_authority::LocalAuthority::start(
-            serde_json::from_value(old_policy).unwrap(),
-        )
-        .await;
-        let configured = authority.registry.clone();
-        let fixture = client_http::ClientFixture::start_with_mutations(
-            compile(source.clone()),
-            claims("author", "zone-a"),
-            move |mutations| mutations.with_review_result_source(configured),
-        )
-        .await;
-        let draft = start(
-            &fixture,
-            "Refused activation keeps original work",
-            if expired {
-                "expired-proof-start"
-            } else {
-                "wrong-proof-start"
-            },
-        )
-        .await;
-        let submit = fixture
-            .http
-            .client
-            .prepare_proposal(&draft, "submit", json!({}), &key("rollback-submit"))
-            .unwrap();
-        fixture.http.client.execute_proposal(&submit).await.unwrap();
-        assert!(
-            registry_breg::review_store::run_review_authority_once_for_test(
-                &fixture.pool,
-                &authority.registry,
-                &fixture.mutations,
-            )
-            .await
-            .unwrap()
-        );
-        assert!(
-            registry_breg::review_store::run_review_authority_once_for_test(
-                &fixture.pool,
-                &authority.registry,
-                &fixture.mutations,
-            )
-            .await
-            .unwrap()
-        );
-        let original: Value = fixture
-            .database
-            .admin
-            .query_one(
-                "SELECT snapshot FROM registry_internal.registry_proposal_submissions",
-                &[],
-            )
-            .await
-            .unwrap()
-            .get(0);
-        let before:i64=fixture.database.admin.query_one("SELECT count(*)::bigint FROM registry_internal.registry_migrations WHERE outcome='applied'",&[]).await.unwrap().get(0);
-        let table = &fixture.registry.entities()["target"].physical_table;
-        let before_records:Value=fixture.database.admin.query_one(&format!("SELECT jsonb_agg(to_jsonb(t) ORDER BY record_id) FROM registry_data.\"{table}\" t"),&[]).await.unwrap().get(0);
-        source["actions"]["correct-name"]["execution"]["proposal"]["review"]["policy"]["digest"] =
-            json!(format!("sha256:{}", "c".repeat(64)));
-        let candidate = proposal_activation::verified_successor(
-            &fixture,
-            &fixture.registry,
-            &fixture.identity,
-            &proposal_activation::stating(&source, "correct-name", "continue"),
-        )
-        .await;
-        let inventory =
-            registry_breg::proposal_retention::prepare_proposal_activation_compatibility(
-                &fixture.pool,
-                &fixture.identity,
-                &candidate,
-                &authority.registry,
-                Duration::from_secs(2),
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            authority.counts().1,
-            1,
-            "genuine accepted closure was authenticated before the negative"
-        );
-        let other;
-        let requested = if expired {
-            // Validity is an engine-owned 30s bound. No editable/deserialized
-            // proof or testing bypass controls its timestamp.
-            tokio::time::sleep(Duration::from_secs(31)).await;
-            &candidate
-        } else {
-            let mut unrelated = source.clone();
-            unrelated["actions"]["correct-name"]["label"] = json!("Different candidate package");
-            other = proposal_activation::verified_successor(
-                &fixture,
-                &fixture.registry,
-                &fixture.identity,
-                &proposal_activation::stating(&unrelated, "correct-name", "continue"),
-            )
-            .await;
-            assert_ne!(candidate.package_digest(), other.package_digest());
-            &other
-        };
-        let result = apply_verified_package(
-            ApplyVerifiedPackageRequest::new(
-                &fixture.database.migration_config,
-                requested,
-                ActivationDeployment::new(
-                    "local",
-                    "refused-compatibility-proof",
-                    &fixture.identity.database_id,
-                ),
-                ApplyPrecondition::Successor {
-                    current: &fixture.identity,
-                },
-                ApplyRoles::new(
-                    &fixture.database.migration_role,
-                    &fixture.database.runtime_role,
-                ),
-                ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(10)).unwrap(),
-                fixture.database.activation_audit(),
-            )
-            .with_proposal_activation_compatibility(&inventory),
-        )
-        .await;
-        assert!(
-            result.is_err(),
-            "wrong or expired opaque proof cannot activate"
-        );
-        let state=fixture.database.admin.query_one("SELECT active_package_digest,active_activation_id::text,maintenance_status FROM registry_internal.registry_state WHERE singleton",&[]).await.unwrap();
-        assert_eq!(state.get::<_, String>(0), fixture.identity.package_digest);
-        assert_eq!(state.get::<_, String>(1), fixture.identity.activation_id);
-        assert!(
-            matches!(state.get::<_, String>(2).as_str(), "ready" | "failed"),
-            "the attempted maintenance may record failure"
-        );
-        let after:i64=fixture.database.admin.query_one("SELECT count(*)::bigint FROM registry_internal.registry_migrations WHERE outcome='applied'",&[]).await.unwrap().get(0);
-        assert_eq!(after, before, "no successful activation ledger entry");
-        let row=fixture.database.admin.query_one("SELECT p.snapshot,s.blocked_reason,
-            (SELECT count(*) FROM registry_internal.registry_proposal_activation_compatibility),
-            (SELECT count(*) FROM registry_internal.registry_proposal_applications)
-            FROM registry_internal.registry_proposal_submissions p JOIN registry_internal.registry_proposal_state s USING(action_id,proposal_id,submission_version)",&[]).await.unwrap();
-        assert_eq!(row.get::<_, Value>(0), original);
-        assert!(row.get::<_, Option<String>>(1).is_none());
-        assert_eq!(row.get::<_, i64>(2), 0);
-        assert_eq!(row.get::<_, i64>(3), 0);
-        let after_records:Value=fixture.database.admin.query_one(&format!("SELECT jsonb_agg(to_jsonb(t) ORDER BY record_id) FROM registry_data.\"{table}\" t"),&[]).await.unwrap().get(0);
-        assert_eq!(
-            after_records, before_records,
-            "refused activation preserves exact Record rows"
-        );
-        fixture.finish().await;
-    }
 }
 
 #[test]
@@ -10966,6 +10743,11 @@ async fn standing_officer_grant_revises_only_named_inputs_and_withdraws_exact_re
         .unwrap()
         .value;
     assert_eq!(revised.submission_version(), 2);
+    assert_eq!(
+        revised.state(),
+        BRegProposalState::Draft,
+        "Revise withdraws the Review only while leaving Submitted"
+    );
     let history = officer
         .client
         .read_proposal_submission(&revised, 1)

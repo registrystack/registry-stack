@@ -432,30 +432,37 @@ pub(crate) fn caller_write_fields(
     fields
 }
 
-/// A frozen submission the active activation carried under the Action
-/// revision it runs. A row without a closure proof records an Action the
-/// activation found unchanged; a row with one records an accepted-Review
-/// closure, which holds only while that Review binding is not withdrawn.
-fn carried_across_activation_expression() -> String {
-    format!("EXISTS (
+/// A frozen submission that is not blocked and that the active activation
+/// carried under the Action revision `current_revision` names: a ledger row
+/// binding the exact frozen submission to that revision. The row-level
+/// policies and the Rust gate share this one condition; a block is never
+/// lifted by a row. `grant` is the condition on the row's current system
+/// grant revision. Reads `p_state` and `p_frozen` from the enclosing query.
+pub(crate) fn carried_submission_sql(current_revision: &str, grant: &str) -> String {
+    format!(
+        "(p_state.blocked_reason IS NULL AND EXISTS (
               SELECT 1 FROM registry_internal.registry_proposal_activation_compatibility c
               JOIN registry_internal.registry_state active ON active.singleton
               WHERE c.action_id=p_frozen.action_id AND c.proposal_id=p_frozen.proposal_id
                 AND c.submission_version=p_frozen.submission_version AND c.effect_digest=p_frozen.effect_digest
                 AND c.frozen_action_revision=p_state.action_revision
-                AND c.current_action_revision=({CONTEXT} ->> 'actionRevision')
+                AND c.current_action_revision={current_revision}
                 AND c.frozen_system_grant_revision IS NOT DISTINCT FROM (p_frozen.snapshot ->> 'systemGrantRevision')
-                AND ({CONTEXT} ->> 'actorKind'='caller' OR
-                     c.current_system_grant_revision=({CONTEXT} ->> 'systemGrantRevision'))
+                AND ({grant})
                 AND c.candidate_package_digest=active.active_package_digest
                 AND c.activation_id=active.active_activation_id
-                AND (c.closure_digest IS NULL OR EXISTS (
-                    SELECT 1 FROM registry_internal.registry_proposal_review_submissions q
-                    WHERE q.action_id=c.action_id AND q.proposal_id=c.proposal_id
-                      AND q.submission_version=c.submission_version
-                      AND c.expected_policy=q.expected_policy AND c.accepted_binding=q.accepted_binding
-                      AND NOT q.withdrawn))
-          )")
+          ))"
+    )
+}
+
+fn carried_across_activation_expression() -> String {
+    carried_submission_sql(
+        &format!("({CONTEXT} ->> 'actionRevision')"),
+        &format!(
+            "{CONTEXT} ->> 'actorKind'='caller' OR
+                     c.current_system_grant_revision=({CONTEXT} ->> 'systemGrantRevision')"
+        ),
+    )
 }
 
 fn frozen_read_target_expression(applied: bool) -> String {

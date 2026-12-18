@@ -20,7 +20,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from stack_operator import (
-    BREG_SUCCESSOR_WARNINGS, CommandFailed, CommandTimedOut, Installation, OperationError, activation_action,
+    CommandFailed, CommandTimedOut, Installation, OperationError, activation_action,
     command_output, main, operator_reference,
     rendered_operation, require_install_retry, release_values, successor_job_values, verify_active,
     verify_backup_receipt,
@@ -860,11 +860,6 @@ class BundleConfigMapTest(unittest.TestCase):
 
 
 class JobReportTest(unittest.TestCase):
-    WARNINGS = (
-        "warning: Review authority bindings are absent; affected retained Proposals will require rebase or cancellation after activation.",
-        "warning: The retained Review closure could not be verified; affected Proposals will require rebase or cancellation after activation.",
-    )
-
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -898,28 +893,16 @@ class JobReportTest(unittest.TestCase):
         with redirect_stderr(self.stderr):
             return self.job_runner(output, terminal).job(kind, DIGEST)
 
-    def test_completed_successor_preserves_an_exact_review_warning(self):
-        for warning in self.WARNINGS:
-            for position, output in (
-                ("before", f"{warning}\n{self.stdout}\n"),
-                ("between", self.stdout.replace("{\n", f"{{\n{warning}\n", 1)),
-                ("after", f"{self.stdout}\n{warning}\n"),
-            ):
-                with self.subTest(warning=warning, position=position):
-                    self.assertEqual(self.run_job(output), (self.report, DIGEST))
-                    self.assertEqual(self.stderr.getvalue(), warning + "\n")
-
     def test_plain_structured_report_remains_supported(self):
         self.assertEqual(self.run_job(self.stdout), (self.report, DIGEST))
         self.assertEqual(self.stderr.getvalue(), "")
 
     def test_rejects_malformed_or_ambiguous_job_logs(self):
-        warning = self.WARNINGS[0]
+        warning = "warning: unknown text"
         cases = {
-            "unknown preamble": f"warning: unknown text\n{self.stdout}",
-            "trailing junk": f"{warning}\n{self.stdout}\nother output",
-            "two warnings": f"{warning}\n{self.WARNINGS[1]}\n{self.stdout}",
-            "two reports": f"{warning}\n{self.stdout}\n{self.stdout}",
+            "preamble": f"{warning}\n{self.stdout}",
+            "trailing junk": f"{self.stdout}\nother output",
+            "two reports": f"{self.stdout}\n{self.stdout}",
             "no report": f"{warning}\n",
             "array": f"[{self.stdout}]",
             "duplicate outcome": self.stdout.replace('"ok": true', '"ok": false, "ok": true'),
@@ -928,18 +911,16 @@ class JobReportTest(unittest.TestCase):
         for description, output in cases.items():
             with self.subTest(description=description), self.assertRaises(OperationError):
                 self.run_job(output)
-        with self.assertRaises(OperationError):
-            self.run_job(f"{warning}\n{self.stdout}", kind="status")
 
     def test_success_report_cannot_override_a_failed_job(self):
         with self.assertRaisesRegex(OperationError, "BReg apply-successor failed"):
-            self.run_job(f"{self.WARNINGS[0]}\n{self.stdout}", terminal="Failed")
+            self.run_job(self.stdout, terminal="Failed")
 
     def test_completed_job_still_refuses_a_reported_failure(self):
         failure = {**self.report, "ok": False, "diagnostics": [{"code": "apply.synthetic-refusal"}]}
         with self.assertRaisesRegex(OperationError, r"failed .*\(apply\.synthetic-refusal\)"):
-            self.run_job(f"{self.WARNINGS[0]}\n{json.dumps(failure)}")
-        self.assertEqual(self.stderr.getvalue(), self.WARNINGS[0] + "\n")
+            self.run_job(json.dumps(failure))
+        self.assertEqual(self.stderr.getvalue(), "")
 
     def test_wrong_package_is_refused_before_creating_a_job(self):
         installation = self.job_runner(self.stdout, "Complete")
@@ -947,11 +928,9 @@ class JobReportTest(unittest.TestCase):
             installation.job("apply-successor", OTHER_DIGEST)
         installation.kubectl.assert_not_called()
 
-    def test_accepted_warnings_are_the_ones_bregctl_prints(self):
+    def test_bregctl_apply_prints_no_warning_beside_its_report(self):
         source = (REPOSITORY / "crates/registry-bregctl/src/apply_lifecycle.rs").read_text()
-        printed = re.findall(r'eprintln!\(\s*"(warning: [^"\\]*)"\s*\);', source)
-        self.assertEqual(sorted(printed), sorted(BREG_SUCCESSOR_WARNINGS))
-        self.assertEqual(sorted(self.WARNINGS), sorted(BREG_SUCCESSOR_WARNINGS))
+        self.assertEqual(re.findall(r'eprintln!\(\s*"(warning: [^"\\]*)"', source), [])
 
 
 class JobLifecycleTest(unittest.TestCase):

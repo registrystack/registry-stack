@@ -6,13 +6,7 @@
 mod activation;
 #[path = "proposal_retention/carry.rs"]
 mod carry;
-pub(crate) use activation::{
-    install_activation_compatibility, submission_admission, submission_is_compatible,
-    verify_activation_compatibility_freshness, SubmissionAdmission,
-};
-pub use activation::{
-    prepare_proposal_activation_compatibility, ProposalActivationCompatibilityInventory,
-};
+pub(crate) use activation::{submission_admission, SubmissionAdmission};
 #[cfg(feature = "tooling")]
 pub(crate) use carry::carries_any_frozen_work;
 pub(crate) use carry::{open_work_statements, ActivationCarry};
@@ -584,7 +578,7 @@ impl ProposalRetentionOperatorService {
                           WHERE c.action_id = p.action_id AND c.proposal_id = p.proposal_id
                             AND c.submission_version = p.submission_version
                             AND c.frozen_action_revision = p.contract_fingerprint
-                            AND c.effect_digest = p.effect_digest AND c.closure_digest IS NULL
+                            AND c.effect_digest = p.effect_digest
                             AND c.candidate_package_digest = active.active_package_digest
                             AND c.activation_id = active.active_activation_id)
                    FROM registry_internal.registry_proposal_state s

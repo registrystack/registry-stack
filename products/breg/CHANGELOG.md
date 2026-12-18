@@ -280,6 +280,25 @@
   the field. A retain-plaintext-history flip refuses while such a snapshot
   is open, the backfill preflight counts it, and the erase-and-rebaseline
   lifecycle erases it.
+- Changed: a reviewed migration whose successor changes only an Action's
+  review policy states `openWork: continue` for that Action to keep its open
+  submitted Proposals and their approved Review; without the statement they
+  block for Rebase and fresh Review. Activation no longer carries them by
+  reading retained Reviews from the Review authority.
+  Apply, Retry and the automatic worker admit a submission frozen under
+  another Action revision only while it is not blocked and the active
+  activation's ledger row binds its exact frozen effects; the target Record
+  row policies apply the same condition. A ledger row written by v0.60.0
+  with a closure proof is read as such a row.
+- BREAKING: `bregctl apply` no longer reads retained Reviews from the Review
+  authority before activation, prints no warning about absent Review
+  authority bindings or an unverifiable Review closure, and no longer reports
+  `apply.proposal-compatibility.refused`; the Rust API
+  `registry_breg::proposal_retention::{prepare_proposal_activation_compatibility,
+  ProposalActivationCompatibilityInventory}`,
+  `ApplyVerifiedPackageRequest::with_proposal_activation_compatibility` and
+  `ReconcileRequest::proposal_activation_compatibility_inventory`
+  are removed.
 - Changed: activation carries open submitted Proposals across a changed
   Proposal Action when the change is to its Plan, inputs, messages or
   display, and across a change to its commit guards, commit evidence rules,

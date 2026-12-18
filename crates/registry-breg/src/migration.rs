@@ -630,6 +630,8 @@ impl<'a> DestructiveBackupEvidence<'a> {
 #[doc(hidden)]
 pub enum ReviewedMigrationFaultPoint {
     AfterCommittedChunk(u64),
+    /// Refuse the final activation after the compiled catalog committed.
+    BeforeActivation,
 }
 
 impl ApplyTimeouts {
@@ -976,10 +978,9 @@ pub struct ApplyVerifiedPackageRequest<'a> {
     verified_predecessor: Option<&'a VerifiedPredecessorPackage>,
     event_destination_compatibility_inventory: Option<&'a EventDestinationCompatibilityInventory>,
     event_destinations: Option<&'a crate::event_destination::ActivatedEventDestinationRegistry>,
-    proposal_activation_compatibility_inventory:
-        Option<&'a crate::proposal_retention::ProposalActivationCompatibilityInventory>,
     field_encryption: Option<AppliedFieldEncryptionKeySource<'a>>,
     fault_after_committed_chunks: Option<u64>,
+    fault_before_activation: bool,
     audit: Option<RegistryAudit>,
     operator_reference: Option<&'a str>,
 }
@@ -1026,9 +1027,9 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
             verified_predecessor: None,
             event_destination_compatibility_inventory: None,
             event_destinations: None,
-            proposal_activation_compatibility_inventory: None,
             field_encryption: None,
             fault_after_committed_chunks: None,
+            fault_before_activation: false,
             audit: Some(audit),
             operator_reference: None,
         }
@@ -1058,22 +1059,12 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
             verified_predecessor: None,
             event_destination_compatibility_inventory: None,
             event_destinations: None,
-            proposal_activation_compatibility_inventory: None,
             field_encryption: None,
             fault_after_committed_chunks: None,
+            fault_before_activation: false,
             audit: None,
             operator_reference: None,
         }
-    }
-
-    /// Attach an opaque, fresh engine proof for retaining exact old Review closures.
-    #[must_use]
-    pub fn with_proposal_activation_compatibility(
-        mut self,
-        inventory: &'a crate::proposal_retention::ProposalActivationCompatibilityInventory,
-    ) -> Self {
-        self.proposal_activation_compatibility_inventory = Some(inventory);
-        self
     }
 
     /// Bind the operator's reference for this activation. The ledger and the
@@ -1195,9 +1186,12 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
     #[must_use]
     #[doc(hidden)]
     pub fn with_fault_for_test(mut self, fault: ReviewedMigrationFaultPoint) -> Self {
-        self.fault_after_committed_chunks = match fault {
-            ReviewedMigrationFaultPoint::AfterCommittedChunk(chunks) => Some(chunks),
-        };
+        match fault {
+            ReviewedMigrationFaultPoint::AfterCommittedChunk(chunks) => {
+                self.fault_after_committed_chunks = Some(chunks);
+            }
+            ReviewedMigrationFaultPoint::BeforeActivation => self.fault_before_activation = true,
+        }
         self
     }
 }
@@ -2104,7 +2098,6 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
         let superseded = match connection
             .activate_role_change(
                 request.package.registry(),
-                request.proposal_activation_compatibility_inventory,
                 request.verified_predecessor_baseline(),
                 request.activation_events(),
                 current,
@@ -2256,22 +2249,25 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
             return fail_with_error_and_release(connection, attempt, &target, &ledger, error).await;
         }
     }
-    let activation_result = connection
-        .activate_verified_package(
-            registry,
-            request.proposal_activation_compatibility_inventory,
-            request.verified_predecessor_baseline(),
-            &crate::proposal_retention::open_work_statements(
-                request.package.reviewed_migration_plan(),
+    let activation_result = if request.fault_before_activation {
+        Err(crate::postgres::PostgresKernelError::RegistryUnavailable)
+    } else {
+        connection
+            .activate_verified_package(
                 registry,
-            ),
-            request.activation_events(),
-            current,
-            successor_history.and_then(|(_, descriptor)| descriptor),
-            &target,
-            transition(),
-        )
-        .await;
+                request.verified_predecessor_baseline(),
+                &crate::proposal_retention::open_work_statements(
+                    request.package.reviewed_migration_plan(),
+                    registry,
+                ),
+                request.activation_events(),
+                current,
+                successor_history.and_then(|(_, descriptor)| descriptor),
+                &target,
+                transition(),
+            )
+            .await
+    };
     let superseded = match activation_result {
         Ok(superseded) => superseded,
         Err(error) => {

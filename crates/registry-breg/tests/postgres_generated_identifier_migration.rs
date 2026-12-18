@@ -148,7 +148,6 @@ async fn false_reviewed_precondition_preserves_the_predecessor_catalog() {
             .expect("reconciliation timeouts are bounded"),
         audit: ReconcileAudit::Assess(audit.profile()),
         operator_reference: "false-generated-identifier-precondition",
-        proposal_activation_compatibility_inventory: None,
         events: registry_breg::proposal_events::ActivationEventCapture::new("reconcile-test"),
     })
     .await

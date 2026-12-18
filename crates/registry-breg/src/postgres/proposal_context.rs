@@ -207,16 +207,16 @@ impl ProposalAuthority {
         if !proposal.application.is_automatic()
             || grant.action_id != action.id
             || grant.action_revision != action.definition_revision
-            || !crate::proposal_retention::submission_is_compatible(
+            || crate::proposal_retention::submission_admission(
                 transaction,
                 expected,
-                registry.registry_id(),
                 action,
                 proposal_id,
                 frozen,
             )
             .await
             .map_err(|_| invalid_context())?
+            .is_none()
             || (frozen.contract_fingerprint().as_str() == action.definition_revision
                 && frozen.system_grant_revision() != Some(grant.revision.as_str()))
         {
