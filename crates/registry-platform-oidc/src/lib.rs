@@ -14,6 +14,8 @@ mod diagnostics;
 mod identity_facts;
 pub use identity_facts::call_context_facts;
 mod issuer_set;
+mod remote_jwks;
+use remote_jwks::{parse_remote_jwks, RemoteKeySet};
 pub mod mandate;
 mod static_jwks;
 pub use static_jwks::{public_jwks_document, StaticJwksError};
@@ -432,6 +434,9 @@ struct JwksState {
     /// against keys it can no longer confirm. Nothing else would say so: every
     /// such request succeeds.
     tolerating_since: Option<Instant>,
+    /// How many keys the last accepted fetch held that could not be parsed
+    /// and were left out of `keys`.
+    skipped_keys: usize,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -663,6 +668,18 @@ impl JwksFetcher {
             .await
             .tolerating_since
             .map(|since| now.duration_since(since))
+    }
+
+    /// How many keys in the key set last fetched were left out because they
+    /// could not be parsed: a key type or curve this crate does not know, or
+    /// a key with a member missing or malformed.
+    ///
+    /// An issuer may publish such keys beside the ones it signs with, and they
+    /// are ignored. Exposed so the deployment can report them: a token whose
+    /// `kid` names one fails as an unknown key, and nothing else would say why.
+    /// The count carries no key material and no `kid`.
+    pub async fn skipped_key_count(&self) -> usize {
+        self.state.read().await.skipped_keys
     }
 
     /// The oldest a key set may be and still be served during an outage.
@@ -918,7 +935,7 @@ impl JwksFetcher {
     }
 
     async fn refresh(&self, forced: bool) -> Result<(), OidcError> {
-        let jwks = match &self.source {
+        let fetched = match &self.source {
             JwksSource::Http {
                 jwks_uri,
                 fetch_url_policy,
@@ -938,17 +955,20 @@ impl JwksFetcher {
                     return Err(OidcError::HttpStatus(resp.status().as_u16()));
                 }
                 let body = read_bounded(resp, self.config.max_doc_bytes.max(1)).await?;
-                serde_json::from_slice(&body).map_err(|_| OidcError::Parse)?
+                parse_remote_jwks(&body)?
             }
-            JwksSource::Static(jwks) => jwks.clone(),
+            JwksSource::Static(jwks) => RemoteKeySet {
+                keys: jwks
+                    .keys
+                    .iter()
+                    .filter_map(|jwk| jwk.common.key_id.clone().map(|kid| (kid, jwk.clone())))
+                    .collect(),
+                skipped: 0,
+            },
         };
-        let keys = jwks
-            .keys
-            .into_iter()
-            .filter_map(|jwk| jwk.common.key_id.clone().map(|kid| (kid, jwk)))
-            .collect();
         let mut state = self.state.write().await;
-        state.keys = keys;
+        state.keys = fetched.keys;
+        state.skipped_keys = fetched.skipped;
         state.fetched_at = Some(Instant::now());
         state.negative.clear();
         state.tolerating_since = None;

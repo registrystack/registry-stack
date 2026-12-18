@@ -7,6 +7,13 @@ OIDC discovery, JWKS caching, and JWT verification for registry services.
 - Discovery document fetch and validation.
 - JWKS fetching with positive cache, bounded negative `kid` cache,
   singleflight refreshes, and forced refresh cooldowns.
+- A fetched key set is parsed key by key. A key whose type, curve or members
+  the JWK parser does not accept, such as an `AKP` ML-DSA key or an `OKP`
+  X25519 key, is left out and counted by `JwksFetcher::skipped_key_count`. It
+  never replaces a usable key with the same `kid`, and a token naming it fails
+  as `OidcError::UnknownKid`. A set with no usable key is a failed refresh
+  (`OidcError::EmptyKeySet`), so outage tolerance applies. An operator-authored
+  static key set (`parse_static_jwks`) stays strict and names the key it refuses.
 - Fetch URL policy integration through `registry-platform-httputil`.
 - JWT verification with issuer, audience, algorithm, `typ`, `kid`, time, client,
   and scope handling.
