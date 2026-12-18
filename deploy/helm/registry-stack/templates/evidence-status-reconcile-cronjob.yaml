@@ -1,0 +1,278 @@
+{{- $reconcile := .Values.evidence.credentialStatus.reconcile }}
+{{- if and .Values.evidence.enabled $reconcile.schedule }}
+{{- $name := printf "%s-status-reconcile" (include "registry-stack.evidenceName" .) | trunc 52 | trimSuffix "-" }}
+{{- $extract := "/run/registry-status-extract" }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "registry-stack.labels" . | nindent 4 }}
+    app.kubernetes.io/component: evidence-status-reconcile
+spec:
+  schedule: {{ $reconcile.schedule | quote }}
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        metadata:
+          labels:
+            {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "evidence-status-reconcile") | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            {{- include "registry-stack.podSecurityContext" . | nindent 12 }}
+          {{- include "registry-stack.imagePullSecrets" . | nindent 10 }}
+          initContainers:
+            # bregctl refuses a key file behind a symbolic link or not owned
+            # by its user, so the key is copied out of the Secret first.
+            - name: stage-client-key
+              image: {{ include "registry-stack.image" .Values.staging.image | quote }}
+              imagePullPolicy: IfNotPresent
+              command: ["/bin/sh", "-ec"]
+              args:
+                - |
+                  umask 077
+                  mkdir -p /work/client-key/private
+                  cp /staging/client-key/private.jwk /work/client-key/private/private.jwk
+                  chmod 0700 /work/client-key/private
+                  chmod 0400 /work/client-key/private/private.jwk
+              securityContext:
+                {{- include "registry-stack.containerSecurityContext" . | nindent 16 }}
+              resources:
+                {{- toYaml .Values.staging.resources | nindent 16 }}
+              volumeMounts:
+                - name: client-key-source
+                  mountPath: /staging/client-key
+                  readOnly: true
+                - name: client-key-private
+                  mountPath: /work/client-key
+            - name: stage-evidence-inputs
+              image: {{ include "registry-stack.image" .Values.staging.image | quote }}
+              imagePullPolicy: IfNotPresent
+              command: ["/bin/sh", "-ec"]
+              args:
+                - |
+                  umask 077
+                  mkdir -p /work/runtime/private /work/secrets/private
+                  cp /staging/runtime/runtime.yaml /work/runtime/private/runtime.yaml
+                  for source in /staging/secrets/*; do
+                    [ -f "$source" ] || continue
+                    target="/work/secrets/private/${source##*/}"
+                    [ ! -e "$target" ]
+                    cp "$source" "$target"
+                    chmod 0400 "$target"
+                  done
+                  chmod 0700 /work/runtime/private /work/secrets/private
+                  chmod 0400 /work/runtime/private/runtime.yaml
+              securityContext:
+                {{- include "registry-stack.containerSecurityContext" . | nindent 16 }}
+              resources:
+                {{- toYaml .Values.staging.resources | nindent 16 }}
+              volumeMounts:
+                - name: runtime-source
+                  mountPath: /staging/runtime
+                  readOnly: true
+                - name: runtime-secret-source
+                  mountPath: /staging/secrets
+                  readOnly: true
+                - name: runtime-private
+                  mountPath: /work/runtime
+                - name: secret-private
+                  mountPath: /work/secrets
+            - name: status-extract
+              image: {{ include "registry-stack.image" .Values.breg.image | quote }}
+              imagePullPolicy: {{ .Values.breg.image.pullPolicy }}
+              command:
+                - /usr/local/bin/bregctl
+              args:
+                - data
+                - status-extract
+                - --package
+                - {{ .Values.breg.package.mountPath | quote }}
+                - --breg-url
+                - {{ $reconcile.bregUrl | quote }}
+                - --token-endpoint
+                - {{ $reconcile.tokenEndpoint | quote }}
+                - --client-id
+                - {{ $reconcile.clientId | quote }}
+                - --issuer
+                - {{ $reconcile.issuer | quote }}
+                - --resource
+                - {{ $reconcile.resource | quote }}
+                {{- range $reconcile.scopes }}
+                - --scope
+                - {{ . | quote }}
+                {{- end }}
+                - --client-key-file
+                - /run/secrets/status-extract/private.jwk
+                - --record-type
+                - {{ $reconcile.recordType | quote }}
+                - --profile
+                - {{ $reconcile.profile | quote }}
+                {{- range $reconcile.fields }}
+                - --field
+                - {{ . | quote }}
+                {{- end }}
+                - --status-field
+                - {{ $reconcile.statusField | quote }}
+                - --publisher
+                - {{ $reconcile.publisher | quote }}
+                - --mapping
+                - {{ $reconcile.mapping | quote }}
+                - --output
+                - {{ printf "%s/extract.jsonl" $extract | quote }}
+              securityContext:
+                {{- include "registry-stack.containerSecurityContext" . | nindent 16 }}
+              resources:
+                {{- toYaml .Values.breg.resources | nindent 16 }}
+              volumeMounts:
+                - name: client-key-private
+                  mountPath: /run/secrets/status-extract
+                  subPath: private
+                  readOnly: true
+                - name: package
+                  mountPath: {{ .Values.breg.package.mountPath }}
+                  {{- with .Values.breg.package.subPath }}
+                  subPath: {{ . | quote }}
+                  {{- end }}
+                  readOnly: true
+                - name: extract
+                  mountPath: {{ $extract }}
+          containers:
+            - name: reconcile
+              image: {{ include "registry-stack.image" .Values.evidence.image | quote }}
+              imagePullPolicy: {{ .Values.evidence.image.pullPolicy }}
+              command:
+                - /usr/local/bin/evidence
+              args:
+                - credential-status
+                - reconcile
+                - --runtime-config
+                - /etc/registry-evidence/runtime.yaml
+                - --requirement
+                - {{ $reconcile.requirement | quote }}
+                - --extract
+                - {{ printf "%s/extract.jsonl" $extract | quote }}
+              securityContext:
+                {{- include "registry-stack.containerSecurityContext" . | nindent 16 }}
+              resources:
+                {{- toYaml .Values.evidence.resources | nindent 16 }}
+              volumeMounts:
+                - name: runtime-private
+                  mountPath: /etc/registry-evidence/runtime.yaml
+                  subPath: private/runtime.yaml
+                  readOnly: true
+                - name: secret-private
+                  mountPath: /run/secrets/registry-evidence
+                  subPath: private
+                  readOnly: true
+                - name: bundle
+                  mountPath: {{ .Values.evidence.bundle.mountPath }}
+                  readOnly: true
+                - name: audit
+                  mountPath: {{ .Values.evidence.audit.mountPath }}
+                - name: extract
+                  mountPath: {{ $extract }}
+          volumes:
+            - name: client-key-source
+              secret:
+                secretName: {{ $reconcile.privateJwkSecretName }}
+                defaultMode: 0444
+                items:
+                  - key: private.jwk
+                    path: private.jwk
+            - name: client-key-private
+              emptyDir:
+                medium: Memory
+            - name: runtime-source
+              configMap:
+                name: {{ .Values.evidence.runtimeConfig.configMapName }}
+                defaultMode: 0444
+                items:
+                  - key: {{ .Values.evidence.runtimeConfig.key }}
+                    path: runtime.yaml
+            - name: runtime-secret-source
+              secret:
+                secretName: {{ .Values.evidence.runtimeSecrets.secretName }}
+                defaultMode: 0444
+            - name: runtime-private
+              emptyDir:
+                medium: Memory
+            - name: secret-private
+              emptyDir:
+                medium: Memory
+            - name: package
+              persistentVolumeClaim:
+                claimName: {{ .Values.breg.package.existingClaim }}
+                readOnly: true
+            - name: bundle
+              persistentVolumeClaim:
+                claimName: {{ .Values.evidence.bundle.existingClaim }}
+                readOnly: true
+            - name: audit
+              persistentVolumeClaim:
+                claimName: {{ .Values.evidence.audit.existingClaim }}
+            - name: extract
+              emptyDir:
+                medium: Memory
+                sizeLimit: {{ $reconcile.extractSizeLimit }}
+          {{- with .Values.evidence.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.evidence.affinity }}
+          affinity:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.evidence.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- if .Values.evidence.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "registry-stack.labels" . | nindent 4 }}
+    app.kubernetes.io/component: evidence-status-reconcile
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "evidence-status-reconcile") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  {{- $egress := concat .Values.evidence.networkPolicy.dependencyEgress $reconcile.bregEgress }}
+  {{- if or .Values.evidence.networkPolicy.dns.enabled $egress }}
+  egress:
+    {{- if .Values.evidence.networkPolicy.dns.enabled }}
+    - to:
+        - namespaceSelector:
+            {{- toYaml .Values.evidence.networkPolicy.dns.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml .Values.evidence.networkPolicy.dns.podSelector | nindent 12 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- end }}
+    {{- range $egress }}
+    - to:
+        - {{- toYaml .to | nindent 10 }}
+      ports:
+        {{- toYaml .ports | nindent 8 }}
+    {{- end }}
+  {{- else }}
+  egress: []
+  {{- end }}
+{{- end }}
+{{- end }}

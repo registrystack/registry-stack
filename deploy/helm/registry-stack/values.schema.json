@@ -608,6 +608,11 @@
           }
         },
         "networkPolicy": {"$ref": "#/definitions/evidenceNetworkPolicy"},
+        "credentialStatus": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"reconcile": {"$ref": "#/definitions/evidenceStatusReconcile"}}
+        },
         "nodeSelector": {"$ref": "#/definitions/stringMap"},
         "tolerations": {"type": "array", "items": {"type": "object"}},
         "affinity": {"type": "object"}
@@ -788,6 +793,19 @@
     {
       "if": {"properties": {"evidence": {"properties": {"operation": {"properties": {"enabled": {"const": true}, "kind": {"const": "authority-history"}}}}}}},
       "then": {"properties": {"evidence": {"$ref": "#/definitions/requiredEvidenceHistory"}}}
+    },
+    {
+      "if": {"properties": {"evidence": {"properties": {"enabled": {"const": true}, "credentialStatus": {"properties": {"reconcile": {"properties": {"schedule": {"minLength": 1}}}}}}}}},
+      "then": {
+        "properties": {
+          "staging": {"$ref": "#/definitions/requiredStaging"},
+          "evidence": {"$ref": "#/definitions/requiredEvidenceStatusReconcile"},
+          "breg": {"properties": {
+            "image": {"required": ["repository", "digest"], "properties": {"repository": {"type": "string", "minLength": 1}, "digest": {"$ref": "#/definitions/requiredDigest"}}},
+            "package": {"required": ["existingClaim", "mountPath"], "properties": {"existingClaim": {"$ref": "#/definitions/requiredDnsName"}}}
+          }}
+        }
+      }
     },
     {
       "if": {"properties": {"evidenceOid4vp": {"properties": {"serve": {"const": true}}}}},
@@ -1164,6 +1182,57 @@
     "requiredEvidenceHistory": {
       "type": "object",
       "properties": {"authority": {"required": ["existingClaim", "mountPath"], "properties": {"existingClaim": {"$ref": "#/definitions/requiredDnsName"}}}}
+    },
+    "evidenceStatusReconcile": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schedule": {"type": "string", "maxLength": 128},
+        "requirement": {"type": "string", "maxLength": 256},
+        "bregUrl": {"type": "string", "pattern": "^$|^https://[^\\s]+$", "maxLength": 2048},
+        "recordType": {"type": "string", "maxLength": 256},
+        "profile": {"type": "string", "maxLength": 256},
+        "fields": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 256}},
+        "statusField": {"type": "string", "maxLength": 256},
+        "publisher": {"type": "string", "pattern": "^$|^[a-z][a-z0-9+.-]*:[^\\s]+$", "maxLength": 2048},
+        "mapping": {"type": "string", "maxLength": 256},
+        "tokenEndpoint": {"type": "string", "pattern": "^$|^https://[^\\s]+$", "maxLength": 2048},
+        "clientId": {"type": "string", "maxLength": 256},
+        "issuer": {"type": "string", "pattern": "^$|^[a-z][a-z0-9+.-]*:[^\\s]+$", "maxLength": 2048},
+        "resource": {"type": "string", "pattern": "^$|^[a-z][a-z0-9+.-]*:[^\\s]+$", "maxLength": 2048},
+        "scopes": {"type": "array", "items": {"type": "string", "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$", "maxLength": 256}},
+        "privateJwkSecretName": {"$ref": "#/definitions/dnsName"},
+        "extractSizeLimit": {"type": "string", "pattern": "^[1-9][0-9]*(Ki|Mi|Gi)$"},
+        "bregEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}}
+      }
+    },
+    "requiredEvidenceStatusReconcile": {
+      "allOf": [
+        {"$ref": "#/definitions/requiredEvidenceCommon"},
+        {"type": "object", "properties": {
+          "runtimeSecrets": {"required": ["secretName"], "properties": {"secretName": {"$ref": "#/definitions/requiredDnsName"}}},
+          "audit": {"required": ["existingClaim", "mountPath"], "properties": {"existingClaim": {"$ref": "#/definitions/requiredDnsName"}}},
+          "credentialStatus": {"required": ["reconcile"], "properties": {"reconcile": {
+            "required": ["requirement", "bregUrl", "recordType", "profile", "fields", "statusField", "publisher", "mapping", "tokenEndpoint", "clientId", "issuer", "resource", "scopes", "privateJwkSecretName", "extractSizeLimit"],
+            "properties": {
+              "requirement": {"minLength": 1},
+              "bregUrl": {"minLength": 1},
+              "recordType": {"minLength": 1},
+              "profile": {"minLength": 1},
+              "fields": {"minItems": 1},
+              "statusField": {"minLength": 1},
+              "publisher": {"minLength": 1},
+              "mapping": {"minLength": 1},
+              "tokenEndpoint": {"minLength": 1},
+              "clientId": {"minLength": 1},
+              "issuer": {"minLength": 1},
+              "resource": {"minLength": 1},
+              "scopes": {"minItems": 1},
+              "privateJwkSecretName": {"$ref": "#/definitions/requiredDnsName"}
+            }
+          }}}
+        }}
+      ]
     },
     "requiredEvidenceOid4vp": {
       "type": "object",

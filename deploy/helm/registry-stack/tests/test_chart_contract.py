@@ -177,8 +177,17 @@ def find_keys(value, key):
             yield from find_keys(item, key)
 
 
+def cron_job(cron):
+    """The Job a CronJob creates, shaped so the workload helpers read it."""
+    return {"metadata": cron["metadata"], "spec": cron["spec"]["jobTemplate"]["spec"]}
+
+
 def workloads(docs):
-    return of_kind(docs, "Deployment") + of_kind(docs, "Job")
+    return (
+        of_kind(docs, "Deployment")
+        + of_kind(docs, "Job")
+        + [cron_job(cron) for cron in of_kind(docs, "CronJob")]
+    )
 
 
 # yq reads the rendered octal literal 0444 as the decimal number 444.
@@ -189,7 +198,7 @@ class Invariants:
     STAGING = {
         "runtime-private", "secret-private", "config-private",
         "compiled-authority-private", "proxy-config-private", "proxy-secret-private",
-        "tls-private",
+        "tls-private", "client-key-private",
     }
     READ_ONLY_CLAIMS = {"package", "candidate", "bundle", "runtime-inputs"}
 
@@ -265,18 +274,23 @@ class Invariants:
         activating = workload["metadata"]["labels"].get("registry.stack/operation") == "authority-activate"
         sizes = {v["name"]: v for v in pod_spec(workload)["volumes"]}
         for c in init_containers(workload):
+            # The status extract step writes the in-memory extract the
+            # reconcile container reads.
+            allowed = self.STAGING | ({"extract"} if c["name"] == "status-extract" else set())
             test.assertTrue(
-                writable(c) <= self.STAGING, f"{name}/{c['name']}: unexpected writable {writable(c)}"
+                writable(c) <= allowed, f"{name}/{c['name']}: unexpected writable {writable(c)}"
             )
         for c in containers(workload):
             allowed = {"audit", "tmp"} | ({"authority"} if activating else set())
             if c["name"] == "transit-proxy":
                 allowed = {"transit-socket"}
+            if c["name"] == "reconcile":
+                allowed = allowed | {"extract"}
             test.assertTrue(
                 writable(c) <= allowed, f"{name}/{c['name']}: unexpected writable {writable(c)}"
             )
-            for volume in writable(c) & {"tmp"}:
-                test.assertIn("sizeLimit", sizes[volume]["emptyDir"], f"{name}: tmp needs a size limit")
+            for volume in writable(c) & {"tmp", "extract"}:
+                test.assertIn("sizeLimit", sizes[volume]["emptyDir"], f"{name}: {volume} needs a size limit")
 
     def policy(self, test, policy, docs, name):
         spec = policy["spec"]
@@ -4355,6 +4369,194 @@ class OperatorCommandTest(OperatorValues):
         self.assertEqual(self.release["session"]["reviewDoor"], {"enabled": True})
         self.run_command("install")
         self.assertEqual(self.review_ports[-2:], ["", "8131"])
+
+
+class EvidenceStatusReconcileTest(ChartTest):
+    """The scheduled credential status reconciliation beside Evidence."""
+
+    NAME = "pilot-registry-stack-evidence-status-reconcile"
+    SCHEDULE = ["--set-string", "evidence.credentialStatus.reconcile.schedule=17 3 * * *"]
+    EXTRACT = "/run/registry-status-extract/extract.jsonl"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.docs = render(cls.SCHEDULE)
+        cls.cron = named(cls.docs, "CronJob", cls.NAME)
+        cls.job = cron_job(cls.cron)
+        cls.extract = [c for c in init_containers(cls.job) if c["name"] == "status-extract"][0]
+        cls.reconcile = container(cls.job, "reconcile")
+
+    def test_off_by_default_and_without_a_schedule(self):
+        self.assertEqual(render(values=()), [])
+        self.assertEqual(of_kind(render(), "CronJob"), [])
+        disabled = render(
+            self.SCHEDULE + ["--set", "evidence.enabled=false", "--set", "evidence.serve=false"]
+        )
+        self.assertEqual(of_kind(disabled, "CronJob"), [])
+
+    def test_scheduled_render_keeps_the_chart_invariants(self):
+        self.assert_invariants(self.docs, "status-reconcile")
+
+    def test_one_run_at_a_time_and_no_retry(self):
+        spec = self.cron["spec"]
+        self.assertEqual(spec["schedule"], "17 3 * * *")
+        self.assertEqual(spec["concurrencyPolicy"], "Forbid")
+        self.assertEqual(self.job["spec"]["backoffLimit"], 0)
+        self.assertEqual(pod_spec(self.job)["restartPolicy"], "Never")
+        self.assertIs(pod_spec(self.job)["automountServiceAccountToken"], False)
+
+    def test_extract_stays_in_one_memory_volume_both_steps_share(self):
+        self.assertEqual(
+            volumes(self.job)["extract"]["emptyDir"], {"medium": "Memory", "sizeLimit": "64Mi"}
+        )
+        path = "/run/registry-status-extract"
+        self.assertEqual(mounts(self.extract)["extract"]["mountPath"], path)
+        self.assertEqual(mounts(self.reconcile)["extract"]["mountPath"], path)
+
+    def test_extract_step_runs_bregctl_with_a_private_key_jwt(self):
+        self.assertEqual(self.extract["image"], "ghcr.io/registrystack/breg@sha256:" + "a" * 64)
+        self.assertEqual(self.extract["command"], ["/usr/local/bin/bregctl"])
+        self.assertEqual(
+            self.extract["args"],
+            [
+                "data", "status-extract",
+                "--package", "/var/lib/breg/package",
+                "--breg-url", "https://api.registry.example",
+                "--token-endpoint", "https://issuer.registry.example/oauth2/token",
+                "--client-id", "evidence-status-reconcile",
+                "--issuer", "https://issuer.registry.example",
+                "--resource", "https://api.registry.example",
+                "--scope", "registry.licence.export",
+                "--client-key-file", "/run/secrets/status-extract/private.jwk",
+                "--record-type", "licence",
+                "--profile", "status-export",
+                "--field", "licence_number",
+                "--status-field", "licence_status",
+                "--publisher", "https://api.registry.example/registry",
+                "--mapping", "licence-status",
+                "--output", self.EXTRACT,
+            ],
+        )
+        self.assertEqual(mounts(self.extract)["package"]["mountPath"], "/var/lib/breg/package")
+        self.assertIs(mounts(self.extract)["package"]["readOnly"], True)
+        self.assertEqual(claims(self.job)["package"], "breg-package")
+
+    def test_reconcile_step_runs_evidence_on_the_extract(self):
+        self.assertEqual(self.reconcile["image"], "ghcr.io/registrystack/evidence@sha256:" + "1" * 64)
+        self.assertEqual(self.reconcile["command"], ["/usr/local/bin/evidence"])
+        self.assertEqual(
+            self.reconcile["args"],
+            [
+                "credential-status", "reconcile",
+                "--runtime-config", "/etc/registry-evidence/runtime.yaml",
+                "--requirement", "licence-status",
+                "--extract", self.EXTRACT,
+            ],
+        )
+        self.assertEqual(
+            {m: mounts(self.reconcile)[m]["mountPath"] for m in mounts(self.reconcile)},
+            {
+                "runtime-private": "/etc/registry-evidence/runtime.yaml",
+                "secret-private": "/run/secrets/registry-evidence",
+                "bundle": "/etc/registry-evidence/bundle",
+                "audit": "/var/lib/registry-evidence/audit",
+                "extract": "/run/registry-status-extract",
+            },
+        )
+
+    def test_client_key_and_evidence_secrets_never_meet(self):
+        sources = {
+            name: v["secret"]["secretName"] for name, v in volumes(self.job).items() if "secret" in v
+        }
+        self.assertEqual(
+            sorted(sources.values()), ["evidence-runtime-inputs", "evidence-status-reconcile-jwk"]
+        )
+        self.assertEqual(
+            volumes(self.job)[
+                next(n for n, s in sources.items() if s == "evidence-status-reconcile-jwk")
+            ]["secret"]["items"],
+            [{"key": "private.jwk", "path": "private.jwk"}],
+        )
+
+        def reach(secret):
+            """The Secret volume and every volume a staging step copies it into."""
+            volume = next(n for n, s in sources.items() if s == secret)
+            staged = set()
+            for c in init_containers(self.job):
+                if volume in mounts(c):
+                    staged |= writable(c)
+            return {volume} | staged
+
+        key = reach("evidence-status-reconcile-jwk")
+        runtime = reach("evidence-runtime-inputs")
+        self.assertEqual(key & runtime, set())
+        for c in init_containers(self.job) + containers(self.job):
+            self.assertFalse(
+                set(mounts(c)) & key and set(mounts(c)) & runtime,
+                f"{c['name']} sees both the client key and the Evidence secrets",
+            )
+        self.assertTrue(set(mounts(self.extract)) & key)
+        self.assertFalse(set(mounts(self.extract)) & runtime)
+        self.assertTrue(set(mounts(self.reconcile)) & runtime)
+        self.assertFalse(set(mounts(self.reconcile)) & key)
+
+    def test_no_container_takes_an_access_token_file(self):
+        for c in init_containers(self.job) + containers(self.job):
+            self.assertNotIn("--access-token-file", c.get("command", []) + c.get("args", []))
+            self.assertNotIn("--access-token-file", json.dumps(c))
+
+    def test_network_policy_admits_dns_evidence_dependencies_and_breg_only(self):
+        policy = named(self.docs, "NetworkPolicy", self.NAME)["spec"]
+        self.assertEqual(
+            policy["podSelector"]["matchLabels"]["app.kubernetes.io/component"],
+            "evidence-status-reconcile",
+        )
+        self.assertEqual(pod_labels(self.job)["app.kubernetes.io/component"], "evidence-status-reconcile")
+        self.assertEqual(policy["ingress"], [])
+        peers = [(rule["to"], rule["ports"]) for rule in policy["egress"]]
+        self.assertEqual(len(peers), 3)
+        self.assertEqual(peers[0][1], [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}])
+        self.assertEqual(
+            peers[1:],
+            [
+                ([{"ipBlock": {"cidr": "203.0.113.0/25"}}], [{"protocol": "TCP", "port": 443}]),
+                ([{"ipBlock": {"cidr": "203.0.113.250/32"}}], [{"protocol": "TCP", "port": 443}]),
+            ],
+        )
+        open_policy = render(self.SCHEDULE + ["--set", "evidence.networkPolicy.enabled=false"])
+        self.assertEqual(
+            [p for p in of_kind(open_policy, "NetworkPolicy") if p["metadata"]["name"] == self.NAME], []
+        )
+
+    def test_status_database_egress_is_an_ordinary_dependency_peer(self):
+        database = {"to": {"ipBlock": {"cidr": "10.20.0.5/32"}}, "ports": [{"protocol": "TCP", "port": 5432}]}
+        docs = render(
+            self.SCHEDULE + ["--set-json", f"evidence.networkPolicy.dependencyEgress=[{json.dumps(database)}]"]
+        )
+        expected = {"to": [database["to"]], "ports": database["ports"]}
+        for name in ("pilot-registry-stack-evidence", self.NAME):
+            self.assertIn(expected, named(docs, "NetworkPolicy", name)["spec"]["egress"], name)
+
+    def test_schema_refuses_inline_secrets_and_an_incomplete_block(self):
+        prefix = "evidence.credentialStatus.reconcile"
+        self.assert_refused(
+            self.SCHEDULE + ["--set-string", f"{prefix}.privateJwk=eyJrdHkiOiJPS1AifQ"], "privateJwk"
+        )
+        self.assert_refused(
+            self.SCHEDULE + ["--set-string", f"{prefix}.privateJwkSecretName="], "privateJwkSecretName"
+        )
+        self.assert_refused(self.SCHEDULE + ["--set-json", f"{prefix}.fields=[]"], "fields")
+        self.assert_refused(self.SCHEDULE + ["--set-json", f"{prefix}.scopes=[]"], "scopes")
+        self.assert_refused(self.SCHEDULE + ["--set-string", f"{prefix}.requirement="], "requirement")
+        self.assert_refused(
+            self.SCHEDULE + ["--set-string", f"{prefix}.bregUrl=http://pilot-registry-stack-breg:8080"],
+            "bregUrl",
+        )
+        self.assert_refused(
+            self.SCHEDULE + ["--set", "breg.enabled=false", "--set", "breg.serve=false",
+                             "--set-string", "breg.package.existingClaim="],
+            "/breg/package/existingClaim",
+        )
 
 
 class EvidenceOid4vpChartTest(unittest.TestCase):

@@ -193,3 +193,27 @@ evidence:
         ports:
           - protocol: TCP
             port: 8200
+  credentialStatus:
+    reconcile:
+      schedule: ""
+      bregUrl: https://api.registry.example
+      requirement: licence-status
+      recordType: licence
+      profile: status-export
+      fields: [licence_number]
+      statusField: licence_status
+      publisher: https://api.registry.example/registry
+      mapping: licence-status
+      tokenEndpoint: https://issuer.registry.example/oauth2/token
+      clientId: evidence-status-reconcile
+      issuer: https://issuer.registry.example
+      resource: https://api.registry.example
+      scopes: [registry.licence.export]
+      privateJwkSecretName: evidence-status-reconcile-jwk
+      bregEgress:
+        - to:
+            ipBlock:
+              cidr: 203.0.113.250/32
+          ports:
+            - protocol: TCP
+              port: 443
