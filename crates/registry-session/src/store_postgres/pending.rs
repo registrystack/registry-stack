@@ -24,9 +24,10 @@
 
 use std::time::Duration;
 
+use tokio::time::Instant;
 use tokio_postgres::{Client, GenericClient, Row};
 
-use super::opened_row;
+use super::{by, end_statements_by, opened_row};
 use crate::store_payload::PendingSignInPayload;
 use crate::store_seal::{seal, SealingKeys, Table};
 
@@ -165,27 +166,36 @@ pub(crate) struct PendingSweepError {
 /// `DELETE ... RETURNING` in an explicit transaction, read and opened before
 /// the commit: a connection lost before the commit leaves the rows for the
 /// next sweep.
+///
+/// Nothing waits past `deadline`, on either side: the database ends a
+/// statement still running then. A sweep that runs out of time is
+/// unavailable, and its caller closes the connection.
 pub(crate) async fn sweep_pending_sign_ins(
     client: &mut Client,
     keys: &SealingKeys,
     limit: u32,
+    deadline: Instant,
 ) -> Result<PendingSweep, PendingSweepError> {
     let unavailable = |payloads| PendingSweepError { payloads };
-    let transaction = client
-        .transaction()
+    let transaction = by(deadline, client.transaction())
         .await
-        .map_err(|_| unavailable(Vec::new()))?;
-    let rows = transaction
-        .query(
+        .ok_or_else(|| unavailable(Vec::new()))?;
+    end_statements_by(&transaction, deadline)
+        .await
+        .ok_or_else(|| unavailable(Vec::new()))?;
+    let rows = by(
+        deadline,
+        transaction.query(
             "DELETE FROM pending_sign_ins WHERE flow_key IN ( \
                  SELECT flow_key FROM pending_sign_ins \
                  WHERE deadline <= statement_timestamp() \
                  LIMIT $1 FOR UPDATE SKIP LOCKED) \
              RETURNING flow_key, key_version, nonce, sealed",
             &[&i64::from(limit)],
-        )
-        .await
-        .map_err(|_| unavailable(Vec::new()))?;
+        ),
+    )
+    .await
+    .ok_or_else(|| unavailable(Vec::new()))?;
     let mut swept = PendingSweep {
         payloads: Vec::with_capacity(rows.len()),
         unreadable: 0,
@@ -200,9 +210,17 @@ pub(crate) async fn sweep_pending_sign_ins(
             None => swept.unreadable += 1,
         }
     }
-    match transaction.commit().await {
-        Ok(()) => Ok(swept),
-        Err(_) => Err(unavailable(swept.payloads)),
+    match by(deadline, transaction.commit()).await {
+        Some(()) => {
+            if swept.unreadable > 0 {
+                tracing::error!(
+                    count = swept.unreadable,
+                    "sign-ins that were over could not be opened and were removed without revoking their tokens"
+                );
+            }
+            Ok(swept)
+        }
+        None => Err(unavailable(swept.payloads)),
     }
 }
 
@@ -224,8 +242,9 @@ pub(super) mod tests {
     use super::*;
     use crate::store_payload::{GrantPayload, PendingSignInPayload, PersonPayload};
     use crate::store_postgres::tests::{
-        fresh_key, guarded, keys, ok, refuse_commits, rotating_keys, v2_only_keys, Scratch,
-        V1_KEY_VERSION, V2_KEY_VERSION,
+        assert_sweep_log, capture_store_logs, fresh_key, guarded, keys, ok, refuse_commits,
+        rotating_keys, v2_only_keys, Scratch, UNREADABLE_SIGN_IN_SWEEP_MESSAGE, V1_KEY_VERSION,
+        V2_KEY_VERSION,
     };
     use crate::store_seal::{open, SealError, Sealed, SealingKeys, Table};
 
@@ -1036,7 +1055,12 @@ pub(super) mod tests {
         limit: u32,
     ) -> Result<PendingSweep, PendingSweepError> {
         guarded(
-            sweep_pending_sign_ins(client, keys, limit),
+            sweep_pending_sign_ins(
+                client,
+                keys,
+                limit,
+                Instant::now() + Duration::from_secs(10),
+            ),
             "the sweep answers in time",
         )
         .await
@@ -1117,12 +1141,22 @@ pub(super) mod tests {
         expire(&client, &source).await;
         assert_eq!(count(&client).await, 8);
 
-        // Six expired rows: two batches of four and two, then nothing.
-        let first = ok(sweep(&mut client, 4).await, "the first sweep commits");
+        // Six expired rows: two batches of four and two, then nothing. A batch
+        // that removed unreadable rows logs how many, and nothing else.
+        let (first, _, first_events) = capture_store_logs(sweep(&mut client, 4)).await;
+        let first = ok(first, "the first sweep commits");
         assert_eq!(first.payloads.len() + first.unreadable, 4);
         assert_eq!(count(&client).await, 4);
-        let second = ok(sweep(&mut client, 4).await, "the second sweep commits");
+        let (second, _, second_events) = capture_store_logs(sweep(&mut client, 4)).await;
+        let second = ok(second, "the second sweep commits");
         assert_eq!(second.payloads.len() + second.unreadable, 2);
+        for (swept, events) in [(&first, &first_events), (&second, &second_events)] {
+            if swept.unreadable == 0 {
+                assert!(events.is_empty());
+            } else {
+                assert_sweep_log(events, UNREADABLE_SIGN_IN_SWEEP_MESSAGE, swept.unreadable);
+            }
+        }
         let third = ok(sweep(&mut client, 4).await, "the third sweep commits");
         assert!(third.payloads.is_empty());
         assert_eq!(third.unreadable, 0);

@@ -39,10 +39,11 @@
 use std::time::{Duration, SystemTime};
 
 use time::OffsetDateTime;
+use tokio::time::Instant;
 use tokio_postgres::types::Type;
 use tokio_postgres::{Client, GenericClient, Row};
 
-use super::{absolute_time, opened_row, review, ReadTime};
+use super::{absolute_time, by, end_statements_by, opened_row, review, ReadTime};
 use crate::store_payload::SessionPayload;
 use crate::store_seal::{seal, SealingKeys, Table};
 
@@ -462,20 +463,28 @@ pub(super) async fn remove_over_sessions(
 /// between them. One `DELETE ... RETURNING` in an explicit transaction, read
 /// and opened before the commit: a connection lost before the commit leaves
 /// the rows for the next sweep.
+///
+/// Nothing waits past `deadline`, on either side: the database ends a
+/// statement still running then. A sweep that runs out of time is
+/// unavailable, and its caller closes the connection.
 pub(crate) async fn sweep_sessions(
     client: &mut Client,
     keys: &SealingKeys,
     idle_lifetime: Duration,
     limit: u32,
+    deadline: Instant,
 ) -> Result<SessionSweep, SessionSweepError> {
     let unavailable = |sessions| SessionSweepError { sessions };
     let idle_micros = idle_micros(idle_lifetime).ok_or_else(|| unavailable(Vec::new()))?;
-    let transaction = client
-        .transaction()
+    let transaction = by(deadline, client.transaction())
         .await
-        .map_err(|_| unavailable(Vec::new()))?;
-    let rows = transaction
-        .query(
+        .ok_or_else(|| unavailable(Vec::new()))?;
+    end_statements_by(&transaction, deadline)
+        .await
+        .ok_or_else(|| unavailable(Vec::new()))?;
+    let rows = by(
+        deadline,
+        transaction.query(
             "DELETE FROM sessions WHERE session_key IN ( \
                  SELECT session_key FROM sessions \
                  WHERE deadline <= statement_timestamp() \
@@ -484,9 +493,10 @@ pub(crate) async fn sweep_sessions(
                  LIMIT $2 FOR UPDATE SKIP LOCKED) \
              RETURNING session_key, key_version, nonce, sealed",
             &[&idle_micros, &i64::from(limit)],
-        )
-        .await
-        .map_err(|_| unavailable(Vec::new()))?;
+        ),
+    )
+    .await
+    .ok_or_else(|| unavailable(Vec::new()))?;
     let mut swept = SessionSweep {
         sessions: Vec::with_capacity(rows.len()),
         unreadable: 0,
@@ -497,14 +507,14 @@ pub(crate) async fn sweep_sessions(
             None => swept.unreadable += 1,
         }
     }
-    match transaction.commit().await {
-        Ok(()) => {
+    match by(deadline, transaction.commit()).await {
+        Some(()) => {
             if swept.unreadable > 0 {
                 emit_unreadable_session_sweep(swept.unreadable);
             }
             Ok(swept)
         }
-        Err(_) => Err(unavailable(swept.sessions)),
+        None => Err(unavailable(swept.sessions)),
     }
 }
 
@@ -1862,7 +1872,13 @@ pub(super) mod tests {
         limit: u32,
     ) -> Result<SessionSweep, SessionSweepError> {
         guarded(
-            sweep_sessions(client, sealing_keys, IDLE, limit),
+            sweep_sessions(
+                client,
+                sealing_keys,
+                IDLE,
+                limit,
+                Instant::now() + Duration::from_secs(10),
+            ),
             "the sweep answers in time",
         )
         .await

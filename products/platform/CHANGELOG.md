@@ -4,6 +4,16 @@
 
 - Update Wasmtime LTS to 48.0.12 in the platform executor and BReg handler SDK
   for RUSTSEC-2026-0691, RUSTSEC-2026-0692 and RUSTSEC-2026-0693.
+- Session's readiness check and each store cleanup batch wait at most 5
+  seconds for PostgreSQL. A connection that stops answering is closed and
+  replaced, and Session recovers without a restart. Checks waiting for the
+  same session's renewal no longer hold renewal slots or connections that
+  other sessions' renewals need.
+- Session refuses to start when its runtime role resolves the store's tables
+  in another schema than the migration role prepared, and names the fix for
+  refused credentials, a missing database, a missing schema and a migration
+  role without `CREATE`. Cleanup now logs the count of unreadable expired
+  sign-ins, as it does for sessions.
 
 ## 0.60.0
 

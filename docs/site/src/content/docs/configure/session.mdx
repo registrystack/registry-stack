@@ -134,6 +134,8 @@ Function passes stay in memory and expire on restart.
    If a URL omits these settings, Session defaults to `keepalives_idle=15`, `keepalives_interval=5`, `keepalives_retries=3` and `tcp_user_timeout=30` (timeouts in seconds, including Linux `tcp_user_timeout`).
    If the system already trusts the database certificate, omit `caBundleRef`. Otherwise, put the CA certificate in the file it names.
    At startup Session creates the tables and grants the runtime role access. The runtime pool has a fixed limit of 16 connections.
+   Give both roles the same `search_path`: Session refuses to start when the runtime role resolves the tables in another schema than the one the migration role prepared.
+   A start that fails names the URL at fault and the fix: credentials the server refused, a database it does not have, no schema the migration role may use (it needs `USAGE` and `CREATE` on it), or no `CREATE` privilege for the migration role.
 2. Put 32 random bytes in the file named by `sealingKeys.current.keyRef`. Keep it separate from database backups.
    Keep the same key and version across restarts.
 3. To rotate the key, move the current entry to `sealingKeys.previous` and give the new key a fresh version.
@@ -143,12 +145,18 @@ Function passes stay in memory and expire on restart.
 Idle expiry can be up to 60 seconds late because Session records the last access time at most once a minute.
 It never shortens the idle lifetime. The absolute lifetime still applies.
 
+Readiness and each cleanup batch wait at most 5 seconds for the database. A connection that does not answer in time is closed and replaced, the database ends an abandoned cleanup statement, and Session recovers by itself once the database answers again.
+Checks that need the same session's token renewed wait for one renewal inside Session and take no database connection while they wait, so renewals of other sessions keep moving.
+Cleanup logs one error with a count when it removes sessions or sign-ins that no configured key opens. Their refresh tokens cannot be revoked.
+
 {/* Evidence: products/platform/examples/session/runtime.yaml;
     crates/registry-session/src/config/store.rs; crates/registry-session/src/store_postgres.rs POOL_SIZE, set_socket_defaults;
     crates/registry-platform-postgres/src/lib.rs set_socket_defaults, tcp_user_timeout;
     crates/registry-session/src/store_postgres/migrations/grants.rs;
     crates/registry-session/src/store_postgres/sessions.rs TOUCH_ALLOWANCE;
-    crates/registry-session/tests/store.rs. */}
+    crates/registry-session/src/store_postgres.rs STATEMENT_BOUND, runtime_resolves, refused_connection;
+    crates/registry-session/src/store_postgres/pending.rs sweep_pending_sign_ins;
+    crates/registry-session/tests/store.rs, a_start_explains_database_setup_errors. */}
 
 ### Configure call context signing
 

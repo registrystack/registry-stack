@@ -114,8 +114,15 @@ pub(crate) enum RuntimeGrantError {
 impl fmt::Display for RuntimeGrantError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Migration(MigrationError::MissingSchema) => formatter
-                .write_str("the migration connection has no current schema on its search_path"),
+            Self::Migration(MigrationError::MissingSchema) => formatter.write_str(
+                "the migration connection has no current schema on its search_path: create \
+                 the schema, give the migration role USAGE and CREATE on it, and name it first \
+                 on the role's search_path",
+            ),
+            Self::Migration(MigrationError::InsufficientPrivilege) => formatter.write_str(
+                "the migration role may not create the session tables in its schema: grant it \
+                 CREATE on the schema, or migrate as the schema's owner",
+            ),
             Self::Migration(MigrationError::IncompatibleLedger) => {
                 formatter.write_str("session_schema_migrations has an incompatible layout")
             }
@@ -1719,7 +1726,13 @@ mod tests {
         )
         .await;
         let swept = guarded_ok(
-            sweep_sessions(runtime_client, sealing_keys, sessions::tests::IDLE, 10),
+            sweep_sessions(
+                runtime_client,
+                sealing_keys,
+                sessions::tests::IDLE,
+                10,
+                Instant::now() + Duration::from_secs(10),
+            ),
             "sweep sessions under granted runtime role",
         )
         .await;
@@ -1765,7 +1778,12 @@ mod tests {
         )
         .await;
         let swept_pending_sign_ins = guarded_ok(
-            sweep_pending_sign_ins(runtime_client, sealing_keys, 10),
+            sweep_pending_sign_ins(
+                runtime_client,
+                sealing_keys,
+                10,
+                Instant::now() + Duration::from_secs(10),
+            ),
             "sweep pending sign-ins under granted runtime role",
         )
         .await;

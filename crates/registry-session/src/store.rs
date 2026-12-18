@@ -430,16 +430,22 @@ pub struct ChoiceGuard {
     _held: tokio::sync::OwnedMutexGuard<()>,
 }
 
-/// The choice locks of this replica, keyed by session. An entry lives only
-/// while a change of its session waits or runs: the table holds no lock of
-/// its own, and a session that ends loses its entry, so a later change of
-/// the same key takes a fresh lock.
-#[derive(Default)]
-struct ChoiceLocks(Mutex<HashMap<Key, std::sync::Weak<tokio::sync::Mutex<()>>>>);
+/// Replica-local locks keyed by session: the choice locks, and the queue of
+/// renewals of one session in the PostgreSQL backend. An entry lives only
+/// while a holder of its key waits or runs: the table holds no lock of its
+/// own, and a session that ends loses its entry, so a later holder of the
+/// same key takes a fresh lock.
+pub(crate) struct KeyLocks<K>(Mutex<HashMap<K, std::sync::Weak<tokio::sync::Mutex<()>>>>);
 
-impl ChoiceLocks {
-    /// The lock of `key`, shared with every change of it waiting or running.
-    fn of(&self, key: &Key) -> Arc<tokio::sync::Mutex<()>> {
+impl<K> Default for KeyLocks<K> {
+    fn default() -> Self {
+        Self(Mutex::new(HashMap::new()))
+    }
+}
+
+impl<K: Copy + Eq + std::hash::Hash> KeyLocks<K> {
+    /// The lock of `key`, shared with every holder of it waiting or running.
+    pub(crate) fn of(&self, key: &K) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = lock(&self.0);
         locks.retain(|_, held| held.strong_count() > 0);
         if let Some(held) = locks.get(key).and_then(std::sync::Weak::upgrade) {
@@ -452,7 +458,7 @@ impl ChoiceLocks {
 
     /// Forget the lock of a session that ended. A change still holding it
     /// keeps it, and finds no session at its read.
-    fn forget(&self, key: &Key) {
+    fn forget(&self, key: &K) {
         lock(&self.0).remove(key);
     }
 
@@ -700,7 +706,7 @@ pub struct Store {
     expiry_journal: Option<Arc<Journal>>,
     /// The call passes minted for the sessions, which end with them.
     passes: Mutex<Option<Arc<PassTable>>>,
-    choices: ChoiceLocks,
+    choices: KeyLocks<Key>,
     /// How many reads the store has answered, which the read-count tests pin.
     #[cfg(test)]
     reads: std::sync::atomic::AtomicUsize,
@@ -774,7 +780,7 @@ impl Store {
             ended: None,
             expiry_journal: None,
             passes: Mutex::new(None),
-            choices: ChoiceLocks::default(),
+            choices: KeyLocks::default(),
             #[cfg(test)]
             reads: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -1853,13 +1859,30 @@ impl Store {
 
     /// One sweep of each table, batch after batch until a batch comes back
     /// short. Returns how many sign-ins and sessions ended.
+    ///
+    /// Each batch waits on the database for [`postgres::STATEMENT_BOUND`] at
+    /// most. A sweep that fails closes its connection, which may still be
+    /// inside a statement, and the next sweep takes a fresh one.
     async fn sweep_postgres(&self, postgres: &Postgres) -> Result<(usize, usize), StoreError> {
         let mut client = self.connection(postgres).await?;
+        let swept = self.sweep_batches(postgres, &mut client).await;
+        if swept.is_err() {
+            postgres::discard(client);
+        }
+        swept
+    }
+
+    async fn sweep_batches(
+        &self,
+        postgres: &Postgres,
+        client: &mut deadpool_postgres::Object,
+    ) -> Result<(usize, usize), StoreError> {
+        let within = || tokio::time::Instant::now() + postgres::STATEMENT_BOUND;
         let keys = postgres.keys();
         let batch = SWEEP_BATCH as usize;
         let mut sign_ins = 0;
         loop {
-            let swept = postgres::sweep_pending_sign_ins(&mut client, keys, SWEEP_BATCH)
+            let swept = postgres::sweep_pending_sign_ins(client, keys, SWEEP_BATCH, within())
                 .await
                 .map_err(|error| {
                     self.unavailable(
@@ -1882,7 +1905,7 @@ impl Store {
         }
         let mut sessions = 0;
         loop {
-            let swept = postgres::sweep_sessions(&mut client, keys, self.idle(), SWEEP_BATCH)
+            let swept = postgres::sweep_sessions(client, keys, self.idle(), SWEEP_BATCH, within())
                 .await
                 .map_err(|error| self.taken_unavailable(error.sessions))?;
             let full = swept.sessions.len() + swept.unreadable >= batch;
@@ -1893,9 +1916,12 @@ impl Store {
                 break;
             }
         }
-        while postgres::sweep_review_bearers(&client, SWEEP_BATCH)
-            .await
-            .map_err(|_| self.unavailable(Vec::new()))?
+        while postgres::by(
+            within(),
+            postgres::sweep_review_bearers(client, SWEEP_BATCH),
+        )
+        .await
+        .ok_or_else(|| self.unavailable(Vec::new()))?
             >= u64::from(SWEEP_BATCH)
         {}
         Ok((sign_ins, sessions))

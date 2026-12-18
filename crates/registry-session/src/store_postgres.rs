@@ -44,13 +44,14 @@ use registry_platform_config::{
     DatabaseConfig, DatabaseMember, DatabaseTransport, DevelopmentWitness, SecretResolver,
 };
 use time::OffsetDateTime;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{timeout_at, Instant};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{GenericClient, Row};
 use zeroize::Zeroizing;
 
 use crate::config::{describe_secret_failure, StoreConfig};
+use crate::store::KeyLocks;
 use crate::store_seal::{open, Sealed, SealingKey, SealingKeys, Table};
 
 mod migrations;
@@ -81,6 +82,10 @@ pub(crate) const RENEWAL_LIMIT: usize = POOL_SIZE / 2;
 /// it takes back.
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long readiness, and each batch of a background sweep, waits for the
+/// database to answer once it holds a connection.
+pub(crate) const STATEMENT_BOUND: Duration = Duration::from_secs(5);
+
 /// The database could not be asked. Carries no value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Unavailable;
@@ -92,6 +97,10 @@ pub(crate) struct Postgres {
     pool: Pool,
     keys: SealingKeys,
     renewals: Arc<Semaphore>,
+    /// Renewals of one session wait their turn here, before they take a
+    /// permit or a connection, so waiters for a busy session leave both to
+    /// renewals of other sessions.
+    turns: KeyLocks<[u8; 32]>,
     /// The most recent read's pairing of the two clocks.
     read_time: Mutex<ReadTime>,
 }
@@ -124,34 +133,43 @@ impl Postgres {
             POOL_SIZE,
         )?;
         let (migration, _) = pool(database, secrets, witness, DatabaseMember::MigrationUrl, 1)?;
-        {
+        let prepared = {
             let mut client = migration
                 .get()
                 .await
-                .map_err(|_| unreachable_at(DatabaseMember::MigrationUrl))?;
+                .map_err(|error| refused_connection(DatabaseMember::MigrationUrl, &error))?;
             migrations::migrate_and_grant(&mut client, &runtime_role)
                 .await
                 .map_err(|error| format!("the session store could not be prepared: {error}"))?;
             migrations::warn_unconfigured_key_versions(&**client, &keys)
                 .await
                 .map_err(|_| unreachable_at(DatabaseMember::MigrationUrl))?;
-        }
+            current_schema(&**client)
+                .await
+                .map_err(|_| unreachable_at(DatabaseMember::MigrationUrl))?
+        };
         migration.close();
         let read_time = {
             let client = runtime
                 .get()
                 .await
-                .map_err(|_| unreachable_at(DatabaseMember::RuntimeUrl))?;
+                .map_err(|error| refused_connection(DatabaseMember::RuntimeUrl, &error))?;
+            runtime_resolves(&**client, prepared.as_deref()).await?;
             database_time(&**client)
                 .await
                 .map_err(|_| unreachable_at(DatabaseMember::RuntimeUrl))?
         };
-        Ok(Self {
-            pool: runtime,
+        Ok(Self::with_pool(runtime, keys, read_time))
+    }
+
+    fn with_pool(pool: Pool, keys: SealingKeys, read_time: ReadTime) -> Self {
+        Self {
+            pool,
             keys,
             renewals: Arc::new(Semaphore::new(RENEWAL_LIMIT)),
+            turns: KeyLocks::default(),
             read_time: Mutex::new(read_time),
-        })
+        }
     }
 
     /// A connection of the pool.
@@ -180,11 +198,19 @@ impl Postgres {
             .unwrap_or_else(PoisonError::into_inner) = read;
     }
 
-    /// Whether the database answers a statement now.
+    /// Whether the database answers a statement now, within
+    /// [`STATEMENT_BOUND`]. A connection that does not answer in time is
+    /// closed, never returned to the pool.
     pub(crate) async fn ready(&self) -> bool {
-        match self.client().await {
-            Ok(client) => client.batch_execute("SELECT 1").await.is_ok(),
-            Err(Unavailable) => false,
+        let Ok(client) = self.client().await else {
+            return false;
+        };
+        match tokio::time::timeout(STATEMENT_BOUND, client.batch_execute("SELECT 1")).await {
+            Ok(answer) => answer.is_ok(),
+            Err(_) => {
+                discard(client);
+                false
+            }
         }
     }
 
@@ -195,10 +221,13 @@ impl Postgres {
         &self,
         session_key: &[u8; 32],
     ) -> Result<Option<RenewalLock>, Unavailable> {
+        let Ok(turn) = self.turns.of(session_key).try_lock_owned() else {
+            return Ok(None);
+        };
         let Ok(permit) = self.renewals.clone().try_acquire_owned() else {
             return Ok(None);
         };
-        let lock = RenewalLock::begin(self, permit).await?;
+        let lock = RenewalLock::begin(self, turn, permit).await?;
         match try_renewal_lock(lock.connection(), session_key).await {
             Ok(()) => Ok(Some(lock)),
             Err(RenewalLockError::Busy) => Ok(None),
@@ -213,11 +242,14 @@ impl Postgres {
         session_key: &[u8; 32],
         deadline: Instant,
     ) -> Result<Option<RenewalLock>, Unavailable> {
+        let Ok(turn) = timeout_at(deadline, self.turns.of(session_key).lock_owned()).await else {
+            return Ok(None);
+        };
         let Ok(Ok(permit)) = timeout_at(deadline, self.renewals.clone().acquire_owned()).await
         else {
             return Ok(None);
         };
-        let lock = match timeout_at(deadline, RenewalLock::begin(self, permit)).await {
+        let lock = match timeout_at(deadline, RenewalLock::begin(self, turn, permit)).await {
             Ok(lock) => lock?,
             Err(_) => return Ok(None),
         };
@@ -229,20 +261,27 @@ impl Postgres {
     }
 }
 
-/// A renewal lock held: a connection of the pool inside the transaction the
-/// lock belongs to, and one of the replica's renewal permits. Dropping it
-/// rolls the transaction back, which lets the lock go, before the connection
-/// and the permit return. A connection that does not roll back is closed, so
-/// no connection goes back to the pool inside a transaction.
+/// A renewal lock held: the session's turn in this replica, a connection of
+/// the pool inside the transaction the lock belongs to, and one of the
+/// replica's renewal permits. Dropping it rolls the transaction back, which
+/// lets the lock go, before the connection and the permit return. A
+/// connection that does not roll back is closed, so no connection goes back
+/// to the pool inside a transaction.
 pub(crate) struct RenewalLock {
     held: Option<(Object, OwnedSemaphorePermit)>,
+    _turn: OwnedMutexGuard<()>,
 }
 
 impl RenewalLock {
-    async fn begin(postgres: &Postgres, permit: OwnedSemaphorePermit) -> Result<Self, Unavailable> {
+    async fn begin(
+        postgres: &Postgres,
+        turn: OwnedMutexGuard<()>,
+        permit: OwnedSemaphorePermit,
+    ) -> Result<Self, Unavailable> {
         let client = postgres.client().await?;
         let lock = Self {
             held: Some((client, permit)),
+            _turn: turn,
         };
         lock.connection()
             .batch_execute("BEGIN")
@@ -276,6 +315,40 @@ impl Drop for RenewalLock {
             drop(permit);
         });
     }
+}
+
+/// Closes `client` instead of returning it to the pool: it may still be
+/// inside a statement the database has not answered.
+pub(crate) fn discard(client: Object) {
+    drop(Object::take(client));
+}
+
+/// The answer of `step` when it comes before `deadline`. A late answer, or a
+/// failed one, is `None`.
+pub(crate) async fn by<T, E>(
+    deadline: Instant,
+    step: impl std::future::Future<Output = Result<T, E>>,
+) -> Option<T> {
+    timeout_at(deadline, step).await.ok()?.ok()
+}
+
+/// Makes the database itself end any statement of `transaction` still
+/// running at `deadline`, so a statement the caller gave up on lets its
+/// locks go. A deadline already past is `None`.
+pub(crate) async fn end_statements_by(
+    transaction: &impl GenericClient,
+    deadline: Instant,
+) -> Option<()> {
+    let millis = lock_timeout_millis(deadline.saturating_duration_since(Instant::now()))?;
+    by(
+        deadline,
+        transaction.execute(
+            "SELECT set_config('statement_timeout', $1, true)",
+            &[&format!("{millis}ms")],
+        ),
+    )
+    .await
+    .map(drop)
 }
 
 /// The keys `config` names, each 32 bytes from its secret file. The bytes
@@ -397,6 +470,77 @@ fn tls_connector(
 
 fn unreachable_at(member: DatabaseMember) -> String {
     format!("the session store database could not be reached over session.store.database.{member}")
+}
+
+/// Why a first connection over the URL `member` names failed: credentials
+/// the server refused, a database it does not have, or no answer. Names no
+/// value.
+fn refused_connection(member: DatabaseMember, error: &deadpool_postgres::PoolError) -> String {
+    let code = match error {
+        deadpool_postgres::PoolError::Backend(error) => error.code(),
+        _ => None,
+    };
+    match code {
+        Some(&SqlState::INVALID_PASSWORD | &SqlState::INVALID_AUTHORIZATION_SPECIFICATION) => {
+            format!(
+                "the session store database refused the credentials in \
+                 session.store.database.{member}: check the user and password it names"
+            )
+        }
+        Some(&SqlState::INVALID_CATALOG_NAME) => format!(
+            "session.store.database.{member} names a database the server does not have: \
+             create it, or name the database the migration role prepared"
+        ),
+        _ => unreachable_at(member),
+    }
+}
+
+/// The schema `client`'s unqualified names resolve in, if any.
+async fn current_schema(client: &impl GenericClient) -> Result<Option<String>, Unavailable> {
+    let row = client
+        .query_one("SELECT current_schema()", &[])
+        .await
+        .map_err(|_| Unavailable)?;
+    row.try_get::<_, Option<String>>(0).map_err(|_| Unavailable)
+}
+
+/// Checks that the runtime connection `client` resolves the store's tables
+/// in the schema the migration role `prepared`, and may read them, before
+/// the replica reports ready. Names no schema.
+async fn runtime_resolves(
+    client: &impl GenericClient,
+    prepared: Option<&str>,
+) -> Result<(), String> {
+    let member = DatabaseMember::RuntimeUrl;
+    let resolved = current_schema(client)
+        .await
+        .map_err(|_| unreachable_at(member))?;
+    match resolved {
+        None => {
+            return Err(format!(
+                "the runtime connection over session.store.database.{member} has no current \
+                 schema on its search_path: give the runtime role USAGE on the schema the \
+                 migration role prepared and name that schema first on its search_path"
+            ))
+        }
+        Some(resolved) if Some(resolved.as_str()) != prepared => {
+            return Err(
+                "the runtime role resolves the session tables in another schema than the one \
+                 the migration role prepared: give both roles the same search_path"
+                    .to_owned(),
+            )
+        }
+        Some(_) => {}
+    }
+    client
+        .batch_execute(
+            "SELECT 1 FROM sessions LIMIT 0; SELECT 1 FROM pending_sign_ins LIMIT 0; \
+             SELECT 1 FROM review_tokens LIMIT 0",
+        )
+        .await
+        .map_err(|_| {
+            "the runtime role cannot read the session tables the migration role prepared".to_owned()
+        })
 }
 
 /// The pairing of now with the database's `statement_timestamp()`.
@@ -530,7 +674,7 @@ fn renewal_lock_key(session_key: &[u8; 32]) -> i64 {
     i64::from_be_bytes(first)
 }
 
-/// The `lock_timeout` for `remaining`, in whole milliseconds rounded up so a
+/// The `lock_timeout` or `statement_timeout` for `remaining`, in whole milliseconds rounded up so a
 /// wait never ends early, and at most the largest PostgreSQL accepts. `None`
 /// when no time remains: `0` would mean waiting without limit.
 fn lock_timeout_millis(remaining: Duration) -> Option<u64> {
@@ -640,6 +784,8 @@ mod tests {
         "a stored session could not be opened with a configured sealing key and is treated as absent";
     pub(super) const UNREADABLE_SWEEP_MESSAGE: &str =
         "sessions that were over could not be opened and were removed without revoking their tokens";
+    pub(super) const UNREADABLE_SIGN_IN_SWEEP_MESSAGE: &str =
+        "sign-ins that were over could not be opened and were removed without revoking their tokens";
     pub(super) const V1_KEY_VERSION: u32 = 7;
     pub(super) const V2_KEY_VERSION: u32 = 8;
 
@@ -742,6 +888,16 @@ mod tests {
     }
 
     pub(super) fn assert_unreadable_sweep_log(events: &[serde_json::Value], expected_count: usize) {
+        assert_sweep_log(events, UNREADABLE_SWEEP_MESSAGE, expected_count);
+    }
+
+    /// `events` is one error with `message` and `expected_count`, and no
+    /// other field.
+    pub(super) fn assert_sweep_log(
+        events: &[serde_json::Value],
+        message: &str,
+        expected_count: usize,
+    ) {
         assert_eq!(events.len(), 1);
         assert_eq!(
             events[0].get("level").and_then(serde_json::Value::as_str),
@@ -757,7 +913,7 @@ mod tests {
         assert_eq!(fields.len(), 2);
         assert_eq!(
             fields.get("message").and_then(serde_json::Value::as_str),
-            Some(UNREADABLE_SWEEP_MESSAGE)
+            Some(message)
         );
         assert_eq!(
             fields.get("count").and_then(serde_json::Value::as_u64),
@@ -1578,5 +1734,307 @@ mod tests {
             "commit reacquisition transaction",
         );
         assert!(is_free(&other, &key).await);
+    }
+    /// The test server's address and credentials, with unqualified names
+    /// resolving in `schema` and the connection made to `port` on loopback
+    /// when one is given.
+    fn backend_config(schema: &Scratch, port: Option<u16>) -> tokio_postgres::Config {
+        let url = ok(
+            std::env::var("SESSION_TEST_DATABASE_URL"),
+            "SESSION_TEST_DATABASE_URL names a disposable local PostgreSQL test server",
+        );
+        let parsed: tokio_postgres::Config = ok(url.parse(), "parse the test database URL");
+        let mut config = tokio_postgres::Config::new();
+        config
+            .user(ok(parsed.get_user().ok_or(()), "the test URL names a user"))
+            .dbname(ok(
+                parsed.get_dbname().ok_or(()),
+                "the test URL names a database",
+            ))
+            .options(format!("-c search_path={}", schema.name));
+        if let Some(password) = parsed.get_password() {
+            config.password(password);
+        }
+        match port {
+            Some(port) => {
+                config.host("127.0.0.1").port(port);
+            }
+            None => {
+                for host in parsed.get_hosts() {
+                    if let tokio_postgres::config::Host::Tcp(host) = host {
+                        config.host(host);
+                    }
+                }
+                for port in parsed.get_ports() {
+                    config.port(*port);
+                }
+            }
+        }
+        config
+    }
+
+    /// The store backend over `schema`, as a replica runs it.
+    async fn backend(schema: &Scratch, port: Option<u16>) -> Arc<Postgres> {
+        let manager = Manager::from_config(
+            backend_config(schema, port),
+            NoTls,
+            ManagerConfig {
+                recycling_method: RecyclingMethod::Fast,
+            },
+        );
+        let pool = ok(
+            Pool::builder(manager)
+                .max_size(POOL_SIZE)
+                .wait_timeout(Some(CONNECTION_TIMEOUT))
+                .create_timeout(Some(CONNECTION_TIMEOUT))
+                .recycle_timeout(Some(CONNECTION_TIMEOUT))
+                .runtime(Runtime::Tokio1)
+                .build(),
+            "build the test pool",
+        );
+        let read_time = {
+            let client = ok(
+                guarded(pool.get(), "a connection in time").await,
+                "a connection",
+            );
+            ok(
+                guarded(database_time(&**client), "read the clock in time").await,
+                "read the database clock",
+            )
+        };
+        Arc::new(Postgres::with_pool(pool, keys(), read_time))
+    }
+
+    /// The renewals of one session queue inside the replica: while one holds
+    /// the lock, any number of waiters for it take neither a renewal permit
+    /// nor a connection, a renewal of another session starts at once, and
+    /// the waiters then hold the lock one after another.
+    #[tokio::test]
+    async fn waiters_for_one_session_leave_permits_and_connections_to_other_sessions() {
+        let schema = Scratch::migrated("renewal_queue").await;
+        let postgres = backend(&schema, None).await;
+        let (busy, other) = (fresh_key(), fresh_key());
+        let held = ok(
+            ok(
+                guarded(postgres.try_renewal(&busy), "take the lock in time").await,
+                "take the lock",
+            )
+            .ok_or(()),
+            "the lock is free",
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let waiters: Vec<_> = (0..RENEWAL_LIMIT * 2)
+            .map(|_| {
+                let postgres = postgres.clone();
+                tokio::spawn(async move {
+                    let lock = postgres.wait_renewal(&busy, deadline).await;
+                    // Hold it a moment, as a renewal would.
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    lock.map(|lock| lock.is_some())
+                })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            postgres.renewals.available_permits(),
+            RENEWAL_LIMIT - 1,
+            "only the holder takes a permit"
+        );
+        let status = postgres.pool.status();
+        assert_eq!(
+            status.size - status.available,
+            1,
+            "only the holder takes a connection"
+        );
+        let started = Instant::now();
+        let unrelated = guarded(
+            postgres.try_renewal(&other),
+            "renew another session in time",
+        )
+        .await;
+        assert!(
+            matches!(unrelated, Ok(Some(_))),
+            "another session's renewal starts while the waiters queue"
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+        drop(unrelated);
+        drop(held);
+        for waiter in waiters {
+            let took = ok(
+                guarded(waiter, "a waiter ends in time").await,
+                "a waiter task ends",
+            );
+            assert_eq!(took, Ok(true), "every waiter holds the lock in turn");
+        }
+        schema.drop().await;
+    }
+
+    /// A relay between the backend and the test server that can stop
+    /// forwarding, so a connection goes silent while its socket stays open.
+    struct Relay {
+        port: u16,
+        paused: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Relay {
+        async fn start() -> Self {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            let target = {
+                let url = ok(std::env::var("SESSION_TEST_DATABASE_URL"), "test URL");
+                let parsed: tokio_postgres::Config = ok(url.parse(), "parse the test URL");
+                let host = match parsed.get_hosts().first() {
+                    Some(tokio_postgres::config::Host::Tcp(host)) => host.clone(),
+                    _ => panic!("the test URL names a TCP host"),
+                };
+                let port = parsed.get_ports().first().copied().unwrap_or(5432);
+                format!("{host}:{port}")
+            };
+            let listener = ok(
+                tokio::net::TcpListener::bind("127.0.0.1:0").await,
+                "bind the relay",
+            );
+            let port = ok(listener.local_addr(), "the relay address").port();
+            let paused = Arc::new(AtomicBool::new(false));
+            let gate = paused.clone();
+            tokio::spawn(async move {
+                while let Ok((inbound, _)) = listener.accept().await {
+                    let Ok(outbound) = tokio::net::TcpStream::connect(&target).await else {
+                        continue;
+                    };
+                    let (in_read, in_write) = inbound.into_split();
+                    let (out_read, out_write) = outbound.into_split();
+                    let forward = |gate: Arc<AtomicBool>| {
+                        move |mut from: tokio::net::tcp::OwnedReadHalf,
+                              mut to: tokio::net::tcp::OwnedWriteHalf| async move {
+                            let mut buffer = vec![0_u8; 16 * 1024];
+                            while let Ok(read) = from.read(&mut buffer).await {
+                                if read == 0 {
+                                    break;
+                                }
+                                while gate.load(Ordering::SeqCst) {
+                                    tokio::time::sleep(Duration::from_millis(10)).await;
+                                }
+                                if to.write_all(&buffer[..read]).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    };
+                    tokio::spawn(forward(gate.clone())(in_read, out_write));
+                    tokio::spawn(forward(gate.clone())(out_read, in_write));
+                }
+            });
+            Self { port, paused }
+        }
+
+        fn pause(&self, paused: bool) {
+            self.paused
+                .store(paused, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Readiness answers within its bound when the database stops answering
+    /// on an open connection, and reports ready again once it answers, with
+    /// no restart.
+    #[tokio::test]
+    async fn readiness_answers_in_time_over_a_silent_connection_and_recovers() {
+        let schema = Scratch::migrated("ready_silent").await;
+        let relay = Relay::start().await;
+        let postgres = backend(&schema, Some(relay.port)).await;
+        assert!(guarded(postgres.ready(), "ready in time").await);
+        relay.pause(true);
+        let started = Instant::now();
+        assert!(!guarded(postgres.ready(), "not ready in time").await);
+        assert!(started.elapsed() <= STATEMENT_BOUND + Duration::from_secs(1));
+        relay.pause(false);
+        assert!(guarded(postgres.ready(), "ready again in time").await);
+        schema.drop().await;
+    }
+    /// A sweep behind a statement that holds its table answers by its
+    /// deadline, the database lets go of the abandoned statement too, and the
+    /// next sweep runs once the table is free, with no restart.
+    #[tokio::test]
+    async fn a_sweep_behind_a_held_table_gives_up_by_its_deadline_and_the_next_one_runs() {
+        let schema = Scratch::migrated("sweep_stalled").await;
+        let idle = Duration::from_secs(3600);
+        for table in ["sessions", "pending_sign_ins"] {
+            let mut holder = schema.connect().await;
+            let held = ok(
+                guarded(holder.transaction(), "open the holding transaction in time").await,
+                "open the holding transaction",
+            );
+            ok(
+                guarded(
+                    held.batch_execute(&format!("LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE")),
+                    "hold the table in time",
+                )
+                .await,
+                "hold the table",
+            );
+            let mut stalled = schema.connect().await;
+            let started = Instant::now();
+            let deadline = started + Duration::from_millis(300);
+            let gave_up = if table == "sessions" {
+                guarded(
+                    sweep_sessions(&mut stalled, &keys(), idle, 10, deadline),
+                    "a stalled session sweep answers in time",
+                )
+                .await
+                .is_err()
+            } else {
+                guarded(
+                    sweep_pending_sign_ins(&mut stalled, &keys(), 10, deadline),
+                    "a stalled sign-in sweep answers in time",
+                )
+                .await
+                .is_err()
+            };
+            assert!(gave_up, "{table}: a sweep past its deadline is unavailable");
+            assert!(started.elapsed() < Duration::from_secs(2), "{table}");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let probe = schema.connect().await;
+            let waiting: i64 = ok(
+                guarded(
+                    probe.query_one(
+                        "SELECT count(*) FROM pg_locks WHERE NOT granted \
+                         AND relation = to_regclass($1)",
+                        &[&table],
+                    ),
+                    "count waiting locks in time",
+                )
+                .await,
+                "count waiting locks",
+            )
+            .get(0);
+            assert_eq!(
+                waiting, 0,
+                "{table}: the database ended the abandoned statement"
+            );
+            ok(
+                guarded(held.rollback(), "free the table in time").await,
+                "free the table",
+            );
+            let mut fresh = schema.connect().await;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let ran = if table == "sessions" {
+                guarded(
+                    sweep_sessions(&mut fresh, &keys(), idle, 10, deadline),
+                    "a session sweep runs in time",
+                )
+                .await
+                .is_ok()
+            } else {
+                guarded(
+                    sweep_pending_sign_ins(&mut fresh, &keys(), 10, deadline),
+                    "a sign-in sweep runs in time",
+                )
+                .await
+                .is_ok()
+            };
+            assert!(ran, "{table}: the next sweep runs once the table is free");
+        }
+        schema.drop().await;
     }
 }
