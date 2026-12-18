@@ -31300,7 +31300,7 @@
         {
           "name": "call-context",
           "invocation": "registry-session call-context",
-          "about": "Inspect call-context signing material from the runtime file",
+          "about": "Create or inspect call-context signing material",
           "long_about": null,
           "usage": "registry-session call-context [OPTIONS] <COMMAND>",
           "arguments": [],
@@ -31346,6 +31346,59 @@
                 {
                   "display": "-h, --help",
                   "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            },
+            {
+              "name": "generate-key",
+              "invocation": "registry-session call-context generate-key",
+              "about": "Write a new private call-context signing JWK to a file",
+              "long_about": "Write a new private call-context signing JWK to a file. The file is created owner-only (0600) and an existing path is refused, so a key is never replaced. The key's kid is its RFC 7638 thumbprint. Standard output names the algorithm, kid and path, never the private key. Point callContext.signingKeyRef at the file. No runtime file is needed.",
+              "usage": "registry-session call-context generate-key [OPTIONS] --output <FILE>",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--output <FILE>",
+                  "description": "New file for the private JWK, created 0600",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--algorithm <ALGORITHM>",
+                  "description": "es256 (the default), or ml-dsa-65 to opt into ML-DSA",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "es256"
+                  ],
+                  "possible_values": [
+                    "es256",
+                    "ml-dsa-65"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production.",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help (see a summary with '-h')",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
