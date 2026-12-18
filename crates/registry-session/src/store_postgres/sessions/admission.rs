@@ -8,16 +8,22 @@
 //! `idle_lifetime` plus the 60-second touch allowance). Over rows are left in
 //! place for the sweep.
 //!
-//! Admission runs in one explicit transaction:
-//! 1. Match the person's live rows under both configured sealing keys, order
+//! Admission runs in one explicit transaction serialized by a per-schema
+//! two-argument transaction advisory lock (`ADMISSION_LOCK_CLASS`), disjoint
+//! from the one-argument renewal lock space as well as the migration and grant
+//! lock classes:
+//! 1. Acquire the per-schema admission advisory lock so concurrent sign-ins
+//!    cannot observe stale counts and exceed either `MAXIMUM_SESSIONS_PER_PERSON`
+//!    or `maximum_sessions`.
+//! 2. Match the person's live rows under both configured sealing keys, order
 //!    by `admitted`, and delete the oldest ones so at most
 //!    `MAXIMUM_SESSIONS_PER_PERSON - 1` remain (`DELETE ... RETURNING`).
-//! 2. Insert the new row sealed under the current key with the current
+//! 3. Insert the new row sealed under the current key with the current
 //!    `person_digest` and `last_seen = statement_timestamp()` only if an
 //!    external session's deadline has not passed and the table's live rows
-//!    after step 1 number fewer than `maximum_sessions`.
-//! 3. On refusal, roll back so no live session is ended and return `Full`.
-//! 4. On admission, open all evicted rows, remember the review bearer inside
+//!    after step 2 number fewer than `maximum_sessions`.
+//! 4. On refusal, roll back so no live session is ended and return `Full`.
+//! 5. On admission, open all evicted rows, remember the review bearer inside
 //!    the same transaction when present, and commit. A failed commit still
 //!    hands back the already-read replaced payloads so their refresh tokens
 //!    are never dropped.
@@ -26,6 +32,7 @@ use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
+use tokio_postgres::types::Type;
 use tokio_postgres::Client;
 
 use super::{idle_micros, opened_session, SweptSession};
@@ -33,6 +40,16 @@ use crate::store::MAXIMUM_SESSIONS_PER_PERSON;
 use crate::store_payload::SessionPayload;
 use crate::store_postgres::review;
 use crate::store_seal::{seal, SealingKeys, Table};
+
+/// Advisory lock class for session admission, in PostgreSQL's two-argument
+/// advisory lock space (`pg_locks.objsubid = 2`), disjoint from the
+/// one-argument renewal lock space as well as the migration and grant lock
+/// classes. The second key is `pg_catalog.hashtext(pg_catalog.current_schema())`,
+/// so schemas serialize independently.
+const ADMISSION_LOCK_CLASS: i32 = 0x7365_7361; // "sesa"
+
+const _: () = assert!(ADMISSION_LOCK_CLASS != 0x7365_736d); // "sesm" (MIGRATION_LOCK_CLASS)
+const _: () = assert!(ADMISSION_LOCK_CLASS != 0x7365_7367); // "sesg" (GRANT_LOCK_CLASS)
 
 /// One new session to admit into `sessions`, with its absolute deadline on the
 /// database's clock.
@@ -123,6 +140,18 @@ pub(crate) async fn insert_session(
 
     let transaction = client
         .transaction()
+        .await
+        .map_err(|_| unavailable(Vec::new()))?;
+    // Serialize admission within this schema so concurrent sign-ins cannot
+    // observe the same pre-commit snapshot and exceed either the per-person or
+    // global cap. Uses `query_typed` so no named prepared statement is created.
+    transaction
+        .query_typed(
+            "SELECT pg_catalog.pg_advisory_xact_lock( \
+                 $1, COALESCE(pg_catalog.hashtext(pg_catalog.current_schema()), 0) \
+             )",
+            &[(&ADMISSION_LOCK_CLASS, Type::INT4)],
+        )
         .await
         .map_err(|_| unavailable(Vec::new()))?;
     let evicted_rows = transaction
@@ -1168,5 +1197,216 @@ pub(in crate::store_postgres) mod tests {
         );
         f.assert_live(&["a2", "a4", "a5"]).await;
         f.drop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_same_person_sign_ins_never_exceed_per_person_cap() {
+        use std::collections::BTreeSet;
+        use std::sync::Arc;
+        use tokio::sync::Barrier;
+
+        const CONCURRENT: usize = 6;
+        const ROUNDS: usize = 6;
+
+        for round in 0..ROUNDS {
+            let schema = sessions_schema().await;
+            let verifier = schema.connect().await;
+            let deadline = review::tests::from_database_now(&verifier, 3_600).await;
+            let cap = max_per_person_u32() * 4;
+            let start = Arc::new(Barrier::new(CONCURRENT));
+            let mut tasks = Vec::with_capacity(CONCURRENT);
+            let mut all_keys = BTreeSet::new();
+
+            for index in 0..CONCURRENT {
+                let mut client = schema.connect().await;
+                let key = crate::store_postgres::tests::fresh_key();
+                all_keys.insert(key);
+                let session_payload =
+                    person_payload(ISSUER, "alice", &format!("r{round}-s{index}"));
+                let start = Arc::clone(&start);
+                tasks.push(tokio::spawn(async move {
+                    let keys = keys();
+                    start.wait().await;
+                    guarded(
+                        insert_session(
+                            &mut client,
+                            &keys,
+                            NewSession {
+                                key: &key,
+                                payload: &session_payload,
+                                deadline,
+                            },
+                            IDLE,
+                            cap,
+                            None,
+                        ),
+                        "concurrent per-person admission completes in time",
+                    )
+                    .await
+                }));
+            }
+
+            let mut evicted_keys = Vec::new();
+            for task in tasks {
+                let outcome = ok(
+                    ok(task.await, "join concurrent per-person admission"),
+                    "per-person admission succeeds",
+                );
+                match outcome {
+                    SessionInsert::Admitted {
+                        replaced,
+                        unreadable,
+                    } => {
+                        assert_eq!(unreadable, 0);
+                        for session in replaced {
+                            evicted_keys.push(session.key);
+                        }
+                    }
+                    SessionInsert::Full => {
+                        panic!("round {round}: unexpected Full under generous global cap");
+                    }
+                }
+            }
+
+            let stored_rows = ok(
+                guarded(
+                    verifier.query("SELECT session_key FROM sessions", &[]),
+                    "list sessions after concurrent per-person sign-ins",
+                )
+                .await,
+                "list sessions",
+            );
+            let stored_keys: BTreeSet<[u8; 32]> = stored_rows
+                .iter()
+                .map(|row| {
+                    let bytes: &[u8] = row.get(0);
+                    ok(<[u8; 32]>::try_from(bytes), "32-byte session_key")
+                })
+                .collect();
+            let unique_evicted: BTreeSet<[u8; 32]> = evicted_keys.iter().copied().collect();
+
+            assert_eq!(
+                stored_keys.len(),
+                MAXIMUM_SESSIONS_PER_PERSON,
+                "round {round}: concurrent sign-ins must never exceed MAXIMUM_SESSIONS_PER_PERSON"
+            );
+            assert_eq!(
+                evicted_keys.len(),
+                CONCURRENT - MAXIMUM_SESSIONS_PER_PERSON,
+                "round {round}: every excess session must be evicted exactly once"
+            );
+            assert_eq!(
+                unique_evicted.len(),
+                evicted_keys.len(),
+                "round {round}: evicted session keys must be distinct"
+            );
+            assert!(
+                stored_keys.is_disjoint(&unique_evicted),
+                "round {round}: evicted sessions must no longer be stored"
+            );
+            assert_eq!(
+                stored_keys.len() + unique_evicted.len(),
+                all_keys.len(),
+                "round {round}: every admitted key is either retained or returned as replaced"
+            );
+
+            schema.drop().await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_distinct_person_sign_ins_never_exceed_global_cap() {
+        use std::sync::Arc;
+        use tokio::sync::Barrier;
+
+        const CAP: u32 = 3;
+        const CONCURRENT: usize = 6;
+        const ROUNDS: usize = 6;
+
+        for round in 0..ROUNDS {
+            let schema = sessions_schema().await;
+            let verifier = schema.connect().await;
+            let deadline = review::tests::from_database_now(&verifier, 3_600).await;
+            let start = Arc::new(Barrier::new(CONCURRENT));
+            let mut tasks = Vec::with_capacity(CONCURRENT);
+
+            for index in 0..CONCURRENT {
+                let mut client = schema.connect().await;
+                let key = crate::store_postgres::tests::fresh_key();
+                let session_payload = person_payload(
+                    ISSUER,
+                    &format!("person-{index}"),
+                    &format!("r{round}-p{index}"),
+                );
+                let start = Arc::clone(&start);
+                tasks.push(tokio::spawn(async move {
+                    let keys = keys();
+                    start.wait().await;
+                    guarded(
+                        insert_session(
+                            &mut client,
+                            &keys,
+                            NewSession {
+                                key: &key,
+                                payload: &session_payload,
+                                deadline,
+                            },
+                            IDLE,
+                            CAP,
+                            None,
+                        ),
+                        "concurrent global-cap admission completes in time",
+                    )
+                    .await
+                }));
+            }
+
+            let mut admitted = 0usize;
+            let mut full = 0usize;
+            for task in tasks {
+                let outcome = ok(
+                    ok(task.await, "join concurrent global-cap admission"),
+                    "global-cap admission succeeds",
+                );
+                match outcome {
+                    SessionInsert::Admitted {
+                        replaced,
+                        unreadable,
+                    } => {
+                        assert!(replaced.is_empty());
+                        assert_eq!(unreadable, 0);
+                        admitted += 1;
+                    }
+                    SessionInsert::Full => full += 1,
+                }
+            }
+
+            let row = ok(
+                guarded(
+                    verifier.query_one("SELECT count(*) FROM sessions", &[]),
+                    "count sessions after concurrent global-cap sign-ins",
+                )
+                .await,
+                "count sessions",
+            );
+            let stored_count: i64 = row.get(0);
+
+            assert_eq!(
+                admitted, CAP as usize,
+                "round {round}: exactly maximum_sessions sign-ins must be admitted"
+            );
+            assert_eq!(
+                full,
+                CONCURRENT - CAP as usize,
+                "round {round}: remaining sign-ins must answer Full"
+            );
+            assert_eq!(
+                stored_count,
+                i64::from(CAP),
+                "round {round}: stored rows must never exceed maximum_sessions"
+            );
+
+            schema.drop().await;
+        }
     }
 }
