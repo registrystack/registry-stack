@@ -8,12 +8,27 @@
   Registry Session. The per-actor loopback origins, the gateway's
   server-held actor credentials, `/_rstack/actor` (now 404) and the
   `previewActors` and `previewSignInNotice` run report fields are removed,
-  and a preview without the Session executable refuses to start.
+  and a preview without the Session executable refuses to start. Run
+  `rstack install session` or set `RSTACK_SESSION_BIN`. A page reads who is
+  acting from `/session/me` (claim `rstack_dev_actor`), a script reads the
+  run report's `signInAs` list, and each person signs in at the one preview
+  address in their own private window.
 - BREAKING: A function migration file may not contain its own transaction
   control (`BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` and similar). The
   preview build and the reference host refuse it with `migrations.failed`
   before any unapplied file runs. Remove the statements: the runner already
-  runs each file in one transaction.
+  runs each file in one transaction. If a deployed database already applied
+  the file, the host then refuses the edited file with `migrations.changed`:
+  record the new digest with
+  `UPDATE public.registry_migrations SET sha256 = '<sha256sum of the file>' WHERE version = <n>;`
+  in that connection's database. This is safe only when the edit removed the
+  transaction statements and nothing else.
+- BREAKING: The preview build refuses a function migration file over 1 MiB.
+  Split a file no deployed database has applied into smaller files. A file
+  a deployed database already applied cannot be split without its moved
+  statements running again, so there is no supported path for it in this
+  release: keep building that service with the earlier release and open an
+  issue.
 - BREAKING: A service store value may nest at most 100 levels of arrays and
   objects. A deeper value is refused with `store.invalid-value` before it is
   sent, on every store. The reference connection renderer refuses a store
@@ -59,8 +74,7 @@
   and query by the shortest deadline of a function that uses the store, and
   discards a connection whose query timed out.
 - `rstack dev` explains that a migration edit, even one reverted, pauses
-  rebuilding until the run is stopped and started, and the preview build
-  refuses a migration file over 1 MiB.
+  rebuilding until the run is stopped and started.
 - `rstack identity` refusals of a user or machine client claim now name the
   claim (`/users/0/claims/review_districts`) and, for a list value, its
   position. A list given for `ouHandle` or `registry_actor_kind` is refused
