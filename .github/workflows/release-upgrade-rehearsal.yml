@@ -1,13 +1,13 @@
 name: RegistryStack Release Upgrade Rehearsal
 
 # Retained product contracts promise a forward path from their predecessor.
-# The forward state path starts at v0.42.0: Evidence's normalized baseline and
-# Messaging's fresh schema baseline start there, and neither reads earlier state.
+# The forward state path starts at FORWARD_PATH_FLOOR in
+# release/scripts/rehearse-upgrade.py.
 # This rehearsal downloads the previous release's authenticated binaries,
 # writes real state with them, upgrades that state with the binaries built
 # from this source, and fails when state is no longer served or a row is lost.
-# While no release on the forward state path is published, the script runs the
-# same legs with this source's binaries on both sides.
+# The run requires a published predecessor at or above that floor and fails
+# without one.
 on:
   pull_request:
     branches:
@@ -16,7 +16,6 @@ on:
       - release/manifests/**
       - release/scripts/rehearse-upgrade.py
       - release/scripts/test_rehearse_upgrade.py
-      - products/breg/scripts/test-released-predecessors.py
       - .github/workflows/release-upgrade-rehearsal.yml
   workflow_dispatch:
     inputs:
@@ -74,6 +73,7 @@ jobs:
             -p registry-evidence -p registry-evidencectl \
             -p registry-messaging -p registry-messagingctl \
             -p registry-casework -p registry-caseworkctl \
+            -p registry-scheduling -p registry-schedulingctl \
             -p registry-breg -p registry-bregctl --features registry-breg/runtime --bins
 
       - name: Rehearse the upgrade from verified release assets
@@ -90,7 +90,6 @@ jobs:
           uv run --no-project --with PyYAML==6.0.2 \
             python3 release/scripts/rehearse-upgrade.py \
             "${from_tag[@]}" \
-            --breg-v055-bridge \
             --casework-v053-migration \
             --platform linux-amd64 \
             --to-bin-dir target/ci \
