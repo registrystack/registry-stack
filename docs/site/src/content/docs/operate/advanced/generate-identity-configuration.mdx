@@ -66,14 +66,12 @@ The launcher merges the facts and uses your deployment file to generate the issu
   refuses the removed `authentication.oidc.humanIdentity` field. Set `actorKind: human` or
   `clientActorKinds` in the trusted issuer entry, or have the issuer write `registry_actor_kind: human`.
   For delegated staff reads, put the represented person's claim and value in `representedHuman` on
-  that reader binding. Evidence refuses a member of `authentication.oidc.claims` that renames the
-  actor kind, the purpose, the approver or a `registry_grant_` claim, because the issuer writes
-  them under those names only. Evidence OID4VCI also requires the default names in
-  `offers.claims` when writing facts. Evidence refuses two task authorities whose issuers differ but
-  derive the same assertion issuer id, and merging refuses two products that state different
-  issuers under one id. Casework admits a profile only for a person when the profile does not act as
-  a requester, or when it initiates reviews; its facts require a human for those profiles, so a
-  machine client granted one is refused.
+  that reader binding. The actor kind, purpose, approver and `registry_grant_` claims keep fixed
+  names in every product, so there is no claim-name setting to align. Evidence refuses two task
+  authorities whose issuers differ but derive the same assertion issuer id, and merging refuses two
+  products that state different issuers under one id. Casework admits a profile only for a person
+  when the profile does not act as a requester, or when it initiates reviews; its facts require a
+  human for those profiles, so a machine client granted one is refused.
   The Document Store and BReg refuse to generate facts for an issuer entry that declares `assertionIssuers`.
   Generate their facts from the runtime file the server runs.
   The Document Store requires each access profile to have its own scope and apply the scope token grammar.

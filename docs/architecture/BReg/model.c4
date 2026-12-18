@@ -86,7 +86,7 @@ model {
     link https://github.com/registrystack/registry-stack/blob/main/docs/site/src/content/docs/operate/breg-webhooks.mdx 'Receiver contract and recovery'
   }
   bindings = artifact 'Runtime configuration' {
-    description 'Binds database roles, issuer verification, contextual claim names, trusted native-agent identities, optional source-keyed task-status endpoints and service credentials, logical event destinations, network/TLS policy and secret references. It also binds optional S3 attachment storage and attachment verification, Evidence provider endpoints, credentials and trust, audit and cursor keys, and an optional metrics listener. The package names destinations and task-grant sources; operators supply their locations and credentials.'
+    description 'Binds database roles, issuer verification, trusted native-agent identities, optional source-keyed task-status endpoints and service credentials, logical event destinations, network/TLS policy and secret references. It also binds optional S3 attachment storage and attachment verification, Evidence provider endpoints, credentials and trust, audit and cursor keys, and an optional metrics listener. The package names destinations and task-grant sources; operators supply their locations and credentials.'
     link https://github.com/registrystack/registry-stack/blob/main/crates/registry-breg/src/event_destination.rs 'Destination activation'
     link https://github.com/registrystack/registry-stack/blob/main/crates/registry-breg/src/runtime_config.rs 'Runtime bindings'
   }

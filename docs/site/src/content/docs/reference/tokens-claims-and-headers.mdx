@@ -92,29 +92,28 @@ These are the claim names the products declare in source:
 
 ### Task-grant claim names
 
-BReg, Evidence and the OID4VCI service let you rename the task-grant and contextual claims.
-Scheduling, Casework, Documents, Render, Adapter, Coordinator and the MCP edge read only the default names.
-The Casework task-grant signer always writes the default names.
-A renamed claim therefore matches only tokens from an issuer that writes the renamed claim, such as an exchange that maps the attributes itself.
+The task-grant and contextual claim names are fixed. No product lets you rename them.
+BReg, Evidence, the OID4VCI service, Scheduling, Casework, Documents, Render, Adapter, Coordinator and the MCP edge read only the `registry_*` names.
+The Casework task-grant signer and the generated exchange always write these names.
+An issuer that maps the attributes itself must write them under the same names.
 
-{/* Evidence: crates/registry-breg/src/runtime_config.rs, RawContextualClaimNames;
-    crates/registry-evidence/src/config.rs, OidcAuthenticationConfig;
-    crates/registry-evidence-oid4vci/src/config.rs, OfferAuthorizationConfig;
+{/* Evidence: crates/registry-platform-oidc/src/authorization_claims.rs, ClaimNames;
+    crates/registry-breg/src/auth.rs, crates/registry-evidence/src/auth.rs, crates/registry-evidence-oid4vci/src/authorizer.rs,
     crates/registry-scheduling/src/auth.rs, crates/registry-documents/src/auth.rs, crates/registry-render/src/auth.rs,
     crates/registry-adapter/src/serve.rs, crates/registry-coordinator/src/access.rs, crates/registry-mcp-edge/src/inbound.rs, ClaimNames;
     crates/registry-casework/src/task_grants.rs, registry_grant_id;
     crates/registry-thunderid-tooling/src/description.rs, GRANT_ATTRIBUTES. */}
 
-### Two purpose settings in BReg
+### Two purpose claims in BReg
 
-BReg has two settings that name a purpose claim. They do different jobs.
+BReg reads a purpose from two claims. They do different jobs.
 
 - `authentication.authorityClaims.purpose` names the claim BReg reads as the caller's purpose on an ordinary token.
   It is optional, and BReg refuses to start when it is set and the registry project declares no purpose requirement, or the reverse.
-- `authentication.authorityClaims.contextual.purpose` names the purpose claim inside a task grant.
-  It defaults to `registry_purpose` and is read only when a grant is present.
+- The purpose inside a task grant is always read from `registry_purpose`, and only when a grant is present.
+  No setting renames it.
 
-{/* Evidence: crates/registry-breg/src/runtime_config.rs, AuthorityClaimsConfig, RawAuthorityClaimsConfig, RawContextualClaimNames;
+{/* Evidence: crates/registry-breg/src/runtime_config.rs, AuthorityClaimsConfig, RawAuthorityClaimsConfig;
     crates/registry-breg/src/auth.rs, AuthorityClaimConfig, purpose_claim, PurposeClaimMismatch. */}
 
 ## Reserved claim names
