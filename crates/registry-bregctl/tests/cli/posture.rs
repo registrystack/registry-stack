@@ -384,6 +384,9 @@ fn check_activation_posture(regression: Option<Regression>) {
                     fs::write(&config, source.replace(
                         "  bind: 127.0.0.1:1\n",
                         "  bind: 127.0.0.1:1\n  publicOrigin: http://127.0.0.1:1\n",
+                    ).replace(
+                        "        issuer: https://oidc-is-not-opened.invalid\n",
+                        "        issuer: http://oidc-is-not-opened.invalid\n        allowInsecureHttp: true\n",
                     )).unwrap();
                 }
                 let doctor = run(&[
@@ -405,6 +408,13 @@ fn check_activation_posture(regression: Option<Regression>) {
                 assert!(has_code("advisories", "platform.activation.posture-mismatch"), "{doctor_report}");
                 if declared == "development" {
                     assert!(has_code("advisories", "breg.posture.http-public-origin"), "{doctor_report}");
+                    assert!(doctor_report["advisories"].as_array().unwrap().iter().any(|item| {
+                        item["code"] == "platform.posture.insecure-issuer-http"
+                            && item["severity"] == "warning"
+                            && item["message"].as_str().is_some_and(|message| {
+                                message.starts_with("/authentication/oidc/issuers/primary/allowInsecureHttp:")
+                            })
+                    }), "{doctor_report}");
                 }
                 if recorded == "development" {
                     let development_config = config_root.path().join("development.yaml");
