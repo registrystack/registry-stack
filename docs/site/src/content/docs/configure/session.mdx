@@ -163,15 +163,15 @@ Cleanup logs one error with a count when it removes sessions or sign-ins that no
 
 Size `session.maximumSessions` and `session.maximumPendingSignIns` (10,000 each by default, at most 1,000,000) to the peak you expect, not to the maximum.
 Each sign-in counts the live rows of both tables against these limits, so its database work grows with the live rows.
-Measured on a shared test server with 2.5 KB sealed sessions, one count took about 2 to 4 ms at 10,000 rows and 50 to 120 ms at 1,000,000, where eight concurrent sign-ins completed about 65 to 80 counts a second.
+Measured on a shared test server with 2.5 KB sealed sessions, one count took about 2 to 4 ms at 10,000 rows and 50 to 120 ms at 1,000,000.
 Expect about 3 KB of disk per stored session. Above 100,000, measure sign-in latency on your own database before raising the limits further.
 
-{/* TODO[evidence]: the count timings, the counts per second and the disk per session above were measured by hand
+{/* TODO[evidence]: the count timings and the disk per session above were measured by hand
     on a seeded PostgreSQL 17 test server during development. No script or measurement plan is committed.
     A reproduction needs: sessions and pending_sign_ins seeded with live rows sealing about 2.5 KB each, at 10,000
     and at 1,000,000 rows; the live-row counts the sign-in statements run (insert_session in
     crates/registry-session/src/store_postgres/sessions/admission.rs, insert_pending_sign_in in
-    crates/registry-session/src/store_postgres/pending.rs), timed alone and under eight concurrent sign-ins;
+    crates/registry-session/src/store_postgres/pending.rs), timed alone;
     the table size per row once sweep_sessions and sweep_pending_sign_ins have removed the expired rows;
     and the server's hardware and settings recorded with the results. */}
 

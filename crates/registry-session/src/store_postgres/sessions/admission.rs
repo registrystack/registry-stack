@@ -32,6 +32,7 @@ use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
+use tokio_postgres::error::SqlState;
 use tokio_postgres::types::Type;
 use tokio_postgres::{Client, IsolationLevel};
 
@@ -87,9 +88,9 @@ pub(crate) enum SessionInsert {
         unreadable: usize,
     },
     /// The session was not admitted: the store holds `maximum_sessions` live
-    /// sessions even after making the person's own room, or an external
-    /// session's deadline had already passed. The transaction rolled back and
-    /// no existing session was ended.
+    /// sessions even after making the person's own room, an external session's
+    /// deadline had already passed, or the per-schema admission lock wait timed
+    /// out. The transaction rolled back and no existing session was ended.
     Full,
 }
 
@@ -163,7 +164,7 @@ pub(crate) async fn insert_session(
         )
         .await
         .map_err(|_| unavailable(Vec::new()))?;
-    transaction
+    if let Err(error) = transaction
         .query_typed(
             "SELECT pg_catalog.pg_advisory_xact_lock( \
                  $1, COALESCE(pg_catalog.hashtext(pg_catalog.current_schema()), 0) \
@@ -171,7 +172,16 @@ pub(crate) async fn insert_session(
             &[(&ADMISSION_LOCK_CLASS, Type::INT4)],
         )
         .await
-        .map_err(|_| unavailable(Vec::new()))?;
+    {
+        if error.code() == Some(&SqlState::LOCK_NOT_AVAILABLE) {
+            transaction
+                .rollback()
+                .await
+                .map_err(|_| unavailable(Vec::new()))?;
+            return Ok(SessionInsert::Full);
+        }
+        return Err(unavailable(Vec::new()));
+    }
     let evicted_rows = transaction
         .query(
             "DELETE FROM sessions \
@@ -1426,5 +1436,90 @@ pub(in crate::store_postgres) mod tests {
 
             schema.drop().await;
         }
+    }
+
+    #[tokio::test]
+    async fn admission_lock_timeout_returns_full_without_exceeding_caps_or_losing_sessions() {
+        let mut f = Fixture::new(&["a0", "a1"], max_per_person_u32()).await;
+        f.admit_person("alice", "a0", &[]).await;
+        let before = rows(&f.client, &f.named).await;
+
+        let mut lock_holder = f.schema.connect().await;
+        let held = ok(
+            guarded(lock_holder.transaction(), "open lock holder tx in time").await,
+            "open lock holder tx",
+        );
+        ok(
+            guarded(
+                held.query_typed(
+                    "SELECT pg_catalog.pg_advisory_xact_lock( \
+                         $1, COALESCE(pg_catalog.hashtext(pg_catalog.current_schema()), 0) \
+                     )",
+                    &[(
+                        &super::ADMISSION_LOCK_CLASS,
+                        tokio_postgres::types::Type::INT4,
+                    )],
+                ),
+                "acquire admission lock in time",
+            )
+            .await,
+            "acquire admission lock",
+        );
+
+        f.admit_person_full("alice", "a1").await;
+        assert_eq!(rows(&f.client, &f.named).await, before);
+        f.assert_live(&["a0"]).await;
+
+        ok(
+            guarded(held.commit(), "release admission lock in time").await,
+            "release admission lock",
+        );
+
+        // After rollback and lock release, the same connection admits cleanly.
+        f.admit_person("alice", "a1", &[]).await;
+        f.assert_live(&["a0", "a1"]).await;
+        f.drop().await;
+    }
+
+    #[tokio::test]
+    async fn eviction_lock_timeout_returns_unavailable_not_full() {
+        let mut f = Fixture::new(&["a0", "a1", "a2", "a3"], max_per_person_u32() + 1).await;
+        for tag in ["a0", "a1", "a2"] {
+            f.admit_person("alice", tag, &[]).await;
+        }
+        let before = rows(&f.client, &f.named).await;
+
+        // Hold a row lock on Alice's oldest session without holding the
+        // admission advisory lock, so eviction DELETE hits SQLSTATE 55P03.
+        let mut row_locker = f.schema.connect().await;
+        let held = ok(
+            guarded(row_locker.transaction(), "open row locker tx in time").await,
+            "open row locker tx",
+        );
+        let a0_key = f.named.get("a0");
+        ok(
+            guarded(
+                held.query_one(
+                    "SELECT session_key FROM sessions WHERE session_key = $1 FOR UPDATE",
+                    &[&a0_key.as_slice()],
+                ),
+                "lock oldest session row in time",
+            )
+            .await,
+            "lock oldest session row",
+        );
+
+        let a3 = person_payload(ISSUER, "alice", "a3");
+        match f.admit_at("a3", &a3, f.deadline, None).await {
+            Err(SessionInsertError { replaced }) => assert!(replaced.is_empty()),
+            Ok(other) => panic!("expected Err(SessionInsertError), got {other:?}"),
+        }
+        assert_eq!(rows(&f.client, &f.named).await, before);
+
+        ok(
+            guarded(held.commit(), "release row lock in time").await,
+            "release row lock",
+        );
+        f.drop().await;
     }
 }
