@@ -36,6 +36,10 @@
         "acquisition": {
           "$ref": "#/$defs/Acquisition"
         },
+        "credentialStatus": {
+          "$ref": "#/$defs/CredentialStatus",
+          "description": "Declares that every SD-JWT VC issued for this definition carries a\nstatus list reference, so its issuer can suspend or revoke it. Written\n`{}`. Requires `sd-jwt-vc` or `sd-jwt-vc-batch` in `representations`."
+        },
         "derive": {
           "$ref": "#/$defs/DerivationCall"
         },
@@ -165,6 +169,11 @@
         "profile",
         "field"
       ],
+      "type": "object"
+    },
+    "CredentialStatus": {
+      "additionalProperties": false,
+      "description": "An assertion definition's `credentialStatus` declaration. It has no\nmembers yet.",
       "type": "object"
     },
     "DefinitionDisplay": {

@@ -117,6 +117,10 @@ pub enum RuntimeInitializationError {
     RateLimit,
     #[error("the Evidence access-token issuer TLS trust profile could not initialize")]
     IssuerTrust,
+    /// The credential status configuration is refused at startup. The fault
+    /// names the runtime-file member or the requirement, and a closed cause.
+    #[error("the Evidence credential status configuration is refused: {0}")]
+    CredentialStatus(crate::config::CredentialStatusStartupFault),
     #[error(transparent)]
     CallContext(#[from] CallContextInitializationFault),
     #[error(transparent)]
@@ -341,6 +345,17 @@ pub async fn validate_secret_material(
     if audit_secret.expose_secret() == verification.subject_binding_secret.expose_secret() {
         return Err(RuntimeInitializationError::Secrets);
     }
+    if let Some(status) = &runtime.credential_status {
+        status
+            .resolve_key_rings(
+                secrets,
+                audit_secret.expose_secret(),
+                verification.subject_binding_secret.expose_secret(),
+            )
+            .map_err(RuntimeInitializationError::CredentialStatus)?;
+    }
+    crate::config::refuse_credential_status_issuing(&bundle.config)
+        .map_err(RuntimeInitializationError::CredentialStatus)?;
 
     Ok(ValidatedSecretMaterial {
         audit_secret,

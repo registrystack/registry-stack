@@ -587,6 +587,13 @@ fn push_binding_findings(
             continue;
         }
         let message = match finding.error.artifact_fault() {
+            Some(fault)
+                if fault
+                    .artifact()
+                    .starts_with(crate::bundle::REQUIREMENT_ARTIFACT_PREFIX) =>
+            {
+                fault.to_string()
+            }
             Some(fault) => fault.fault().cause().to_owned(),
             None => finding.error.to_string(),
         };

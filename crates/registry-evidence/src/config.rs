@@ -40,9 +40,19 @@ use url::{Host, Url};
 use utoipa::ToSchema;
 
 use crate::model::{ChannelKind, EVIDENCE_REQUEST_BATCH_MAX_ITEMS};
+use crate::status::{
+    validate_key_separation, HolderDigestKeyRing, KeyError, KeyRing, KeyRole, KeySeparationError,
+    KeyVersion, PseudonymKeyRing, StatusKey,
+};
 
 pub const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 pub const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+/// The longest validity window a requirement or the signing ceiling may
+/// declare: one year.
+pub const MAXIMUM_VALIDITY_SECONDS: u64 = 31_536_000;
+/// The longest validity window a requirement may declare without
+/// `credentialStatus`. A credential valid for longer must be revocable.
+pub const LONG_VALIDITY_THRESHOLD_SECONDS: u64 = 31_536_000;
 /// Writes one tagged union in its documented flat form: the tag member names
 /// the variant and the variant's members follow it. The derived serializer of
 /// a `remote = "Self"` union produces the externally tagged form
@@ -1613,6 +1623,30 @@ impl EvidenceConfig {
             }) {
                 return invalid("definition representations exceed the package ceiling").at(&at);
             }
+            if requirement.credential_status.is_some()
+                && !requirement
+                    .representations
+                    .as_ref()
+                    .unwrap_or(&self.response_formats)
+                    .iter()
+                    .any(|format| {
+                        matches!(
+                            format,
+                            ResponseFormat::SdJwtVc | ResponseFormat::SdJwtVcBatch
+                        )
+                    })
+            {
+                return invalid(
+                    "credentialStatus requires an SD-JWT VC representation: add sd-jwt-vc or sd-jwt-vc-batch to representations, or remove credentialStatus",
+                )
+                .at(format!("{at}/credentialStatus"));
+            }
+            require_status_for_long_validity(
+                requirement.validity_seconds.get(),
+                requirement.credential_status.is_some(),
+                LONG_VALIDITY_THRESHOLD_SECONDS,
+            )
+            .at(format!("{at}/validitySeconds"))?;
             if self.assurance_profile.requires_fixtures() && requirement.fixtures.is_none() {
                 return invalid("production and evidence-grade requirements must declare fixtures")
                     .at(at);
@@ -2279,7 +2313,24 @@ impl EvidenceConfig {
     }
 }
 
-fn validate_https_origin(value: &str) -> Result<(), ConfigError> {
+/// Refuse a validity window above `threshold` on a requirement that does not
+/// declare `credentialStatus`: a credential valid that long must be one its
+/// issuer can suspend or revoke. The bundle applies it with
+/// [`LONG_VALIDITY_THRESHOLD_SECONDS`].
+fn require_status_for_long_validity(
+    validity_seconds: u64,
+    declares_status: bool,
+    threshold: u64,
+) -> Result<(), ConfigError> {
+    if validity_seconds > threshold && !declares_status {
+        return invalid(
+            "a validitySeconds above the long-validity threshold requires credentialStatus: declare credentialStatus: {} on the requirement, or lower validitySeconds",
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_https_origin(value: &str) -> Result<(), ConfigError> {
     let url = Url::parse(value)
         .map_err(|_| ConfigError::Invalid("service providerId is not a stable HTTPS origin"))?;
     if url.scheme() != "https"
@@ -2698,6 +2749,11 @@ pub struct RuntimeConfig {
     /// for a bundle with no extract source says.
     #[serde(default, skip_serializing_if = "OrderedMap::is_empty")]
     pub source_extracts: OrderedMap<SourceExtractBinding>,
+    /// Optional credential status block: the status ledger's database and
+    /// the two status key rings. Absent, Evidence opens no database
+    /// connection and serves no status list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_status: Option<CredentialStatusRuntimeConfig>,
     /// Retired. An empty list is read and ignored for one release.
     #[serde(default, rename = "acquisitionCapabilities", skip_serializing)]
     pub retired_acquisition_capabilities: RetiredAcquisitionCapabilities,
@@ -2763,6 +2819,365 @@ impl SourceAcquisitionConfig {
 pub struct RuntimeAuthorityConfig {
     pub root: PathBuf,
     pub target: String,
+}
+
+/// The default age, in days, at which the open status list stops taking
+/// entries.
+pub const DEFAULT_LIST_MAXIMUM_AGE_DAYS: u32 = 30;
+/// The default longest time between two publications of a status list.
+pub const DEFAULT_PUBLICATION_INTERVAL_SECONDS: u32 = 300;
+/// The default validity of a published status list.
+pub const DEFAULT_LIST_LIFETIME_SECONDS: u32 = 86_400;
+/// The most earlier versions one status key ring may retain.
+pub const MAXIMUM_RETAINED_STATUS_KEYS: usize = 8;
+pub const RUNTIME_CREDENTIAL_STATUS_CODE: &str = "evidence.runtime.invalid-credential-status";
+
+/// The runtime file's `credentialStatus` block (status-list-profile.yaml).
+///
+/// The database block is the shared platform block; both URLs, the CA bundle
+/// and every key are secret references, so the block holds no secret value.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CredentialStatusRuntimeConfig {
+    #[serde(serialize_with = "serialize_status_database")]
+    pub database: registry_platform_config::DatabaseConfig,
+    pub pseudonym_keys: StatusKeyRingConfig,
+    pub holder_digest_keys: StatusKeyRingConfig,
+    #[serde(default = "default_list_maximum_age_days")]
+    pub list_maximum_age_days: BoundedU32<1, 365>,
+    #[serde(default = "default_publication_interval_seconds")]
+    pub publication_interval_seconds: BoundedU32<60, 3600>,
+    #[serde(default = "default_list_lifetime_seconds")]
+    pub list_lifetime_seconds: BoundedU32<120, 604_800>,
+}
+
+/// One status key ring: the current key, used for every write, and earlier
+/// versions kept for lookups.
+#[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StatusKeyRingConfig {
+    pub current: StatusKeyConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained: Option<Vec<StatusKeyConfig>>,
+}
+
+/// One versioned status key, named by its secret reference.
+#[derive(Debug, Clone, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StatusKeyConfig {
+    pub version: BoundedU32<1, 2_147_483_647>,
+    pub key_ref: SecretReference,
+}
+
+impl StatusKeyRingConfig {
+    /// Every key of the ring with the pointer of its member, the current key
+    /// first.
+    fn keys<'a>(&'a self, ring: &str) -> Vec<(String, &'a StatusKeyConfig)> {
+        let mut keys = vec![(format!("{ring}/current"), &self.current)];
+        for (index, key) in self.retained.iter().flatten().enumerate() {
+            keys.push((format!("{ring}/retained/{index}"), key));
+        }
+        keys
+    }
+}
+
+fn default_list_maximum_age_days() -> BoundedU32<1, 365> {
+    BoundedU32::new(DEFAULT_LIST_MAXIMUM_AGE_DAYS).expect("the list age default is in bounds")
+}
+
+fn default_publication_interval_seconds() -> BoundedU32<60, 3600> {
+    BoundedU32::new(DEFAULT_PUBLICATION_INTERVAL_SECONDS)
+        .expect("the publication interval default is in bounds")
+}
+
+fn default_list_lifetime_seconds() -> BoundedU32<120, 604_800> {
+    BoundedU32::new(DEFAULT_LIST_LIFETIME_SECONDS).expect("the list lifetime default is in bounds")
+}
+
+/// The shared database block in the form it is written. The platform block
+/// is only read, so its members are written here.
+fn serialize_status_database<S: Serializer>(
+    database: &registry_platform_config::DatabaseConfig,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let mut map = serializer.serialize_map(None)?;
+    map.serialize_entry("runtimeUrlRef", &database.runtime_url_ref)?;
+    map.serialize_entry("migrationUrlRef", &database.migration_url_ref)?;
+    if let Some(reference) = &database.ca_bundle_ref {
+        map.serialize_entry("caBundleRef", reference)?;
+    }
+    if let Some(transport) = &database.transport {
+        map.serialize_entry("transport", transport)?;
+    }
+    map.end()
+}
+
+impl CredentialStatusRuntimeConfig {
+    /// Whether the database connection is not encrypted.
+    pub fn plaintext_database(&self) -> bool {
+        !matches!(
+            self.database.declared_transport(None),
+            Ok(registry_platform_config::DatabaseTransport::VerifiedTls)
+        )
+    }
+
+    /// The block's rules that need only the runtime file.
+    fn findings(
+        &self,
+        secret_providers: &SecretProvidersConfig,
+        providers_enabled: bool,
+        findings: &mut Vec<RuntimeFinding>,
+    ) {
+        const AT: &str = "/credentialStatus";
+        if u64::from(self.list_lifetime_seconds.get())
+            < 2 * u64::from(self.publication_interval_seconds.get())
+        {
+            findings.push(RuntimeFinding::at_value(
+                RUNTIME_CREDENTIAL_STATUS_CODE,
+                "/credentialStatus/listLifetimeSeconds",
+                ConfigError::InvalidField(
+                    "listLifetimeSeconds must be at least twice publicationIntervalSeconds",
+                    "credentialStatus.listLifetimeSeconds",
+                ),
+                "Raise listLifetimeSeconds to at least twice publicationIntervalSeconds, or lower publicationIntervalSeconds.",
+            ));
+        }
+        let rings = [
+            ("pseudonymKeys", &self.pseudonym_keys),
+            ("holderDigestKeys", &self.holder_digest_keys),
+        ];
+        for (ring_member, ring) in rings {
+            let ring_at = format!("{AT}/{ring_member}");
+            let Some(retained) = &ring.retained else {
+                continue;
+            };
+            if retained.is_empty() || retained.len() > MAXIMUM_RETAINED_STATUS_KEYS {
+                findings.push(RuntimeFinding::at_key(
+                    RUNTIME_CREDENTIAL_STATUS_CODE,
+                    &format!("{ring_at}/retained"),
+                    ConfigError::Invalid(
+                        "a status key ring retains between one and eight earlier keys",
+                    ),
+                    "List one to eight earlier keys under retained, or remove retained.",
+                ));
+            }
+            let current = ring.current.version.get();
+            for (index, key) in retained.iter().enumerate() {
+                let version = key.version.get();
+                let cause = if version >= current {
+                    "a retained status key must have a lower version than the current key"
+                } else if retained[..index]
+                    .iter()
+                    .any(|earlier| earlier.version.get() == version)
+                {
+                    "a status key ring names one key version twice"
+                } else {
+                    continue;
+                };
+                findings.push(RuntimeFinding::at_value(
+                    RUNTIME_CREDENTIAL_STATUS_CODE,
+                    &format!("{ring_at}/retained/{index}/version"),
+                    ConfigError::Invalid(cause),
+                    "Give every key of the ring its own version, each retained version below the current one.",
+                ));
+            }
+        }
+        if !providers_enabled {
+            return;
+        }
+        let mut references = self
+            .database
+            .references()
+            .into_iter()
+            .map(|(field, reference)| (format!("{AT}/{}", field.replace('.', "/")), reference))
+            .collect::<Vec<_>>();
+        for (ring_member, ring) in rings {
+            for (member, key) in ring.keys(&format!("{AT}/{ring_member}")) {
+                references.push((format!("{member}/keyRef"), key.key_ref.as_str()));
+            }
+        }
+        for (pointer, reference) in references {
+            if secret_providers
+                .check_reference("credentialStatus secret reference", reference)
+                .is_err()
+            {
+                findings.push(RuntimeFinding::at_value(
+                    RUNTIME_CREDENTIAL_STATUS_CODE,
+                    &pointer,
+                    ConfigError::Invalid(
+                        "the secret reference names a provider secretProviders does not enable",
+                    ),
+                    "Enable the provider the reference names under secretProviders, or reference the secret through an enabled provider.",
+                ));
+            }
+        }
+    }
+}
+
+/// Why startup refuses a credential status deployment that passed every
+/// file check. Each variant names a runtime-file member or the requirement
+/// handle, and a closed cause, never a key or a reference value.
+#[derive(Debug, Clone, Eq, PartialEq, Error)]
+pub enum CredentialStatusStartupFault {
+    #[error("credentialStatus key material is refused at {pointer}: {cause}")]
+    KeyMaterial {
+        pointer: String,
+        cause: &'static str,
+    },
+    #[error("requirement {handle}: {}", ISSUING_UNAVAILABLE)]
+    IssuingUnavailable { handle: String },
+}
+
+const ISSUING_UNAVAILABLE: &str = "credential status issuing is not available in this release; remove credentialStatus from the requirement, or deploy a release that issues credential status";
+
+impl CredentialStatusStartupFault {
+    fn key(pointer: impl Into<String>, cause: &'static str) -> Self {
+        Self::KeyMaterial {
+            pointer: pointer.into(),
+            cause,
+        }
+    }
+
+    /// The fault as a deployment diagnostic: the member or requirement it
+    /// concerns, and its closed cause.
+    pub fn artifact_fault(&self) -> crate::bundle::ArtifactFault {
+        match self {
+            Self::KeyMaterial { pointer, cause } => {
+                crate::bundle::ArtifactFault::new(pointer.clone(), SchemaFault::because(cause))
+            }
+            Self::IssuingUnavailable { handle } => crate::bundle::ArtifactFault::new(
+                format!("{}{handle}", crate::bundle::REQUIREMENT_ARTIFACT_PREFIX),
+                SchemaFault::because(ISSUING_UNAVAILABLE),
+            ),
+        }
+    }
+}
+
+fn key_error_cause(error: KeyError) -> &'static str {
+    match error {
+        KeyError::Version => "a status key version must be between 1 and 2147483647",
+        KeyError::TooShort => "a status key must hold at least 32 bytes",
+        KeyError::DuplicateVersion => "a status key ring names one key version twice",
+        KeyError::RetainedNotOlder => {
+            "a retained status key must have a lower version than the current key"
+        }
+        KeyError::DuplicateMaterial => {
+            "a status key ring holds the same key material under two versions"
+        }
+    }
+}
+
+fn separation_cause(error: KeySeparationError) -> &'static str {
+    match (error.first, error.second) {
+        (KeyRole::StatusPseudonym, KeyRole::HolderKeyDigest) => {
+            "a status pseudonym key equals a holder-key digest key; configure a separate key for each"
+        }
+        (KeyRole::StatusPseudonym, KeyRole::AuditPseudonymization) => {
+            "a status pseudonym key equals the audit pseudonymization key; configure a separate key for each"
+        }
+        (KeyRole::StatusPseudonym, KeyRole::SubjectBinding) => {
+            "a status pseudonym key equals the subject-binding secret; configure a separate key for each"
+        }
+        (KeyRole::HolderKeyDigest, KeyRole::AuditPseudonymization) => {
+            "a holder-key digest key equals the audit pseudonymization key; configure a separate key for each"
+        }
+        (KeyRole::HolderKeyDigest, KeyRole::SubjectBinding) => {
+            "a holder-key digest key equals the subject-binding secret; configure a separate key for each"
+        }
+        _ => "two keys that serve different roles are equal; configure a separate key for each",
+    }
+}
+
+impl CredentialStatusRuntimeConfig {
+    /// Resolve both status key rings through `secrets`, the resolver every
+    /// other runtime secret reference resolves through, and apply the key
+    /// rules: each key holds at least 32 bytes, each ring keeps its ring
+    /// rules, and no status key equals a key of the other ring, the audit
+    /// pseudonymization key, or the subject-binding secret.
+    pub fn resolve_key_rings(
+        &self,
+        secrets: &crate::secrets::SecretResolver,
+        audit_pseudonymization_key: &[u8],
+        subject_binding_secret: &[u8],
+    ) -> Result<(PseudonymKeyRing, HolderDigestKeyRing), CredentialStatusStartupFault> {
+        const PSEUDONYM_AT: &str = "/credentialStatus/pseudonymKeys";
+        const HOLDER_AT: &str = "/credentialStatus/holderDigestKeys";
+        let pseudonym = PseudonymKeyRing::new(resolve_key_ring(
+            &self.pseudonym_keys,
+            PSEUDONYM_AT,
+            secrets,
+        )?);
+        let holder = HolderDigestKeyRing::new(resolve_key_ring(
+            &self.holder_digest_keys,
+            HOLDER_AT,
+            secrets,
+        )?);
+        validate_key_separation(
+            &pseudonym,
+            &holder,
+            audit_pseudonymization_key,
+            subject_binding_secret,
+        )
+        .map_err(|error| {
+            let pointer = if error.first == KeyRole::StatusPseudonym {
+                PSEUDONYM_AT
+            } else {
+                HOLDER_AT
+            };
+            CredentialStatusStartupFault::key(pointer, separation_cause(error))
+        })?;
+        Ok((pseudonym, holder))
+    }
+}
+
+fn resolve_key_ring(
+    ring: &StatusKeyRingConfig,
+    at: &str,
+    secrets: &crate::secrets::SecretResolver,
+) -> Result<KeyRing, CredentialStatusStartupFault> {
+    let mut keys = Vec::new();
+    for (member, key) in ring.keys(at) {
+        let reference = format!("{member}/keyRef");
+        let material = secrets.resolve(key.key_ref.as_str()).map_err(|_| {
+            CredentialStatusStartupFault::key(
+                reference.clone(),
+                "the secret reference could not be resolved",
+            )
+        })?;
+        let version = KeyVersion::new(key.version.get()).map_err(|error| {
+            CredentialStatusStartupFault::key(format!("{member}/version"), key_error_cause(error))
+        })?;
+        let key = StatusKey::new(
+            version,
+            zeroize::Zeroizing::new(material.expose_secret().to_vec()),
+        )
+        .map_err(|error| CredentialStatusStartupFault::key(reference, key_error_cause(error)))?;
+        keys.push(key);
+    }
+    let mut keys = keys.into_iter();
+    let current = keys.next().expect("a ring always has its current key");
+    KeyRing::new(current, keys.collect())
+        .map_err(|error| CredentialStatusStartupFault::key(at, key_error_cause(error)))
+}
+
+/// Temporary gate: credential status issuing is built in a later change.
+/// Startup calls this after every credential status configuration check has
+/// passed, key material included, and refuses while any requirement declares
+/// `credentialStatus`. The issuing change deletes this function and its one
+/// call.
+pub fn refuse_credential_status_issuing(
+    bundle: &EvidenceConfig,
+) -> Result<(), CredentialStatusStartupFault> {
+    match bundle
+        .requirements
+        .iter()
+        .find(|requirement| requirement.credential_status.is_some())
+    {
+        Some(requirement) => Err(CredentialStatusStartupFault::IssuingUnavailable {
+            handle: requirement.handle.clone(),
+        }),
+        None => Ok(()),
+    }
 }
 
 impl RuntimeConfig {
@@ -3081,6 +3496,9 @@ impl RuntimeConfig {
             |binding| &binding.path,
             &mut findings,
         );
+        if let Some(status) = &self.credential_status {
+            status.findings(&self.secret_providers, providers_enabled, &mut findings);
+        }
         findings
     }
 }
@@ -4104,7 +4522,7 @@ pub struct SigningConfig {
     pub published_public_jwk_files: Vec<PublicJwkPath>,
     pub revoked_key_ids: UniqueList<String>,
     pub jwks_path: String,
-    pub maximum_assertion_validity_seconds: BoundedU64<1, 31_536_000>,
+    pub maximum_assertion_validity_seconds: BoundedU64<1, MAXIMUM_VALIDITY_SECONDS>,
     pub verifier_clock_skew_seconds: BoundedU64<0, 300>,
 }
 
@@ -5248,7 +5666,7 @@ pub struct RequirementConfig {
     pub evidence_type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observation_timezone: Option<String>,
-    pub validity_seconds: BoundedU64<1, 31_536_000>,
+    pub validity_seconds: BoundedU64<1, MAXIMUM_VALIDITY_SECONDS>,
     pub derivation: DerivationConfig,
     pub concepts: Vec<ConceptConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5262,7 +5680,19 @@ pub struct RequirementConfig {
     /// `configurationRevision`, it already had.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_check: Option<PublicCheckConfig>,
+    /// Declares that every SD-JWT VC issued for this requirement carries a
+    /// status list reference. The key is omitted when absent, so a
+    /// requirement without it keeps exactly the projected configuration, and
+    /// therefore exactly the `configurationRevision`, it already had.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_status: Option<CredentialStatusDeclaration>,
 }
+
+/// A requirement's `credentialStatus` declaration. It has no members yet and
+/// is written `{}`.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialStatusDeclaration {}
 
 /// The public-check declaration of one requirement: which Source fact carries
 /// the check code, and which two concepts form the public answer.
@@ -14892,6 +15322,283 @@ outboundTls:
         #[test]
         fn activation_is_absent_when_no_requirement_is_activated() {
             assert!(config().public_check_activation().is_none());
+        }
+    }
+
+    mod credential_status {
+        use super::*;
+
+        const RUNTIME: &str = include_str!(
+            "../../../products/evidence/reference/request-adapter/deployment-projects/opencrvs-family-evidence/runtime.yaml"
+        );
+        const STATUS_BLOCK: &str = "credentialStatus:
+  database:
+    runtimeUrlRef: secret:file/status-runtime-url
+    migrationUrlRef: secret:file/status-migration-url
+  pseudonymKeys:
+    current:
+      version: 2
+      keyRef: secret:file/status-pseudonym-key-2
+    retained:
+      - version: 1
+        keyRef: secret:file/status-pseudonym-key-1
+  holderDigestKeys:
+    current:
+      version: 1
+      keyRef: secret:file/status-holder-digest-key
+";
+
+        fn runtime_with(block: &str) -> String {
+            format!("{RUNTIME}{block}")
+        }
+
+        fn findings(document: &str) -> Vec<RuntimeFinding> {
+            RuntimeConfig::decode_yaml_with(
+                document.as_bytes(),
+                DeclaredPosture {
+                    posture: Posture::Production,
+                    source: PostureSource::Default,
+                },
+                |_| None,
+            )
+            .expect("the runtime decodes")
+            .config
+            .findings()
+        }
+
+        /// The acceptance bundle with its requirement declaring
+        /// `credentialStatus`, offering SD-JWT VC under an HTTPS provider.
+        fn declaring_document() -> String {
+            let document = edited(
+                acceptance_fixture(),
+                "providerId: urn:example:fixture:provider:evidence",
+                "providerId: https://evidence.invalid",
+            );
+            let document = edited(
+                &document,
+                "responseFormats:\n  - signed-jws\n",
+                "responseFormats:\n  - signed-jws\n  - sd-jwt-vc\n",
+            );
+            edited(
+                &document,
+                "    validitySeconds: 300\n",
+                "    validitySeconds: 300\n    credentialStatus: {}\n",
+            )
+        }
+
+        fn bundle_reason_and_path(document: &str) -> (&'static str, String) {
+            let reason = invalid_reason(document);
+            let Err(ConfigError::Refused(report)) = EvidenceConfig::parse_yaml(document.as_bytes())
+            else {
+                panic!("the bundle rule is reported through the reader");
+            };
+            (reason, report.diagnostics()[0].path.clone())
+        }
+
+        #[test]
+        fn the_validity_constants_match_the_authoring_form() {
+            assert_eq!(
+                MAXIMUM_VALIDITY_SECONDS,
+                registry_evidence_authoring::project::MAX_VALIDITY_SECONDS
+            );
+            assert_eq!(
+                LONG_VALIDITY_THRESHOLD_SECONDS,
+                registry_evidence_authoring::project::LONG_VALIDITY_THRESHOLD_SECONDS
+            );
+        }
+
+        #[test]
+        fn long_validity_requires_credential_status_above_the_threshold() {
+            let threshold = 3600;
+            assert!(require_status_for_long_validity(threshold, false, threshold).is_ok());
+            assert!(require_status_for_long_validity(threshold + 1, true, threshold).is_ok());
+            let refused = require_status_for_long_validity(threshold + 1, false, threshold)
+                .expect_err("a long validity without status is refused");
+            assert!(refused
+                .fault()
+                .cause()
+                .contains("declare credentialStatus: {}"));
+        }
+
+        #[test]
+        fn a_requirement_without_credential_status_keeps_its_projection() {
+            let config = EvidenceConfig::parse_yaml(acceptance_fixture().as_bytes()).unwrap();
+            assert!(config.requirements[0].credential_status.is_none());
+            let projected = serde_json::to_value(&config.requirements[0]).unwrap();
+            assert!(projected.get("credentialStatus").is_none());
+        }
+
+        #[test]
+        fn a_requirement_with_an_sd_jwt_vc_representation_declares_credential_status() {
+            let document = declaring_document();
+            let config = EvidenceConfig::parse_yaml(document.as_bytes()).unwrap();
+            assert!(config.requirements[0].credential_status.is_some());
+            assert!(bundle_contract_validator()
+                .is_valid(&bundle_contract_instance(document.as_bytes())));
+            assert!(refuse_credential_status_issuing(&config).is_err());
+        }
+
+        #[test]
+        fn credential_status_without_an_sd_jwt_vc_representation_is_refused_naming_the_fix() {
+            let document = edited(
+                acceptance_fixture(),
+                "    validitySeconds: 300\n",
+                "    validitySeconds: 300\n    credentialStatus: {}\n",
+            );
+            let (reason, path) = bundle_reason_and_path(&document);
+            assert!(
+                reason.contains("add sd-jwt-vc or sd-jwt-vc-batch"),
+                "{reason}"
+            );
+            assert_eq!(path, "/requirements/0/credentialStatus");
+        }
+
+        #[test]
+        fn a_member_inside_credential_status_is_refused() {
+            let document = edited(
+                acceptance_fixture(),
+                "    validitySeconds: 300\n",
+                "    validitySeconds: 300\n    credentialStatus:\n      listId: one\n",
+            );
+            assert_eq!(decode_cause(&document), "config.unknown-key");
+        }
+
+        #[test]
+        fn a_deployment_without_credential_status_needs_no_status_configuration() {
+            let runtime = RuntimeConfig::parse_yaml(RUNTIME.as_bytes()).unwrap();
+            assert!(runtime.credential_status.is_none());
+            let bundle = EvidenceConfig::parse_yaml(acceptance_fixture().as_bytes()).unwrap();
+            assert!(refuse_credential_status_issuing(&bundle).is_ok());
+            let serialized = serde_json::to_value(&runtime).unwrap();
+            assert!(serialized.get("credentialStatus").is_none());
+        }
+
+        #[test]
+        fn the_status_block_reads_with_its_defaults_and_matches_the_contract() {
+            let document = runtime_with(STATUS_BLOCK);
+            let runtime = RuntimeConfig::parse_yaml(document.as_bytes()).unwrap();
+            let status = runtime.credential_status.as_ref().unwrap();
+            assert_eq!(status.list_maximum_age_days.get(), 30);
+            assert_eq!(status.publication_interval_seconds.get(), 300);
+            assert_eq!(status.list_lifetime_seconds.get(), 86_400);
+            assert!(!status.plaintext_database());
+            assert!(runtime_contract_validator()
+                .is_valid(&bundle_contract_instance(document.as_bytes())));
+            // The serialized block reads back to the same configuration.
+            let written = serde_norway::to_string(&runtime).unwrap();
+            assert_eq!(
+                RuntimeConfig::parse_yaml(written.as_bytes()).unwrap(),
+                runtime
+            );
+        }
+
+        #[test]
+        fn a_partial_status_block_is_refused_naming_the_missing_member() {
+            for member in ["database", "pseudonymKeys", "holderDigestKeys"] {
+                let block = match member {
+                    "database" => STATUS_BLOCK.replace(
+                        "  database:\n    runtimeUrlRef: secret:file/status-runtime-url\n    migrationUrlRef: secret:file/status-migration-url\n",
+                        "",
+                    ),
+                    "pseudonymKeys" => STATUS_BLOCK.replace(
+                        "  pseudonymKeys:\n    current:\n      version: 2\n      keyRef: secret:file/status-pseudonym-key-2\n    retained:\n      - version: 1\n        keyRef: secret:file/status-pseudonym-key-1\n",
+                        "",
+                    ),
+                    _ => STATUS_BLOCK.replace(
+                        "  holderDigestKeys:\n    current:\n      version: 1\n      keyRef: secret:file/status-holder-digest-key\n",
+                        "",
+                    ),
+                };
+                let error = RuntimeConfig::parse_yaml(runtime_with(&block).as_bytes())
+                    .expect_err("a partial block is refused");
+                let ConfigError::Refused(report) = error else {
+                    panic!("the reader refuses a missing member: {error}");
+                };
+                let rendered = render_refusal(&report);
+                assert!(rendered.contains(member), "{member}: {rendered}");
+                assert!(rendered.contains("/credentialStatus"), "{rendered}");
+                assert!(!rendered.contains("secret:file/status"), "{rendered}");
+            }
+        }
+
+        #[test]
+        fn a_list_lifetime_below_twice_the_publication_interval_is_refused() {
+            let block = format!(
+                "{STATUS_BLOCK}  publicationIntervalSeconds: 600\n  listLifetimeSeconds: 1199\n"
+            );
+            let findings = findings(&runtime_with(&block));
+            assert_eq!(findings.len(), 1);
+            assert_eq!(findings[0].code, RUNTIME_CREDENTIAL_STATUS_CODE);
+            assert_eq!(findings[0].pointer, "/credentialStatus/listLifetimeSeconds");
+            let exact = format!(
+                "{STATUS_BLOCK}  publicationIntervalSeconds: 600\n  listLifetimeSeconds: 1200\n"
+            );
+            assert!(findings_of(&exact).is_empty());
+        }
+
+        fn findings_of(block: &str) -> Vec<RuntimeFinding> {
+            findings(&runtime_with(block))
+        }
+
+        #[test]
+        fn a_ring_whose_versions_break_the_ring_rules_is_refused() {
+            let newer = STATUS_BLOCK.replace(
+                "      - version: 1\n        keyRef: secret:file/status-pseudonym-key-1\n",
+                "      - version: 3\n        keyRef: secret:file/status-pseudonym-key-1\n",
+            );
+            let findings = findings_of(&newer);
+            assert_eq!(findings.len(), 1);
+            assert_eq!(
+                findings[0].pointer,
+                "/credentialStatus/pseudonymKeys/retained/0/version"
+            );
+            assert_eq!(
+                findings[0].message(),
+                "a retained status key must have a lower version than the current key"
+            );
+            let repeated = STATUS_BLOCK.replace(
+                "      - version: 1\n        keyRef: secret:file/status-pseudonym-key-1\n",
+                "      - version: 1\n        keyRef: secret:file/status-pseudonym-key-1\n      - version: 1\n        keyRef: secret:file/status-pseudonym-key-0\n",
+            );
+            let findings = findings_of(&repeated);
+            assert_eq!(findings.len(), 1);
+            assert_eq!(
+                findings[0].message(),
+                "a status key ring names one key version twice"
+            );
+        }
+
+        #[test]
+        fn a_status_reference_through_a_disabled_provider_is_refused() {
+            let block = STATUS_BLOCK.replace(
+                "secret:file/status-holder-digest-key",
+                "secret:env/STATUS_HOLDER_DIGEST_KEY",
+            );
+            let findings = findings_of(&block);
+            assert_eq!(findings.len(), 1);
+            assert_eq!(
+                findings[0].pointer,
+                "/credentialStatus/holderDigestKeys/current/keyRef"
+            );
+        }
+
+        #[test]
+        fn the_status_issuing_gate_names_the_declaring_requirement() {
+            let document = declaring_document();
+            let config = EvidenceConfig::parse_yaml(document.as_bytes()).unwrap();
+            let fault = refuse_credential_status_issuing(&config).unwrap_err();
+            assert_eq!(
+                fault,
+                CredentialStatusStartupFault::IssuingUnavailable {
+                    handle: "adult-status".to_owned()
+                }
+            );
+            let artifact = fault.artifact_fault();
+            assert_eq!(artifact.artifact(), "requirements/adult-status");
+            assert!(artifact
+                .fault()
+                .cause()
+                .starts_with("credential status issuing is not available in this release"));
         }
     }
 }

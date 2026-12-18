@@ -76,6 +76,45 @@ and the authoring keys in
 [Configuration files](../configuration-files/) gives the YAML and environment substitution rules
 every product shares.
 
+### Credential status
+
+Credential status lets an issuer suspend or revoke a credential after it is issued. It takes one
+key in the bundle and one block in `runtime.yaml`.
+
+- `requirements[].credentialStatus` (in `evidence.yaml`, `assertionDefinitions.*.credentialStatus`)
+  is written `{}`. It says every SD-JWT VC issued for that requirement carries a status list
+  reference. The requirement must offer `sd-jwt-vc` or `sd-jwt-vc-batch`, because only those
+  carry status. Without the key, credentials carry no status and Evidence needs no database.
+  A `validitySeconds` above one year needs this key. Today one year is also the highest
+  `validitySeconds` allowed, so that rule cannot yet apply.
+- `credentialStatus` in `runtime.yaml` turns status on for the deployment. Without it, Evidence
+  opens no database connection and serves no status list. It needs three members:
+  - `database` is the status ledger's PostgreSQL connection, written like every other product's
+    database block. Both URLs are secret references. A plaintext `transport` is refused unless
+    the bundle uses `assuranceProfile: local`.
+  - `pseudonymKeys` and `holderDigestKeys` are two separate key rings. Each has a `current` key,
+    used for every write, and optional `retained` keys, kept for lookups after a rotation. Each key
+    is a `version` and a `keyRef` secret reference to at least 32 bytes.
+- `listMaximumAgeDays` (default 30), `publicationIntervalSeconds` (default 300) and
+  `listLifetimeSeconds` (default 86400) set how long a list takes entries, how often it is
+  republished, and how long each published list stays valid. Omit them to use the defaults.
+
+Startup refuses the deployment, naming the member and never a value, when:
+
+- a requirement declares `credentialStatus` and `runtime.yaml` has no `credentialStatus` block
+  (the message names the requirement)
+- the block leaves out `database`, `pseudonymKeys` or `holderDigestKeys`
+- `service.providerId` is not an HTTPS origin
+- `listLifetimeSeconds` is less than twice `publicationIntervalSeconds`
+- a key is shorter than 32 bytes, a ring repeats a version or a key, a retained version is not
+  lower than the current one, or a status key equals a key of the other ring, the audit
+  pseudonymization key, or the subject-binding secret
+
+A `credentialStatus` block with no requirement declaring status is accepted and opens nothing.
+This release does not issue credentials with status yet: a deployment where a requirement
+declares `credentialStatus` passes these checks, then startup refuses it with a message saying
+credential status issuing is not available in this release.
+
 ## Check commands
 
 Find the check for your file below.

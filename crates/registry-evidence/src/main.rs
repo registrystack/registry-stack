@@ -1706,6 +1706,10 @@ fn runtime_initialization_error(error: RuntimeInitializationError) -> CommandErr
             CliError(SOURCES_UNAVAILABLE).into()
         }
         RuntimeInitializationError::RateLimit => CliError(RATE_LIMIT_UNAVAILABLE).into(),
+        RuntimeInitializationError::CredentialStatus(fault) => CommandError::Deployment(
+            "runtime credential status initialization failed",
+            fault.artifact_fault(),
+        ),
         RuntimeInitializationError::Authentication(error) => {
             tracing::error!(%error, "runtime authentication initialization failed");
             CliError("evidence.bundle.invalid-authentication").into()
