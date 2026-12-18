@@ -2750,6 +2750,7 @@ fn local_procedure_policy_document(
         maximum_credential_age_seconds: None,
         maximum_assertion_lifetime_seconds: procedure.maximum_assertion_lifetime_seconds,
         clock_skew_seconds: procedure.clock_skew_seconds,
+        credential_status: None,
     }
 }
 
@@ -9684,6 +9685,7 @@ fn verification_policy_stub(
         maximum_credential_age_seconds: None,
         maximum_assertion_lifetime_seconds: 48 * 60 * 60,
         clock_skew_seconds: 30,
+        credential_status: None,
     }
     .try_into_policy(Utc::now())
     .expect("the stub policy states bounds the contract allows")

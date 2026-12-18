@@ -370,6 +370,7 @@ impl PreparedEvidenceRequest {
             maximum_credential_age_seconds: None,
             maximum_assertion_lifetime_seconds: spec.maximum_assertion_lifetime_seconds,
             clock_skew_seconds: spec.clock_skew_seconds,
+            credential_status: None,
         };
         Ok(Self {
             body,

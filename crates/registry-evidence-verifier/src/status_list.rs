@@ -4,9 +4,9 @@
 //! The check takes the Status List Token bytes a caller already fetched; it
 //! performs no I/O and reads no clock, so the verifier stays free of a network
 //! stack (`sd-jwt-vc-profile.yaml`) and a caller supplies `now`. Every refusal
-//! is a [`StatusUnknown`] reason: only [`StatusOutcome::Valid`] means the
-//! issuer vouched for the credential, and a caller decides what an unknown
-//! outcome means for its own policy.
+//! is a [`StatusUnavailable`] reason: only [`StatusOutcome::Valid`] means the
+//! issuer vouched for the credential, and [`CredentialStatusPolicy`] decides
+//! what an unavailable outcome means for a relying procedure.
 //!
 //! The profile is JWT only, ES256, 2 bits per entry. The codec also decodes 1,
 //! 2, 4 and 8 bits so the draft's Appendix C vectors run against it.
@@ -19,11 +19,16 @@ use miniz_oxide::{
 };
 use registry_platform_crypto::jws::{parse_compact_jws, CompactJws, JwsError, JwsLimits};
 use registry_platform_crypto::{parse_json_strict, PublicJwk, SigningAlgorithm};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
+use crate::verifier::VerificationError;
+
 /// `typ` JOSE header of a Status List Token (SL 5.1).
 pub const STATUS_LIST_JWT_TYP: &str = "statuslist+jwt";
+/// Media type of a Status List Token, which a `typ` may also state in full.
+pub const STATUS_LIST_JWT_MEDIA_TYPE: &str = "application/statuslist+jwt";
 /// Bits per entry the profile requires.
 pub const PROFILE_BITS: u8 = 2;
 /// Entries in a profile list.
@@ -185,6 +190,8 @@ pub enum StatusReferenceError {
     InvalidIndex,
     #[error("uri is not an https URL")]
     InvalidUri,
+    #[error("uri is not on the origin of the credential's iss")]
+    OriginMismatch,
 }
 
 impl StatusReference {
@@ -223,9 +230,35 @@ impl StatusReference {
         Self::new(uri, idx)
     }
 
+    /// Read the reference from the `status` claim of a credential whose
+    /// issuer is `iss`, refusing a list on any other origin (scheme, host and
+    /// port), as `status-list-profile.yaml` requires.
+    ///
+    /// # Errors
+    /// Everything [`Self::from_status_claim`] refuses, and a `uri` whose origin
+    /// differs from the origin of `iss`, including any `iss` that is not an
+    /// https URL.
+    pub fn for_credential(status: &Value, iss: &str) -> Result<Self, StatusReferenceError> {
+        let reference = Self::from_status_claim(status)?;
+        match (https_origin(&reference.uri), https_origin(iss)) {
+            (Some(list), Some(issuer)) if list == issuer => Ok(reference),
+            _ => Err(StatusReferenceError::OriginMismatch),
+        }
+    }
+
     #[must_use]
     pub fn uri(&self) -> &str {
         &self.uri
+    }
+
+    /// Whether `url` has the same origin as the list `uri`: the check a
+    /// fetcher repeats on the URL it is about to request.
+    #[must_use]
+    pub fn same_origin_as(&self, url: &str) -> bool {
+        matches!(
+            (https_origin(&self.uri), https_origin(url)),
+            (Some(list), Some(other)) if list == other
+        )
     }
 
     #[must_use]
@@ -249,6 +282,47 @@ fn is_https_uri(uri: &str) -> bool {
     }
     let authority = rest.split(['/', '?']).next().unwrap_or_default();
     !authority.is_empty() && !authority.contains('@') && !authority.starts_with(':')
+}
+
+/// The origin of an https URL as RFC 6454 compares it: the host in lower case
+/// and the port, 443 when none is written. `None` for anything that is not a
+/// plain https URL or whose port is not a decimal number.
+fn https_origin(uri: &str) -> Option<(String, u16)> {
+    if !is_https_uri(uri) {
+        return None;
+    }
+    let rest = uri.strip_prefix("https://")?;
+    let authority = rest.split(['/', '?']).next()?;
+    // An IPv6 literal carries colons of its own, so the port follows its
+    // closing bracket.
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(_) => {
+            let (host, after) = authority.split_at(authority.find(']')? + 1);
+            (host, port_of(after)?)
+        }
+        None => match authority.find(':') {
+            Some(colon) => (&authority[..colon], port_of(&authority[colon..])?),
+            None => (authority, 443),
+        },
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((host.to_ascii_lowercase(), port))
+}
+
+/// The port an authority writes after its host: 443 when nothing follows,
+/// otherwise `:` and a decimal number. An empty port is refused rather than
+/// read as the default.
+fn port_of(after_host: &str) -> Option<u16> {
+    if after_host.is_empty() {
+        return Some(443);
+    }
+    let digits = after_host.strip_prefix(':')?;
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -350,25 +424,152 @@ impl Default for StatusPolicy {
 }
 
 // ---------------------------------------------------------------------------
+// Relying-procedure decision
+
+/// What an unavailable status does to a credential under a version 2
+/// verification policy (`credentialStatus.whenUnavailable`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WhenUnavailable {
+    /// Refuse the credential. The default.
+    #[default]
+    Refuse,
+    /// Accept the credential and report its status as unavailable, never as
+    /// valid.
+    Accept,
+}
+
+/// The `credentialStatus` member of a version 2 verification policy: how a
+/// credential that carries a status reference is judged.
+///
+/// Suspended and revoked always refuse; only an unavailable status is the
+/// relying procedure's choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CredentialStatusPolicy {
+    when_unavailable: WhenUnavailable,
+    list: StatusPolicy,
+}
+
+impl CredentialStatusPolicy {
+    /// Largest status list token a policy reads by default, in bytes.
+    pub const DEFAULT_MAXIMUM_LIST_BYTES: u64 = StatusPolicy::DEFAULT_MAX_TOKEN_BYTES as u64;
+    /// Largest `maximumListBytes` a policy may state.
+    pub const MAXIMUM_LIST_BYTES_LIMIT: u64 = MAX_TOKEN_BYTES_LIMIT as u64;
+
+    /// # Errors
+    /// Refuses a `maximum_list_bytes` outside 1 through
+    /// [`Self::MAXIMUM_LIST_BYTES_LIMIT`].
+    pub fn new(
+        when_unavailable: WhenUnavailable,
+        maximum_list_bytes: u64,
+    ) -> Result<Self, StatusPolicyError> {
+        let bytes =
+            usize::try_from(maximum_list_bytes).map_err(|_| StatusPolicyError::TokenBytes)?;
+        let defaults = StatusPolicy::default();
+        Ok(Self {
+            when_unavailable,
+            list: StatusPolicy::new(
+                bytes,
+                defaults.min_ttl_seconds(),
+                defaults.max_ttl_seconds(),
+                defaults.max_expiry_horizon_seconds(),
+            )?,
+        })
+    }
+
+    #[must_use]
+    pub fn when_unavailable(&self) -> WhenUnavailable {
+        self.when_unavailable
+    }
+
+    /// Largest status list token read, in bytes. A fetcher reads no further.
+    #[must_use]
+    pub fn maximum_list_bytes(&self) -> usize {
+        self.list.max_token_bytes()
+    }
+
+    /// Evaluate one credential's status from the list token, or from its
+    /// absence. Pure: the caller fetched the bytes, or could not, and supplies
+    /// `now`. `issuer_keys` are the keys pinned for the credential itself.
+    #[must_use]
+    pub fn evaluate(
+        &self,
+        reference: &StatusReference,
+        token: Option<&[u8]>,
+        issuer_keys: &[PublicJwk],
+        now: DateTime<Utc>,
+    ) -> StatusOutcome {
+        match token {
+            None => StatusOutcome::Unavailable(StatusUnavailable::NotFetched),
+            Some(bytes) => check_status(reference, bytes, issuer_keys, now, &self.list),
+        }
+    }
+
+    /// The relying procedure's decision on one outcome. Suspended and revoked
+    /// always refuse; unavailable refuses unless the policy accepts it.
+    ///
+    /// # Errors
+    /// [`VerificationError::Status`] for every refused outcome.
+    pub fn decide(&self, outcome: StatusOutcome) -> Result<(), VerificationError> {
+        match outcome {
+            StatusOutcome::Valid => Ok(()),
+            StatusOutcome::Unavailable(_) if self.when_unavailable == WhenUnavailable::Accept => {
+                Ok(())
+            }
+            StatusOutcome::Suspended | StatusOutcome::Revoked | StatusOutcome::Unavailable(_) => {
+                Err(VerificationError::Status)
+            }
+        }
+    }
+}
+
+impl Default for CredentialStatusPolicy {
+    fn default() -> Self {
+        Self {
+            when_unavailable: WhenUnavailable::Refuse,
+            list: StatusPolicy::default(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Check
 
-/// What the status list says about a credential. Only `Valid` passes a policy
-/// that requires status.
+/// What the status list says about a credential, in the profile's public
+/// words. Only `Valid` means the issuer vouched for the credential.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusOutcome {
     /// Entry value 0x00.
     Valid,
-    /// Entry value 0x01 (terminal), or 0x03, which the issuer never writes.
-    Invalid,
     /// Entry value 0x02.
     Suspended,
-    /// The token could not be trusted or read; the reason says why.
-    Unknown(StatusUnknown),
+    /// Entry value 0x01, which the draft calls INVALID, or any value Evidence
+    /// never writes.
+    Revoked,
+    /// No list was available, or it could not be trusted or read; the reason
+    /// says why. Never a statement that the credential is valid.
+    Unavailable(StatusUnavailable),
+}
+
+impl StatusOutcome {
+    /// The stable lower-case word the operator commands print and the
+    /// bindings carry: `valid`, `suspended`, `revoked` or `unavailable`.
+    #[must_use]
+    pub fn word(&self) -> &'static str {
+        match self {
+            Self::Valid => "valid",
+            Self::Suspended => "suspended",
+            Self::Revoked => "revoked",
+            Self::Unavailable(_) => "unavailable",
+        }
+    }
 }
 
 /// Why a Status List Token yielded no statement about the credential.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-pub enum StatusUnknown {
+pub enum StatusUnavailable {
+    #[error("no status list token could be obtained")]
+    NotFetched,
     #[error("the status list token exceeds the size bound")]
     TokenTooLarge,
     #[error("the status list token is not a compact JWS")]
@@ -443,7 +644,7 @@ pub fn check_status_report(
     let mut hints = Hints::default();
     let outcome = match evaluate(reference, token_bytes, issuer_keys, now, policy, &mut hints) {
         Ok(outcome) => outcome,
-        Err(reason) => StatusOutcome::Unknown(reason),
+        Err(reason) => StatusOutcome::Unavailable(reason),
     };
     StatusReport {
         outcome,
@@ -465,11 +666,11 @@ fn evaluate(
     now: DateTime<Utc>,
     policy: &StatusPolicy,
     hints: &mut Hints,
-) -> Result<StatusOutcome, StatusUnknown> {
+) -> Result<StatusOutcome, StatusUnavailable> {
     if token_bytes.len() > policy.max_token_bytes {
-        return Err(StatusUnknown::TokenTooLarge);
+        return Err(StatusUnavailable::TokenTooLarge);
     }
-    let token = std::str::from_utf8(token_bytes).map_err(|_| StatusUnknown::MalformedToken)?;
+    let token = std::str::from_utf8(token_bytes).map_err(|_| StatusUnavailable::MalformedToken)?;
     // The policy bound is the one size ceiling, so no segment is capped below it.
     let limits = JwsLimits {
         max_compact_bytes: policy.max_token_bytes,
@@ -477,55 +678,66 @@ fn evaluate(
         max_payload_bytes: policy.max_token_bytes,
     };
     let jws = parse_compact_jws(token, &limits).map_err(|error| match error {
-        JwsError::TooLarge => StatusUnknown::TokenTooLarge,
-        JwsError::UnsupportedHeader => StatusUnknown::UnsupportedCriticalHeader,
-        _ => StatusUnknown::MalformedToken,
+        JwsError::TooLarge => StatusUnavailable::TokenTooLarge,
+        JwsError::UnsupportedHeader => StatusUnavailable::UnsupportedCriticalHeader,
+        _ => StatusUnavailable::MalformedToken,
     })?;
 
     let header = jws.header();
-    if header.get("typ").and_then(Value::as_str) != Some(STATUS_LIST_JWT_TYP) {
-        return Err(StatusUnknown::WrongType);
+    if !header
+        .get("typ")
+        .and_then(Value::as_str)
+        .is_some_and(is_status_list_typ)
+    {
+        return Err(StatusUnavailable::WrongType);
     }
     if header.get("alg").and_then(Value::as_str) != Some("ES256") {
-        return Err(StatusUnknown::UnsupportedAlgorithm);
+        return Err(StatusUnavailable::UnsupportedAlgorithm);
     }
     let payload = verified_payload(&jws, issuer_keys)?;
 
     // Claims are read only after the signature verifies.
     let claims = match parse_json_strict(payload) {
         Ok(Value::Object(members)) => members,
-        _ => return Err(StatusUnknown::MalformedClaims),
+        _ => return Err(StatusUnavailable::MalformedClaims),
     };
     if claims.get("sub").and_then(Value::as_str) != Some(reference.uri()) {
-        return Err(StatusUnknown::SubjectMismatch);
+        return Err(StatusUnavailable::SubjectMismatch);
     }
     let issued_at = claims
         .get("iat")
         .and_then(Value::as_i64)
-        .ok_or(StatusUnknown::MissingIssuedAt)?;
+        .ok_or(StatusUnavailable::MissingIssuedAt)?;
     let expires_at = claims
         .get("exp")
         .and_then(Value::as_i64)
-        .ok_or(StatusUnknown::MissingExpiry)?;
+        .ok_or(StatusUnavailable::MissingExpiry)?;
 
     let horizon = i64::try_from(policy.max_expiry_horizon_seconds).unwrap_or(i64::MAX);
     let honoured_until = expires_at.min(issued_at.saturating_add(horizon));
     hints.honoured_until = Utc.timestamp_opt(honoured_until, 0).single();
     hints.ttl_seconds = Some(clamped_ttl(&claims, policy)?);
     if now.timestamp() >= honoured_until {
-        return Err(StatusUnknown::Expired);
+        return Err(StatusUnavailable::Expired);
     }
 
     let list = decode_list(&claims)?;
     let value = usize::try_from(reference.idx())
         .ok()
         .and_then(|index| list.get(index))
-        .ok_or(StatusUnknown::IndexOutOfBounds)?;
+        .ok_or(StatusUnavailable::IndexOutOfBounds)?;
     Ok(match value {
         0 => StatusOutcome::Valid,
         2 => StatusOutcome::Suspended,
-        _ => StatusOutcome::Invalid,
+        _ => StatusOutcome::Revoked,
     })
+}
+
+/// RFC 7515 section 4.1.9: a `typ` names a media type, compared without
+/// regard to letter case, and may omit the `application/` prefix.
+fn is_status_list_typ(typ: &str) -> bool {
+    typ.eq_ignore_ascii_case(STATUS_LIST_JWT_TYP)
+        || typ.eq_ignore_ascii_case(STATUS_LIST_JWT_MEDIA_TYPE)
 }
 
 /// The payload of a token whose signature verifies under a pinned issuer key.
@@ -535,11 +747,11 @@ fn evaluate(
 fn verified_payload<'a>(
     jws: &'a CompactJws<'_>,
     issuer_keys: &[PublicJwk],
-) -> Result<&'a [u8], StatusUnknown> {
+) -> Result<&'a [u8], StatusUnavailable> {
     let kid = match jws.header().get("kid") {
         None => None,
         Some(Value::String(kid)) => Some(kid.as_str()),
-        Some(_) => return Err(StatusUnknown::MalformedToken),
+        Some(_) => return Err(StatusUnavailable::MalformedToken),
     };
     let mut candidates = issuer_keys
         .iter()
@@ -547,40 +759,43 @@ fn verified_payload<'a>(
         .filter(|key| kid.is_none() || key.kid.as_deref() == kid)
         .peekable();
     if candidates.peek().is_none() {
-        return Err(StatusUnknown::UnknownKey);
+        return Err(StatusUnavailable::UnknownKey);
     }
     candidates
         .find_map(|key| jws.verify(key, &[SigningAlgorithm::Es256]).ok())
-        .ok_or(StatusUnknown::BadSignature)
+        .ok_or(StatusUnavailable::BadSignature)
 }
 
-fn clamped_ttl(claims: &Map<String, Value>, policy: &StatusPolicy) -> Result<u64, StatusUnknown> {
+fn clamped_ttl(
+    claims: &Map<String, Value>,
+    policy: &StatusPolicy,
+) -> Result<u64, StatusUnavailable> {
     match claims.get("ttl") {
         None => Ok(policy.max_ttl_seconds),
         Some(value) => match value.as_u64() {
             Some(ttl) if ttl > 0 => Ok(ttl.clamp(policy.min_ttl_seconds, policy.max_ttl_seconds)),
-            _ => Err(StatusUnknown::MalformedClaims),
+            _ => Err(StatusUnavailable::MalformedClaims),
         },
     }
 }
 
-fn decode_list(claims: &Map<String, Value>) -> Result<StatusList, StatusUnknown> {
+fn decode_list(claims: &Map<String, Value>) -> Result<StatusList, StatusUnavailable> {
     let list = claims
         .get("status_list")
         .and_then(Value::as_object)
-        .ok_or(StatusUnknown::MalformedList)?;
-    let bits = list.get("bits").ok_or(StatusUnknown::MalformedList)?;
+        .ok_or(StatusUnavailable::MalformedList)?;
+    let bits = list.get("bits").ok_or(StatusUnavailable::MalformedList)?;
     if bits.as_u64() != Some(u64::from(PROFILE_BITS)) {
-        return Err(StatusUnknown::UnsupportedBits);
+        return Err(StatusUnavailable::UnsupportedBits);
     }
     let compressed = list
         .get("lst")
         .and_then(Value::as_str)
         .and_then(|lst| URL_SAFE_NO_PAD.decode(lst).ok())
-        .ok_or(StatusUnknown::MalformedList)?;
+        .ok_or(StatusUnavailable::MalformedList)?;
     decode(PROFILE_BITS, &compressed, PROFILE_MAX_INFLATED_BYTES).map_err(|error| match error {
-        StatusListError::Oversize { .. } => StatusUnknown::ListTooLarge,
-        _ => StatusUnknown::MalformedList,
+        StatusListError::Oversize { .. } => StatusUnavailable::ListTooLarge,
+        _ => StatusUnavailable::MalformedList,
     })
 }
 
@@ -719,6 +934,115 @@ mod tests {
         assert_eq!(
             StatusReference::new(long, 0),
             Err(StatusReferenceError::InvalidUri)
+        );
+    }
+
+    #[test]
+    fn a_reference_is_accepted_only_on_the_origin_of_iss() {
+        let status = |uri: &str| json!({"status_list": {"idx": 7, "uri": uri}});
+        for (uri, iss) in [
+            ("https://e.example/status/v1/lists/a", "https://e.example"),
+            ("https://e.example/status/v1/lists/a", "https://E.Example/"),
+            ("https://e.example:443/lists/a", "https://e.example"),
+            ("https://e.example:8443/lists/a", "https://e.example:8443/p"),
+            ("https://[::1]:8443/lists/a", "https://[::1]:8443"),
+        ] {
+            let reference =
+                StatusReference::for_credential(&status(uri), iss).expect("same origin");
+            assert_eq!(reference.uri(), uri);
+            assert_eq!(reference.idx(), 7);
+        }
+        for (uri, iss) in [
+            ("https://e.example/lists/a", "https://other.example"),
+            ("https://e.example/lists/a", "https://sub.e.example"),
+            ("https://e.example/lists/a", "https://e.example:8443"),
+            ("https://e.example:8443/lists/a", "https://e.example"),
+            ("https://e.example/lists/a", "http://e.example"),
+            ("https://e.example/lists/a", "urn:example:provider"),
+            ("https://e.example/lists/a", "https://e.example:"),
+            ("https://e.example:/lists/a", "https://e.example"),
+            ("https://e.example:x/lists/a", "https://e.example"),
+            ("https://[::1]/lists/a", "https://[::2]"),
+        ] {
+            assert_eq!(
+                StatusReference::for_credential(&status(uri), iss),
+                Err(StatusReferenceError::OriginMismatch),
+                "{uri} under {iss}"
+            );
+        }
+        // A malformed reference keeps its own reason.
+        assert_eq!(
+            StatusReference::for_credential(
+                &json!({"status_list": {"idx": 1}}),
+                "https://e.example"
+            ),
+            Err(StatusReferenceError::InvalidUri)
+        );
+        let reference = StatusReference::new("https://e.example/lists/a", 0).expect("reference");
+        assert!(reference.same_origin_as("https://e.example:443/other"));
+        assert!(!reference.same_origin_as("https://e.example.evil/lists/a"));
+        assert!(!reference.same_origin_as("http://e.example/lists/a"));
+    }
+
+    #[test]
+    fn suspended_and_revoked_always_refuse_and_unavailable_follows_the_policy() {
+        let unavailable = StatusOutcome::Unavailable(StatusUnavailable::Expired);
+        let refuse = CredentialStatusPolicy::default();
+        let accept =
+            CredentialStatusPolicy::new(WhenUnavailable::Accept, 1_048_576).expect("policy");
+        for policy in [refuse, accept] {
+            assert_eq!(policy.decide(StatusOutcome::Valid), Ok(()));
+            assert_eq!(
+                policy.decide(StatusOutcome::Suspended),
+                Err(VerificationError::Status)
+            );
+            assert_eq!(
+                policy.decide(StatusOutcome::Revoked),
+                Err(VerificationError::Status)
+            );
+        }
+        assert_eq!(refuse.decide(unavailable), Err(VerificationError::Status));
+        assert_eq!(accept.decide(unavailable), Ok(()));
+    }
+
+    #[test]
+    fn the_credential_status_policy_holds_the_contract_bounds() {
+        let policy = CredentialStatusPolicy::default();
+        assert_eq!(policy.when_unavailable(), WhenUnavailable::Refuse);
+        assert_eq!(policy.maximum_list_bytes(), 1_048_576);
+        for bytes in [1, CredentialStatusPolicy::MAXIMUM_LIST_BYTES_LIMIT] {
+            assert!(CredentialStatusPolicy::new(WhenUnavailable::Refuse, bytes).is_ok());
+        }
+        for bytes in [
+            0,
+            CredentialStatusPolicy::MAXIMUM_LIST_BYTES_LIMIT + 1,
+            u64::MAX,
+        ] {
+            assert_eq!(
+                CredentialStatusPolicy::new(WhenUnavailable::Refuse, bytes),
+                Err(StatusPolicyError::TokenBytes)
+            );
+        }
+        assert_eq!(CredentialStatusPolicy::MAXIMUM_LIST_BYTES_LIMIT, 4_194_304);
+    }
+
+    #[test]
+    fn no_token_is_unavailable_never_valid() {
+        let reference = StatusReference::new("https://e.example/lists/a", 0).expect("reference");
+        assert_eq!(
+            CredentialStatusPolicy::default().evaluate(&reference, None, &[], Utc::now()),
+            StatusOutcome::Unavailable(StatusUnavailable::NotFetched)
+        );
+    }
+
+    #[test]
+    fn each_outcome_has_its_public_word() {
+        assert_eq!(StatusOutcome::Valid.word(), "valid");
+        assert_eq!(StatusOutcome::Suspended.word(), "suspended");
+        assert_eq!(StatusOutcome::Revoked.word(), "revoked");
+        assert_eq!(
+            StatusOutcome::Unavailable(StatusUnavailable::NotFetched).word(),
+            "unavailable"
         );
     }
 

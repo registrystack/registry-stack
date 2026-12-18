@@ -26,6 +26,9 @@ use crate::{
         Evidence, FlattenedJws, HolderPublicKey, JwksDocument, SubjectBindingMode,
     },
     sdjwt_vc::{evidence_payload_from_claims, holder_jwk, holder_thumbprint},
+    status_list::{
+        CredentialStatusPolicy, StatusOutcome, StatusReference, StatusUnavailable, WhenUnavailable,
+    },
     AssuranceProfile, EVIDENCE_JWS_CTY, EVIDENCE_JWS_TYP, EVIDENCE_SCHEMA_V1,
     EVIDENCE_SD_JWT_VC_TYP,
 };
@@ -39,6 +42,9 @@ pub(crate) const MAX_TRUSTED_KEYS: usize = 33;
 const MAX_DISCLOSURES: usize = 64;
 const MAX_DISCLOSURE_BYTES: usize = 8 * 1024;
 const MINIMUM_SALT_BYTES: usize = 16;
+/// The credential status claim a version 2 credential may carry in its
+/// issuer-signed payload, and never as a disclosure.
+const STATUS_CLAIM: &str = "status";
 const MAXIMUM_SALT_BYTES: usize = 64;
 
 /// Shortest maximum assertion lifetime a policy may state, per the
@@ -107,6 +113,15 @@ pub enum PolicyBoundsError {
     CredentialAge(u64),
     #[error("acceptedChannels must name at least one channel, each once")]
     AcceptedChannels,
+    #[error(
+        "credentialStatus is a version 2 member; a version 1 policy states no credential status"
+    )]
+    CredentialStatusVersion,
+    #[error(
+        "credentialStatus.maximumListBytes must be 1 to {}",
+        CredentialStatusPolicy::MAXIMUM_LIST_BYTES_LIMIT
+    )]
+    MaximumListBytes(u64),
 }
 
 /// The channels a policy accepts when it states none: `source` only, so a
@@ -155,6 +170,68 @@ fn checked_assertion_lifetime(seconds: u64) -> Result<Duration, PolicyBoundsErro
         return Err(PolicyBoundsError::AssertionLifetime(seconds));
     }
     Ok(Duration::from_secs(seconds))
+}
+
+fn checked_credential_status(
+    document: CredentialStatusDocument,
+) -> Result<CredentialStatusPolicy, PolicyBoundsError> {
+    CredentialStatusPolicy::new(document.when_unavailable, document.maximum_list_bytes)
+        .map_err(|_| PolicyBoundsError::MaximumListBytes(document.maximum_list_bytes))
+}
+
+/// The credential status rule of one policy document: `None` for version 1,
+/// which states none and refuses a credential that carries `status`, and the
+/// stated or default rule for version 2.
+fn credential_status_of(
+    version_2: bool,
+    document: Option<CredentialStatusDocument>,
+) -> Result<Option<CredentialStatusPolicy>, PolicyBoundsError> {
+    match (version_2, document) {
+        (false, None) => Ok(None),
+        (false, Some(_)) => Err(PolicyBoundsError::CredentialStatusVersion),
+        (true, document) => checked_credential_status(document.unwrap_or_default()).map(Some),
+    }
+}
+
+fn read_maximum_list_bytes<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let bytes = u64::deserialize(deserializer)?;
+    checked_credential_status(CredentialStatusDocument {
+        when_unavailable: WhenUnavailable::Refuse,
+        maximum_list_bytes: bytes,
+    })
+    .map_err(serde::de::Error::custom)?;
+    Ok(bytes)
+}
+
+fn default_maximum_list_bytes() -> u64 {
+    CredentialStatusPolicy::DEFAULT_MAXIMUM_LIST_BYTES
+}
+
+/// The `credentialStatus` member of a version 2 policy document, as written.
+/// Omitting the member, or either of its members, applies the defaults:
+/// refuse an unavailable status, and read at most 1 MiB of list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CredentialStatusDocument {
+    #[serde(default)]
+    pub when_unavailable: WhenUnavailable,
+    #[serde(
+        default = "default_maximum_list_bytes",
+        deserialize_with = "read_maximum_list_bytes"
+    )]
+    pub maximum_list_bytes: u64,
+}
+
+impl Default for CredentialStatusDocument {
+    fn default() -> Self {
+        Self {
+            when_unavailable: WhenUnavailable::Refuse,
+            maximum_list_bytes: CredentialStatusPolicy::DEFAULT_MAXIMUM_LIST_BYTES,
+        }
+    }
 }
 
 fn checked_clock_skew(seconds: u64) -> Result<Duration, PolicyBoundsError> {
@@ -229,25 +306,39 @@ pub struct EvidenceVerificationPolicy {
     pub now: DateTime<Utc>,
     /// Read it with [`EvidenceVerificationPolicy::clock_skew`].
     clock_skew: Duration,
+    /// `None` under a version 1 policy, which refuses a credential carrying
+    /// `status`. Read it with [`EvidenceVerificationPolicy::credential_status`].
+    credential_status: Option<CredentialStatusPolicy>,
 }
 
-/// The apiVersion every audience-scoped verification policy declares.
+/// The apiVersion every version 1 audience-scoped verification policy
+/// declares.
 pub const VERIFICATION_POLICY_API_VERSION: &str =
     "id.registrystack.org/formats/evidence/verification-policy/v1";
+/// The apiVersion of a version 2 audience-scoped verification policy, which
+/// adds `credentialStatus`.
+pub const VERIFICATION_POLICY_API_VERSION_V2: &str =
+    "id.registrystack.org/formats/evidence/verification-policy/v2";
 /// The kind every audience-scoped verification policy declares.
 pub const VERIFICATION_POLICY_KIND: &str = "EvidenceVerificationPolicy";
-/// The apiVersion every holder-bound verification policy declares.
+/// The apiVersion every version 1 holder-bound verification policy declares.
 pub const HOLDER_BOUND_POLICY_API_VERSION: &str =
     "id.registrystack.org/formats/evidence/holder-bound-verification-policy/v1";
+/// The apiVersion of a version 2 holder-bound verification policy, which adds
+/// `credentialStatus`.
+pub const HOLDER_BOUND_POLICY_API_VERSION_V2: &str =
+    "id.registrystack.org/formats/evidence/holder-bound-verification-policy/v2";
 /// The kind every holder-bound verification policy declares.
 pub const HOLDER_BOUND_POLICY_KIND: &str = "EvidenceHolderBoundVerificationPolicy";
 
-/// The required audience-scoped policy format version.
+/// The audience-scoped policy format version.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub enum VerificationPolicyApiVersion {
     #[default]
     #[serde(rename = "id.registrystack.org/formats/evidence/verification-policy/v1")]
     V1,
+    #[serde(rename = "id.registrystack.org/formats/evidence/verification-policy/v2")]
+    V2,
 }
 
 /// The required audience-scoped policy document kind.
@@ -257,12 +348,14 @@ pub enum VerificationPolicyKind {
     EvidenceVerificationPolicy,
 }
 
-/// The required holder-bound policy format version.
+/// The holder-bound policy format version.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub enum HolderBoundPolicyApiVersion {
     #[default]
     #[serde(rename = "id.registrystack.org/formats/evidence/holder-bound-verification-policy/v1")]
     V1,
+    #[serde(rename = "id.registrystack.org/formats/evidence/holder-bound-verification-policy/v2")]
+    V2,
 }
 
 /// The required holder-bound policy document kind.
@@ -316,6 +409,9 @@ pub struct EvidenceVerificationPolicyDocument {
     pub maximum_assertion_lifetime_seconds: u64,
     #[serde(default, deserialize_with = "read_clock_skew_seconds")]
     pub clock_skew_seconds: u64,
+    /// Version 2 only. Absent under version 2 means every default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_status: Option<CredentialStatusDocument>,
 }
 
 fn read_assertion_lifetime_seconds<'de, D>(deserializer: D) -> Result<u64, D::Error>
@@ -410,6 +506,10 @@ pub struct HolderBoundPresentationPolicy {
     pub now: DateTime<Utc>,
     /// Read it with [`HolderBoundPresentationPolicy::clock_skew`].
     clock_skew: Duration,
+    /// `None` under a version 1 policy, which refuses a credential carrying
+    /// `status`. Read it with
+    /// [`HolderBoundPresentationPolicy::credential_status`].
+    credential_status: Option<CredentialStatusPolicy>,
 }
 
 /// Closed wire document for holder-bound presentation expectations.
@@ -456,6 +556,9 @@ pub struct HolderBoundPresentationPolicyDocument {
         skip_serializing_if = "Option::is_none"
     )]
     pub maximum_credential_age_seconds: Option<u64>,
+    /// Version 2 only. Absent under version 2 means every default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_status: Option<CredentialStatusDocument>,
 }
 
 fn read_key_binding_age_seconds<'de, D>(deserializer: D) -> Result<u64, D::Error>
@@ -485,6 +588,10 @@ impl HolderBoundPresentationPolicyDocument {
             .maximum_credential_age_seconds
             .map(checked_credential_age)
             .transpose()?;
+        let credential_status = credential_status_of(
+            self.api_version == HolderBoundPolicyApiVersion::V2,
+            self.credential_status,
+        )?;
         Ok(HolderBoundPresentationPolicy {
             assurance_profile: self.expected_assurance_profile,
             issued_by: self.issued_by,
@@ -523,6 +630,7 @@ impl HolderBoundPresentationPolicyDocument {
             maximum_key_binding_age,
             now,
             clock_skew,
+            credential_status,
         })
     }
 }
@@ -553,6 +661,21 @@ impl HolderBoundPresentationPolicy {
     #[must_use]
     pub fn maximum_credential_age(&self) -> Option<Duration> {
         self.maximum_credential_age
+    }
+
+    /// How a credential carrying a status reference is judged; `None` under a
+    /// version 1 policy, which refuses such a credential outright.
+    #[must_use]
+    pub fn credential_status(&self) -> Option<&CredentialStatusPolicy> {
+        self.credential_status.as_ref()
+    }
+
+    /// Judge status-bearing credentials under `status`, as a version 2 policy
+    /// document would.
+    #[must_use]
+    pub fn with_credential_status(mut self, status: CredentialStatusPolicy) -> Self {
+        self.credential_status = Some(status);
+        self
     }
 
     fn expectations(&self) -> EvidenceExpectations<'_> {
@@ -866,6 +989,10 @@ impl EvidenceVerificationPolicyDocument {
             .maximum_credential_age_seconds
             .map(checked_credential_age)
             .transpose()?;
+        let credential_status = credential_status_of(
+            self.api_version == VerificationPolicyApiVersion::V2,
+            self.credential_status,
+        )?;
         Ok(EvidenceVerificationPolicy {
             assurance_profile: self.expected_assurance_profile,
             issued_by: self.issued_by,
@@ -902,6 +1029,7 @@ impl EvidenceVerificationPolicyDocument {
             maximum_assertion_lifetime,
             now,
             clock_skew,
+            credential_status,
         })
     }
 }
@@ -985,6 +1113,21 @@ impl EvidenceVerificationPolicy {
     ) -> Result<Self, PolicyBoundsError> {
         self.maximum_credential_age = Some(checked_credential_age(seconds)?);
         Ok(self)
+    }
+
+    /// How a credential carrying a status reference is judged; `None` under a
+    /// version 1 policy, which refuses such a credential outright.
+    #[must_use]
+    pub fn credential_status(&self) -> Option<&CredentialStatusPolicy> {
+        self.credential_status.as_ref()
+    }
+
+    /// Judge status-bearing credentials under `status`, as a version 2 policy
+    /// document would.
+    #[must_use]
+    pub fn with_credential_status(mut self, status: CredentialStatusPolicy) -> Self {
+        self.credential_status = Some(status);
+        self
     }
 
     fn expectations(&self) -> EvidenceExpectations<'_> {
@@ -1072,6 +1215,7 @@ impl EvidenceVerificationPolicy {
             maximum_assertion_lifetime,
             now,
             clock_skew,
+            credential_status: None,
         })
     }
 }
@@ -1183,6 +1327,12 @@ pub enum ExpectedValueForm {
 pub struct VerificationReport {
     pub evidence: Evidence,
     pub currently_valid: bool,
+    /// The credential's Token Status List reference, read from its
+    /// issuer-signed payload on the origin of its `iss`. `None` when the
+    /// credential carries no `status`, which only a version 2 policy admits.
+    /// The status itself is judged separately, after every other check, by
+    /// [`check_credential_status`] and [`CredentialStatusPolicy::decide`].
+    pub status: Option<StatusReference>,
 }
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
@@ -1213,6 +1363,11 @@ pub enum VerificationError {
     /// before: no state records that.
     #[error("SD-JWT VC key binding does not prove the presenter held the confirmed key")]
     KeyBinding,
+    /// The credential's status list says it is suspended or revoked, or no
+    /// usable list was available and the policy refuses an unavailable
+    /// status. Raised only after every other check passed.
+    #[error("the credential status does not allow the credential to be accepted")]
+    Status,
 }
 
 impl VerificationError {
@@ -1237,6 +1392,7 @@ impl VerificationError {
             Self::Time => "time",
             Self::Disclosure => "disclosure",
             Self::KeyBinding => "key-binding",
+            Self::Status => "status",
         }
     }
 }
@@ -1385,9 +1541,12 @@ pub fn verify_flattened_jws_report(
     let evidence: Evidence =
         serde_json::from_value(payload_strict).map_err(|_| VerificationError::Payload)?;
     let currently_valid = validate_policy(&evidence, &policy.expectations())?;
+    // The signed JWS payload is the closed Evidence contract, which has no
+    // status member.
     Ok(VerificationReport {
         evidence,
         currently_valid,
+        status: None,
     })
 }
 
@@ -1424,8 +1583,12 @@ pub fn verify_sd_jwt_vc_report(
 ) -> Result<VerificationReport, VerificationError> {
     let serialized = bounded_utf8(serialized)?;
     let parsed = split_sd_jwt(serialized, false)?;
-    let credential =
-        verify_issuer_signed_credential(&parsed, trusted_jwks, &policy.revoked_key_ids)?;
+    let credential = verify_issuer_signed_credential(
+        &parsed,
+        trusted_jwks,
+        &policy.revoked_key_ids,
+        policy.credential_status.is_some(),
+    )?;
     // An issued credential may confirm a holder key it was never presented
     // with. The confirmation is checked for shape and then carries no weight
     // here: this entry point proves nothing about possession.
@@ -1433,9 +1596,11 @@ pub fn verify_sd_jwt_vc_report(
         confirmed_holder_key(confirmation)?;
     }
     let currently_valid = validate_policy(&credential.evidence, &policy.expectations())?;
+    let status = status_reference(&credential)?;
     Ok(VerificationReport {
         evidence: credential.evidence,
         currently_valid,
+        status,
     })
 }
 
@@ -1483,8 +1648,12 @@ pub fn verify_sd_jwt_vc_presentation_report(
     let serialized = bounded_utf8(serialized)?;
     let parsed = split_sd_jwt(serialized, true)?;
     let key_binding = parsed.key_binding.ok_or(VerificationError::KeyBinding)?;
-    let credential =
-        verify_issuer_signed_credential(&parsed, trusted_jwks, &policy.revoked_key_ids)?;
+    let credential = verify_issuer_signed_credential(
+        &parsed,
+        trusted_jwks,
+        &policy.revoked_key_ids,
+        policy.credential_status.is_some(),
+    )?;
 
     // Required here, unlike on the issued-credential path: without a signed
     // confirmation there is no key possession could be proven against.
@@ -1525,10 +1694,61 @@ pub fn verify_sd_jwt_vc_presentation_report(
     }
 
     let currently_valid = validate_policy(&credential.evidence, &policy.expectations())?;
+    let status = status_reference(&credential)?;
     Ok(VerificationReport {
         evidence: credential.evidence,
         currently_valid,
+        status,
     })
+}
+
+/// The status reference of a credential whose every other check passed.
+///
+/// A `status` that is not exactly a `status_list` holding `idx` and `uri`, or
+/// whose list sits on another origin than the credential's `iss`, refuses the
+/// credential under the one policy class (`sd-jwt-vc-profile-v2.yaml`). The
+/// rebuilt payload's `providedBy` is the signed `iss`: the claim mapping has
+/// already refused a credential where the two differ.
+fn status_reference(
+    credential: &IssuerVerifiedCredential,
+) -> Result<Option<StatusReference>, VerificationError> {
+    credential
+        .status
+        .as_ref()
+        .map(|status| {
+            StatusReference::for_credential(status, &credential.evidence.provided_by)
+                .map_err(|_| VerificationError::Policy)
+        })
+        .transpose()
+}
+
+/// Evaluate the status of a verified credential from its list token, or from
+/// the token's absence, against the key set pinned for the credential.
+///
+/// Pure: the caller fetched the token, or could not, and supplies `now`. Call
+/// it only for a report every other check accepted, with the policy's own
+/// [`CredentialStatusPolicy`], and pass the outcome to
+/// [`CredentialStatusPolicy::decide`]. A key the policy revokes never signs a
+/// list, and a key set this verifier could not use yields an unavailable
+/// status rather than an error.
+#[must_use]
+pub fn check_credential_status(
+    reference: &StatusReference,
+    token: Option<&[u8]>,
+    trusted_jwks: &JwksDocument,
+    revoked_key_ids: &[String],
+    now: DateTime<Utc>,
+    policy: &CredentialStatusPolicy,
+) -> StatusOutcome {
+    let Ok(keys) = trusted_keys(trusted_jwks) else {
+        return StatusOutcome::Unavailable(StatusUnavailable::UnknownKey);
+    };
+    let issuer_keys = keys
+        .into_iter()
+        .filter(|(kid, _)| !revoked_key_ids.contains(kid))
+        .map(|(_, trusted)| trusted.jwk)
+        .collect::<Vec<_>>();
+    policy.evaluate(reference, token, &issuer_keys, now)
 }
 
 /// One compact SD-JWT VC serialization, split into the parts verification
@@ -1603,6 +1823,9 @@ struct IssuerVerifiedCredential {
     /// Whether one is required is the caller's decision, because it depends on
     /// which serialization was named.
     confirmation: Option<Value>,
+    /// The `status` member exactly as the issuer signed it, read only when the
+    /// policy admits one. Its shape is judged once every other check passed.
+    status: Option<Value>,
 }
 
 /// Verify the issuer signature over one split serialization, resolve every
@@ -1611,10 +1834,17 @@ struct IssuerVerifiedCredential {
 /// This stops at the published payload contract. It compares no relying-party
 /// expectation and takes no position on possession, so both entry points share
 /// exactly the part of verification that is the issuer's statement.
+///
+/// `status_allowed` is true under a version 2 policy only. Then a `status`
+/// claim is taken from the issuer-signed payload, and a disclosure named
+/// `status` refuses the credential under the policy class. Under a version 1
+/// policy `status` stays in the claim set, where the closed claim mapping
+/// refuses it exactly as before.
 fn verify_issuer_signed_credential(
     parsed: &ParsedSdJwt<'_>,
     trusted_jwks: &JwksDocument,
     revoked_key_ids: &[String],
+    status_allowed: bool,
 ) -> Result<IssuerVerifiedCredential, VerificationError> {
     let jws = parse_compact_jws(
         parsed.jwt,
@@ -1667,8 +1897,21 @@ fn verify_issuer_signed_credential(
         return Err(VerificationError::Payload);
     };
 
+    // Taken from the signed payload before any disclosure is resolved, so a
+    // disclosed `status` can never stand in for the signed one.
+    let status = if status_allowed {
+        claims.remove(STATUS_CLAIM)
+    } else {
+        None
+    };
     let digests = signed_digests(&mut claims)?;
     let disclosed = resolve_disclosures(&parsed.encoded_disclosures, &digests, &mut claims)?;
+    if status_allowed
+        && (claims.contains_key(STATUS_CLAIM)
+            || disclosed.iter().any(|(name, _)| name == STATUS_CLAIM))
+    {
+        return Err(VerificationError::Policy);
+    }
     // Taken out of the rebuilt claim set, not judged here: the confirmation is
     // an issuer-owned member, and what it has to satisfy depends on which
     // serialization the caller named.
@@ -1684,6 +1927,7 @@ fn verify_issuer_signed_credential(
     Ok(IssuerVerifiedCredential {
         evidence,
         confirmation,
+        status,
     })
 }
 
@@ -2331,13 +2575,13 @@ mod tests {
         SupportedValue,
     };
 
-    const KEY_ID: &str = "_QkPweRjMZxmIHnz7v8tj3coTKx-90L2LRsZbkeP_Bo";
+    pub(super) const KEY_ID: &str = "_QkPweRjMZxmIHnz7v8tj3coTKx-90L2LRsZbkeP_Bo";
     const RETIRED_KEY_ID: &str = "xx0BcA-wMohw8atYDJOe6peGModklG2wRHBlXHMvl0M";
-    const PRIVATE_JWK: &str = r#"{"kty":"EC","crv":"P-256","d":"MInq88dvxx-e1-MEfmdes4I6Gt2QbsKoEmYyk2j0Oj4","x":"3kpzAK6fK6xyfqbdp0HvfZCqfgz7MajMviKyM6bsNE4","y":"GkSdSn8xqge52rp9Sv-4qPaw1Q9TJ2eMUyY22flavLU","alg":"ES256","kid":"_QkPweRjMZxmIHnz7v8tj3coTKx-90L2LRsZbkeP_Bo"}"#;
+    pub(super) const PRIVATE_JWK: &str = r#"{"kty":"EC","crv":"P-256","d":"MInq88dvxx-e1-MEfmdes4I6Gt2QbsKoEmYyk2j0Oj4","x":"3kpzAK6fK6xyfqbdp0HvfZCqfgz7MajMviKyM6bsNE4","y":"GkSdSn8xqge52rp9Sv-4qPaw1Q9TJ2eMUyY22flavLU","alg":"ES256","kid":"_QkPweRjMZxmIHnz7v8tj3coTKx-90L2LRsZbkeP_Bo"}"#;
     /// A P-384 key the crypto crate can sign with and the Evidence response
     /// contract must still refuse.
     const P384_PRIVATE_JWK: &str = r#"{"kty":"EC","crv":"P-384","d":"mqEbC1fsX1XaMKD1_72-SyYZsDBSQycS8d0Oh6s7X9B2vmRS26yh8SKBBycRccTM","x":"SMwlaZvaVs0WiMZo4LXK3zrB14V8lRMIfqyPSSBIiyGEqMHQcBD2_jWMO4U3vnRI","y":"VOuWyPJGkfOjpQ71Ww3T63f1Hxoo1rxFeRdEduVXaYT-YtKL3s7lr6eVJdQnTh3s","alg":"ES384","kid":"dnpdD12NrqQSXYbHqJA2W5lOmmbqzugaQh5zCpEURa0"}"#;
-    const RETIRED_PRIVATE_JWK: &str = r#"{"kty":"EC","crv":"P-256","d":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE","x":"axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY","y":"T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU","alg":"ES256","kid":"xx0BcA-wMohw8atYDJOe6peGModklG2wRHBlXHMvl0M"}"#;
+    pub(super) const RETIRED_PRIVATE_JWK: &str = r#"{"kty":"EC","crv":"P-256","d":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE","x":"axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY","y":"T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU","alg":"ES256","kid":"xx0BcA-wMohw8atYDJOe6peGModklG2wRHBlXHMvl0M"}"#;
 
     #[derive(Debug, Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -2611,7 +2855,7 @@ mod tests {
 
     const FIXTURE_NONCE: &str = "r1N1mq48U3PpZ5keuZEgmA5KMC2KDrF1hT6640koy6I";
 
-    fn fixture_evidence() -> Evidence {
+    pub(super) fn fixture_evidence() -> Evidence {
         Evidence {
             schema: EVIDENCE_SCHEMA_V1.to_string(),
             assurance_profile: AssuranceProfile::EvidenceGrade,
@@ -2662,7 +2906,10 @@ mod tests {
     /// Build expectations equal to one known evidence value. Production
     /// relying parties obtain these from independent trusted state; the test
     /// simulates that state from the fixture it controls.
-    fn policy_for(evidence: &Evidence, now: DateTime<Utc>) -> EvidenceVerificationPolicy {
+    pub(super) fn policy_for(
+        evidence: &Evidence,
+        now: DateTime<Utc>,
+    ) -> EvidenceVerificationPolicy {
         EvidenceVerificationPolicy::from_accepted_transaction(
             evidence,
             evidence.request_nonce.as_deref().expect("audience-scoped"),
@@ -3606,6 +3853,7 @@ mod tests {
             maximum_credential_age_seconds: None,
             maximum_assertion_lifetime_seconds: 48 * 60 * 60,
             clock_skew_seconds: 30,
+            credential_status: None,
         };
         let rendered = format!("{policy:?}");
         assert!(!rendered.contains(DEBUG_BINDING_CANARY), "{rendered}");
@@ -3636,6 +3884,7 @@ mod tests {
             maximum_credential_age_seconds: None,
             maximum_assertion_lifetime_seconds,
             clock_skew_seconds,
+            credential_status: None,
         }
     }
 
@@ -4579,7 +4828,7 @@ mod tests {
         (serialized, jwks, policy)
     }
 
-    async fn fixture_signer() -> EvidenceSigner {
+    pub(super) async fn fixture_signer() -> EvidenceSigner {
         let private = PrivateJwk::parse(PRIVATE_JWK).expect("key parses");
         let provider: Arc<dyn SigningProvider> =
             Arc::new(LocalJwkSigner::new(private).expect("signer builds"));
@@ -4589,14 +4838,14 @@ mod tests {
     }
 
     /// Split an issued serialization into its JWT and its disclosures.
-    fn split_issued_sd_jwt(serialized: &str) -> (String, Vec<String>) {
+    pub(super) fn split_issued_sd_jwt(serialized: &str) -> (String, Vec<String>) {
         let body = serialized.strip_suffix('~').expect("trailing tilde");
         let mut segments = body.split('~');
         let jwt = segments.next().expect("JWT segment").to_owned();
         (jwt, segments.map(str::to_owned).collect())
     }
 
-    fn join_sd_jwt(jwt: &str, disclosures: &[String]) -> String {
+    pub(super) fn join_sd_jwt(jwt: &str, disclosures: &[String]) -> String {
         let mut serialized = jwt.to_owned();
         for disclosure in disclosures {
             serialized.push('~');
@@ -4606,13 +4855,13 @@ mod tests {
         serialized
     }
 
-    fn encode_disclosure(salt: &str, name: &str, value: Value) -> String {
+    pub(super) fn encode_disclosure(salt: &str, name: &str, value: Value) -> String {
         URL_SAFE_NO_PAD
             .encode(serde_json::to_vec(&json!([salt, name, value])).expect("disclosure serializes"))
     }
 
     /// The digest a disclosure's bytes hash to under the issuance profile.
-    fn disclosure_digest(disclosure: &str) -> String {
+    pub(super) fn disclosure_digest(disclosure: &str) -> String {
         URL_SAFE_NO_PAD.encode(presentation_disclosure_hash(disclosure))
     }
 
@@ -4651,7 +4900,7 @@ mod tests {
     }
 
     /// Decode the signed JWT payload of an issued serialization.
-    fn sd_jwt_claims(jwt: &str) -> Map<String, Value> {
+    pub(super) fn sd_jwt_claims(jwt: &str) -> Map<String, Value> {
         let encoded = jwt.split('.').nth(1).expect("payload segment");
         let decoded = URL_SAFE_NO_PAD.decode(encoded).expect("payload decodes");
         serde_json::from_slice(&decoded).expect("payload parses")
@@ -6049,7 +6298,7 @@ mod tests {
     const HOLDER_PRIVATE_JWK: &str = RETIRED_PRIVATE_JWK;
 
     /// The public half of [`HOLDER_PRIVATE_JWK`], as a credential's `cnf` key.
-    fn holder_public_key() -> HolderPublicKey {
+    pub(super) fn holder_public_key() -> HolderPublicKey {
         HolderPublicKey {
             kty: "EC".to_owned(),
             crv: "P-256".to_owned(),
@@ -6062,7 +6311,7 @@ mod tests {
 
     /// The same fixture assertion under the holder-bound mode: no audience and
     /// no request nonce, because it names no relying party.
-    fn holder_bound_evidence() -> Evidence {
+    pub(super) fn holder_bound_evidence() -> Evidence {
         let mut evidence = fixture_evidence();
         evidence.subject_binding = SubjectBindingMode::HolderBound;
         evidence.audience = None;
@@ -6108,11 +6357,11 @@ mod tests {
 
     const VERIFICATION_INSTANT: &str = "2026-08-02T12:00:00Z";
 
-    fn verification_instant() -> DateTime<Utc> {
+    pub(super) fn verification_instant() -> DateTime<Utc> {
         VERIFICATION_INSTANT.parse().expect("time parses")
     }
 
-    fn holder_bound_policy_document() -> HolderBoundPresentationPolicyDocument {
+    pub(super) fn holder_bound_policy_document() -> HolderBoundPresentationPolicyDocument {
         let evidence = holder_bound_evidence();
         HolderBoundPresentationPolicyDocument {
             api_version: Default::default(),
@@ -6148,6 +6397,7 @@ mod tests {
             maximum_key_binding_age_seconds: 300,
             clock_skew_seconds: 30,
             expected_holder_key_thumbprint: None,
+            credential_status: None,
         }
     }
 
@@ -6160,7 +6410,11 @@ mod tests {
     /// Sign one compact JWT over caller-supplied header and payload bytes. The
     /// payload arrives as bytes so a test can present a body no serializer
     /// would produce, such as one carrying a repeated member.
-    async fn sign_compact_jwt(header: &Value, payload: &[u8], private_jwk: &str) -> String {
+    pub(super) async fn sign_compact_jwt(
+        header: &Value,
+        payload: &[u8],
+        private_jwk: &str,
+    ) -> String {
         let private = PrivateJwk::parse(private_jwk).expect("key parses");
         let signer = LocalJwkSigner::new(private).expect("signer builds");
         let signing_input = format!(
@@ -6202,7 +6456,7 @@ mod tests {
     }
 
     /// The presentation a well-behaved holder produces.
-    async fn valid_presentation(issued: &str) -> String {
+    pub(super) async fn valid_presentation(issued: &str) -> String {
         let claims = key_binding_claims(issued, verification_instant().timestamp());
         present(
             issued,
@@ -6637,7 +6891,7 @@ mod tests {
         // The same bytes minus the proof carry an issuer signature this
         // verifier accepts, so the rejection below is about possession alone.
         let parsed = split_sd_jwt(&issued, false).expect("the credential splits");
-        assert!(verify_issuer_signed_credential(&parsed, &jwks, &[]).is_ok());
+        assert!(verify_issuer_signed_credential(&parsed, &jwks, &[], false).is_ok());
 
         assert_eq!(
             verify_sd_jwt_vc_presentation_report(
@@ -6813,3 +7067,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod status_tests;
