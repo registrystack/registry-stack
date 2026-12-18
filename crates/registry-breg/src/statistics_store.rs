@@ -60,8 +60,15 @@ pub(crate) async fn install(
                      content_digest ~ '^sha256:[0-9a-f]{{64}}$'
                  ),
                  created_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+                 code_lists jsonb CHECK (
+                     code_lists IS NULL OR jsonb_typeof(code_lists) = 'object'
+                 ),
                  PRIMARY KEY (dataset_id, period_code, release_version)
              );
+             ALTER TABLE registry_internal.registry_statistical_release_versions
+                 ADD COLUMN IF NOT EXISTS code_lists jsonb CHECK (
+                     code_lists IS NULL OR jsonb_typeof(code_lists) = 'object'
+                 );
              CREATE TABLE IF NOT EXISTS registry_internal.registry_statistical_release_contents (
                  dataset_id text NOT NULL,
                  period_code text NOT NULL,

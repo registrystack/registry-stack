@@ -58,8 +58,10 @@ const SOURCE_REVISION: &str = "rehearsal-source-revision";
 // the two party-scope blocked reasons.
 // Even without configured hooks, the fingerprint includes the definition of
 // prune_terminal_hook_deliveries and its owner's EXECUTE privilege.
+// The statistical release header carries the code lists column and its
+// object check.
 const PORTABLE_SCHEMA_FINGERPRINT: &str =
-    "sha256:a3da9a81856404a39a98f913113d363b5b4495e29e35fa727c558fe351fc827c";
+    "sha256:4849a94e61622d9ef3b28b5a5c0e42c1548a781d607571f16df3b906c31bd13e";
 const FIXTURE_JOURNEYS: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
 journeys: []

@@ -8300,7 +8300,10 @@ fn problem_schema() -> Value {
                             "before-first-period",
                             "provisional-after-final",
                             "already-withdrawn",
-                            "negative-value"
+                            "negative-value",
+                            "code-removed-from-list",
+                            "period-served-by-earlier-series",
+                            "code-outside-period-list"
                         ]}
                     }
                 }
@@ -9060,6 +9063,12 @@ mod problem_contract_tests {
             "The statistical release was refused.",
         );
         refused["refusalCode"] = json!("period-not-ended");
+        assert!(validator.is_valid(&refused));
+        refused["refusalCode"] = json!("code-removed-from-list");
+        assert!(validator.is_valid(&refused));
+        refused["refusalCode"] = json!("period-served-by-earlier-series");
+        assert!(validator.is_valid(&refused));
+        refused["refusalCode"] = json!("code-outside-period-list");
         assert!(validator.is_valid(&refused));
         refused["refusalCode"] = json!("unreviewed-reason");
         assert!(!validator.is_valid(&refused));

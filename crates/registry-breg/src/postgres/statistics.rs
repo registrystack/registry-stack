@@ -30,13 +30,14 @@ use crate::model::{
 use crate::mutation::BoundValue;
 use crate::statistics::{
     apply_protected_disclosure, build_exact_cells, canonical_document,
-    canonical_document_and_digest, current_period, dominance_predicate_sql,
-    maximum_measure_characters, period_for_code, period_range, Cell, CellDisclosureInput,
-    CellFilter, CellSuppression, CellValue, Contributor, DatasetDocument, DimensionDomain,
-    DisclosureDocument, DisclosureMethod, ExactDocument, GroupedCell, LiveDocument, Measure,
-    Period, PeriodDocument, PeriodGranularity, PeriodKind, PeriodVersionHeader, ReadPeriods,
-    ReleaseDocument, ReleaseStatus, ReleaseVersionHeader, StatisticsDocument, StatisticsError,
-    WithdrawalDocument, WithdrawalReason, MAX_CELLS_PER_RESPONSE,
+    canonical_document_and_digest, code_list_digest, code_lists_for_dataset, current_period,
+    dominance_predicate_sql, maximum_measure_characters, period_for_code, period_range, Cell,
+    CellDisclosureInput, CellFilter, CellSuppression, CellValue, Contributor, DatasetDocument,
+    DimensionDomain, DisclosureDocument, DisclosureMethod, ExactDocument, GroupedCell,
+    LiveDocument, Measure, Period, PeriodDocument, PeriodGranularity, PeriodKind,
+    PeriodVersionHeader, ReadPeriods, ReleaseCodeList, ReleaseDocument, ReleaseStatus,
+    ReleaseVersionHeader, StatisticsDocument, StatisticsError, WithdrawalDocument,
+    WithdrawalReason, MAX_CELLS_PER_RESPONSE,
 };
 
 use super::read::{
@@ -62,7 +63,7 @@ pub enum StatisticsReleaseSelection {
     Final,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StatisticsReleaseRefusal {
     /// A summed field holds a negative value, which the dominance rule cannot
     /// protect.
@@ -71,6 +72,22 @@ pub enum StatisticsReleaseRefusal {
     BeforeFirstPeriod,
     ProvisionalAfterFinal,
     AlreadyWithdrawn,
+    /// A code that a stored release of this series carries is absent from the
+    /// active vocabulary of `dimension`. `missing_codes` is sorted and capped
+    /// at five codes.
+    CodeRemovedFromList {
+        dimension: String,
+        missing_codes: Vec<String>,
+    },
+    /// A protected dataset cannot publish a period while an unwithdrawn
+    /// release of that period under another definition digest still exists.
+    PeriodServedByEarlierSeries,
+    /// A correction or dry run ran on the period's fixed code list, which is
+    /// shorter than the active list for `dimension`, and found a Record
+    /// carrying a code outside the period's list.
+    CodeOutsidePeriodList {
+        dimension: String,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -378,6 +395,7 @@ impl PostgresStatisticsService {
     async fn persist_release(
         &self,
         dataset: &CompiledStatisticalDataset,
+        code_lists: &BTreeMap<String, ReleaseCodeList>,
         period: Period,
         computation: Computation,
         request: StatisticsPublishRequest<'_>,
@@ -460,6 +478,7 @@ impl PostgresStatisticsService {
             .prepare_release(
                 transaction.transaction(),
                 dataset,
+                code_lists,
                 &period,
                 computation,
                 request.status,
@@ -495,8 +514,8 @@ impl PostgresStatisticsService {
                 "INSERT INTO registry_internal.registry_statistical_release_versions
                      (dataset_id, period_code, release_version, release_status,
                       history_head_position, snapshot_reference, computed_at,
-                      package_digest, definition_digest, content_digest)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                      package_digest, definition_digest, content_digest, code_lists)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
                 &[
                     &dataset.id,
                     &period.code,
@@ -508,6 +527,7 @@ impl PostgresStatisticsService {
                     &self.expected.package_digest,
                     &dataset.definition_digest,
                     &canonical.content_digest,
+                    &tokio_postgres::types::Json(code_lists),
                 ],
             )
             .await
@@ -583,10 +603,12 @@ impl PostgresStatisticsService {
     /// the shared registry lock, `persist_release` adds the release key's, and
     /// the dry run takes no release lock, so it reports the version a
     /// publication would take if no other lands first.
+    #[allow(clippy::too_many_arguments)]
     async fn prepare_release(
         &self,
         transaction: &tokio_postgres::Transaction<'_>,
         dataset: &CompiledStatisticalDataset,
+        used_code_lists: &BTreeMap<String, ReleaseCodeList>,
         period: &Period,
         mut computation: Computation,
         status: ReleaseStatus,
@@ -616,6 +638,7 @@ impl PostgresStatisticsService {
                 ));
             }
         }
+        ensure_no_earlier_series_serves_period(transaction, dataset, &period.code).await?;
         let row = transaction
             .query_one(
                 "SELECT COALESCE(max(release_version), 0),
@@ -632,6 +655,15 @@ impl PostgresStatisticsService {
         if previous_head > history_head {
             return Err(StatisticsServiceError::VersionConflict);
         }
+        if let Some(current_fixed) =
+            read_period_code_lists(transaction, dataset, &period.code).await?
+        {
+            if current_fixed != *used_code_lists {
+                return Err(StatisticsServiceError::VersionConflict);
+            }
+        }
+        let active_dataset = self.dataset(&dataset.id)?;
+        ensure_active_code_lists_cover_series(transaction, active_dataset).await?;
         let snapshot = revalidate_snapshot_for_persist(transaction, history_head, snapshot).await?;
         let version = previous_version
             .checked_add(1)
@@ -702,19 +734,21 @@ impl PostgresStatisticsService {
     ) -> Result<StatisticsDryRunOutcome, StatisticsServiceError> {
         let dataset = self.publisher_dataset(request.dataset_id, request.context)?;
         let period = release_period(dataset, request.period_code, request.today)?;
-        self.ensure_release_eligible(dataset, &period, request.status, request.deadline)
+        let (effective_dataset, used_code_lists) = self
+            .ensure_release_eligible(dataset, &period, request.status, request.deadline)
             .await?;
         let computation = self
             .compute(
-                dataset,
+                &effective_dataset,
                 request.context,
                 std::slice::from_ref(&period),
                 period.reference_date,
                 request.deadline,
                 true,
-                dataset.releases_contributor_counts(),
+                effective_dataset.releases_contributor_counts(),
             )
-            .await?;
+            .await
+            .map_err(|error| map_period_computation_error(dataset, &effective_dataset, error))?;
         let mut client = self.pool.get().await.map_err(unavailable)?;
         let transaction = begin_release_transaction(
             &mut client,
@@ -727,7 +761,8 @@ impl PostgresStatisticsService {
         let prepared = self
             .prepare_release(
                 &transaction,
-                dataset,
+                &effective_dataset,
+                &used_code_lists,
                 &period,
                 computation,
                 request.status,
@@ -1250,23 +1285,32 @@ impl PostgresStatisticsService {
             return Ok(response);
         }
         let period = release_period(dataset, request.period_code, request.today)?;
-        self.ensure_release_eligible(dataset, &period, request.status, request.deadline)
+        let (effective_dataset, used_code_lists) = self
+            .ensure_release_eligible(dataset, &period, request.status, request.deadline)
             .await?;
         let computation = self
             .compute(
-                dataset,
+                &effective_dataset,
                 request.context,
                 std::slice::from_ref(&period),
                 period.reference_date,
                 request.deadline,
                 true,
-                dataset.releases_contributor_counts(),
+                effective_dataset.releases_contributor_counts(),
             )
-            .await?;
+            .await
+            .map_err(|error| map_period_computation_error(dataset, &effective_dataset, error))?;
         self.trace_for_test("publish.computed");
         self.pause_before_persist_for_test().await;
-        self.persist_release(dataset, period, computation, request, commit)
-            .await
+        self.persist_release(
+            &effective_dataset,
+            &used_code_lists,
+            period,
+            computation,
+            request,
+            commit,
+        )
+        .await
     }
 
     pub async fn withdraw(
@@ -1940,7 +1984,13 @@ impl PostgresStatisticsService {
         period: &Period,
         status: ReleaseStatus,
         deadline: tokio::time::Instant,
-    ) -> Result<(), StatisticsServiceError> {
+    ) -> Result<
+        (
+            CompiledStatisticalDataset,
+            BTreeMap<String, ReleaseCodeList>,
+        ),
+        StatisticsServiceError,
+    > {
         if !period.ended {
             return Err(StatisticsServiceError::ReleaseRefused(
                 StatisticsReleaseRefusal::PeriodNotEnded,
@@ -1951,16 +2001,16 @@ impl PostgresStatisticsService {
                 StatisticsReleaseRefusal::BeforeFirstPeriod,
             ));
         }
+        let mut client = self.pool.get().await.map_err(unavailable)?;
+        let transaction = begin_release_transaction(
+            &mut client,
+            self.lock_key,
+            self.lock_timeout,
+            &self.expected,
+            deadline,
+        )
+        .await?;
         if status == ReleaseStatus::Provisional {
-            let mut client = self.pool.get().await.map_err(unavailable)?;
-            let transaction = begin_release_transaction(
-                &mut client,
-                self.lock_key,
-                self.lock_timeout,
-                &self.expected,
-                deadline,
-            )
-            .await?;
             let exists = transaction
                 .query_one(
                     "SELECT EXISTS (
@@ -1974,15 +2024,252 @@ impl PostgresStatisticsService {
                 .await
                 .map_err(unavailable)?
                 .get::<_, bool>(0);
-            transaction.commit().await.map_err(unavailable)?;
             if exists {
+                transaction.rollback().await.map_err(unavailable)?;
                 return Err(StatisticsServiceError::ReleaseRefused(
                     StatisticsReleaseRefusal::ProvisionalAfterFinal,
                 ));
             }
         }
-        Ok(())
+        if let Err(error) =
+            ensure_no_earlier_series_serves_period(&transaction, dataset, &period.code).await
+        {
+            transaction.rollback().await.map_err(unavailable)?;
+            return Err(error);
+        }
+        if let Err(error) = ensure_active_code_lists_cover_series(&transaction, dataset).await {
+            transaction.rollback().await.map_err(unavailable)?;
+            return Err(error);
+        }
+        let fixed_lists = read_period_code_lists(&transaction, dataset, &period.code).await?;
+        transaction.commit().await.map_err(unavailable)?;
+        dataset_for_period_lists(dataset, fixed_lists.as_ref())
     }
+}
+
+/// When computation ran on a period's fixed code list that is shorter than the
+/// active list for dimension `D` and failed with a domain violation on `D`,
+/// report the release refusal instead of an internal store fault.
+fn map_period_computation_error(
+    active: &CompiledStatisticalDataset,
+    effective: &CompiledStatisticalDataset,
+    error: StatisticsServiceError,
+) -> StatisticsServiceError {
+    if let StatisticsServiceError::DomainViolation { ref dimension, .. } = error {
+        let period_shorter = effective
+            .dimensions
+            .iter()
+            .find(|item| item.field == *dimension)
+            .zip(
+                active
+                    .dimensions
+                    .iter()
+                    .find(|item| item.field == *dimension),
+            )
+            .is_some_and(|(period_dim, active_dim)| {
+                period_dim.codes.len() < active_dim.codes.len()
+            });
+        if period_shorter {
+            return StatisticsServiceError::ReleaseRefused(
+                StatisticsReleaseRefusal::CodeOutsidePeriodList {
+                    dimension: dimension.clone(),
+                },
+            );
+        }
+    }
+    error
+}
+
+/// Refuse a protected dataset from publishing or dry-running a period while
+/// another series of the same dataset still has an unwithdrawn release for it.
+async fn ensure_no_earlier_series_serves_period(
+    transaction: &tokio_postgres::Transaction<'_>,
+    dataset: &CompiledStatisticalDataset,
+    period_code: &str,
+) -> Result<(), StatisticsServiceError> {
+    if !matches!(
+        dataset.disclosure,
+        DisclosureMethod::MinimumCountAndRounding { .. }
+    ) {
+        return Ok(());
+    }
+    let served: bool = transaction
+        .query_one(
+            "SELECT EXISTS (
+                 SELECT 1
+                   FROM registry_internal.registry_statistical_release_versions AS version
+                   JOIN registry_internal.registry_statistical_release_contents AS content
+                     USING (dataset_id, period_code, release_version)
+              LEFT JOIN registry_internal.registry_statistical_release_withdrawals AS withdrawal
+                     USING (dataset_id, period_code, release_version)
+                  WHERE version.dataset_id = $1
+                    AND version.period_code = $2
+                    AND version.definition_digest <> $3
+                    AND withdrawal.dataset_id IS NULL
+             )",
+            &[&dataset.id, &period_code, &dataset.definition_digest],
+        )
+        .await
+        .map_err(unavailable)?
+        .get(0);
+    if served {
+        return Err(StatisticsServiceError::ReleaseRefused(
+            StatisticsReleaseRefusal::PeriodServedByEarlierSeries,
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse when any active vocabulary dimension lacks a code carried by a stored
+/// release of the same series, withdrawn releases included.
+async fn ensure_active_code_lists_cover_series(
+    transaction: &tokio_postgres::Transaction<'_>,
+    active_dataset: &CompiledStatisticalDataset,
+) -> Result<(), StatisticsServiceError> {
+    if !active_dataset.dimensions.iter().any(|dimension| {
+        matches!(
+            dimension.domain,
+            crate::model::CompiledStatisticalDimensionDomain::Vocabulary { .. }
+        )
+    }) {
+        return Ok(());
+    }
+    let rows = transaction
+        .query(
+            "SELECT DISTINCT dim.key, code.value
+               FROM registry_internal.registry_statistical_release_versions AS version,
+                    LATERAL jsonb_each(version.code_lists) AS dim(key, entry),
+                    LATERAL jsonb_array_elements_text(dim.entry -> 'codes') AS code(value)
+              WHERE version.dataset_id = $1
+                AND version.definition_digest = $2
+                AND version.code_lists IS NOT NULL
+              ORDER BY dim.key, code.value",
+            &[&active_dataset.id, &active_dataset.definition_digest],
+        )
+        .await
+        .map_err(unavailable)?;
+    let mut stored_by_dimension: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for row in rows {
+        stored_by_dimension
+            .entry(row.get::<_, String>(0))
+            .or_default()
+            .push(row.get::<_, String>(1));
+    }
+    for dimension in &active_dataset.dimensions {
+        if !matches!(
+            dimension.domain,
+            crate::model::CompiledStatisticalDimensionDomain::Vocabulary { .. }
+        ) {
+            continue;
+        }
+        let Some(stored_codes) = stored_by_dimension.get(&dimension.field) else {
+            continue;
+        };
+        let active: BTreeSet<&str> = dimension.codes.iter().map(String::as_str).collect();
+        let missing_codes: Vec<String> = stored_codes
+            .iter()
+            .filter(|code| !active.contains(code.as_str()))
+            .take(5)
+            .cloned()
+            .collect();
+        if !missing_codes.is_empty() {
+            return Err(StatisticsServiceError::ReleaseRefused(
+                StatisticsReleaseRefusal::CodeRemovedFromList {
+                    dimension: dimension.field.clone(),
+                    missing_codes,
+                },
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Read the code lists fixed by the first stored release of `(dataset, period)`
+/// in the active series. Withdrawn releases keep their header row and still fix
+/// the period's lists.
+async fn read_period_code_lists(
+    transaction: &tokio_postgres::Transaction<'_>,
+    dataset: &CompiledStatisticalDataset,
+    period_code: &str,
+) -> Result<Option<BTreeMap<String, ReleaseCodeList>>, StatisticsServiceError> {
+    let row = transaction
+        .query_opt(
+            "SELECT code_lists
+               FROM registry_internal.registry_statistical_release_versions
+              WHERE dataset_id = $1
+                AND period_code = $2
+                AND definition_digest = $3
+              ORDER BY release_version ASC
+              LIMIT 1",
+            &[&dataset.id, &period_code, &dataset.definition_digest],
+        )
+        .await
+        .map_err(unavailable)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let stored = row
+        .try_get::<_, Option<tokio_postgres::types::Json<BTreeMap<String, ReleaseCodeList>>>>(0)
+        .map_err(|_| StatisticsServiceError::Unavailable)?
+        .map(|json| json.0);
+    match stored {
+        Some(lists) => Ok(Some(lists)),
+        None => {
+            if dataset.dimensions.iter().any(|dimension| {
+                matches!(
+                    dimension.domain,
+                    crate::model::CompiledStatisticalDimensionDomain::Vocabulary { .. }
+                )
+            }) {
+                Err(StatisticsServiceError::Unavailable)
+            } else {
+                Ok(Some(BTreeMap::new()))
+            }
+        }
+    }
+}
+
+/// Derive a copy of `dataset` whose vocabulary dimensions carry `fixed` when
+/// the period already has a stored release in this series, or the active lists
+/// when this is the period's first release.
+fn dataset_for_period_lists(
+    dataset: &CompiledStatisticalDataset,
+    fixed: Option<&BTreeMap<String, ReleaseCodeList>>,
+) -> Result<
+    (
+        CompiledStatisticalDataset,
+        BTreeMap<String, ReleaseCodeList>,
+    ),
+    StatisticsServiceError,
+> {
+    let Some(fixed) = fixed else {
+        let active = code_lists_for_dataset(dataset).map_err(map_statistics_error)?;
+        return Ok((dataset.clone(), active));
+    };
+    let mut derived = dataset.clone();
+    let mut vocab_fields = BTreeSet::new();
+    for dimension in &mut derived.dimensions {
+        if let crate::model::CompiledStatisticalDimensionDomain::Vocabulary { vocabulary } =
+            &dimension.domain
+        {
+            vocab_fields.insert(dimension.field.clone());
+            let list = fixed
+                .get(&dimension.field)
+                .ok_or(StatisticsServiceError::Unavailable)?;
+            if list.vocabulary != *vocabulary {
+                return Err(StatisticsServiceError::Unavailable);
+            }
+            let expected_digest = code_list_digest(&list.codes).map_err(map_statistics_error)?;
+            if list.digest != expected_digest {
+                return Err(StatisticsServiceError::Unavailable);
+            }
+            dimension.codes = list.codes.clone();
+        }
+    }
+    if fixed.len() != vocab_fields.len() {
+        return Err(StatisticsServiceError::Unavailable);
+    }
+    Ok((derived, fixed.clone()))
 }
 
 async fn begin_release_transaction<'a>(

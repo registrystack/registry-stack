@@ -461,6 +461,44 @@ pub struct DimensionDocument {
     pub codes: Vec<String>,
 }
 
+/// One vocabulary dimension's member codes as recorded on a release header.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseCodeList {
+    pub vocabulary: String,
+    pub codes: Vec<String>,
+    pub digest: String,
+}
+
+/// SHA-256 digest of the canonical JSON array of `codes`, preserving order.
+pub fn code_list_digest(codes: &[String]) -> Result<String, StatisticsError> {
+    let value = serde_json::to_value(codes).map_err(|_| StatisticsError::Canonicalization)?;
+    let bytes = canonicalize_json(&value).map_err(|_| StatisticsError::Canonicalization)?;
+    Ok(format!("sha256:{}", sha256_hex(&bytes)))
+}
+
+/// The vocabulary code lists carried by `dataset`, keyed by dimension field id.
+/// Boolean dimensions have no code list and are omitted.
+pub fn code_lists_for_dataset(
+    dataset: &crate::model::CompiledStatisticalDataset,
+) -> Result<BTreeMap<String, ReleaseCodeList>, StatisticsError> {
+    use crate::model::CompiledStatisticalDimensionDomain;
+    let mut lists = BTreeMap::new();
+    for dimension in &dataset.dimensions {
+        if let CompiledStatisticalDimensionDomain::Vocabulary { vocabulary } = &dimension.domain {
+            lists.insert(
+                dimension.field.clone(),
+                ReleaseCodeList {
+                    vocabulary: vocabulary.clone(),
+                    codes: dimension.codes.clone(),
+                    digest: code_list_digest(&dimension.codes)?,
+                },
+            );
+        }
+    }
+    Ok(lists)
+}
+
 /// The declared dimensions of a compiled dataset, in declaration order.
 pub fn dimension_domains(
     dataset: &crate::model::CompiledStatisticalDataset,

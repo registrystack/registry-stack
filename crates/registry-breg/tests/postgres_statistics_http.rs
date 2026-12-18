@@ -774,6 +774,31 @@ async fn statistical_http_full_journey_preserves_visibility_release_and_withdraw
     assert_eq!(second.status(), StatusCode::CREATED);
     assert_eq!(body_json(second).await["version"], 2);
     insert_other_definition_release(&database, &prior_period, 2, 3).await;
+    let blocked_by_earlier_series = publish(
+        &app,
+        &prior_period,
+        "release-four-blocked",
+        "final",
+        publisher.clone(),
+    )
+    .await;
+    assert_eq!(
+        blocked_by_earlier_series.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        body_json(blocked_by_earlier_series).await["refusalCode"],
+        "period-served-by-earlier-series"
+    );
+    let withdraw_other = withdraw(
+        &app,
+        &prior_period,
+        3,
+        "withdraw-other-definition",
+        publisher.clone(),
+    )
+    .await;
+    assert_eq!(withdraw_other.status(), StatusCode::OK);
     let fourth = publish(
         &app,
         &prior_period,
@@ -5062,6 +5087,41 @@ journeys:
     )
     .await;
     assert_eq!(latest.status(), StatusCode::NOT_FOUND);
+    // Activating the successor keeps the earlier series' stored bytes intact,
+    // and a protected dataset refuses to publish that period under the new
+    // series until the earlier release is withdrawn.
+    let retained: Vec<u8> = database
+        .admin
+        .query_one(
+            "SELECT document FROM registry_internal.registry_statistical_release_contents WHERE release_version = 1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(retained, old_bytes);
+    let blocked = publish(
+        &app,
+        &period,
+        "definition-new-blocked",
+        "provisional",
+        claims("publisher", false),
+    )
+    .await;
+    assert_eq!(blocked.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        body_json(blocked).await["refusalCode"],
+        "period-served-by-earlier-series"
+    );
+    let withdrawn = withdraw(
+        &app,
+        &period,
+        1,
+        "definition-withdraw-old",
+        claims("publisher", false),
+    )
+    .await;
+    assert_eq!(withdrawn.status(), StatusCode::OK);
     let new = publish(
         &app,
         &period,
@@ -5089,8 +5149,6 @@ journeys:
     let listing = body_json(listing).await;
     assert_eq!(listing["items"].as_array().unwrap().len(), 1);
     assert_eq!(listing["items"][0]["version"], 2);
-    let retained:Vec<u8> = database.admin.query_one("SELECT document FROM registry_internal.registry_statistical_release_contents WHERE release_version = 1",&[]).await.unwrap().get(0);
-    assert_eq!(retained, old_bytes);
     drop(app);
     drop(pool);
     database.cleanup().await;

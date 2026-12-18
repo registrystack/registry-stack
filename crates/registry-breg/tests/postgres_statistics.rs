@@ -333,6 +333,126 @@ async fn release_header_persists_an_absent_history_snapshot() {
     database.cleanup().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn code_lists_column_upgrades_enforces_object_and_survives_withdrawal() {
+    let database = TestDatabase::create(2).await;
+    let (migration, migration_task) = database.connect_migration().await;
+    install_store(&migration, &database).await;
+
+    // Simulate a pre-existing table without code_lists, then re-run install to
+    // prove ALTER TABLE ... ADD COLUMN IF NOT EXISTS adds the nullable column
+    // and its CHECK constraint idempotently.
+    migration
+        .batch_execute(
+            "ALTER TABLE registry_internal.registry_statistical_release_versions
+             DROP COLUMN IF EXISTS code_lists",
+        )
+        .await
+        .expect("fixture simulates pre-existing table without code_lists");
+    install_statistics_store_for_test(&migration, &database.runtime_role)
+        .await
+        .expect("re-installing adds code_lists column to existing table");
+    install_statistics_store_for_test(&migration, &database.runtime_role)
+        .await
+        .expect("re-installing again remains idempotent");
+
+    let column = migration
+        .query_one(
+            "SELECT data_type, is_nullable
+               FROM information_schema.columns
+              WHERE table_schema = 'registry_internal'
+                AND table_name = 'registry_statistical_release_versions'
+                AND column_name = 'code_lists'",
+            &[],
+        )
+        .await
+        .expect("code_lists column exists");
+    assert_eq!(column.get::<_, String>(0), "jsonb");
+    assert_eq!(column.get::<_, String>(1), "YES");
+
+    let digest = format!("sha256:{}", "0".repeat(64));
+    // A non-object JSON value is refused by the CHECK constraint.
+    for bad in ["[]", "\"north\"", "42", "true"] {
+        let error = migration
+            .execute(
+                "INSERT INTO registry_internal.registry_statistical_release_versions
+                     (dataset_id, period_code, release_version, release_status,
+                      history_head_position, snapshot_reference, computed_at,
+                      package_digest, definition_digest, content_digest, code_lists)
+                 VALUES ('households', '2026-08', 99, 'final', 0, NULL,
+                         transaction_timestamp(), $1, $1, $1, $2::text::jsonb)",
+                &[&digest, &bad],
+            )
+            .await
+            .expect_err("non-object code_lists must be refused");
+        assert_eq!(
+            error.code(),
+            Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION),
+            "bad value {bad} should hit CHECK constraint"
+        );
+    }
+
+    // A JSON object is stored and survives withdrawal, while content is deleted.
+    let lists = serde_json::json!({
+        "district": {
+            "vocabulary": "districts",
+            "codes": ["north", "south"],
+            "digest": digest,
+        }
+    });
+    migration
+        .execute(
+            "INSERT INTO registry_internal.registry_statistical_release_versions
+                 (dataset_id, period_code, release_version, release_status,
+                  history_head_position, snapshot_reference, computed_at,
+                  package_digest, definition_digest, content_digest, code_lists)
+             VALUES ('households', '2026-08', 1, 'final', 0, NULL,
+                     transaction_timestamp(), $1, $1, $1, $2)",
+            &[&digest, &tokio_postgres::types::Json(&lists)],
+        )
+        .await
+        .expect("header with code_lists object inserts");
+    migration
+        .execute(
+            "INSERT INTO registry_internal.registry_statistical_release_contents
+                 (dataset_id, period_code, release_version, document)
+             VALUES ('households', '2026-08', 1, '{}'::bytea)",
+            &[],
+        )
+        .await
+        .expect("content inserts");
+
+    set_role(&database, database.runtime_role.as_str()).await;
+    assert!(database
+        .admin
+        .query_one(
+            "SELECT registry_internal.withdraw_statistical_release(
+                 'households', '2026-08', 1, 'source-data-error')",
+            &[],
+        )
+        .await
+        .expect("withdrawal succeeds")
+        .get::<_, bool>(0));
+    reset_role(&database).await;
+
+    let row = migration
+        .query_one(
+            "SELECT code_lists,
+                    EXISTS (SELECT 1 FROM registry_internal.registry_statistical_release_contents)
+               FROM registry_internal.registry_statistical_release_versions
+              WHERE dataset_id = 'households' AND period_code = '2026-08' AND release_version = 1",
+            &[],
+        )
+        .await
+        .expect("withdrawn header still carries code_lists");
+    let stored: tokio_postgres::types::Json<serde_json::Value> = row.get(0);
+    assert_eq!(stored.0, lists);
+    assert!(!row.get::<_, bool>(1), "withdrawal deletes content only");
+
+    migration_task.abort();
+    database.cleanup().await;
+}
+
 async fn insert_release(client: &tokio_postgres::Client, version: i64) {
     client
         .execute(

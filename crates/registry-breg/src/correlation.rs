@@ -132,6 +132,7 @@ pub(crate) struct PublicProblem {
     declared_constraint: Option<Box<crate::mutation::RowLocalConstraintViolation>>,
     timer_window_fields: Option<(String, String)>,
     statistical_detail: Option<(&'static str, &'static str)>,
+    statistical_message: Option<String>,
     /// The acceptable search criteria of a refused list, as `{fields, minimumLength?}` entries with API field names.
     required_filters: Option<Vec<crate::model::RequiredFilterAlternative>>,
     /// The sorted access profile identifiers that admitted the token on an
@@ -165,6 +166,7 @@ pub(crate) fn problem_response(
         declared_constraint: None,
         timer_window_fields: None,
         statistical_detail: None,
+        statistical_message: None,
         required_filters: None,
         access_profiles: None,
     };
@@ -217,6 +219,7 @@ pub(crate) fn problem_response_with_field_path(
         declared_constraint: None,
         timer_window_fields: None,
         statistical_detail: None,
+        statistical_message: None,
         required_filters: None,
         access_profiles: None,
     };
@@ -305,6 +308,20 @@ pub(crate) fn statistics_problem(
         .get_mut::<PublicProblem>()
         .expect("problem metadata")
         .statistical_detail = detail;
+    response
+}
+
+pub(crate) fn statistics_problem_with_detail(
+    code: crate::problem::ProblemCode,
+    extra: Option<(&'static str, &'static str)>,
+    detail: String,
+) -> Response {
+    let mut response = statistics_problem(code, extra);
+    response
+        .extensions_mut()
+        .get_mut::<PublicProblem>()
+        .expect("problem metadata")
+        .statistical_message = Some(detail);
     response
 }
 
@@ -468,6 +485,9 @@ pub(crate) fn finish_response(
         }
         if let Some((name, value)) = problem.statistical_detail {
             object.insert(name.to_owned(), Value::String(value.to_owned()));
+        }
+        if let Some(detail) = &problem.statistical_message {
+            object.insert("detail".to_owned(), Value::String(detail.clone()));
         }
         if let Some((entity, field)) = &problem.declared_field {
             object.insert("recordType".to_owned(), Value::String(entity.clone()));
