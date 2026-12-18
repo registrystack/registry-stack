@@ -115,6 +115,7 @@ postgres_targets=(
   postgres_proposal_carry_ledger
   postgres_proposal_generated_identifiers
   postgres_proposal_shape_activation
+  postgres_proposal_open_work
   postgres_native_retention
   postgres_proposal_human_recovery
   postgres_reviewed_change_example

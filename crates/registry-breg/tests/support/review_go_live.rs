@@ -302,13 +302,17 @@ async fn assert_go_live_blocked_proposals(automatic: bool) {
     let get = metadata.value.select_proposal_get("clerk").unwrap();
     let mut fresh_application = None;
 
+    // A draft is saved input: activation never blocks it.
+    let unblocked = http
+        .client
+        .get_proposal(&get, &draft.to_string())
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(unblocked.state(), BRegProposalState::Draft, "{mode}/draft");
+    assert_eq!(unblocked.blocked_reason(), None, "{mode}/draft");
+
     for (label, id, state, blocked_operations) in [
-        (
-            "draft",
-            draft,
-            BRegProposalState::Draft,
-            &["edit", "submit"][..],
-        ),
         (
             "awaiting-review",
             awaiting_review,
@@ -1368,10 +1372,16 @@ async fn activation_records_one_blocked_event_per_newly_blocked_proposal() {
             .map(|(_, data)| data)
             .collect::<Vec<_>>()
     };
-    for ((id, state), before) in [(submitted_id, "submitted"), (draft_id, "draft")]
-        .into_iter()
-        .zip(&before)
-    {
+    assert_eq!(
+        proposal_trace(&fixture, draft_id).await["revision"],
+        before[1]["revision"],
+        "activation never blocks a draft, so its revision stays"
+    );
+    assert!(
+        blocked_events(lifecycle_events(&fixture, draft_id).await).is_empty(),
+        "a draft gets no blocked event"
+    );
+    for ((id, state), before) in [(submitted_id, "submitted")].into_iter().zip(&before) {
         let revision = before["revision"].as_i64().unwrap() + 1;
         let after = proposal_trace(&fixture, id).await;
         assert_eq!(after["revision"], revision, "{state}");
@@ -1384,7 +1394,8 @@ async fn activation_records_one_blocked_event_per_newly_blocked_proposal() {
         assert_eq!(events[0]["revision"], revision);
     }
 
-    // A later activation finds both blocked already: no event, no revision.
+    // A later activation finds the submission blocked already: no event, no
+    // revision.
     let mut successor = source.clone();
     for id in ["extra", "later"] {
         successor["recordTypes"]["target"]["fields"]
@@ -1404,13 +1415,12 @@ async fn activation_records_one_blocked_event_per_newly_blocked_proposal() {
         Some(&authority.registry),
     )
     .await;
-    for (id, trace) in [submitted_id, draft_id].into_iter().zip(&traces) {
-        assert_eq!(&proposal_trace(&fixture, id).await, trace);
-        assert_eq!(
-            blocked_events(lifecycle_events(&fixture, id).await).len(),
-            1
-        );
-    }
+    assert_eq!(&proposal_trace(&fixture, submitted_id).await, &traces[0]);
+    assert_eq!(
+        blocked_events(lifecycle_events(&fixture, submitted_id).await).len(),
+        1
+    );
+    assert!(blocked_events(lifecycle_events(&fixture, draft_id).await).is_empty());
     fixture.finish().await;
 }
 
@@ -1453,13 +1463,16 @@ async fn retention_list_names_the_block_of_a_current_version_only() {
             .await
             .unwrap(),
     );
-    for id in [submitted_id, draft_id] {
-        assert_eq!(
-            after[&id.to_string()].as_deref(),
-            Some("package-changed"),
-            "the activation block is listed on the current version"
-        );
-    }
+    assert_eq!(
+        after[&submitted_id.to_string()].as_deref(),
+        Some("package-changed"),
+        "the activation block is listed on the current version"
+    );
+    assert_eq!(
+        after[&draft_id.to_string()],
+        None,
+        "activation never blocks a draft"
+    );
     fixture.finish().await;
 }
 

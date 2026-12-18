@@ -300,7 +300,9 @@ async fn successor_recovery_requires_one_profile_with_a_condition_source_and_can
     let source = registry_source();
     let original = compile(&source);
     let fixture = client_http::ClientFixture::start(original.clone(), claims()).await;
-    let _draft = start_proposal(&fixture).await;
+    // Activation blocks submissions, never drafts.
+    let draft = start_proposal(&fixture).await;
+    let _submitted = submit_proposal(&fixture, &draft).await;
     let changed = changed_action_source(&source);
 
     let mut get_and_cancel = changed.clone();

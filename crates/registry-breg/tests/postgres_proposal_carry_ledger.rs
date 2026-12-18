@@ -6,6 +6,9 @@
 //! writes the ledger.
 #![cfg(all(feature = "postgres-test", feature = "tooling"))]
 
+#[path = "support/carry_fixture.rs"]
+#[allow(dead_code)]
+mod carry_fixture;
 #[path = "support/client_http.rs"]
 #[allow(dead_code)]
 mod client_http;
@@ -15,19 +18,13 @@ mod postgres_harness;
 #[path = "support/proposal_activation.rs"]
 #[allow(dead_code)]
 mod proposal_activation;
+use carry_fixture::*;
 
 use axum::http::StatusCode;
-use registry_breg::api::{VerifiedClaimValue, VerifiedRequestClaims};
-use registry_breg::compiler::{compile_project, CompileProfile};
-use registry_breg::contract::parse_project_json;
 use registry_breg::postgres::ExpectedRegistryIdentity;
 use registry_breg::CompiledRegistry;
-use registry_breg_client::{
-    BRegActionInvocationRequest, BRegCreateRequest, BRegDirectWrite, BRegIdempotencyKey,
-    BRegProposal, BRegRecordFormat,
-};
-use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use registry_breg_client::BRegProposal;
+use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_postgres::error::SqlState;
@@ -39,139 +36,6 @@ const EARLIER_REVISION: &str =
 /// The principal the engine applies automatic work as.
 const SYSTEM_PRINCIPAL: &str = "urn:registrystack:breg:system:proposal-apply";
 const LEDGER: &str = "registry_internal.registry_proposal_activation_compatibility";
-
-fn claims() -> VerifiedRequestClaims {
-    VerifiedRequestClaims::authenticated_with_actor_kind(
-        "sub",
-        "author",
-        BTreeSet::from(["proposal:manage".into()]),
-        Some("registry-administration".into()),
-        BTreeMap::from([(
-            "jurisdiction".into(),
-            VerifiedClaimValue::direct_string("zone-a").unwrap(),
-        )]),
-        registry_platform_oidc::ActorKind::Human,
-    )
-    .unwrap()
-}
-
-fn key(value: &str) -> BRegIdempotencyKey {
-    BRegIdempotencyKey::parse(value).unwrap()
-}
-
-fn map(value: Value) -> Map<String, Value> {
-    value.as_object().unwrap().clone()
-}
-
-const OPERATIONS: [&str; 9] = [
-    "get", "list", "edit", "submit", "revise", "rebase", "retry", "cancel", "apply",
-];
-
-fn action(field: &str, automatic: bool) -> Value {
-    json!({
-        "execution":{"mode":"proposal","proposal":{
-            "review":{"type":"none"},
-            "application":if automatic {
-                json!({"mode":"automatic","maximumAttempts":3})
-            } else {
-                json!({"mode":"manual"})
-            },
-            "retention":{"mode":"retain"}
-        }},
-        "inputs":[
-            {"id":"target","type":"reference","target":"target","required":true,"classification":"internal"},
-            {"id":"value","type":"string","required":true,"maximumLength":64,"classification":"internal"}
-        ],
-        "commitGuards":{"targets":[{"input":"target","revision":"unchanged"}]},
-        "plan":{"type":"fixed","effects":[{
-            "id":field,
-            "target":{"fromInput":"target"},
-            "operation":"patch",
-            "set":{field:{"fromInput":"value"}}
-        }]}
-    })
-}
-
-fn proposal_grant(action: &str) -> Value {
-    json!({
-        "action":action,
-        "operations":OPERATIONS,
-        "party":"owner","readableInputs":["target","value"],
-        "targets":[{
-            "recordType":"target",
-            "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]
-        }]
-    })
-}
-
-/// Two Proposal Actions over one Record type, so one activation can leave
-/// `correct-name` unchanged while it changes `correct-note`. With
-/// `automatic`, the engine applies `correct-name` under its system grant.
-fn registry_source(automatic: bool) -> Value {
-    let boundary = json!([{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]);
-    json!({
-        "apiVersion":"id.registrystack.org/formats/breg/project/v1",
-        "kind":"BRegProject",
-        "project":{
-            "id":"proposal-carry-ledger",
-            "version":"1",
-            "defaultLanguage":"en",
-            "canonicalBaseIri":"https://proposal-carry.example.test"
-        },
-        "datasets":{"directory": {}},
-        "recordTypes":{"target": {
-            "primaryDataset":"directory",
-            "route":"targets",
-            "mutationMode":"mutable",
-            "mutationPolicy":{"patch":"proposal-required"},
-            "fields":[
-                {"id":"name","type":"string","required":true,"maximumLength":64,"classification":"internal"},
-                {"id":"note","type":"string","required":true,"maximumLength":64,"classification":"internal"},
-                {"id":"jurisdiction","type":"string","required":true,"maximumLength":64,"classification":"internal"}
-            ]
-        }},
-        "actions":{
-            "correct-name": action("name", automatic),
-            "correct-note": action("note", false)
-        },
-        "accessProfiles":{"clerk": {
-            "default":true,
-            "principalClaim":"sub",
-            "requiredScopes":["proposal:manage"],
-            "requiredPurposes":["registry-administration"],
-            "permissions":{
-                "records":[{
-                    "recordType":"target",
-                    "operations":["create","get","list"],
-                    "readableFields":["name","note","jurisdiction"],
-                    "writableFields":["name","note","jurisdiction"],
-                    "rowBoundaries":boundary
-                }],
-                "actions":[
-                    {"action":"correct-name","operations":["start"],"targets":[{"recordType":"target","rowBoundaries":boundary}]},
-                    {"action":"correct-note","operations":["start"],"targets":[{"recordType":"target","rowBoundaries":boundary}]}
-                ],
-                "proposals":[proposal_grant("correct-name"), proposal_grant("correct-note")]
-            }
-        }}
-    })
-}
-
-fn compile(source: &Value) -> CompiledRegistry {
-    let project = parse_project_json(&serde_json::to_vec(source).unwrap()).unwrap();
-    compile_project(&project, &[], CompileProfile::Authoring).expect("carry fixture compiles")
-}
-
-fn revision(registry: &CompiledRegistry, action: &str) -> String {
-    registry
-        .actions()
-        .actions
-        .iter()
-        .find(|candidate| candidate.id == action)
-        .expect("the Action is compiled")
-        .definition_revision
-        .clone()
-}
 
 /// A permission-only successor: no profile may Rebase any more, and no
 /// Action model changes.
@@ -213,76 +77,6 @@ fn earlier(actions: &'static [&'static str]) -> Option<proposal_activation::Earl
         revision: EARLIER_REVISION,
         actions,
     })
-}
-
-async fn create_target(http: &client_http::ClientHttp, name: &str) -> String {
-    let metadata = http.client.registry_contract(Some("clerk")).await.unwrap();
-    let BRegDirectWrite::Create(create) = metadata
-        .value
-        .select_direct_write("records.target.create", "clerk")
-        .unwrap()
-    else {
-        panic!("target create route must be direct");
-    };
-    http.client
-        .create_record(
-            &create,
-            &BRegCreateRequest::new(map(json!({
-                "name":"Before",
-                "note":"Before",
-                "jurisdiction":"zone-a"
-            })))
-            .unwrap(),
-            &key(&format!("{name}-record")),
-            BRegRecordFormat::Json,
-        )
-        .await
-        .unwrap()
-        .value
-        .data
-        .record_id
-        .to_string()
-}
-
-async fn start(
-    http: &client_http::ClientHttp,
-    action_id: &str,
-    record: &str,
-    name: &str,
-) -> BRegProposal {
-    let metadata = http.client.registry_contract(Some("clerk")).await.unwrap();
-    let action = metadata.value.select_action(action_id, "clerk").unwrap();
-    let input = BRegActionInvocationRequest::new(
-        &action,
-        map(json!({"target":record,"value":"After"})),
-        None,
-    )
-    .unwrap();
-    http.client
-        .start_proposal(&action, &input, &key(&format!("{name}-start")))
-        .await
-        .unwrap()
-        .value
-}
-
-async fn submit(http: &client_http::ClientHttp, draft: &BRegProposal, name: &str) -> BRegProposal {
-    let submit = http
-        .client
-        .prepare_proposal(draft, "submit", json!({}), &key(&format!("{name}-submit")))
-        .unwrap();
-    http.client.execute_proposal(&submit).await.unwrap().value
-}
-
-/// A target Record and a Proposal submitted on it.
-async fn submitted(
-    http: &client_http::ClientHttp,
-    action_id: &str,
-    name: &str,
-) -> (String, BRegProposal) {
-    let record = create_target(http, name).await;
-    let draft = start(http, action_id, &record, name).await;
-    let submitted = submit(http, &draft, name).await;
-    (record, submitted)
 }
 
 struct ActiveReady;
@@ -389,68 +183,6 @@ fn successor_service_with(
             cursors,
         )
         .with_postgres_mutations(Arc::new(mutations)),
-    )
-}
-
-struct NoToken;
-
-#[async_trait::async_trait]
-impl registry_platform_httputil::TokenProvider for NoToken {
-    async fn bearer_token(
-        &self,
-    ) -> Result<registry_platform_httputil::BearerToken, registry_platform_httputil::TokenError>
-    {
-        Err(registry_platform_httputil::TokenError::Unavailable)
-    }
-}
-
-/// A Review that is never decided: submissions stay pending.
-struct UndecidedReview;
-
-#[async_trait::async_trait]
-impl registry_breg::review_store::ReviewResultSource for UndecidedReview {
-    async fn approved_evidence(
-        &self,
-        _authority: &str,
-        _accepted: &registry_review_client::ReviewRequestAccepted,
-    ) -> Result<
-        registry_breg::review_integration::AcceptedReviewEvidence,
-        registry_breg::mutation::MutationError,
-    > {
-        Err(registry_breg::mutation::MutationError::Unavailable)
-    }
-}
-
-/// Bind the local Review authority, whose result never arrives.
-fn with_undecided_review(
-    mutations: registry_breg::postgres::PostgresRecordMutationService,
-) -> registry_breg::postgres::PostgresRecordMutationService {
-    use registry_breg::review_store::{ReviewAuthorityClient, ReviewAuthorityRegistry};
-    let client = registry_review_client::ReviewClient::new(
-        registry_review_client::ReviewClientConfig::new_without_peer_policy(
-            "http://127.0.0.1:9/".parse().unwrap(),
-        ),
-    )
-    .unwrap();
-    let authority = Arc::new(
-        ReviewAuthorityClient::new(
-            "local-review".into(),
-            client,
-            Arc::new(NoToken),
-            "producer".into(),
-            "proposal-producer".into(),
-            7,
-            None,
-            None,
-        )
-        .unwrap(),
-    );
-    mutations.with_proposal_review_substitute_for_test(
-        Arc::new(
-            ReviewAuthorityRegistry::new(BTreeMap::from([("local-review".into(), authority)]))
-                .unwrap(),
-        ),
-        Arc::new(UndecidedReview),
     )
 }
 
@@ -1356,7 +1088,7 @@ async fn the_system_actor_applies_a_carried_submission_and_the_policy_binds_its_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn activation_relabels_only_unblocked_drafts_on_unchanged_actions() {
+async fn activation_relabels_every_unblocked_draft_and_blocks_none() {
     let source = registry_source(false);
     let (fixture, published) = proposal_activation::start_over_published_package(
         &source,
@@ -1409,12 +1141,8 @@ async fn activation_relabels_only_unblocked_drafts_on_unchanged_actions() {
     );
     assert_eq!(
         stored_state(&fixture, changed.id()).await,
-        (
-            "draft".to_owned(),
-            original_note,
-            Some("package-changed".to_owned())
-        ),
-        "a draft on the changed Action keeps its revision and is blocked"
+        ("draft".to_owned(), revision(registry, "correct-note"), None),
+        "a draft on the changed Action is saved input: it follows the candidate revision"
     );
     fixture.finish().await;
 }
@@ -1535,7 +1263,8 @@ async fn reconcile_scenario() -> ReconcileScenario {
     let (_, blocked) = submitted(&fixture.http, "correct-note", "blocked").await;
     let record = create_target(&fixture.http, "draft").await;
     let draft = start(&fixture.http, "correct-note", &record, "draft").await;
-    let candidate = changed_action(&permission_only(&source), "correct-note");
+    // A guard change with no `openWork` statement blocks `correct-note`.
+    let candidate = guarded_on(&permission_only(&source), "correct-note");
     ReconcileScenario {
         fixture,
         published,
@@ -1875,5 +1604,322 @@ async fn the_row_policy_and_the_runtime_agree_on_carried_and_uncarried_submissio
             }
         }
     }
+    fixture.finish().await;
+}
+
+/// The block a Proposal holds and the detail code that says why.
+async fn block(fixture: &client_http::ClientFixture, id: &str) -> (Option<String>, Option<String>) {
+    let row = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT blocked_reason,blocked_detail
+               FROM registry_internal.registry_proposal_state WHERE proposal_id=$1",
+            &[&uuid::Uuid::parse_str(id).unwrap()],
+        )
+        .await
+        .unwrap();
+    (row.get(0), row.get(1))
+}
+
+/// A `correct-name` submission on a database whose active package is a
+/// published archive of `source`, then `candidate` activated over that
+/// verified archive.
+async fn carried_across(
+    source: &Value,
+    candidate: &Value,
+) -> (
+    client_http::ClientFixture,
+    String,
+    registry_breg::package::VerifiedPackage,
+    ExpectedRegistryIdentity,
+) {
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let (_, submitted) = submitted(&fixture.http, "correct-name", "open-work").await;
+    let (package, identity) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        candidate,
+    )
+    .await;
+    assert_ne!(
+        revision(&fixture.registry, "correct-name"),
+        revision(package.registry(), "correct-name"),
+        "the candidate changes the Action's definition revision"
+    );
+    (fixture, submitted.id().to_owned(), package, identity)
+}
+
+async fn assert_carried(
+    fixture: &client_http::ClientFixture,
+    id: &str,
+    package: &registry_breg::package::VerifiedPackage,
+    identity: &ExpectedRegistryIdentity,
+    why: &str,
+) {
+    assert_eq!(block(fixture, id).await, (None, None), "{why}");
+    assert_eq!(
+        carry_rows(fixture, id, &identity.activation_id).await,
+        1,
+        "{why}"
+    );
+    assert_every_submission_is_current_carried_or_blocked(fixture, package.registry(), identity)
+        .await;
+}
+
+async fn assert_blocked(fixture: &client_http::ClientFixture, id: &str, detail: &str) {
+    assert_eq!(
+        block(fixture, id).await,
+        (Some("package-changed".to_owned()), Some(detail.to_owned())),
+        "the activation blocks the submission and says why"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plan_only_change_carries_the_submission_and_it_applies() {
+    let source = registry_source(false);
+    let (fixture, id, package, identity) =
+        carried_across(&source, &changed_action(&source, "correct-name")).await;
+    assert_carried(
+        &fixture,
+        &id,
+        &package,
+        &identity,
+        "a Plan change needs no statement",
+    )
+    .await;
+    let service = successor_service(&fixture, package.registry(), &identity);
+    let (status, answer) = http_apply(service, &id, "plan-only-apply").await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the carried submission applies: {answer}"
+    );
+    assert_eq!(answer["state"], "applied");
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_input_change_carries_the_submission() {
+    let source = registry_source(false);
+    let mut candidate = source.clone();
+    candidate["actions"]["correct-name"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"remark","type":"string","required":false,"maximumLength":64,"classification":"internal"}));
+    candidate["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["readableInputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("remark"));
+    let (fixture, id, package, identity) = carried_across(&source, &candidate).await;
+    assert_carried(
+        &fixture,
+        &id,
+        &package,
+        &identity,
+        "an input change needs no statement",
+    )
+    .await;
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_guard_change_without_an_open_work_statement_blocks() {
+    let source = registry_source(false);
+    let (fixture, id, package, identity) = carried_across(&source, &guarded(&source)).await;
+    assert_blocked(&fixture, &id, "statement-missing").await;
+    assert_eq!(carry_rows(&fixture, &id, &identity.activation_id).await, 0);
+    assert_every_submission_is_current_carried_or_blocked(&fixture, package.registry(), &identity)
+        .await;
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_application_mode_change_blocks_every_open_submission() {
+    let source = registry_source(false);
+    let mut candidate = source.clone();
+    candidate["actions"]["correct-name"]["execution"]["proposal"]["application"] =
+        json!({"mode":"automatic","maximumAttempts":3});
+    let (fixture, id, _, _) = carried_across(&source, &candidate).await;
+    assert_blocked(&fixture, &id, "application-mode-changed").await;
+    fixture.finish().await;
+}
+
+/// The `target` type `correct-name` writes, beside an `other` type no
+/// Action writes.
+fn with_unwritten_type(source: &Value) -> Value {
+    let mut source = source.clone();
+    source["recordTypes"]["other"] = json!({
+        "primaryDataset":"directory","route":"others","mutationMode":"mutable",
+        "fields":[{"id":"label","type":"string","required":true,"maximumLength":64,"classification":"internal"}]
+    });
+    source
+}
+
+fn with_optional_field(source: &Value, record_type: &str) -> Value {
+    let mut candidate = source.clone();
+    candidate["recordTypes"][record_type]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"extra","type":"string","required":false,"maximumLength":64,"classification":"internal"}));
+    candidate
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shape_change_blocks_only_on_a_type_the_frozen_effect_writes() {
+    let source = with_unwritten_type(&registry_source(false));
+    let (fixture, id, _, _) =
+        carried_across(&source, &with_optional_field(&source, "target")).await;
+    assert_blocked(&fixture, &id, "shape-changed").await;
+    fixture.finish().await;
+
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let (_, submitted) = submitted(&fixture.http, "correct-name", "unwritten").await;
+    let (package, identity) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &with_optional_field(&source, "other"),
+    )
+    .await;
+    assert_eq!(
+        revision(package.registry(), "correct-name"),
+        revision(&fixture.registry, "correct-name"),
+        "the Action's revision does not cover a type it does not write"
+    );
+    assert_eq!(
+        block(&fixture, submitted.id()).await,
+        (None, None),
+        "a shape change on a type the submission does not write blocks nothing"
+    );
+    assert_every_submission_is_current_carried_or_blocked(&fixture, package.registry(), &identity)
+        .await;
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_frozen_effect_outside_the_candidate_ceiling_blocks() {
+    let source = registry_source(false);
+    let mut candidate = source.clone();
+    candidate["actions"]["correct-name"]["plan"]["effects"][0] = json!({
+        "id":"note","target":{"fromInput":"target"},"operation":"patch",
+        "set":{"note":{"fromInput":"value"}}
+    });
+    let (fixture, id, _, _) = carried_across(&source, &candidate).await;
+    assert_blocked(&fixture, &id, "outside-ceiling").await;
+    fixture.finish().await;
+}
+
+/// An index on a written type changes neither the Action nor the Record
+/// shape: the successor plan classes it compatible-additive and activation
+/// blocks nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_index_only_successor_blocks_nothing() {
+    let source = registry_source(false);
+    let mut candidate = source.clone();
+    candidate["recordTypes"]["target"]["indexes"] = json!([{"id":"by-name","fields":["name"]}]);
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let changes = registry_breg::package::compiled_registry_change_set_from_baseline(
+        published.predecessor().migration_baseline(),
+        &compile(&candidate),
+        &fixture.identity.package_digest,
+    );
+    assert!(
+        changes
+            .changes
+            .iter()
+            .any(|change| change.code
+                == registry_breg::package::CompiledRegistryChangeCode::IndexAdded),
+        "the plan shows the index: {:?}",
+        changes.changes
+    );
+    assert!(
+        changes.changes.iter().all(|change| change.class
+            == registry_breg::package::CompiledRegistryChangeClass::CompatibleAdditive),
+        "the plan classes the index compatible-additive: {:?}",
+        changes.changes
+    );
+    let (_, submitted) = submitted(&fixture.http, "correct-name", "indexed").await;
+    let draft = start(
+        &fixture.http,
+        "correct-note",
+        &create_target(&fixture.http, "indexed-draft").await,
+        "indexed-draft",
+    )
+    .await;
+    let (_, identity) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &candidate,
+    )
+    .await;
+    assert_eq!(block(&fixture, submitted.id()).await, (None, None));
+    assert_eq!(block(&fixture, draft.id()).await, (None, None));
+    assert_eq!(
+        stored_state(&fixture, submitted.id()).await.1,
+        revision(&fixture.registry, "correct-name"),
+        "the submission stays frozen under the unchanged revision"
+    );
+    assert_eq!(
+        carry_rows(&fixture, submitted.id(), &identity.activation_id).await,
+        0
+    );
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_draft_is_never_blocked_and_follows_the_candidate_revision() {
+    let source = registry_source(false);
+    let candidate = guarded(&source);
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let record = create_target(&fixture.http, "draft").await;
+    let draft = start(&fixture.http, "correct-name", &record, "draft").await;
+    let (package, _) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &candidate,
+    )
+    .await;
+    assert_eq!(
+        stored_state(&fixture, draft.id()).await,
+        (
+            "draft".to_owned(),
+            revision(package.registry(), "correct-name"),
+            None
+        ),
+        "a draft is saved input, so it takes the candidate's revision"
+    );
+    assert_eq!(block(&fixture, draft.id()).await, (None, None));
     fixture.finish().await;
 }
