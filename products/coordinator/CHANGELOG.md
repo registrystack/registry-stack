@@ -20,15 +20,16 @@
   revision instead of transferring and decrypting every live run's snapshot on
   every admission, while keeping active, restore-review, and recoverable
   `failed` runs in scope.
-- Readiness checks (`/ready`, `is_ready`), `deployment-status`, and admission
-  transactions now set a bounded `SET LOCAL lock_timeout = '2s'` before taking
-  locks so lock saturation fails fast (`503 service.unavailable`) instead of
-  piling up past probe timeouts or exhausting the connection pool (#3252).
-- Initial step job inserts now write `jobs.pure` directly on `INSERT` instead
-  of issuing a follow-up `UPDATE`, and fresh `POST /v1/runs` admissions build
-  their initial `RunStatus` from the committed insert without a trailing
-  read-only query or snapshot decryption while preserving idempotent replay
-  reads and the `"status"` audit pair.
+- Readiness checks (`/ready`) and `deployment-status` now scan live
+  definitions in lock-free `REPEATABLE READ READ ONLY` transactions instead of
+  taking `admission_lock`. Admission transactions (`POST /v1/runs`) set a
+  bounded `SET LOCAL lock_timeout = '2s'` before taking `admission_lock` so
+  lock saturation fails fast (`503 service.unavailable`) instead of piling up
+  or exhausting the connection pool (#3252).
+- Fresh `POST /v1/runs` admissions now build their initial `RunStatus` from
+  the committed insert without a trailing read-only query or snapshot
+  decryption while preserving idempotent replay reads and the `"status"`
+  audit pair.
 - `coordinatorctl apply` accepts `--operator-reference <REFERENCE>`, the change or ticket identifier of the person who activates the packages, as `bregctl apply` does. The activation ledger and the `activation.apply` audit request record it only as a keyed hash scoped to that activation. An apply without it records no reference. The Helm `apply` and `apply-initial` Jobs pass `coordinator.operation.operatorReference` when set. A reviewed service-bundle `install` that activates Coordinator needs `--operator-reference` again, as in 0.60.0, and passes it to the initial Job, so a bundle generated with an earlier chart must be generated again.
 - The operator refusals for a failed initial apply Job, a Coordinator served outside a reviewed bundle, and a bundle generated without `--coordinator-runtime` now name the remedy (#3220).
 - `coordinatorctl plan` no longer says apply would register a state key version the database already registers with other key bytes or under another database identity. It says apply would refuse and names the custody to restore (#3303).
@@ -148,10 +149,10 @@
   the schema current, `plan` runs that check, so a runtime URL that
   connects as another role, control grants wider than the recovery holds,
   or activation and migration ledgers that disagree with the protected
-  state never answer true. It then looks for held runs as
-  `deployment-status` does, holding the admission
-  lock while it scans live runs. It waits at most two seconds for that lock
-  and otherwise answers `deployment-unverified`. When the answer is true
+  state never answer true. It then scans live runs for held definitions,
+  holding the admission lock (`deployment-status` reads live runs without it).
+  `plan` waits at most two seconds for that lock and otherwise answers
+  `deployment-unverified`. When the answer is true
   no workflow or schema change is pending, so a deploy job may skip apply.
   Apply would still record another activation and reissue the runtime
   role's grants, but it registers no state key version. `plan` names
