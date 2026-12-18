@@ -504,33 +504,49 @@ async fn current_schema(client: &impl GenericClient) -> Result<Option<String>, U
     row.try_get::<_, Option<String>>(0).map_err(|_| Unavailable)
 }
 
-/// Checks that the runtime connection `client` resolves the store's tables
-/// in the schema the migration role `prepared`, and may read them, before
-/// the replica reports ready. Names no schema.
+/// Checks that the runtime connection `client` resolves each of the store's
+/// tables in the schema the migration role `prepared`, and may read them,
+/// before the replica reports ready. Where an unqualified name resolves is
+/// what matters, not the connection's current schema: a search order may
+/// name other schemas first as long as none of them holds a table of the
+/// same name. Names no schema.
 async fn runtime_resolves(
     client: &impl GenericClient,
     prepared: Option<&str>,
 ) -> Result<(), String> {
     let member = DatabaseMember::RuntimeUrl;
-    let resolved = current_schema(client)
+    let rows = client
+        .query(
+            "SELECT n.nspname FROM (VALUES ('sessions'), ('pending_sign_ins'), \
+                 ('review_tokens')) AS t(name) \
+             LEFT JOIN pg_class c ON c.oid = to_regclass(t.name) \
+             LEFT JOIN pg_namespace n ON n.oid = c.relnamespace",
+            &[],
+        )
         .await
         .map_err(|_| unreachable_at(member))?;
-    match resolved {
-        None => {
-            return Err(format!(
-                "the runtime connection over session.store.database.{member} has no current \
-                 schema on its search_path: give the runtime role USAGE on the schema the \
-                 migration role prepared and name that schema first on its search_path"
-            ))
-        }
-        Some(resolved) if Some(resolved.as_str()) != prepared => {
-            return Err(
-                "the runtime role resolves the session tables in another schema than the one \
-                 the migration role prepared: give both roles the same search_path"
-                    .to_owned(),
-            )
-        }
-        Some(_) => {}
+    let mut resolved = Vec::with_capacity(rows.len());
+    for row in &rows {
+        resolved.push(
+            row.try_get::<_, Option<String>>(0)
+                .map_err(|_| unreachable_at(member))?,
+        );
+    }
+    if resolved.iter().any(Option::is_none) {
+        return Err(format!(
+            "the runtime connection over session.store.database.{member} does not find the \
+             session tables on its search_path: give the runtime role USAGE on the schema the \
+             migration role prepared and name that schema on its search_path"
+        ));
+    }
+    if resolved.iter().any(|schema| schema.as_deref() != prepared) {
+        return Err(
+            "the runtime role resolves the session tables in another schema than the one \
+             the migration role prepared: give both roles the same search_path, or remove \
+             from the runtime role's search_path the schema ahead of the prepared one that \
+             holds tables of the same names"
+                .to_owned(),
+        );
     }
     client
         .batch_execute(

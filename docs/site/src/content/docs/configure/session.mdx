@@ -134,7 +134,7 @@ Function passes stay in memory and expire on restart.
    If a URL omits these settings, Session defaults to `keepalives_idle=15`, `keepalives_interval=5`, `keepalives_retries=3` and `tcp_user_timeout=30` (timeouts in seconds, including Linux `tcp_user_timeout`).
    If the system already trusts the database certificate, omit `caBundleRef`. Otherwise, put the CA certificate in the file it names.
    At startup Session creates the tables and grants the runtime role access. The runtime pool has a fixed limit of 16 connections.
-   Give both roles the same `search_path`: Session refuses to start when the runtime role resolves the tables in another schema than the one the migration role prepared.
+   Give both roles the same `search_path`. Session refuses to start when the runtime role finds the session tables in no schema, or in another schema than the one the migration role prepared. Other schemas may come first on the runtime role's `search_path` if none of them holds a table of the same name.
    A start that fails names the URL at fault and the fix: credentials the server refused, a database it does not have, no schema the migration role may use (it needs `USAGE` and `CREATE` on it), or no `CREATE` privilege for the migration role.
 2. Put 32 random bytes in the file named by `sealingKeys.current.keyRef`. Keep it separate from database backups.
    Keep the same key and version across restarts.
