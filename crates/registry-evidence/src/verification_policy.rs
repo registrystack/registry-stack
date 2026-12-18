@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The two relying-procedure verification policy documents: the Version 1
-//! document `evidence verify` reads and the holder-bound document
-//! `evidence verify-presentation` reads.
+//! The two relying-procedure verification policy documents: the
+//! audience-scoped document `evidence verify` reads and the holder-bound
+//! document `evidence verify-presentation` reads, each at version 1 or at
+//! version 2, which adds `credentialStatus`.
 //!
 //! Both are read through the shared configuration reader into closed reader
 //! types, checked, and only then handed to the portable verifier's document
@@ -15,6 +16,7 @@
 use std::path::Path;
 
 use registry_evidence_verifier::model::ChannelKind;
+use registry_evidence_verifier::status_list::{CredentialStatusPolicy, WhenUnavailable};
 use registry_evidence_verifier::verifier::{
     EvidenceVerificationPolicyDocument, HolderBoundDeclaration,
     HolderBoundPresentationPolicyDocument, MAXIMUM_ASSERTION_LIFETIME_SECONDS,
@@ -34,8 +36,8 @@ use serde::{Deserialize, Serialize, Serializer};
 use registry_platform_config::contains_environment_expression;
 
 pub use registry_evidence_verifier::verifier::{
-    HOLDER_BOUND_POLICY_API_VERSION, HOLDER_BOUND_POLICY_KIND, VERIFICATION_POLICY_API_VERSION,
-    VERIFICATION_POLICY_KIND,
+    HOLDER_BOUND_POLICY_API_VERSION, HOLDER_BOUND_POLICY_API_VERSION_V2, HOLDER_BOUND_POLICY_KIND,
+    VERIFICATION_POLICY_API_VERSION, VERIFICATION_POLICY_API_VERSION_V2, VERIFICATION_POLICY_KIND,
 };
 
 /// The Version 1 verification policy format. The shared reader validates the
@@ -43,7 +45,10 @@ pub use registry_evidence_verifier::verifier::{
 pub const VERIFICATION_POLICY_FORMAT: FormatSpec<'static> = FormatSpec {
     kind: VERIFICATION_POLICY_KIND,
     envelope: EnvelopeRule::ApiVersionKind {
-        api_versions: &[ApiVersion::current(VERIFICATION_POLICY_API_VERSION)],
+        api_versions: &[
+            ApiVersion::current(VERIFICATION_POLICY_API_VERSION),
+            ApiVersion::current(VERIFICATION_POLICY_API_VERSION_V2),
+        ],
         retired_api_versions: &[],
     },
     removed_keys: POLICY_REMOVED_KEYS,
@@ -54,7 +59,10 @@ pub const VERIFICATION_POLICY_FORMAT: FormatSpec<'static> = FormatSpec {
 pub const HOLDER_BOUND_POLICY_FORMAT: FormatSpec<'static> = FormatSpec {
     kind: HOLDER_BOUND_POLICY_KIND,
     envelope: EnvelopeRule::ApiVersionKind {
-        api_versions: &[ApiVersion::current(HOLDER_BOUND_POLICY_API_VERSION)],
+        api_versions: &[
+            ApiVersion::current(HOLDER_BOUND_POLICY_API_VERSION),
+            ApiVersion::current(HOLDER_BOUND_POLICY_API_VERSION_V2),
+        ],
         retired_api_versions: &[],
     },
     removed_keys: POLICY_REMOVED_KEYS,
@@ -85,6 +93,7 @@ type AssertionLifetime =
 type ClockSkew = BoundedU64<0, MAXIMUM_CLOCK_SKEW_SECONDS>;
 type KeyBindingAge = BoundedU64<MINIMUM_KEY_BINDING_AGE_SECONDS, MAXIMUM_KEY_BINDING_AGE_SECONDS>;
 type CredentialAge = BoundedU64<MINIMUM_CREDENTIAL_AGE_SECONDS, MAXIMUM_CREDENTIAL_AGE_SECONDS>;
+type MaximumListBytes = BoundedU64<1, { CredentialStatusPolicy::MAXIMUM_LIST_BYTES_LIMIT }>;
 /// Most channels `acceptedChannels` can name: the closed vocabulary has two.
 const MAXIMUM_ACCEPTED_CHANNELS: usize = 2;
 type ListItems = BoundedU32<1, 64>;
@@ -238,17 +247,26 @@ struct VerificationPolicyFile {
     maximum_assertion_lifetime_seconds: AssertionLifetime,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     clock_skew_seconds: Option<ClockSkew>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credential_status: Option<CredentialStatusFile>,
 }
 
 impl PolicyFile for VerificationPolicyFile {
     fn check(&self, document: &Document) -> Vec<Diagnostic> {
-        check_expectations(
+        let mut diagnostics = check_expectations(
             document,
             &self.expected_subjects,
             &self.expected_outputs,
             &self.revoked_key_ids,
             self.accepted_channels.as_deref(),
-        )
+        );
+        diagnostics.extend(check_credential_status_version(
+            document,
+            self.api_version
+                == registry_evidence_verifier::verifier::VerificationPolicyApiVersion::V2,
+            self.credential_status.is_some(),
+        ));
+        diagnostics
     }
 }
 
@@ -281,18 +299,56 @@ struct HolderBoundPolicyFile {
     clock_skew_seconds: Option<ClockSkew>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expected_holder_key_thumbprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credential_status: Option<CredentialStatusFile>,
 }
 
 impl PolicyFile for HolderBoundPolicyFile {
     fn check(&self, document: &Document) -> Vec<Diagnostic> {
-        check_expectations(
+        let mut diagnostics = check_expectations(
             document,
             &self.expected_subjects,
             &self.expected_outputs,
             &self.revoked_key_ids,
             self.accepted_channels.as_deref(),
-        )
+        );
+        diagnostics.extend(check_credential_status_version(
+            document,
+            self.api_version
+                == registry_evidence_verifier::verifier::HolderBoundPolicyApiVersion::V2,
+            self.credential_status.is_some(),
+        ));
+        diagnostics
     }
+}
+
+/// The `credentialStatus` member of a version 2 policy, as written. Either
+/// member may be omitted for its default.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CredentialStatusFile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    when_unavailable: Option<WhenUnavailable>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    maximum_list_bytes: Option<MaximumListBytes>,
+}
+
+/// `credentialStatus` is a version 2 member: a version 1 document stays
+/// closed to it, so it keeps refusing every credential that carries status.
+fn check_credential_status_version(
+    document: &Document,
+    version_2: bool,
+    states_credential_status: bool,
+) -> Option<Diagnostic> {
+    (states_credential_status && !version_2).then(|| {
+        document.diagnostic_at_key(
+            Severity::Error,
+            "evidence.policy.credential-status-version",
+            "/credentialStatus",
+            "credentialStatus is a version 2 member; a version 1 policy refuses every credential that carries status",
+            "Declare the version 2 apiVersion to judge credential status, or remove credentialStatus.",
+        )
+    })
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq, Hash)]
@@ -654,6 +710,72 @@ maximumAssertionLifetimeSeconds: 3600
                 assert_eq!(diagnostic.path, path, "{label}");
                 assert!(!report.render_human().contains(CANARY), "{label}");
             }
+        }
+    }
+
+    /// Version 2 of both documents adds `credentialStatus`; version 1 stays
+    /// closed to it, and the member's own bounds are the contract's.
+    #[test]
+    fn credential_status_reads_under_version_2_only() {
+        let version_2 = |text: String| text.replacen("-policy/v1\n", "-policy/v2\n", 1);
+        let status = "credentialStatus:\n  whenUnavailable: accept\n  maximumListBytes: 4194304\n";
+        let policy = read_verification_policy(
+            "policy.yaml",
+            format!("{}{status}", version_2(verification_policy())).as_bytes(),
+        )
+        .expect("the version 2 policy reads");
+        let stated = policy.credential_status.expect("credentialStatus is read");
+        assert_eq!(stated.when_unavailable, WhenUnavailable::Accept);
+        assert_eq!(stated.maximum_list_bytes, 4_194_304);
+        let holder_bound = read_holder_bound_policy(
+            "policy.yaml",
+            version_2(holder_bound_policy()).as_bytes(),
+        )
+        .expect("the version 2 holder-bound policy reads");
+        assert!(holder_bound.credential_status.is_none());
+
+        for (label, text, code, path) in [
+            (
+                "version 1",
+                format!("{}{status}", verification_policy()),
+                "evidence.policy.credential-status-version",
+                "/credentialStatus",
+            ),
+            (
+                "holder-bound version 1",
+                format!("{}{status}", holder_bound_policy()),
+                "evidence.policy.credential-status-version",
+                "/credentialStatus",
+            ),
+            (
+                "too many bytes",
+                format!(
+                    "{}credentialStatus:\n  maximumListBytes: 4194305\n",
+                    version_2(verification_policy())
+                ),
+                "config.out-of-range",
+                "/credentialStatus/maximumListBytes",
+            ),
+            (
+                "unknown member",
+                format!(
+                    "{}credentialStatus:\n  cacheSeconds: 1\n",
+                    version_2(verification_policy())
+                ),
+                "config.unknown-key",
+                "/credentialStatus/cacheSeconds",
+            ),
+        ] {
+            let report = if text.contains("holder-bound-verification-policy") {
+                read_holder_bound_policy("policy.yaml", text.as_bytes()).map(|_| ())
+            } else {
+                read_verification_policy("policy.yaml", text.as_bytes()).map(|_| ())
+            }
+            .expect_err(label);
+            let diagnostic = &report.diagnostics()[0];
+            assert_eq!(diagnostic.code, code, "{label}: {diagnostic:?}");
+            assert_eq!(diagnostic.path, path, "{label}");
+            assert!(!report.render_human().contains(CANARY), "{label}");
         }
     }
 

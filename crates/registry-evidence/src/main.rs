@@ -58,9 +58,13 @@ use registry_evidence::{
         check_policy, read_holder_bound_policy, read_verification_policy, PolicyKind,
     },
     verifier::{
-        verify_flattened_jws, verify_flattened_jws_report, verify_sd_jwt_vc_presentation_report,
-        verify_sd_jwt_vc_report, EvidenceVerificationPolicy, VerificationError,
+        check_credential_status, verify_flattened_jws, verify_flattened_jws_report,
+        verify_sd_jwt_vc_presentation_report, verify_sd_jwt_vc_report, EvidenceVerificationPolicy,
+        VerificationError,
     },
+};
+use registry_evidence_verifier::status_list::{
+    CredentialStatusPolicy, StatusOutcome, StatusReference,
 };
 use registry_platform_audit::{require_audit_under, AuditError, PersistentRootFault};
 use registry_platform_config::{declared, DeclaredPosture, Posture, PostureSource};
@@ -815,6 +819,7 @@ async fn run(cli: Cli, declared: DeclaredPosture) -> Result<ExitCode, CommandErr
             sd_jwt_vc,
             jwks,
             policy,
+            status_list,
             at,
         } => {
             let stored = jws
@@ -827,6 +832,7 @@ async fn run(cli: Cli, declared: DeclaredPosture) -> Result<ExitCode, CommandErr
                 &stored,
                 &jwks,
                 &policy,
+                status_list.as_deref(),
                 at.as_deref(),
             )?)
         }
@@ -851,11 +857,13 @@ async fn run(cli: Cli, declared: DeclaredPosture) -> Result<ExitCode, CommandErr
             sd_jwt_vc_presentation,
             jwks,
             policy,
+            status_list,
             at,
         } => Ok(verify_stored_presentation(
             &sd_jwt_vc_presentation,
             &jwks,
             &policy,
+            status_list.as_deref(),
             at.as_deref(),
         )?),
         Command::PrepareLocalRelyingProcedure {
@@ -2027,13 +2035,18 @@ impl StoredResponse {
 /// from the operator's policy document, which belongs to independently
 /// retained trusted state such as the original request and an accepted
 /// original transaction. The printed lines are the verification instant, the
-/// authenticity answer, and, for an authentic response, current usability.
-/// A failure reports only its closed class, so re-verification never becomes
-/// an oracle for which hidden comparison failed.
+/// authenticity answer, and, for an authentic response, current usability and
+/// credential status. A failure reports only its closed class, so
+/// re-verification never becomes an oracle for which hidden comparison failed.
+///
+/// A stored status list token, when named, is the list the relying party
+/// fetched; it is verified against the same pinned key set and never fetched
+/// here. Only a version 2 policy reads one.
 fn verify_stored_response(
     stored: &StoredResponse,
     jwks_path: &Path,
     policy_path: &Path,
+    status_list_path: Option<&Path>,
     at: Option<&str>,
 ) -> Result<ExitCode, CliError> {
     let instant = verification_instant(at)?;
@@ -2061,6 +2074,7 @@ fn verify_stored_response(
     let policy = document
         .try_into_policy(instant)
         .map_err(|_| VERIFY_MALFORMED)?;
+    let status_list = read_status_list_input(status_list_path, policy.credential_status())?;
 
     // One policy document, one set of expectations, and one report shape serve
     // both response formats; only the serialization the operator named is
@@ -2073,14 +2087,25 @@ fn verify_stored_response(
     match report {
         Ok(report) => {
             println!("authentic: yes");
+            println!(
+                "currently-valid: {}",
+                if report.currently_valid { "yes" } else { "no" }
+            );
+            report_stored_status(
+                report.status.as_ref(),
+                status_list.as_deref(),
+                &trusted,
+                &policy.revoked_key_ids,
+                instant,
+                policy.credential_status(),
+            )?;
             if !report.currently_valid {
-                println!("currently-valid: no");
                 return Ok(ExitCode::from(NOT_CURRENT_EXIT_CODE));
             }
-            println!("currently-valid: yes");
             // Inspection output for the operator who already holds the stored
             // response. It appears only once the trusted key signed the exact
-            // payload, every expectation held, and the assertion is current.
+            // payload, every expectation held, the status allowed it, and the
+            // assertion is current.
             let inspected = serde_json::to_string_pretty(&report.evidence)
                 .map_err(|_| verification_error_class(VerificationError::Payload))?;
             println!("{inspected}");
@@ -2121,6 +2146,7 @@ fn verify_stored_presentation(
     presentation_path: &Path,
     jwks_path: &Path,
     policy_path: &Path,
+    status_list_path: Option<&Path>,
     at: Option<&str>,
 ) -> Result<ExitCode, CliError> {
     let instant = verification_instant(at)?;
@@ -2146,20 +2172,31 @@ fn verify_stored_presentation(
     let policy = document
         .try_into_policy(instant)
         .map_err(|_| VERIFY_MALFORMED)?;
+    let status_list = read_status_list_input(status_list_path, policy.credential_status())?;
 
     match verify_sd_jwt_vc_presentation_report(&presentation, &trusted, &policy) {
         Ok(report) => {
             println!("authentic: yes");
             println!("possession: {POSSESSION_STATEMENT}");
+            println!(
+                "currently-valid: {}",
+                if report.currently_valid { "yes" } else { "no" }
+            );
+            report_stored_status(
+                report.status.as_ref(),
+                status_list.as_deref(),
+                &trusted,
+                &policy.revoked_key_ids,
+                instant,
+                policy.credential_status(),
+            )?;
             if !report.currently_valid {
-                println!("currently-valid: no");
                 return Ok(ExitCode::from(NOT_CURRENT_EXIT_CODE));
             }
-            println!("currently-valid: yes");
             // Inspection output for the operator who already holds the stored
             // presentation. It appears only once the trusted key signed the
             // exact payload, the holder proved possession, every expectation
-            // held, and the assertion is current.
+            // held, the status allowed it, and the assertion is current.
             let inspected = serde_json::to_string_pretty(&report.evidence)
                 .map_err(|_| verification_error_class(VerificationError::Payload))?;
             println!("{inspected}");
@@ -2198,6 +2235,56 @@ fn read_verification_input(path: &Path) -> Result<Vec<u8>, CliError> {
     fs::read(path).map_err(|_| VERIFY_MALFORMED)
 }
 
+/// Read the stored status list token a command was given, if any.
+///
+/// The token is bounded like every other verification input. A version 1
+/// policy reads no credential status, so naming a list beside one is an
+/// unusable input rather than a list silently ignored.
+fn read_status_list_input(
+    path: Option<&Path>,
+    credential_status: Option<&CredentialStatusPolicy>,
+) -> Result<Option<Vec<u8>>, CliError> {
+    match (path, credential_status) {
+        (None, _) => Ok(None),
+        (Some(_), None) => Err(VERIFY_MALFORMED),
+        (Some(path), Some(_)) => read_verification_input(path).map(Some),
+    }
+}
+
+/// Print the `status:` line of an authentic input and apply the policy's
+/// decision on it.
+///
+/// `none` is printed for a credential without a status reference. Otherwise
+/// the stored list, or its absence, is judged against the pinned key set at
+/// the verification instant: suspended and revoked refuse, and unavailable
+/// refuses unless the policy accepts it, all under the one `status` class.
+fn report_stored_status(
+    reference: Option<&StatusReference>,
+    status_list: Option<&[u8]>,
+    trusted: &JwksDocument,
+    revoked_key_ids: &[String],
+    instant: DateTime<Utc>,
+    credential_status: Option<&CredentialStatusPolicy>,
+) -> Result<(), CliError> {
+    let (Some(reference), Some(credential_status)) = (reference, credential_status) else {
+        // The verifier reports a reference only under a version 2 policy.
+        println!("status: none");
+        return Ok(());
+    };
+    let outcome: StatusOutcome = check_credential_status(
+        reference,
+        status_list,
+        trusted,
+        revoked_key_ids,
+        instant,
+        credential_status,
+    );
+    println!("status: {}", outcome.word());
+    credential_status
+        .decide(outcome)
+        .map_err(verification_error_class)
+}
+
 /// Report one verification failure as its closed class and nothing more.
 fn verification_error_class(error: VerificationError) -> CliError {
     match error {
@@ -2216,6 +2303,7 @@ fn verification_error_class(error: VerificationError) -> CliError {
         VerificationError::KeyBinding => {
             CliError("stored response verification failed (key-binding)")
         }
+        VerificationError::Status => CliError("stored response verification failed (status)"),
     }
 }
 
