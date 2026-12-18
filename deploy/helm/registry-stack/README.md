@@ -503,9 +503,10 @@ image with a private-key JWT, and its `reconcile` container runs
 `evidence credential-status reconcile` on the result. The extract is as
 sensitive as the register, so it stays in a memory-backed volume and the
 reconcile command removes it on every exit. Runs never overlap and are not
-retried. Exit 4 is a guard stop that changes nothing: a person reads the
-extract digest from the job's JSON report and reruns the command with
-`--accept-guard <digest>`. The status database URLs and
+retried, and a run that hangs ends after an hour. Exit 4 is a guard stop that
+changes nothing: a person reads the count from the job's JSON report and, if
+they accept it, starts one Job from the CronJob with the report's
+`--accept-guard <count>` flag added to the `reconcile` container. The status database URLs and
 `credentialStatus.hookSources[].hmacSha256KeyRef` keys are ordinary secret
 references in `evidence.runtimeSecrets`. Admit the status database in
 `evidence.networkPolicy.dependencyEgress`, which the serving Pod and the job

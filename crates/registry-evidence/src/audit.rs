@@ -1466,6 +1466,20 @@ pub enum StatusRunOutcome {
     Failed,
 }
 
+/// The guard's view of one reconciliation run.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StatusRunGuard {
+    /// The requirement's live entries when the run read the ledger.
+    pub live_entries: u64,
+    /// The valid entries the run would suspend.
+    pub would_suspend: u64,
+    pub maximum_change_percent: u32,
+    /// The count an operator accepted for this run, when one was given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_bound: Option<u64>,
+}
+
 /// What one reconciliation run counted. It holds no value from the extract.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1510,6 +1524,7 @@ pub struct EvidenceStatusRunAuditRecord {
     pub outcome: StatusRunOutcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
+    pub guard: StatusRunGuard,
     pub counts: StatusRunCounts,
 }
 

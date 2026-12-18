@@ -9240,9 +9240,17 @@ fn a_reconcile_command_removes_its_extract_on_every_early_exit() {
     let runtime = Path::new("/nonexistent/runtime.yaml");
     for (arguments, code, message) in [
         (
-            vec!["--accept-guard", "not-a-digest"],
+            vec!["--accept-guard", "0"],
             2,
-            "evidence: --accept-guard must be sha256: and 64 lower-case hex\n",
+            "evidence: --accept-guard must be a whole number of entries, 1 or more\n",
+        ),
+        (
+            vec![
+                "--accept-guard",
+                "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            ],
+            2,
+            "evidence: --accept-guard must be a whole number of entries, 1 or more\n",
         ),
         (
             vec![],
@@ -9780,10 +9788,12 @@ mod credential_status_commands {
         assert_eq!(code, Some(4), "{stopped}");
         assert_eq!(stopped["outcome"], "guard-stopped");
         assert_eq!(stopped["guard"]["wouldSuspend"], 2);
-        let digest = stopped["digest"].as_str().unwrap().to_owned();
+        assert_eq!(stopped["rerunWith"], "--accept-guard 2");
 
-        let (code, applied) = reconcile(&mut run, Some(&digest));
+        let (code, applied) = reconcile(&mut run, Some("2"));
         assert_eq!(code, Some(0), "{applied}");
+        assert_eq!(applied["guard"]["acceptedBound"], 2);
+        let digest = applied["digest"].as_str().unwrap().to_owned();
         assert_eq!(applied["outcome"], "applied");
         assert_eq!(applied["suspended"], 2);
         assert_eq!(applied["sourceSaysRevoked"], 2);

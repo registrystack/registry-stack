@@ -30,7 +30,7 @@ use uuid::Uuid;
 
 use crate::audit::{
     EvidenceAuditLog, EvidenceStatusRunAuditRecord, StatusAuditCause, StatusRunCounts,
-    StatusRunOutcome,
+    StatusRunGuard, StatusRunOutcome,
 };
 use crate::config::AssuranceProfile;
 use crate::status::{
@@ -89,8 +89,6 @@ pub enum ExtractRefusal {
     DataAfterTrailer,
     #[error("two lines match the same ledger entry")]
     DuplicateEntry,
-    #[error("--accept-guard names another extract")]
-    GuardDigestMismatch,
     #[error("a newer source-change mapping version is registered")]
     MappingSuperseded,
 }
@@ -114,7 +112,6 @@ impl ExtractRefusal {
             Self::CountMismatch => "record-count-mismatch",
             Self::DataAfterTrailer => "data-after-trailer",
             Self::DuplicateEntry => "duplicate-entry",
-            Self::GuardDigestMismatch => "guard-digest-mismatch",
             Self::MappingSuperseded => "mapping-superseded",
         }
     }
@@ -353,8 +350,9 @@ pub struct ReconcileRequest<'a> {
     pub mapping_version: MappingVersion,
     /// The extract file. It is removed when the run ends.
     pub extract: &'a Path,
-    /// The digest an operator accepted after a guard stop.
-    pub accept_guard: Option<[u8; 32]>,
+    /// The most entries an operator accepted this one run suspending after
+    /// a guard stop. It is never read from the bundle or kept.
+    pub accept_guard: Option<u64>,
 }
 
 /// How a run ended.
@@ -382,6 +380,9 @@ pub struct GuardReport {
     /// The valid entries the run would suspend.
     pub would_suspend: u64,
     pub maximum_change_percent: u32,
+    /// The count an operator accepted for this run with `--accept-guard`.
+    #[serde(rename = "acceptedBound", skip_serializing_if = "Option::is_none")]
+    pub accepted: Option<u64>,
 }
 
 /// The value-free report of one run.
@@ -396,7 +397,7 @@ pub struct ReconcileReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extract_id: Option<String>,
     /// The SHA-256 digest of the whole extract, once it was read to its end.
-    /// It names the run for `--accept-guard` and the run commands.
+    /// It names the run for the run commands.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -410,6 +411,10 @@ pub struct ReconcileReport {
     pub absent: u64,
     pub stale_or_equal: u64,
     pub guard: GuardReport,
+    /// After a guard stop, the flag to rerun with once a person accepts
+    /// the count.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rerun_with: Option<String>,
     /// Whether the requirement's staleness clock moved to the extract's
     /// `publishedAt`.
     pub staleness_clock_advanced: bool,
@@ -441,6 +446,7 @@ impl ReconcileReport {
                 maximum_change_percent,
                 ..GuardReport::default()
             },
+            rerun_with: None,
             staleness_clock_advanced: false,
             publisher_notified: false,
             extract_removed: false,
@@ -456,7 +462,7 @@ impl ReconcileReport {
         self.refusal = Some(refusal.as_str());
     }
 
-    /// The command's exit code: 0 applied, 3 guard stop, 1 otherwise.
+    /// The command's exit code: 0 applied, 4 guard stop, 1 otherwise.
     #[must_use]
     pub const fn exit_code(&self) -> u8 {
         match self.outcome {
@@ -487,6 +493,12 @@ impl ReconcileReport {
                 RunOutcome::Failed => StatusRunOutcome::Failed,
             },
             refusal: self.refusal.map(str::to_owned),
+            guard: StatusRunGuard {
+                live_entries: self.guard.live_entries,
+                would_suspend: self.guard.would_suspend,
+                maximum_change_percent: self.guard.maximum_change_percent,
+                accepted_bound: self.guard.accepted,
+            },
             counts: StatusRunCounts {
                 records_read: self.records_read,
                 matched: self.matched,
@@ -676,14 +688,6 @@ async fn run(
         report.refuse(ExtractRefusal::PublishedInFuture);
         return Ok(());
     }
-    if request
-        .accept_guard
-        .is_some_and(|accepted| accepted != summary.digest)
-    {
-        report.refuse(ExtractRefusal::GuardDigestMismatch);
-        return Ok(());
-    }
-
     // The guard: valid entries the run would suspend, against live entries.
     let valid = |index: &usize| entries[*index].status == EntryStatus::Valid;
     let mut would_suspend = matched
@@ -698,9 +702,14 @@ async fn run(
     let live = entries.len() as u64;
     report.guard.live_entries = live;
     report.guard.would_suspend = would_suspend;
+    report.guard.accepted = request.accept_guard;
     let allowed = u64::from(report.guard.maximum_change_percent) * live;
-    if would_suspend * 100 > allowed && request.accept_guard.is_none() {
+    let accepted = request
+        .accept_guard
+        .is_some_and(|bound| would_suspend <= bound);
+    if would_suspend * 100 > allowed && !accepted {
         report.outcome = RunOutcome::GuardStopped;
+        report.rerun_with = Some(format!("--accept-guard {would_suspend}"));
         return Ok(());
     }
 

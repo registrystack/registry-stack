@@ -18,6 +18,7 @@ required:
   - cause
   - requirement
   - outcome
+  - guard
   - counts
 properties:
   assuranceProfile: {enum: [local, production, evidence-grade]}
@@ -54,6 +55,21 @@ properties:
     description: The closed reason of a refused extract. Present exactly when `outcome` is `refused`.
     type: string
     pattern: '^[a-z][a-z0-9-]{0,63}$'
+  guard:
+    description: >-
+      The guard's view of the run: the requirement's live entries, the valid
+      entries the run would suspend, the mapping's maximumChangePercent, and the
+      count an operator accepted for this one run with `--accept-guard`, when
+      one was given. A run that would suspend more than its share stops unless
+      the accepted count covers it.
+    type: object
+    additionalProperties: false
+    required: [liveEntries, wouldSuspend, maximumChangePercent]
+    properties:
+      liveEntries: {$ref: '#/$defs/count'}
+      wouldSuspend: {$ref: '#/$defs/count'}
+      maximumChangePercent: {type: integer, minimum: 1, maximum: 100}
+      acceptedBound: {type: integer, minimum: 1, maximum: 18446744073709551615}
   counts:
     type: object
     additionalProperties: false
