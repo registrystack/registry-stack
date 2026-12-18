@@ -3995,8 +3995,11 @@ impl EvidenceRuntime {
                     .map_err(|_| SIGNING)?,
             );
         }
+        // A fresh list is unserved until it is published, so its first
+        // credentials would not verify until the next interval.
+        let opened_list = transaction.opened_list();
         let committed = transaction.commit().await.map_err(refused)?;
-        if committed != EntryStatus::Valid {
+        if committed != EntryStatus::Valid || opened_list {
             ledger.publisher().notify_changed();
         }
         Ok(signed)
