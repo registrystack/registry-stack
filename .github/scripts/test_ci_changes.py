@@ -4055,6 +4055,8 @@ class CiChangesTest(unittest.TestCase):
             "deploy/examples/business-registration/store.mjs",
             "deploy/examples/business-registration/package-lock.json",
             "deploy/examples/business-registration/tests/store-postgres.test.mjs",
+            "deploy/examples/business-registration/tests/migrations.test.mjs",
+            "deploy/examples/business-registration/migrations.mjs",
             "clients/typescript/functions/store.ts",
             "clients/typescript/tests/store-suite.ts",
         ):
@@ -4070,6 +4072,8 @@ class CiChangesTest(unittest.TestCase):
             store["env"],
             {
                 "REGISTRY_STORE_TEST_DATABASE_URL": "postgresql://session:session_test@localhost:"
+                "${{ job.services.postgres.ports['5432'] }}/session",
+                "REGISTRY_MIGRATIONS_TEST_DATABASE_URL": "postgresql://session:session_test@localhost:"
                 "${{ job.services.postgres.ports['5432'] }}/session",
             },
         )
@@ -4087,10 +4091,10 @@ class CiChangesTest(unittest.TestCase):
             [
                 "node", "--test", "--test-reporter=spec", "--test-reporter-destination=stdout",
                 "--test-reporter=tap", "--test-reporter-destination=$report",
-                "$recipe/tests/store-postgres.test.mjs",
+                "$recipe/tests/store-postgres.test.mjs", "$recipe/tests/migrations.test.mjs",
             ],
             ["if", "!", "grep", "-qx", "# skipped 0", "$report;", "then"],
-            ["echo", "::error::A PostgreSQL store test skipped, so it proved nothing."],
+            ["echo", "::error::A PostgreSQL store or migration test skipped, so it proved nothing."],
             ["exit", "1"],
             ["fi"],
         ])
