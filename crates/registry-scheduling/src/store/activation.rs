@@ -1145,6 +1145,9 @@ pub(super) async fn apply_migrations_in(
     transaction: &deadpool_postgres::Transaction<'_>,
 ) -> Result<Vec<i64>, StoreError> {
     transaction
+        .batch_execute(registry_platform_postgres::migration_lock_timeout_sql())
+        .await?;
+    transaction
         .batch_execute(
             "CREATE TABLE IF NOT EXISTS scheduling_schema_migrations (\
              version bigint PRIMARY KEY CHECK (version > 0),\

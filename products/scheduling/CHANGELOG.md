@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The runtime request pool now opens at most
+  `database.pool.maximumConnections` PostgreSQL connections (default `10`, was
+  a fixed `32`) and its sessions carry a 30-second `statement_timeout` and
+  `idle_in_transaction_session_timeout`. Migration, activation and
+  `schedulingctl records` connections keep socket bounds only, a pool of `2`,
+  and schema migrations set a 5-second transaction `lock_timeout`.
 - Concurrent direct appointments targeting different windows of one
   arrival-window offering under the same `duplicateKey` now serialize on a
   transaction-scoped advisory lock acquired after supply anchors and before

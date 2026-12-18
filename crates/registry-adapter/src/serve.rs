@@ -18,8 +18,8 @@ use registry_platform_authcommon::{
     validate_compact_access_token, FailedCheck, RefusalNote, RefusalRecorder,
 };
 use registry_platform_config::{
-    DatabaseConfig, JwksSource, OidcIssuerConfig, SecretReference as ConfigSecretReference,
-    SecretResolver,
+    DatabaseConfig, DatabasePoolConfig, JwksSource, OidcIssuerConfig,
+    SecretReference as ConfigSecretReference, SecretResolver,
 };
 use registry_platform_oidc::call_context::{
     refuse_unsupported_acting_for, ActingForUnsupported, CallContextVerificationError,
@@ -428,36 +428,66 @@ fn database_transport_error(error: registry_platform_config::DatabaseTransportEr
     ))
 }
 
+/// Connections a migration-credential pool opens. Startup migration and
+/// grants run one transaction at a time, so the pool stays small.
+const MIGRATION_POOL_MAX_SIZE: usize = 2;
+
+/// Which credential a pool connects with, and how it is sized and bounded.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PoolRole<'a> {
+    /// The runtime request pool, sized by `database.pool` and carrying
+    /// bounded PostgreSQL session timeouts.
+    Runtime(Option<&'a DatabasePoolConfig>),
+    /// Startup migration and grants: socket bounds only, so a long schema
+    /// statement is never cut short by a session timeout.
+    Migration,
+}
+
+impl PoolRole<'_> {
+    fn maximum_connections(self) -> usize {
+        match self {
+            Self::Runtime(pool) => DatabasePoolConfig::effective_maximum_connections(pool),
+            Self::Migration => MIGRATION_POOL_MAX_SIZE,
+        }
+    }
+
+    fn bound_sessions(self, postgres: &mut PgConfig) {
+        if let Self::Runtime(_) = self {
+            registry_platform_postgres::set_runtime_session_defaults(postgres);
+        }
+    }
+}
+
 pub(crate) fn pool(
     config: &DatabaseConfig,
     resolver: &SecretResolver,
-    migration: bool,
+    role: PoolRole<'_>,
     development: Option<&registry_platform_config::DevelopmentWitness>,
 ) -> Result<Pool, ServeError> {
     let invalid = |what: &str| ServeError::Configuration(format!("database: {what}"));
-    let (reference, member) = if migration {
-        (
+    let (reference, member) = match role {
+        PoolRole::Migration => (
             &config.migration_url_ref,
             registry_platform_config::DatabaseMember::MigrationUrl,
-        )
-    } else {
-        (
+        ),
+        PoolRole::Runtime(_) => (
             &config.runtime_url_ref,
             registry_platform_config::DatabaseMember::RuntimeUrl,
-        )
+        ),
     };
     let protected = resolver
         .resolve(reference)
         .map_err(|_| invalid("a connection reference could not be resolved"))?;
     let url = std::str::from_utf8(protected.expose_secret())
         .map_err(|_| invalid("the connection url is not text"))?;
-    let (postgres, verified_tls) = driver_config(
+    let (mut postgres, verified_tls) = driver_config(
         config,
         url,
         development,
         member,
         &registry_platform_config::resolve_database_host,
     )?;
+    role.bound_sessions(&mut postgres);
     let manager_config = ManagerConfig {
         recycling_method: RecyclingMethod::Verified,
     };
@@ -467,7 +497,7 @@ pub(crate) fn pool(
         Manager::from_config(postgres, tokio_postgres::NoTls, manager_config)
     };
     Pool::builder(manager)
-        .max_size(32)
+        .max_size(role.maximum_connections())
         .wait_timeout(Some(Duration::from_secs(5)))
         .create_timeout(Some(Duration::from_secs(5)))
         .recycle_timeout(Some(Duration::from_secs(5)))
@@ -1328,13 +1358,13 @@ async fn open_store(
     let migration = pool(
         database,
         &loaded.resolver,
-        true,
+        PoolRole::Migration,
         loaded.development.as_ref(),
     )?;
     let runtime = pool(
         database,
         &loaded.resolver,
-        false,
+        PoolRole::Runtime(None),
         loaded.development.as_ref(),
     )?;
     // Whether the grant step found the runtime role holding everything the
@@ -1793,6 +1823,40 @@ mod token_characterisation;
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn runtime_pools_default_to_ten_connections_and_honour_the_configured_size() {
+        use super::PoolRole;
+        use registry_platform_config::DatabasePoolConfig;
+
+        assert_eq!(PoolRole::Runtime(None).maximum_connections(), 10);
+        let configured = DatabasePoolConfig {
+            maximum_connections: 24,
+        };
+        assert_eq!(
+            PoolRole::Runtime(Some(&configured)).maximum_connections(),
+            24
+        );
+        assert_eq!(PoolRole::Migration.maximum_connections(), 2);
+    }
+
+    #[test]
+    fn only_runtime_pools_carry_session_timeouts() {
+        use super::{PgConfig, PoolRole};
+
+        let mut runtime = PgConfig::new();
+        PoolRole::Runtime(None).bound_sessions(&mut runtime);
+        let options = runtime.get_options().unwrap_or_default();
+        assert!(options.contains("-c statement_timeout="), "{options}");
+        assert!(
+            options.contains("-c idle_in_transaction_session_timeout="),
+            "{options}"
+        );
+
+        let mut migration = PgConfig::new();
+        PoolRole::Migration.bound_sessions(&mut migration);
+        assert_eq!(migration.get_options(), None);
+    }
+
     #[test]
     #[cfg(unix)]
     fn runtime_file_ownership_follows_declared_posture() {
@@ -2584,8 +2648,13 @@ authentication:
             )
             .unwrap(),
         );
-        let error = pool(runtime.database.as_ref().unwrap(), &resolver, false, None)
-            .expect_err("loopback plaintext must refuse the private host");
+        let error = pool(
+            runtime.database.as_ref().unwrap(),
+            &resolver,
+            PoolRole::Runtime(None),
+            None,
+        )
+        .expect_err("loopback plaintext must refuse the private host");
         assert!(
             error
                 .to_string()

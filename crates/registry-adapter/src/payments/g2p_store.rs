@@ -54,6 +54,9 @@ pub async fn migrate_g2p(client: &mut tokio_postgres::Client) -> Result<(), G2pE
     tx.execute("SELECT pg_advisory_xact_lock(1879751387, 2)", &[])
         .await
         .map_err(|_| G2pError::Unavailable)?;
+    tx.batch_execute(registry_platform_postgres::migration_lock_timeout_sql())
+        .await
+        .map_err(|_| G2pError::Unavailable)?;
     tx.batch_execute(SCHEMA)
         .await
         .map_err(|_| G2pError::Unavailable)?;

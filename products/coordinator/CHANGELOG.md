@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The serving runtime pool now opens at most
+  `database.pool.maximumConnections` PostgreSQL connections (default `10`, was
+  a fixed `32`) and its sessions carry a 30-second `statement_timeout` and
+  `idle_in_transaction_session_timeout`. `coordinatorctl apply` and operator
+  commands keep socket bounds only (`apply` uses a pool of `2`), and schema
+  migration sets a 5-second transaction `lock_timeout`.
 - The Coordinator worker loop now drains ready steps immediately instead of
   sleeping for `poll_interval` after every processed step, keeping the idle
   sleep on empty polls and exponential back-off on errors.

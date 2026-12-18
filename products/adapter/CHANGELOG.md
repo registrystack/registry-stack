@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The facade and payment host runtime pool now opens at most
+  `database.pool.maximumConnections` PostgreSQL connections (default `10`, was
+  a fixed `32`) and its sessions carry a 30-second `statement_timeout` and
+  `idle_in_transaction_session_timeout`. The startup migration pool keeps
+  socket bounds only, a pool of `2`, and idempotency, payment and G2P
+  migrations set a 5-second transaction `lock_timeout`.
 - `adapter-job` schema migration now runs inside one transaction under
   `pg_catalog.pg_advisory_xact_lock`, preventing a failed or cancelled
   migration from returning a pooled runtime connection with a dangling

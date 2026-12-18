@@ -108,10 +108,6 @@ pub fn parse_audit_entry(line: &[u8]) -> Result<registry_platform_audit::StoredA
 /// (at most sixteen) plus the earlier snapshots its in-flight runs carry.
 const DEFINITION_CACHE_LIMIT: usize = 64;
 
-/// PostgreSQL sessions one process keeps open, the fixed size the Scheduling
-/// and Messaging runtimes use.
-const POOL_SIZE: usize = 32;
-
 /// How long a caller waits for a free session, a new session takes to connect,
 /// and an idle session takes to prove it still answers before it is replaced.
 const POOL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -850,14 +846,24 @@ impl Store {
             tls.is_some(),
             &registry_platform_config::resolve_database_host,
         )?;
-        Self::open_config(config, namespace, security, tls).await
+        Self::open_config(
+            config,
+            namespace,
+            security,
+            tls,
+            registry_platform_postgres::DEFAULT_RUNTIME_POOL_MAX_SIZE,
+        )
+        .await
     }
 
+    /// Open a store whose pool keeps at most `maximum_connections` sessions.
+    /// The caller applies any session timeouts to `config` beforehand.
     pub(crate) async fn open_config(
         mut config: tokio_postgres::Config,
         namespace: &str,
         security: StoreSecurity,
         tls: Option<tokio_postgres_rustls::MakeRustlsConnect>,
+        maximum_connections: usize,
     ) -> Result<Self> {
         if !namespace.starts_with("coordinator_") || namespace.len() > 60 {
             return Err(refused(
@@ -891,7 +897,7 @@ impl Store {
         };
         let search_path = format!("SET search_path TO {namespace}, pg_catalog");
         let pool = Pool::builder(manager)
-            .max_size(POOL_SIZE)
+            .max_size(maximum_connections)
             .wait_timeout(Some(POOL_TIMEOUT))
             .create_timeout(Some(POOL_TIMEOUT))
             .recycle_timeout(Some(POOL_TIMEOUT))
@@ -1137,6 +1143,9 @@ impl Store {
         )
         .await
         .map_err(unavailable)?;
+        tx.batch_execute(registry_platform_postgres::migration_lock_timeout_sql())
+            .await
+            .map_err(unavailable)?;
         let marker = tx
             .query_opt(
                 "SELECT obj_description(oid,'pg_namespace') FROM pg_namespace WHERE nspname=$1",
