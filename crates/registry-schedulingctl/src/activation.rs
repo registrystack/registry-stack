@@ -611,6 +611,7 @@ pub fn status(config_path: &Path, declared: DeclaredPosture) -> Result<Value> {
     let runtime = operator_runtime()?;
     let history = runtime
         .block_on(store.activation_history())
+        .map_err(refusal_or_failure)
         .context("reading the Scheduling activation ledger")?;
     let schema = runtime
         .block_on(store.schema_state())

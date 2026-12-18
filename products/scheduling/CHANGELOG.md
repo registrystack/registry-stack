@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `schedulingctl status` refuses with `schedulingctl.activation.ledger-unreadable` when the runtime role cannot read the activation ledger, as `plan` does, instead of reporting an activated database as empty with every migration pending. Run `schedulingctl apply --runtime-config FILE` to restore the runtime role's grants (#1728).
+
 ## 0.60.0
 
 - BREAKING: Every protected route refuses `Registry-Acting-For` or

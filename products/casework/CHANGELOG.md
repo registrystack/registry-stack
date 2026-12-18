@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `caseworkctl status` refuses with `casework.activation.ledger-unreadable` when the runtime role cannot read the activation ledger, as `plan` does, instead of reporting an activated database as empty. Run `caseworkctl apply --runtime-config FILE` with the migration credential to restore the runtime role's grants (#1728).
+
 ## 0.60.0
 
 - Added: `caseworkctl test --format junit` writes a JUnit XML report.
