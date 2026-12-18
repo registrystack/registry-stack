@@ -1263,8 +1263,13 @@ async fn reconcile_scenario() -> ReconcileScenario {
     let (_, blocked) = submitted(&fixture.http, "correct-note", "blocked").await;
     let record = create_target(&fixture.http, "draft").await;
     let draft = start(&fixture.http, "correct-note", &record, "draft").await;
-    // A guard change with no `openWork` statement blocks `correct-note`.
-    let candidate = guarded_on(&permission_only(&source), "correct-note");
+    // A guard change whose reviewed migration states `resubmit` blocks
+    // `correct-note`.
+    let candidate = proposal_activation::stating(
+        &guarded_on(&permission_only(&source), "correct-note"),
+        "correct-note",
+        "resubmit",
+    );
     ReconcileScenario {
         fixture,
         published,
@@ -1732,10 +1737,11 @@ async fn an_input_change_carries_the_submission() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_guard_change_without_an_open_work_statement_blocks() {
+async fn a_guard_change_whose_open_work_states_resubmit_blocks() {
     let source = registry_source(false);
-    let (fixture, id, package, identity) = carried_across(&source, &guarded(&source)).await;
-    assert_blocked(&fixture, &id, "statement-missing").await;
+    let candidate = proposal_activation::stating(&guarded(&source), "correct-name", "resubmit");
+    let (fixture, id, package, identity) = carried_across(&source, &candidate).await;
+    assert_blocked(&fixture, &id, "statement-resubmit").await;
     assert_eq!(carry_rows(&fixture, &id, &identity.activation_id).await, 0);
     assert_every_submission_is_current_carried_or_blocked(&fixture, package.registry(), &identity)
         .await;
@@ -1748,6 +1754,8 @@ async fn an_application_mode_change_blocks_every_open_submission() {
     let mut candidate = source.clone();
     candidate["actions"]["correct-name"]["execution"]["proposal"]["application"] =
         json!({"mode":"automatic","maximumAttempts":3});
+    // The swap blocks even when the reviewed migration states `continue`.
+    let candidate = proposal_activation::stating(&candidate, "correct-name", "continue");
     let (fixture, id, _, _) = carried_across(&source, &candidate).await;
     assert_blocked(&fixture, &id, "application-mode-changed").await;
     fixture.finish().await;
@@ -1893,7 +1901,8 @@ async fn an_index_only_successor_blocks_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_draft_is_never_blocked_and_follows_the_candidate_revision() {
     let source = registry_source(false);
-    let candidate = guarded(&source);
+    // Not even `resubmit` blocks a draft.
+    let candidate = proposal_activation::stating(&guarded(&source), "correct-name", "resubmit");
     let (fixture, published) = proposal_activation::start_over_published_package(
         &source,
         claims(),

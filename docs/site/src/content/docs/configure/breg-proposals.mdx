@@ -188,6 +188,7 @@ At runtime, follow promoted links and refetch after every transition:
 - Required attachment slots block Submit (`attachment-required` / `422 attachment.required` with `fieldPath`) while empty or rejected, and `attachment-pending` / `409 attachment.verification-pending` while verification runs.
 - `decision` (`approved`, `rejected`, `changes-requested`, or `answered`, plus optional `publicReason`) appears on Get, List, per-version submission reads, and command responses for Get holders. Reviewer notes and identity stay in Casework.
 - `rejected` is terminal (`409 proposal.rejected` on every mutation): start a new Proposal. `changes-requested` returns the turn to `party` for Revise and fresh Submit.
+- An automatic Apply refused for a stale target, a failed guard, a unique conflict or its party scope blocks the Proposal as a manual refusal does, with no lifecycle event; only an outage or an expired lease is retryable.
 - Unique conflicts on manual Apply return `409 mutation.conflict` (`recovery: revise`). Stale target revisions, failed commit guards (`412 action.guard-failed` when the caller can read the guard field, otherwise `412 precondition.failed`), and changed Evidence selectors block with `recovery: rebase`.
 - Read historical submission versions at `GET /v1/proposals/{id}/submissions/{version}` (`410 proposal.submission-expired` once neither result nor receipt remains). Settle followed Proposals from BReg submission reads, never from Casework directly.
 
@@ -205,10 +206,12 @@ Activation compares each Proposal Action in the active package's verified archiv
 | Change to the Action | Open submitted Proposals |
 | --- | --- |
 | None, or only its Plan, inputs, messages, display, grants, retention, hooks, submit guards, review context or attachment slots | Carried |
-| Commit guards, commit evidence rules, review requirement, application policy, or any other change | Carried with the reviewed migration's `openWork: continue`; blocked with `openWork: resubmit` (only those frozen under the revisions it names, when it names any) or without a statement |
+| Commit guards, commit evidence rules, the type of an input either reads, review requirement, application policy, or any other change | Carried with the reviewed migration's `openWork: continue`; blocked with `openWork: resubmit` (only those frozen under the revisions it names, when it names any) or without a statement |
 | Removed, taken out of Proposal mode, or switched between manual and automatic application | Blocked |
 
-A carried submission is still blocked when its frozen review authority is no longer declared, when a Record type its frozen effects write changes shape (an added index is not a shape change), or when a frozen effect, guard read or input target falls outside what the candidate's Action may write or read.
+A carried submission is still blocked when its frozen review authority is no longer declared, when a field its frozen effects write is removed or changes contract (`field-changed`), when a Record type its frozen effects write changes shape (an added index is not a shape change), when a frozen effect, guard read or input target falls outside what the candidate's Action may write or read, or when, after the reviewed migrations, a record a frozen Patch targets has moved past the revision Submit read (`target-changed`).
+A submission frozen before Submit recorded which inputs its commit Evidence compares as timestamps is blocked (`evidence-input-changed`) when one of those inputs changes type or is removed, whatever the statement says.
+Apply evaluates a carried submission's frozen commit Evidence rules, never the candidate Action's.
 A submission that did not stand under the replaced activation is blocked too.
 Without the verified archive every Action counts as changed.
 Drafts are never blocked: a draft takes the current revision.

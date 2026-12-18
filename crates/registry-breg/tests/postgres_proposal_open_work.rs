@@ -19,11 +19,21 @@ mod postgres_harness;
 mod proposal_activation;
 use carry_fixture::*;
 
+use registry_breg::migration_plan::{OpenWorkMode, OpenWorkStatement};
 use registry_breg::package::VerifiedPredecessorPackage;
-use registry_breg::proposal_retention::{OpenWorkStatement, OpenWorkStatements};
+use registry_breg::proposal_retention::OpenWorkStatements;
 use registry_breg::CompiledRegistry;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+
+/// The reviewed migration's statement for `correct-name`.
+fn stated(mode: OpenWorkMode, revisions: Option<Vec<String>>) -> OpenWorkStatement {
+    OpenWorkStatement {
+        action: "correct-name".to_owned(),
+        mode,
+        revisions,
+    }
+}
 
 const LEDGER: &str = "registry_internal.registry_proposal_activation_compatibility";
 
@@ -100,7 +110,7 @@ async fn an_open_work_statement_decides_a_guard_change() {
             &fixture,
             &predecessor,
             &candidate,
-            OpenWorkStatement::Continue,
+            stated(OpenWorkMode::Continue, None),
             submitted.id()
         )
         .await,
@@ -112,7 +122,7 @@ async fn an_open_work_statement_decides_a_guard_change() {
             &fixture,
             &predecessor,
             &candidate,
-            OpenWorkStatement::Resubmit { revisions: None },
+            stated(OpenWorkMode::Resubmit, None),
             submitted.id()
         )
         .await,
@@ -138,9 +148,7 @@ async fn resubmit_with_revisions_blocks_only_submissions_frozen_under_them() {
     let candidate = compile(&guarded(&source));
     let predecessor = published.predecessor();
     let frozen = revision(&fixture.registry, "correct-name");
-    let named = |revision: &str| OpenWorkStatement::Resubmit {
-        revisions: Some(BTreeSet::from([revision.to_owned()])),
-    };
+    let named = |revision: &str| stated(OpenWorkMode::Resubmit, Some(vec![revision.to_owned()]));
     assert_eq!(
         classify(
             &fixture,
@@ -199,11 +207,150 @@ async fn a_frozen_review_authority_absent_from_the_candidate_blocks() {
             &fixture,
             &published.predecessor(),
             &candidate,
-            OpenWorkStatement::Continue,
+            stated(OpenWorkMode::Continue, None),
             submitted.id()
         )
         .await,
         blocked("review-authority-absent")
+    );
+    fixture.finish().await;
+}
+
+/// Move the stored revision of `record`, as a reviewed migration that
+/// rewrites it would, under the frozen submission.
+async fn move_record(fixture: &client_http::ClientFixture, record: &str) {
+    let table = &fixture.registry.entities()["target"].physical_table;
+    assert_eq!(
+        fixture
+            .database
+            .admin
+            .execute(
+                &format!(
+                    "UPDATE registry_data.\"{table}\" SET record_revision=record_revision+1
+                      WHERE record_id=$1"
+                ),
+                &[&uuid::Uuid::parse_str(record).unwrap()],
+            )
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+/// A carried submission still stands on the records and fields it was
+/// frozen against: a moved target or a changed written field blocks it,
+/// each with its own detail, and an untouched one carries.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carried_submission_blocks_when_its_target_or_field_moved() {
+    let source = registry_source(false);
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let (moved_record, moved) = submitted(&fixture.http, "correct-name", "moved").await;
+    let (_, untouched) = submitted(&fixture.http, "correct-name", "untouched").await;
+    move_record(&fixture, &moved_record).await;
+    let predecessor = published.predecessor();
+    let continued = || stated(OpenWorkMode::Continue, None);
+    let candidate = compile(&guarded(&source));
+    assert_eq!(
+        classify(&fixture, &predecessor, &candidate, continued(), moved.id()).await,
+        blocked("target-changed"),
+        "a frozen Patch whose target moved blocks"
+    );
+    assert_eq!(
+        classify(
+            &fixture,
+            &predecessor,
+            &candidate,
+            continued(),
+            untouched.id()
+        )
+        .await,
+        CARRIED,
+        "an untouched submission carries"
+    );
+    // The Plan writes the `value` input to `name`, whose type it matches.
+    let mut widened = guarded(&source);
+    widened["recordTypes"]["target"]["fields"][0]["maximumLength"] = json!(128);
+    widened["actions"]["correct-name"]["inputs"][1]["maximumLength"] = json!(128);
+    assert_eq!(
+        classify(
+            &fixture,
+            &predecessor,
+            &compile(&widened),
+            continued(),
+            untouched.id()
+        )
+        .await,
+        blocked("field-changed"),
+        "a frozen effect whose field changed contract blocks"
+    );
+    fixture.finish().await;
+}
+
+/// `bregctl plan` reads what activation would block, by Action and detail,
+/// with the predicate activation applies; a moved record is decided at
+/// activation only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_open_work_count_names_each_block_by_detail() {
+    let source = registry_source(false);
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let (record, _) = submitted(&fixture.http, "correct-name", "counted").await;
+    submitted(&fixture.http, "correct-name", "counted-too").await;
+    move_record(&fixture, &record).await;
+    let predecessor = published.predecessor();
+    let candidate = compile(&guarded(&source));
+    let count = |statements: OpenWorkStatements| {
+        let candidate = &candidate;
+        let predecessor = &predecessor;
+        let fixture = &fixture;
+        async move {
+            registry_breg::proposal_retention::count_open_work_blocks_for_test(
+                &fixture.database.admin,
+                candidate,
+                predecessor.migration_baseline(),
+                &statements,
+            )
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(
+        count(OpenWorkStatements::new()).await,
+        BTreeMap::from([(
+            "correct-name".to_owned(),
+            BTreeMap::from([("statement-missing".to_owned(), 2)])
+        )])
+    );
+    assert_eq!(
+        count(BTreeMap::from([(
+            "correct-name".to_owned(),
+            stated(OpenWorkMode::Resubmit, None)
+        )]))
+        .await,
+        BTreeMap::from([(
+            "correct-name".to_owned(),
+            BTreeMap::from([("statement-resubmit".to_owned(), 2)])
+        )])
+    );
+    assert_eq!(
+        count(BTreeMap::from([(
+            "correct-name".to_owned(),
+            stated(OpenWorkMode::Continue, None)
+        )]))
+        .await,
+        BTreeMap::new(),
+        "the moved record is decided at activation, not counted"
     );
     fixture.finish().await;
 }

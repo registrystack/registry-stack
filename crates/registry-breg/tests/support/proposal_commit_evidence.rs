@@ -1304,6 +1304,19 @@ impl ProposalCommitEvidenceHarness {
                 .await,
             "requeued outage job must schedule its next attempt 5 seconds after update"
         );
+        let blocked_reason: Option<String> = self
+            .fixture
+            .database
+            .admin
+            .query_one(
+                "SELECT blocked_reason FROM registry_internal.registry_proposal_state
+                  WHERE proposal_id=$1",
+                &[&uuid::Uuid::parse_str(submitted.id()).unwrap()],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(blocked_reason, None, "an outage never blocks the Proposal");
         assert_eq!(current.status(), Some(self.expected_outage_status));
         assert_eq!(current.turn(), Some(BRegProposalTurn::Nobody));
         let expected_status = BRegProposalApplicationStatus {

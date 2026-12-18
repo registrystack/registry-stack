@@ -719,6 +719,20 @@ mod shape_package {
         )
     }
 
+    /// The review policy change keeps open Proposals under the new rule, so
+    /// each journey shows what the shape change alone blocks.
+    fn open_work(
+        change: &registry_breg::package::CompiledRegistryChange,
+    ) -> Vec<registry_breg::migration_plan::OpenWorkStatement> {
+        if change.target.kind != registry_breg::package::CompiledRegistryChangeTargetKind::Action {
+            return Vec::new();
+        }
+        vec![registry_breg::migration_plan::OpenWorkStatement {
+            action: change.target.member_id.clone().unwrap(),
+            mode: registry_breg::migration_plan::OpenWorkMode::Continue,
+            revisions: None,
+        }]
+    }
     fn reviewed(
         prior: &registry_breg::CompiledRegistry,
         candidate: &registry_breg::CompiledRegistry,
@@ -774,7 +788,7 @@ mod shape_package {
                 }
             }
             let descriptor = ReviewedMigrationDescriptor { id, change_class: change.class,
-                covers: vec![ReviewedChangeCover::from(change)], open_work: Vec::new(), recovery: ReviewedMigrationRecovery::ExactTargetResume,
+                covers: vec![ReviewedChangeCover::from(change)], open_work: open_work(change), recovery: ReviewedMigrationRecovery::ExactTargetResume,
                 lock_timeout_ms: 2000, statement_timeout_ms: 10000, steps, pre_assertions: assertions.iter().take(1).cloned().collect(), post_assertions: assertions.iter().skip(1).cloned().collect(),
                 rehearsal_receipt_path: format!("{base}/rehearsal.json"),
                 backup_binding_path: (change.class == CompiledRegistryChangeClass::DestructiveOrIrreversible).then(|| format!("{base}/backup.json")), history: None };
@@ -782,7 +796,7 @@ mod shape_package {
             let fixture_bytes = b"{\"canary\":\"shape\"}\n";
             let fixture_path = format!("{base}/fixtures/shape.jsonl");
             let receipt = MigrationRehearsalReceipt { prior_package_digest: current.package_digest.clone(),
-                prior_schema_fingerprint: current.schema_fingerprint.clone(), plan_sha256: digest(&bytes), sql_sha256: sql_bindings,
+                prior_schema_fingerprint: current.schema_fingerprint.clone(), plan_sha256: registry_breg::migration_plan::rehearsed_plan_digest(serde_json::to_value(&descriptor).unwrap()).unwrap(), sql_sha256: sql_bindings,
                 assertion_sha256: assertion_bindings, fixture_inventory: vec![RehearsalFixture {id:"shape".into(), path: fixture_path.clone(), sha256: digest(fixture_bytes), row_count: 1}],
                 postgres_major: 17, row_assertions: vec![], final_schema_fingerprint: fingerprint.into() };
             files.push(ReviewedMigrationFile {path: fixture_path, bytes: fixture_bytes.to_vec()});

@@ -2136,7 +2136,17 @@ async fn automatic_proposal_changed_target_selector_blocks_for_rebase() {
     assert!(harness.run_automatic_once().await);
     harness.assert_single_provider_request(FARMER_NUMBER);
     let entries = harness.fixture.audit_capture.entries();
-    assert_eq!(entries.len() - before, 2);
+    // The refusal blocks the Proposal as a manual Apply refusal does, with
+    // the same terminal `refused` record beside the refusal record.
+    assert_eq!(entries.len() - before, 3);
+    assert_eq!(
+        entries[before..]
+            .iter()
+            .filter(|entry| entry["record"]["phase"] == "terminal"
+                && entry["record"]["outcome"] == "refused")
+            .count(),
+        1
+    );
     harness
         .provider
         .assert_refusal_audit(&entries[before..], None, Some(CHANGED_FARMER_NUMBER));

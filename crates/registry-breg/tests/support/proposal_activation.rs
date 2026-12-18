@@ -64,6 +64,22 @@ fn fixture_journeys() -> PackageSourceFile {
     }
 }
 
+/// The fixture member a test adds to a successor source to state the
+/// reviewed migration's `openWork`; [`prepare`] moves it into the descriptor.
+const OPEN_WORK: &str = "x-fixture-open-work";
+
+/// `source` with the reviewed migration stating `mode` (`continue` or
+/// `resubmit`) for the open Proposals on `action`.
+pub fn stating(source: &Value, action: &str, mode: &str) -> Value {
+    let mut source = source.clone();
+    let statement = serde_json::json!({"action": action, "mode": mode});
+    match source.get_mut(OPEN_WORK).and_then(Value::as_array_mut) {
+        Some(statements) => statements.push(statement),
+        None => source[OPEN_WORK] = serde_json::json!([statement]),
+    }
+    source
+}
+
 /// Prepare a successor whose manifest carries `prior` as its predecessor
 /// baseline.
 fn prepare(
@@ -72,6 +88,13 @@ fn prepare(
     source: &Value,
     fingerprint: &str,
 ) -> PreparedPackage {
+    let mut source = source.clone();
+    let open_work: Vec<registry_breg::migration_plan::OpenWorkStatement> = source
+        .as_object_mut()
+        .and_then(|members| members.remove(OPEN_WORK))
+        .map(|statements| serde_json::from_value(statements).expect("open work statements"))
+        .unwrap_or_default();
+    let source = &source;
     let (source_bytes, compiled) = production_source(source);
     let changes = registry_breg::package::compiled_registry_change_set_from_baseline(
         prior,
@@ -79,6 +102,10 @@ fn prepare(
         &current.package_digest,
     );
     let migration_plan = if changes.migration_plan.is_some() {
+        assert!(
+            open_work.is_empty(),
+            "this fixture states openWork only in a reviewed migration"
+        );
         PackageMigrationPlanInput::SuccessorFromBaseline {
             prior_baseline: Box::new(prior.clone()),
         }
@@ -109,7 +136,7 @@ fn prepare(
                 })
                 .map(ReviewedChangeCover::from)
                 .collect(),
-            open_work: Vec::new(),
+            open_work,
             recovery: ReviewedMigrationRecovery::ExactTargetResume,
             lock_timeout_ms: 2000,
             statement_timeout_ms: 10000,
@@ -124,7 +151,10 @@ fn prepare(
         let receipt = MigrationRehearsalReceipt {
             prior_package_digest: current.package_digest.clone(),
             prior_schema_fingerprint: current.schema_fingerprint.clone(),
-            plan_sha256: digest(&bytes),
+            plan_sha256: registry_breg::migration_plan::rehearsed_plan_digest(
+                serde_json::to_value(&descriptor).unwrap(),
+            )
+            .unwrap(),
             sql_sha256: vec![],
             assertion_sha256: vec![],
             fixture_inventory: vec![],

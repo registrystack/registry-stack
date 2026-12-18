@@ -253,6 +253,23 @@
   single-root lookups bind an exact equality predicate instead of
   `$p::uuid IS NULL OR ...`) and add JSONB `@>` containment predicates for
   non-Decimal, non-null exact filters.
+- Changed: an automatic Apply refused for a moved target or a failed guard
+  (`application-rebase`), a unique conflict (`application-refused`), or its
+  party scope now blocks the Proposal as a manual Apply refusal does, with no
+  lifecycle event. Retry already refused these applications;
+  `bregctl review-recovery retry-application` now refuses them as
+  `application-refused` instead of naming the job state. An outage or an
+  expired lease stays retryable.
+- Changed: activation also blocks a carried submission when a field its
+  frozen effects write was removed or changed contract (`field-changed`),
+  when a record a frozen Patch targets moved past its frozen base revision
+  once the reviewed migrations ran (`target-changed`), or when it was frozen
+  before Submit recorded which Evidence inputs are timestamps and an input
+  its Evidence requirement reads changed type or was removed
+  (`evidence-input-changed`). Retyping an input a commit guard or commit
+  evidence rule reads is a guard change that needs an `openWork`
+  statement. Apply verifies a carried submission against its frozen commit
+  Evidence rules and the timestamp inputs Submit now freezes with them.
 - Fixed: the field encryption checks that look for frozen Proposal
   snapshots still holding a field's plaintext now read the effect target
   key the snapshot stores, so they see a frozen Create or Patch that sets

@@ -2083,6 +2083,7 @@ impl DedicatedApplyConnection {
             registry,
             compatibility,
             predecessor,
+            &crate::proposal_retention::OpenWorkStatements::new(),
             events,
             current,
             target,
@@ -2340,6 +2341,7 @@ impl DedicatedApplyConnection {
         registry: &CompiledRegistry,
         compatibility: Option<&crate::proposal_retention::ProposalActivationCompatibilityInventory>,
         predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
+        statements: &crate::proposal_retention::OpenWorkStatements,
         events: crate::proposal_events::ActivationEventCapture<'_>,
         current: Option<&ExpectedRegistryIdentity>,
         predecessor_history_descriptor: Option<&HistorySchemaDescriptor>,
@@ -2370,6 +2372,7 @@ impl DedicatedApplyConnection {
             registry,
             compatibility,
             predecessor,
+            statements,
             events,
             current,
             target,
@@ -2897,6 +2900,7 @@ async fn finish_proposal_activation_in(
     registry: &CompiledRegistry,
     compatibility: Option<&crate::proposal_retention::ProposalActivationCompatibilityInventory>,
     predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
+    statements: &crate::proposal_retention::OpenWorkStatements,
     events: crate::proposal_events::ActivationEventCapture<'_>,
     current: Option<&ExpectedRegistryIdentity>,
     target: &ExpectedRegistryIdentity,
@@ -2926,16 +2930,15 @@ async fn finish_proposal_activation_in(
                 registry,
             )
         });
-    // The reviewed migration descriptor does not carry an `openWork`
-    // statement yet, so an Action change that needs one blocks its open
-    // submissions.
+    // The checks run after the reviewed migrations, so a record a frozen
+    // Patch targets is read as they left it.
     crate::proposal_retention::mark_incompatible_proposals(
         transaction,
         registry,
         current,
         target,
         same_package.as_ref().or(predecessor),
-        &crate::proposal_retention::OpenWorkStatements::new(),
+        statements,
         events,
     )
     .await

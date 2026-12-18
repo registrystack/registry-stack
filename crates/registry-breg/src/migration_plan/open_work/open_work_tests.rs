@@ -7,9 +7,9 @@ use crate::contract::ModuleAssetSource;
 use crate::package::compiled_registry_change_set;
 use crate::{compile_project_with_assets, parse_project_json, CompileProfile};
 
-const ACTION: &str = "rename-item";
+pub(crate) const ACTION: &str = "rename-item";
 
-fn source() -> Value {
+pub(crate) fn source() -> Value {
     json!({
         "apiVersion": "id.registrystack.org/formats/breg/project/v1", "kind": "BRegProject",
         "project": {"id": "open-work", "version": "1", "defaultLanguage": "en",
@@ -78,7 +78,7 @@ fn evidence_contract_asset() -> ModuleAssetSource {
     }
 }
 
-fn with_commit_evidence(mut value: Value) -> Value {
+pub(crate) fn with_commit_evidence(mut value: Value) -> Value {
     value["evidenceProviders"] = json!({"provider": {"contracts": "evidence/contracts.json",
         "subjectResolution": "trusted-provider-exact-selector"}});
     value["actions"][ACTION]["commitGuards"] = json!({"evidence": [{
@@ -95,7 +95,7 @@ fn with_commit_evidence(mut value: Value) -> Value {
     value
 }
 
-fn compile(value: &Value) -> CompiledRegistry {
+pub(crate) fn compile(value: &Value) -> CompiledRegistry {
     let project = parse_project_json(&serde_json::to_vec(value).unwrap()).unwrap();
     compile_project_with_assets(
         &project,
@@ -534,7 +534,10 @@ fn refusals_name_the_action_the_change_and_both_ways_forward() {
     assert!(message.contains(OPEN_WORK_REMEDY), "{message}");
 }
 
-fn compiled_action<'a>(registry: &'a CompiledRegistry, id: &str) -> Option<&'a CompiledAction> {
+pub(crate) fn compiled_action<'a>(
+    registry: &'a CompiledRegistry,
+    id: &str,
+) -> Option<&'a CompiledAction> {
     registry
         .actions()
         .actions
@@ -705,5 +708,29 @@ fn the_derived_executor_grant_is_no_application_change() {
         .into_iter()
         .collect::<Vec<_>>(),
         [OpenWorkChange::CommitGuards]
+    );
+}
+
+/// A guard compares a read input by its type, so retyping an input a commit
+/// evidence rule reads is a guard change; retyping one nothing reads is not.
+#[test]
+fn retyping_an_input_a_guard_reads_needs_a_statement() {
+    // The Plan writes the input to the `label` field, whose type it matches.
+    let retype = |mut value: Value| {
+        value["actions"][ACTION]["inputs"][1]["maximumLength"] = json!(50);
+        value["recordTypes"]["item"]["fields"][0]["maximumLength"] = json!(50);
+        value
+    };
+    let base = with_commit_evidence(source());
+    assert_needs_statement(
+        &base,
+        &retype(base.clone()),
+        &OpenWorkChange::CommitGuards,
+        "a read input's type",
+    );
+    assert_eq!(
+        decision(&source(), &retype(source()), &[]),
+        OpenWorkDecision::NoStatementNeeded,
+        "an input nothing reads"
     );
 }

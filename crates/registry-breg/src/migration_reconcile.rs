@@ -589,6 +589,10 @@ async fn reconcile_under_lock(
                     request.target_package.registry(),
                     request.proposal_activation_compatibility_inventory,
                     verified_predecessor_baseline(request.current_catalog),
+                    &crate::proposal_retention::open_work_statements(
+                        request.target_package.reviewed_migration_plan(),
+                        request.target_package.registry(),
+                    ),
                     request.events,
                     Some(request.current),
                     predecessor_history_descriptor.as_ref(),

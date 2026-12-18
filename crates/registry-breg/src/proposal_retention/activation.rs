@@ -651,6 +651,16 @@ pub(crate) async fn verify_activation_compatibility_freshness(
     }
 }
 
+/// How the active Action admits a frozen submission.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SubmissionAdmission {
+    /// The submission was frozen under the active Action's revision.
+    SameRevision,
+    /// The active activation carried the submission across a changed
+    /// Action: Apply evaluates its frozen rules, never the active Action's.
+    Carried,
+}
+
 pub(crate) async fn submission_is_compatible(
     client: &impl GenericClient,
     expected: &ExpectedRegistryIdentity,
@@ -659,18 +669,35 @@ pub(crate) async fn submission_is_compatible(
     id: Uuid,
     frozen: &crate::proposal_workflow::ProposalSnapshot,
 ) -> Result<bool, MutationError> {
+    Ok(
+        submission_admission(client, expected, registry_id, action, id, frozen)
+            .await?
+            .is_some(),
+    )
+}
+
+/// Revision equality first, then a carry row of the active activation;
+/// `None` refuses the submission.
+pub(crate) async fn submission_admission(
+    client: &impl GenericClient,
+    expected: &ExpectedRegistryIdentity,
+    registry_id: &str,
+    action: &CompiledAction,
+    id: Uuid,
+    frozen: &crate::proposal_workflow::ProposalSnapshot,
+) -> Result<Option<SubmissionAdmission>, MutationError> {
     if frozen.contract_fingerprint().as_str() == action.definition_revision {
-        return Ok(true);
+        return Ok(Some(SubmissionAdmission::SameRevision));
     }
     if carried_by_active_activation(client, expected, action, id, frozen).await? {
-        return Ok(true);
+        return Ok(Some(SubmissionAdmission::Carried));
     }
     let rows = retained(client, expected, registry_id, Some(id)).await?;
     let Some(row) = rows
         .iter()
         .find(|row| row.action_id == action.id && row.id == id)
     else {
-        return Ok(false);
+        return Ok(None);
     };
     if row.frozen != *frozen {
         return Err(MutationError::PreconditionFailed);
@@ -680,7 +707,7 @@ pub(crate) async fn submission_is_compatible(
             .system_apply_grant
             .as_ref()
             .map(|grant| grant.revision.as_str()),
-        _ => return Ok(false),
+        _ => return Ok(None),
     };
     let activation =
         Uuid::parse_str(&expected.activation_id).map_err(|_| MutationError::Unavailable)?;
@@ -695,7 +722,7 @@ pub(crate) async fn submission_is_compatible(
         &[&action.id,&id,&version,&frozen.effect_digest().as_str(),&frozen.contract_fingerprint().as_str(),
             &frozen.system_grant_revision(),&action.definition_revision,&current_grant,&expected.package_digest,&activation])
         .await.map_err(|_|MutationError::Unavailable)?;
-    Ok(row.is_some())
+    Ok(row.map(|_| SubmissionAdmission::Carried))
 }
 
 /// Whether the active activation found this submission's Action unchanged and

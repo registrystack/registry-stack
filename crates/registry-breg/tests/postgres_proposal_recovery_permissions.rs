@@ -13,6 +13,7 @@ mod client_http;
 mod postgres_harness;
 #[cfg(feature = "tooling")]
 #[path = "support/proposal_activation.rs"]
+#[allow(dead_code)]
 mod proposal_activation;
 
 use registry_breg::api::{VerifiedClaimValue, VerifiedRequestClaims};
@@ -317,6 +318,7 @@ async fn successor_recovery_requires_one_profile_with_a_condition_source_and_can
         &get_and_cancel,
         None,
         None,
+        &registry_breg::proposal_retention::OpenWorkStatements::new(),
     )
     .await
     .expect("one profile can recover through Get and Cancel");
@@ -328,6 +330,7 @@ async fn successor_recovery_requires_one_profile_with_a_condition_source_and_can
         &list_and_cancel,
         None,
         None,
+        &registry_breg::proposal_retention::OpenWorkStatements::new(),
     )
     .await
     .expect("one profile can recover through a promoted List condition and Cancel");
@@ -339,7 +342,8 @@ async fn successor_recovery_requires_one_profile_with_a_condition_source_and_can
             &fixture.database.admin,
             &split,
             None,
-            None
+            None,
+            &registry_breg::proposal_retention::OpenWorkStatements::new()
         )
         .await,
         Err(unrecoverable(1, ProposalRecoveryGap::NoRecoveryGrant)),
@@ -363,6 +367,7 @@ async fn successor_that_keeps_the_action_revision_needs_no_recovery_grant() {
         &split,
         None,
         None,
+        &registry_breg::proposal_retention::OpenWorkStatements::new(),
     )
     .await
     .expect("a candidate that blocks no open Proposal needs no recovery grant");
@@ -379,6 +384,7 @@ async fn successor_that_keeps_the_action_revision_needs_no_recovery_grant() {
         &without_cancel,
         None,
         None,
+        &registry_breg::proposal_retention::OpenWorkStatements::new(),
     )
     .await
     .expect("no profile needs Cancel while every open Proposal keeps its revision");
@@ -405,7 +411,8 @@ async fn successor_without_the_action_of_open_proposals_is_refused() {
             &fixture.database.admin,
             &renamed,
             None,
-            None
+            None,
+            &registry_breg::proposal_retention::OpenWorkStatements::new()
         )
         .await,
         Err(unrecoverable(1, ProposalRecoveryGap::ActionRemoved)),
@@ -1010,6 +1017,7 @@ async fn a_release_that_moves_an_unchanged_actions_revision_keeps_its_submission
             &compiled_candidate,
             None,
             None,
+            &registry_breg::proposal_retention::OpenWorkStatements::new(),
         )
         .await,
         Err(unrecoverable(1, ProposalRecoveryGap::NoRecoveryGrant)),
@@ -1020,6 +1028,7 @@ async fn a_release_that_moves_an_unchanged_actions_revision_keeps_its_submission
         &compiled_candidate,
         Some(predecessor.migration_baseline()),
         None,
+        &registry_breg::proposal_retention::OpenWorkStatements::new(),
     )
     .await
     .expect("an unchanged Action blocks nothing, so it needs no Cancel grant");

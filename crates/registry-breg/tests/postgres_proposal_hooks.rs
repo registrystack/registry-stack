@@ -653,7 +653,14 @@ async fn activation_refuses_to_block_proposals_whose_blocked_events_have_no_dest
     submitted_proposal(&fixture).await;
     let candidate = compile(changed(&source), &[]);
     assert_eq!(
-        guard_successor_activation(&fixture.database.admin, &candidate, None, None).await,
+        guard_successor_activation(
+            &fixture.database.admin,
+            &candidate,
+            None,
+            None,
+            &registry_breg::proposal_retention::OpenWorkStatements::new()
+        )
+        .await,
         Err(ProposalRetentionError::BlockedEventDestinationUnavailable(
             vec!["correct-name".to_owned()]
         ))
@@ -664,19 +671,68 @@ async fn activation_refuses_to_block_proposals_whose_blocked_events_have_no_dest
         &candidate,
         None,
         Some(&destinations),
+        &registry_breg::proposal_retention::OpenWorkStatements::new(),
     )
     .await
     .expect("a bound destination admits the activation");
     let mut quiet = model::url_hook();
     quiet["transitions"] = json!(["applied"]);
     let quiet = compile(changed(&model::source(json!([quiet]))), &[]);
-    guard_successor_activation(&fixture.database.admin, &quiet, None, None)
-        .await
-        .expect("a url hook that ignores blocked needs no destination at activation");
+    guard_successor_activation(
+        &fixture.database.admin,
+        &quiet,
+        None,
+        None,
+        &registry_breg::proposal_retention::OpenWorkStatements::new(),
+    )
+    .await
+    .expect("a url hook that ignores blocked needs no destination at activation");
     assert_eq!(
         count(&fixture, "registry_outbox").await,
         2,
         "the guard captures nothing"
     );
+    fixture.finish().await;
+}
+
+/// An Apply refusal is the outcome of the Apply, not a lifecycle transition:
+/// the automatic worker blocks the Proposal and records no event, even for a
+/// hook that receives every transition.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_automatic_apply_refusal_blocks_without_a_lifecycle_event() {
+    let scripts = [("all", NONE)];
+    let mut source = model::source(json!([model::local_hook("all", json!([]))]));
+    source["actions"]["correct-name"]["execution"]["proposal"]["application"] =
+        json!({"mode":"automatic","maximumAttempts":3});
+    let fixture = client_http::ClientFixture::start(compile(source, &scripts), claims()).await;
+    submitted_proposal(&fixture).await;
+    let table = &fixture.registry.entities()["target"].physical_table;
+    fixture
+        .database
+        .admin
+        .execute(
+            &format!("UPDATE registry_data.\"{table}\" SET record_revision=record_revision+1"),
+            &[],
+        )
+        .await
+        .unwrap();
+    let events = count(&fixture, "registry_outbox").await;
+    assert!(fixture
+        .mutations
+        .run_automatic_proposal_once_for_test()
+        .await
+        .unwrap());
+    let blocked: Option<String> = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT blocked_reason FROM registry_internal.registry_proposal_state",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(blocked.as_deref(), Some("application-rebase"));
+    assert_eq!(count(&fixture, "registry_outbox").await, events);
     fixture.finish().await;
 }
