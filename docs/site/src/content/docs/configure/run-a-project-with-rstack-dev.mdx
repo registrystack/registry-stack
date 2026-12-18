@@ -439,6 +439,7 @@ Before any product starts, `rstack dev` checks each statistics route against `br
 The dataset must be one the BReg project publishes, and the actor's BReg access profile must hold the grant the operation needs: `read-live` for `:live`, `read-exact` for `:exact`, and `read-releases` for the release reads.
 Otherwise the run is refused at `/preview/actors/<actor>/breg/get` with a message naming the dataset and the missing grant, for example `Preview actor analyst reads statistical dataset births with the read-exact grant, but its BReg access profile births-analyst does not hold it.`
 A route that publishes or withdraws a release is refused, because a preview page only reads statistics.
+Any other statistics route under a method other than `get` is refused with `BReg serves no <METHOD> /v1/statistics/<path>.`, because BReg serves statistics reads only with GET.
 The gateway still pins the actor's access profile and refuses a request that names another.
 
 The gateway reads a product answer of up to 8 MiB, the largest statistical document BReg serves, and answers a larger one with `502`.

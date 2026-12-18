@@ -255,6 +255,16 @@ fn statistics_read(rest: &str) -> Option<(&str, StatisticsGrant)> {
     }
 }
 
+/// Whether a statistics path below `/v1/statistics/` is one of BReg's POST
+/// routes that publish, dry-run or withdraw a release version.
+fn statistics_release_write(rest: &str) -> bool {
+    matches!(
+        rest.split('/').collect::<Vec<_>>()[..],
+        [_, "releases", _, "versions" | "versions:dry-run"]
+            | [_, "releases", _, "versions", _, "withdrawal"]
+    )
+}
+
 /// Each BReg statistics route an actor declares reads a dataset the project
 /// publishes, with a grant the actor's pinned BReg access profile holds.
 /// Publishing and withdrawing releases stay outside preview routes.
@@ -299,11 +309,21 @@ fn statistics_routes(
                 .flatten()
                 .filter_map(|path| path.as_str()?.strip_prefix("/v1/statistics/"));
             for rest in statistics {
-                if method != "get" {
+                if method == "post" && statistics_release_write(rest) {
                     return plan::refuse(
                         &field,
                         "A preview route cannot publish or withdraw a statistical release.",
                         "Remove the statistics route from this method; preview pages read published statistics with GET.",
+                    );
+                }
+                if method != "get" {
+                    return plan::refuse(
+                        &field,
+                        &format!(
+                            "BReg serves no {} /v1/statistics/{rest}.",
+                            method.to_ascii_uppercase()
+                        ),
+                        "Read statistics with GET: move the route under get.",
                     );
                 }
                 let Some((dataset, grant)) = statistics_read(rest) else {
@@ -4484,6 +4504,14 @@ functions:
                 "dev.yaml /preview/actors/officer/breg/post: A preview route cannot publish or withdraw a statistical release."
             ));
         }
+        assert_eq!(
+            refused(json!({"post": ["/v1/statistics/births:live"]})),
+            "dev.yaml /preview/actors/officer/breg/post: BReg serves no POST /v1/statistics/births:live. Next: Read statistics with GET: move the route under get."
+        );
+        assert_eq!(
+            refused(json!({"delete": ["/v1/statistics/births/releases/{period}/versions"]})),
+            "dev.yaml /preview/actors/officer/breg/delete: BReg serves no DELETE /v1/statistics/births/releases/{period}/versions. Next: Read statistics with GET: move the route under get."
+        );
         assert!(
             refused(json!({"get": ["/v1/statistics/births/releases/{period}/versions"]}))
                 .starts_with("dev.yaml /preview/actors/officer/breg/get: /v1/statistics/births/releases/{period}/versions is not a published BReg statistics read.")
