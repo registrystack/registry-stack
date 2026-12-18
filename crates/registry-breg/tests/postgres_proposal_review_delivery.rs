@@ -1602,6 +1602,66 @@ async fn native_submission_reclaims_exact_work_and_fences_late_success_and_failu
 }
 
 #[tokio::test]
+async fn cancellation_names_a_package_change_under_its_own_key() {
+    for package_changed in [false, true] {
+        let authority = Authority::start(false, true).await;
+        let fixture = fixture(&authority).await;
+        let id = submitted(&fixture, "cancellation-cause").await;
+        let accepted = retained_binding(&fixture, id).await;
+        accept(&fixture, id, &accepted).await;
+        *authority.state.accepted.lock().unwrap() = Some(accepted);
+        if package_changed {
+            // The submission was frozen under a revision the active package
+            // no longer has, as an activation that changed the Action leaves it.
+            fixture.database.admin.execute(
+                "UPDATE registry_internal.registry_proposal_state SET action_revision=$2 WHERE proposal_id=$1",
+                &[&id, &format!("sha256:{}", "0".repeat(64))],
+            ).await.unwrap();
+        }
+        fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_review_submissions SET state='cancelling',withdrawn=true WHERE proposal_id=$1", &[&id]).await.unwrap();
+        let retained_key: String = fixture
+            .database
+            .admin
+            .query_one(
+                "SELECT idempotency_key FROM registry_internal.registry_proposal_review_submissions WHERE proposal_id=$1",
+                &[&id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let mut client = fixture.pool.get_for_test().await.unwrap();
+        assert!(run_one_cancellation(
+            &mut client,
+            AUTHORITY,
+            &authority.client,
+            "producer",
+            &BearerToken::new(OUTGOING_TOKEN).unwrap(),
+            30,
+            &fixture.mutations,
+        )
+        .await
+        .unwrap());
+        assert_eq!(job(&fixture, id).await["state"], "cancelled");
+        let (_, key, request) = authority.state.cancellations.lock().unwrap()[0].clone();
+        let (expected_key, expected_reason) = if package_changed {
+            (
+                format!("{retained_key}-cancel-package-changed"),
+                registry_breg::review_store::PACKAGE_CHANGED_CANCELLATION_REASON,
+            )
+        } else {
+            (
+                format!("{retained_key}-cancel"),
+                registry_breg::review_store::WITHDRAWN_CANCELLATION_REASON,
+            )
+        };
+        assert_eq!(key, expected_key);
+        assert_eq!(request.reason, expected_reason);
+        drop(client);
+        fixture.finish().await;
+    }
+}
+
+#[tokio::test]
 async fn native_cancellation_reclaims_exact_work_and_rolls_back_stale_reconciliation() {
     for first_succeeds in [false, true] {
         let authority = Authority::start(true, first_succeeds).await;

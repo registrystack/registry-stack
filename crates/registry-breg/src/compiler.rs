@@ -620,6 +620,7 @@ fn compile_with_source_rules(
         &action_inventory,
         &access_inventory.mandate_checks,
     );
+    findings.extend(proposal_recovery_findings(&action_inventory));
     let manifest_projection = compile_manifest_projection(project, &entities);
     if let Some(projection) = manifest_projection.as_ref() {
         findings.extend(crate::manifest_adapter::cross_dataset_reference_findings(
@@ -9285,6 +9286,27 @@ fn compile_query_inventory(
     }
     operations.sort_by(|left, right| left.id.cmp(&right.id));
     CompiledQueryInventory { operations }
+}
+
+/// A Proposal Action whose grants cannot recover a blocked Proposal makes a
+/// later change to that Action unactivatable while Proposals are open.
+fn proposal_recovery_findings(actions: &crate::model::CompiledActionInventory) -> Vec<Diagnostic> {
+    actions
+        .actions
+        .iter()
+        .filter_map(|action| match &action.execution {
+            crate::model::CompiledActionExecution::Proposal { proposal }
+                if !proposal.has_recovery_grant() =>
+            {
+                Some(Diagnostic::finding(
+                    "breg.proposal.recovery-grant-missing",
+                    format!("actions[id={}].execution.proposal", action.id),
+                    "no access profile holds both Get and Cancel on this Action's Proposals, so a later package that changes the Action cannot activate while any are open; grant one profile Get and Cancel on this Action",
+                ))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// A list filter or sort over a stored field that no index leads with scans

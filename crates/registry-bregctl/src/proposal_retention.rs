@@ -210,7 +210,7 @@ fn map_error(error: ProposalRetentionError) -> ProposalRetentionCliError {
         ProposalRetentionError::PackagePinMismatch(mismatch) => {
             ProposalRetentionCliError::PackagePinMismatch(mismatch)
         }
-        ProposalRetentionError::ActiveProposalRecoveryUnavailable
+        ProposalRetentionError::ActiveProposalRecoveryUnavailable(_)
         | ProposalRetentionError::PostureMismatch { .. }
         | ProposalRetentionError::Unavailable => ProposalRetentionCliError::Operator,
     }

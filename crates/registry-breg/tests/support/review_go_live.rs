@@ -1666,7 +1666,20 @@ async fn previous_accepted_review_cancellation(withdraw_by_owner: bool) {
     let cancellations = authority.state.cancellations.lock().unwrap().clone();
     assert_eq!(cancellations.len(), 1);
     assert_eq!(cancellations[0].0, accepted.request_id);
-    assert_eq!(cancellations[0].1, format!("{}-cancel", creates[0].0));
+    // An activation that changed the Action names that cause under its own key.
+    let (expected_key, expected_reason) = if withdraw_by_owner {
+        (
+            format!("{}-cancel", creates[0].0),
+            registry_breg::review_store::WITHDRAWN_CANCELLATION_REASON,
+        )
+    } else {
+        (
+            format!("{}-cancel-package-changed", creates[0].0),
+            registry_breg::review_store::PACKAGE_CHANGED_CANCELLATION_REASON,
+        )
+    };
+    assert_eq!(cancellations[0].1, expected_key);
+    assert_eq!(cancellations[0].2.reason, expected_reason);
     assert_eq!(cancellations[0].2.subject, accepted.subject);
     assert_eq!(*authority.state.creates.lock().unwrap(), creates);
 

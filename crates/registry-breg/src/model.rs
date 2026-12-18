@@ -604,6 +604,26 @@ pub struct CompiledProposalPolicy {
     pub system_apply_grant: Option<CompiledSystemApplyGrant>,
 }
 
+impl CompiledProposalPolicy {
+    /// Whether open Proposals can be recovered when an activation blocks
+    /// them: one grant inspects through Get, and one grant can both obtain the
+    /// lifecycle condition (Get or List) and Cancel, so a single profile holds
+    /// the precondition it needs to cancel.
+    pub fn has_recovery_grant(&self) -> bool {
+        let inspection = self
+            .permissions
+            .iter()
+            .any(|grant| grant.operations.contains(&ProposalOperation::Get));
+        let cancellation = self.permissions.iter().any(|grant| {
+            grant.operations.contains(&ProposalOperation::Cancel)
+                && grant.operations.iter().any(|operation| {
+                    matches!(operation, ProposalOperation::Get | ProposalOperation::List)
+                })
+        });
+        inspection && cancellation
+    }
+}
+
 /// The bounds of one Proposal's message thread.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

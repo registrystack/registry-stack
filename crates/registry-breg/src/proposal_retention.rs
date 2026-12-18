@@ -53,7 +53,7 @@ pub enum ProposalRetentionError {
         declared: registry_platform_config::Posture,
     },
     #[error("active Proposals require explicit rebase or cancellation")]
-    ActiveProposalRecoveryUnavailable,
+    ActiveProposalRecoveryUnavailable(Vec<UnrecoverableProposals>),
     #[error("Proposal detail is still pinned by an active submission")]
     ActiveDetailPinned,
     #[error("Proposal retention policy does not permit operator erasure")]
@@ -171,6 +171,11 @@ pub struct ProposalRetentionListItem {
     pub detail_erased: bool,
     pub contract_fingerprint: Option<String>,
     pub effect_digest: Option<String>,
+    /// Why the current submission cannot proceed, such as `package-changed`
+    /// after an activation changed its Action. Absent on earlier versions and
+    /// on Proposals that are not blocked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -553,7 +558,7 @@ impl ProposalRetentionOperatorService {
                 "SELECT s.action_id, s.proposal_id, s.state,
                         s.submission_version, s.detail_erased_at IS NOT NULL,
                         p.submission_version, p.contract_fingerprint, p.effect_digest,
-                        p.erased_at IS NOT NULL
+                        p.erased_at IS NOT NULL, s.blocked_reason
                    FROM registry_internal.registry_proposal_state s
                    LEFT JOIN registry_internal.registry_proposal_submissions p
                      ON p.action_id = s.action_id
@@ -627,6 +632,7 @@ impl ProposalRetentionOperatorService {
                 detail_erased,
                 contract_fingerprint: row.get(6),
                 effect_digest: row.get(7),
+                blocked_reason: row.get::<_, Option<String>>(9).filter(|_| current),
             });
         }
         transaction
@@ -1000,8 +1006,42 @@ impl ProposalRetentionOperatorService {
     }
 }
 
-/// Refuse successor activation when any submitted current proposal
-/// would be reinterpreted by the candidate Registry package.
+/// Why the open Proposals of one Action would have no recovery path after a
+/// successor activation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProposalRecoveryGap {
+    /// The candidate has no Action with this id.
+    ActionRemoved,
+    /// The candidate's Action no longer runs in Proposal mode.
+    NotProposalMode,
+    /// The candidate changes the Action's definition revision, so activation
+    /// blocks these Proposals, and no Proposal grant can recover them.
+    NoRecoveryGrant,
+}
+
+/// One Action whose open Proposals a successor activation would strand. The
+/// Action id is authored configuration and the count carries no Proposal
+/// content, so both can be shown to the operator.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnrecoverableProposals {
+    pub action_id: String,
+    /// Draft and submitted Proposals the candidate would strand.
+    pub open: u64,
+    pub gap: ProposalRecoveryGap,
+}
+
+/// Refuse successor activation when it would strand open Proposals: their
+/// Action is removed or leaves Proposal mode, or the candidate changes the
+/// Action's definition revision (so activation blocks them as
+/// `package-changed`) and grants no recovery path. A recovery path is one
+/// Proposal grant with Get, and one grant with Cancel plus Get or List, so a
+/// profile can both obtain the lifecycle condition and cancel.
+///
+/// An open Proposal whose stored Action revision equals the candidate's is
+/// not blocked by activation, so it needs no recovery grant. The comparison is
+/// the one `mark_incompatible_proposals` makes, without the accepted-Review
+/// carry-across: that proof exists only inside an apply, and plan must give
+/// the same answer, so such a Proposal is still counted as blocked here.
 pub async fn guard_successor_activation(
     client: &impl GenericClient,
     candidate: &CompiledRegistry,
@@ -1011,45 +1051,57 @@ pub async fn guard_successor_activation(
     }
     let rows = client
         .query(
-            "SELECT DISTINCT action_id FROM registry_internal.registry_proposal_state
-        WHERE state IN ('draft','submitted')",
+            "SELECT action_id,action_revision,count(*)::bigint
+            FROM registry_internal.registry_proposal_state
+            WHERE state IN ('draft','submitted')
+            GROUP BY action_id,action_revision
+            ORDER BY action_id,action_revision",
             &[],
         )
         .await
         .map_err(map_retention_error)?;
+    let mut stranded: Vec<UnrecoverableProposals> = Vec::new();
     for row in rows {
         let id: String = row.get(0);
-        let action = candidate
+        let revision: String = row.get(1);
+        let count =
+            u64::try_from(row.get::<_, i64>(2)).map_err(|_| ProposalRetentionError::Unavailable)?;
+        let gap = match candidate
             .actions()
             .actions
             .iter()
             .find(|action| action.id == id)
-            .ok_or(ProposalRetentionError::ActiveProposalRecoveryUnavailable)?;
-        let CompiledActionExecution::Proposal { proposal } = &action.execution else {
-            return Err(ProposalRetentionError::ActiveProposalRecoveryUnavailable);
+        {
+            None => Some(ProposalRecoveryGap::ActionRemoved),
+            Some(action) => match &action.execution {
+                CompiledActionExecution::Proposal { .. }
+                    if action.definition_revision == revision =>
+                {
+                    None
+                }
+                CompiledActionExecution::Proposal { proposal } => {
+                    (!proposal.has_recovery_grant()).then_some(ProposalRecoveryGap::NoRecoveryGrant)
+                }
+                CompiledActionExecution::Immediate => Some(ProposalRecoveryGap::NotProposalMode),
+            },
         };
-        let inspection_available = proposal.permissions.iter().any(|grant| {
-            grant
-                .operations
-                .contains(&crate::model::ProposalOperation::Get)
-        });
-        let cancellation_recovery_available = proposal.permissions.iter().any(|grant| {
-            grant
-                .operations
-                .contains(&crate::model::ProposalOperation::Cancel)
-                && grant.operations.iter().any(|operation| {
-                    matches!(
-                        operation,
-                        crate::model::ProposalOperation::Get
-                            | crate::model::ProposalOperation::List
-                    )
-                })
-        });
-        if !inspection_available || !cancellation_recovery_available {
-            return Err(ProposalRetentionError::ActiveProposalRecoveryUnavailable);
+        let Some(gap) = gap else { continue };
+        match stranded.last_mut() {
+            Some(last) if last.action_id == id => last.open += count,
+            _ => stranded.push(UnrecoverableProposals {
+                action_id: id,
+                open: count,
+                gap,
+            }),
         }
     }
-    Ok(())
+    if stranded.is_empty() {
+        Ok(())
+    } else {
+        Err(ProposalRetentionError::ActiveProposalRecoveryUnavailable(
+            stranded,
+        ))
+    }
 }
 
 /// Call only inside the successful activation transaction. Rehearsals and
