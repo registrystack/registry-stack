@@ -2370,90 +2370,127 @@ impl PostgresIdempotencyStore {
                 &[&now, &limit],
             )
             .await?;
-        for row in &expired_resumes {
-            let scope_digest: Vec<u8> = row.get(0);
+        let expired_resume_digests: Vec<Vec<u8>> = expired_resumes
+            .iter()
+            .map(|row| row.get::<_, Vec<u8>>(0))
+            .collect();
+        if !expired_resume_digests.is_empty() {
             // Marking a step attempted moves the entry to effect_started
             // before any send, so a still-claimed entry sent nothing: its
             // key is freed (the resume row cascades), never spent.
             transaction
                 .execute(
                     "DELETE FROM adapter_idempotency_entries \
-                     WHERE scope_digest = $1 AND state = 'claimed'",
-                    &[&scope_digest],
+                     WHERE scope_digest = ANY($1) AND state = 'claimed'",
+                    &[&expired_resume_digests],
                 )
                 .await?;
             transaction
                 .execute(
-                    "DELETE FROM adapter_idempotency_resumes WHERE scope_digest = $1",
-                    &[&scope_digest],
+                    "DELETE FROM adapter_idempotency_resumes WHERE scope_digest = ANY($1)",
+                    &[&expired_resume_digests],
                 )
                 .await?;
         }
-        let remaining = limit
-            .checked_sub(i64::try_from(expired_resumes.len()).unwrap_or(limit))
-            .unwrap_or(0);
-        let rows = transaction
-            .query(
-                "WITH expired AS ( \
-                     SELECT scope_digest FROM adapter_idempotency_entries \
-                     WHERE (async_binding_digest IS NOT NULL AND async_expires_at <= $1) \
-                        OR (state IN ('completed', 'failed') AND expires_at <= $1) \
-                     ORDER BY LEAST(COALESCE(async_expires_at, expires_at), expires_at), \
-                              scope_digest \
-                     FOR UPDATE SKIP LOCKED LIMIT $2 \
-                 ) \
-                 UPDATE adapter_idempotency_entries AS entries \
-                 SET state = CASE \
-                         WHEN entries.state = 'accepted' THEN 'accepted_expired' \
-                         WHEN entries.state = 'completed' AND entries.expires_at <= $1 \
-                             THEN 'completed_expired' \
-                         WHEN entries.state = 'failed' AND entries.expires_at <= $1 \
-                             THEN 'failed_expired' \
-                         ELSE entries.state END, \
-                     response_status = CASE \
-                         WHEN entries.state = 'accepted' \
-                           OR (entries.state IN ('completed', 'failed') \
-                               AND entries.expires_at <= $1) THEN NULL \
-                         ELSE entries.response_status END, \
-                     response_content_type = CASE \
-                         WHEN entries.state = 'accepted' \
-                           OR (entries.state IN ('completed', 'failed') \
-                               AND entries.expires_at <= $1) THEN NULL \
-                         ELSE entries.response_content_type END, \
-                     response_location = CASE \
-                         WHEN entries.state = 'accepted' \
-                           OR (entries.state IN ('completed', 'failed') \
-                               AND entries.expires_at <= $1) THEN NULL \
-                         ELSE entries.response_location END, \
-                     response_etag = CASE \
-                         WHEN entries.state = 'accepted' \
-                           OR (entries.state IN ('completed', 'failed') \
-                               AND entries.expires_at <= $1) THEN NULL \
-                         ELSE entries.response_etag END, \
-                     response_body = CASE \
-                         WHEN entries.state = 'accepted' \
-                           OR (entries.state IN ('completed', 'failed') \
-                               AND entries.expires_at <= $1) THEN NULL \
-                         ELSE entries.response_body END, \
-                     response_request_id = CASE \
-                         WHEN entries.state IN ('accepted', 'effect_started') \
-                           OR (entries.state IN ('completed', 'failed') \
-                               AND entries.expires_at <= $1) THEN NULL \
-                         ELSE entries.response_request_id END, \
-                     artifact_digest = NULL, async_deployment_digest = NULL, \
-                     async_binding_digest = NULL, async_binding_id = NULL, \
-                     async_profile_operation = NULL, async_concrete_operation = NULL, \
-                     async_record_type = NULL, async_source_id = NULL, \
-                     async_recovery_id = NULL, async_accepted_at = NULL, \
-                     async_expires_at = NULL, async_poll_lease_id = NULL, \
-                     async_poll_lease_until = NULL, async_source_digest = NULL \
-                 FROM expired WHERE entries.scope_digest = expired.scope_digest \
-                 RETURNING entries.scope_digest",
-                &[&now, &remaining],
-            )
-            .await?;
+        let resumes_swept = expired_resume_digests.len() as u64;
+        let remaining = remaining_sweep_budget(limit, resumes_swept);
+        let terminal_swept = if remaining > 0 {
+            transaction
+                .execute(
+                    "WITH expired AS ( \
+                         SELECT scope_digest FROM adapter_idempotency_entries \
+                         WHERE state IN ('completed', 'failed') AND expires_at <= $1 \
+                         ORDER BY expires_at, scope_digest \
+                         FOR UPDATE SKIP LOCKED LIMIT $2 \
+                     ) \
+                     UPDATE adapter_idempotency_entries AS entries \
+                     SET state = CASE \
+                             WHEN entries.state = 'completed' THEN 'completed_expired' \
+                             ELSE 'failed_expired' END, \
+                         response_status = NULL, \
+                         response_content_type = NULL, \
+                         response_location = NULL, \
+                         response_etag = NULL, \
+                         response_body = NULL, \
+                         response_request_id = NULL, \
+                         artifact_digest = NULL, async_deployment_digest = NULL, \
+                         async_binding_digest = NULL, async_binding_id = NULL, \
+                         async_profile_operation = NULL, async_concrete_operation = NULL, \
+                         async_record_type = NULL, async_source_id = NULL, \
+                         async_recovery_id = NULL, async_accepted_at = NULL, \
+                         async_expires_at = NULL, async_poll_lease_id = NULL, \
+                         async_poll_lease_until = NULL, async_source_digest = NULL \
+                     FROM expired WHERE entries.scope_digest = expired.scope_digest",
+                    &[&now, &remaining],
+                )
+                .await?
+        } else {
+            0
+        };
+        let remaining = remaining_sweep_budget(remaining, terminal_swept);
+        let async_swept = if remaining > 0 {
+            transaction
+                .execute(
+                    "WITH expired AS ( \
+                         SELECT scope_digest FROM adapter_idempotency_entries \
+                         WHERE async_binding_digest IS NOT NULL AND async_expires_at <= $1 \
+                         ORDER BY async_expires_at, scope_digest \
+                         FOR UPDATE SKIP LOCKED LIMIT $2 \
+                     ) \
+                     UPDATE adapter_idempotency_entries AS entries \
+                     SET state = CASE \
+                             WHEN entries.state = 'accepted' THEN 'accepted_expired' \
+                             WHEN entries.state = 'completed' AND entries.expires_at <= $1 \
+                                 THEN 'completed_expired' \
+                             WHEN entries.state = 'failed' AND entries.expires_at <= $1 \
+                                 THEN 'failed_expired' \
+                             ELSE entries.state END, \
+                         response_status = CASE \
+                             WHEN entries.state = 'accepted' \
+                               OR (entries.state IN ('completed', 'failed') \
+                                   AND entries.expires_at <= $1) THEN NULL \
+                             ELSE entries.response_status END, \
+                         response_content_type = CASE \
+                             WHEN entries.state = 'accepted' \
+                               OR (entries.state IN ('completed', 'failed') \
+                                   AND entries.expires_at <= $1) THEN NULL \
+                             ELSE entries.response_content_type END, \
+                         response_location = CASE \
+                             WHEN entries.state = 'accepted' \
+                               OR (entries.state IN ('completed', 'failed') \
+                                   AND entries.expires_at <= $1) THEN NULL \
+                             ELSE entries.response_location END, \
+                         response_etag = CASE \
+                             WHEN entries.state = 'accepted' \
+                               OR (entries.state IN ('completed', 'failed') \
+                                   AND entries.expires_at <= $1) THEN NULL \
+                             ELSE entries.response_etag END, \
+                         response_body = CASE \
+                             WHEN entries.state = 'accepted' \
+                               OR (entries.state IN ('completed', 'failed') \
+                                   AND entries.expires_at <= $1) THEN NULL \
+                             ELSE entries.response_body END, \
+                         response_request_id = CASE \
+                             WHEN entries.state IN ('accepted', 'effect_started') \
+                               OR (entries.state IN ('completed', 'failed') \
+                                   AND entries.expires_at <= $1) THEN NULL \
+                             ELSE entries.response_request_id END, \
+                         artifact_digest = NULL, async_deployment_digest = NULL, \
+                         async_binding_digest = NULL, async_binding_id = NULL, \
+                         async_profile_operation = NULL, async_concrete_operation = NULL, \
+                         async_record_type = NULL, async_source_id = NULL, \
+                         async_recovery_id = NULL, async_accepted_at = NULL, \
+                         async_expires_at = NULL, async_poll_lease_id = NULL, \
+                         async_poll_lease_until = NULL, async_source_digest = NULL \
+                     FROM expired WHERE entries.scope_digest = expired.scope_digest",
+                    &[&now, &remaining],
+                )
+                .await?
+        } else {
+            0
+        };
         transaction.commit().await?;
-        Ok((expired_resumes.len() + rows.len()) as u64)
+        Ok(resumes_swept + terminal_swept + async_swept)
     }
 }
 
@@ -3054,6 +3091,11 @@ fn replay_from_row(row: &Row, outcome: TerminalOutcome) -> Result<Claim, Idempot
     Ok(Claim::Replay { outcome, response })
 }
 
+fn remaining_sweep_budget(budget: i64, consumed: u64) -> i64 {
+    let consumed = i64::try_from(consumed).unwrap_or(budget);
+    budget.saturating_sub(consumed).max(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3195,5 +3237,16 @@ mod tests {
             Some(&b"application/json"[..])
         );
         assert_eq!(response.body(), br#"{"legacy":true}"#);
+    }
+
+    #[test]
+    fn sweep_budget_never_exceeds_limit_across_split_passes() {
+        let limit = 100_i64;
+        let after_resumes = remaining_sweep_budget(limit, 30);
+        assert_eq!(after_resumes, 70);
+        let after_terminal = remaining_sweep_budget(after_resumes, 70);
+        assert_eq!(after_terminal, 0);
+        assert_eq!(remaining_sweep_budget(after_terminal, 1), 0);
+        assert_eq!(remaining_sweep_budget(limit, u64::MAX), 0);
     }
 }

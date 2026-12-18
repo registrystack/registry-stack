@@ -25,7 +25,7 @@
 //!    only after its matching durable item outcome.
 
 use std::collections::BTreeMap;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use deadpool_postgres::Pool;
 use registry_adapter_core::{RecordLocator, SourceScan};
@@ -389,7 +389,25 @@ pub async fn run_pass(
         )
         .await;
     }
-    // Steps 3 to 6: per item, compare, stage, deliver, record.
+    // Steps 3 to 6: prefetch the page's stored item rows in one query, then
+    // per item compare, stage (only when not skipped), deliver, and record.
+    let item_keys: Vec<&str> = page.items.iter().map(|item| item.key.as_str()).collect();
+    let mut prefetched = match store::prefetch_items(&client, job_id, &item_keys).await {
+        Ok(prefetched) => prefetched,
+        Err(error) => {
+            return finish_stopped(
+                db,
+                job_id,
+                &options,
+                lease_token,
+                report,
+                store_refused_reason(&error),
+            )
+            .await;
+        }
+    };
+    let page_lease_ttl = lease_ttl(program);
+    let mut lease_tracker = LeaseRenewalTracker::new(page_lease_ttl, Instant::now());
     let mut consecutive = ConsecutiveRefusals::new(options.refusal_limit);
     for item in &page.items {
         #[cfg(feature = "job-rabbitmq")]
@@ -405,17 +423,36 @@ pub async fn run_pass(
         let digest = projection::item_digest(&job.projection, &item.value);
         let staged_at = SystemTime::now();
         let staged = if options.dry_run {
-            store::peek_item(
-                &client,
-                job_id,
+            store::peek_from_prior(
+                prefetched.get(&item.key),
                 &item.key,
                 &digest,
                 options.rescan,
                 staged_at,
             )
-            .await
+        } else if prefetched.get(&item.key).is_some_and(|prior| {
+            store::decide(Some(prior), &digest, options.rescan) == store::Decision::Skip
+        }) {
+            // Verify the lease once per page (proving it survived the page
+            // read) and keep renewing on a time cadence during long skip runs,
+            // avoiding per-item write transactions for unchanged items.
+            let check_at = Instant::now();
+            if lease_tracker.should_renew_before_skip(check_at) {
+                match store::renew_lease(&client, job_id, lease_token, page_lease_ttl).await {
+                    Ok(()) => {
+                        lease_tracker.record_renewed(Instant::now());
+                        Ok(None)
+                    }
+                    Err(error) => Err(error),
+                }
+            } else {
+                Ok(None)
+            }
         } else {
-            store::stage_item(
+            // Drop any prefetched row for this key before staging so a
+            // duplicate key later in the same page always reads fresh state.
+            prefetched.remove(&item.key);
+            let result = store::stage_item(
                 &mut client,
                 job_id,
                 &item.key,
@@ -423,9 +460,13 @@ pub async fn run_pass(
                 options.rescan,
                 staged_at,
                 lease_token,
-                lease_ttl(program),
+                page_lease_ttl,
             )
-            .await
+            .await;
+            if result.is_ok() {
+                lease_tracker.record_renewed(Instant::now());
+            }
+            result
         };
         let staged = match staged {
             Ok(staged) => staged,
@@ -619,7 +660,7 @@ pub async fn run_pass(
                         staged.delivery_attempt,
                         allow_rebind,
                         lease_token,
-                        lease_ttl(program),
+                        page_lease_ttl,
                     )
                     .await
                     {
@@ -627,6 +668,7 @@ pub async fn run_pass(
                         return finish_stopped(db, job_id, &options, lease_token, report, reason)
                             .await;
                     }
+                    lease_tracker.record_renewed(Instant::now());
                 }
             }
         }
@@ -666,7 +708,7 @@ pub async fn run_pass(
                         run_id.as_deref(),
                         SystemTime::now(),
                         lease_token,
-                        lease_ttl(program),
+                        page_lease_ttl,
                     )
                     .await
                     {
@@ -680,6 +722,7 @@ pub async fn run_pass(
                         )
                         .await;
                     }
+                    lease_tracker.record_renewed(Instant::now());
                 }
                 #[cfg(feature = "job-rabbitmq")]
                 if let Some(receipt) = source_receipt.as_ref() {
@@ -713,7 +756,7 @@ pub async fn run_pass(
                         staged.receipt_uncertain,
                         SystemTime::now(),
                         lease_token,
-                        lease_ttl(program),
+                        page_lease_ttl,
                     )
                     .await
                     {
@@ -727,6 +770,7 @@ pub async fn run_pass(
                         )
                         .await;
                     }
+                    lease_tracker.record_renewed(Instant::now());
                 }
                 #[cfg(feature = "job-rabbitmq")]
                 if let Some(receipt) = source_receipt.as_ref() {
@@ -767,7 +811,7 @@ pub async fn run_pass(
                         run_id.as_deref(),
                         SystemTime::now(),
                         lease_token,
-                        lease_ttl(program),
+                        page_lease_ttl,
                     )
                     .await
                     {
@@ -781,6 +825,7 @@ pub async fn run_pass(
                         )
                         .await;
                     }
+                    lease_tracker.record_renewed(Instant::now());
                 }
                 #[cfg(feature = "job-rabbitmq")]
                 if source_receipt.is_some() {
@@ -1101,6 +1146,39 @@ async fn take_pass_state(
 fn lease_ttl(program: &JobProgram) -> Duration {
     Duration::from_millis(program.profile().page_deadline_milliseconds.get())
         + Duration::from_secs(store::LEASE_MARGIN_SECONDS)
+}
+
+/// Tracks lease renewals inside one page so runs of prefetched skips verify
+/// the lease once per page and renew before expiry without updating
+/// `adapter_job_state` on every unchanged item.
+struct LeaseRenewalTracker {
+    ttl: Duration,
+    verified_in_page: bool,
+    last_renewed: Instant,
+}
+
+impl LeaseRenewalTracker {
+    fn new(ttl: Duration, now: Instant) -> Self {
+        Self {
+            ttl,
+            verified_in_page: false,
+            last_renewed: now,
+        }
+    }
+
+    fn renewal_interval(&self) -> Duration {
+        (self.ttl / 3).max(Duration::from_millis(1))
+    }
+
+    fn should_renew_before_skip(&self, now: Instant) -> bool {
+        !self.verified_in_page
+            || now.saturating_duration_since(self.last_renewed) >= self.renewal_interval()
+    }
+
+    fn record_renewed(&mut self, now: Instant) {
+        self.verified_in_page = true;
+        self.last_renewed = now;
+    }
 }
 
 /// The closed reason of a failed page read: the page fault's own code,
@@ -1444,5 +1522,32 @@ mod tests {
             &staged,
             revised + Duration::from_secs(8 * 86_400)
         ));
+    }
+
+    #[test]
+    fn skip_lease_tracker_verifies_once_per_page_and_renews_on_cadence() {
+        let start = Instant::now();
+        let ttl = Duration::from_secs(90);
+        let mut tracker = LeaseRenewalTracker::new(ttl, start);
+
+        // First skip of the page always verifies the lease survived the page read.
+        assert!(tracker.should_renew_before_skip(start));
+        tracker.record_renewed(start);
+
+        // Subsequent skips well inside ttl/3 (30s) do not touch adapter_job_state.
+        assert!(!tracker.should_renew_before_skip(start + Duration::from_secs(1)));
+        assert!(!tracker.should_renew_before_skip(start + Duration::from_secs(29)));
+
+        // Reaching ttl/3 triggers a cadence renewal so long rescans never lose their lease.
+        let at_cadence = start + Duration::from_secs(30);
+        assert!(tracker.should_renew_before_skip(at_cadence));
+        tracker.record_renewed(at_cadence);
+        assert!(!tracker.should_renew_before_skip(at_cadence + Duration::from_secs(10)));
+
+        // A real stage/record renewal resets the cadence for later skips on the page.
+        let stage_at = at_cadence + Duration::from_secs(25);
+        tracker.record_renewed(stage_at);
+        assert!(!tracker.should_renew_before_skip(stage_at + Duration::from_secs(29)));
+        assert!(tracker.should_renew_before_skip(stage_at + Duration::from_secs(30)));
     }
 }

@@ -502,6 +502,7 @@ fn driver_config(
     } else {
         tokio_postgres::config::SslMode::Disable
     });
+    registry_platform_postgres::set_socket_defaults(&mut postgres);
     Ok((postgres, verified_tls))
 }
 
@@ -2608,6 +2609,16 @@ authentication:
         assert_eq!(
             postgres.get_ssl_mode(),
             tokio_postgres::config::SslMode::Require
+        );
+        assert_eq!(postgres.get_keepalives_idle(), Duration::from_secs(15));
+        assert_eq!(
+            postgres.get_keepalives_interval(),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(postgres.get_keepalives_retries(), Some(3));
+        assert_eq!(
+            postgres.get_tcp_user_timeout(),
+            Some(&Duration::from_secs(30))
         );
     }
 
