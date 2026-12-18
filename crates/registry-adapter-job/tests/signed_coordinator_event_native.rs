@@ -665,7 +665,11 @@ async fn wait_for_outcome(
 ) {
     let token = operator_token(issuer);
     let started = Instant::now();
-    let deadline = started + Duration::from_secs(30);
+    // Coordinator enforces a 30-second minimum spacing (`completion_waits.not_before`)
+    // between observation reads on a wait step. When the initial observation runs before
+    // the synthetic approval lands, the completion webhook wakes the step at `not_before`
+    // and the worker picks it up on its next 1-second idle poll, so allow headroom past 30s.
+    let deadline = started + Duration::from_secs(45);
     let mut trace = RunStateTrace::default();
     loop {
         let status: Value = reqwest::Client::new()
