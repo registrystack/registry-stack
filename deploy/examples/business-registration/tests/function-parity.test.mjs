@@ -1297,7 +1297,7 @@ async function statisticsSides() {
       log: message => logs.push(message), session: pageSession.gatewaySession(),
     })
     opened.push(devGateway)
-    return { births, deployed, reference, devGateway, machine, logs }
+    return { births, deployed, reference, devGateway, machine, logs, manifest }
   })()
   return statistics
 }
@@ -1362,6 +1362,16 @@ test('a machine function lists two release header pages and reads a pinned final
     computedAt: '2026-04-02T09:00:00Z', packageDigest: pinned.dev.body.release.packageDigest })
   assert.equal(pinned.dev.body.periods[0].contentDigest, pages.dev.body.pages[0][0].contentDigest)
   assert.deepEqual(pinned.dev.breg, [[statisticsBase + '/releases/2026-Q1/versions/1', ...releaseRole]])
+})
+
+test('the stand-in Session forwards only under a service role the statistics fixture declares', { skip }, async t => {
+  const sides = await statisticsSides()
+  const swapped = structuredClone(sides.manifest)
+  swapped.functionServiceProducts['release-summary'].role = 'exact-reader'
+  const session = await startServiceSession({ manifest: swapped, breg: sides.births.origin })
+  t.after(() => session.close())
+  assert.throws(() => session.machineCall('release-summary', 'statistics-client'), /does not declare/u)
+  assert.throws(() => sides.deployed.machineCall('unlisted-summary', 'statistics-client'), /does not declare/u)
 })
 
 test('a machine function tells a withdrawn release version from a missing one', { skip }, async () => {

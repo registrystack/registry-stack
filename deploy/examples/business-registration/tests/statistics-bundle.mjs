@@ -373,12 +373,15 @@ export async function statisticsBreg() {
 // Session's side of a machine call on the reference host: its machine check admits the call
 // for the function's service role with a pass that swaps only for the function's declared
 // service products, and its pass door forwards each call with that role's own credential and
-// access profile, streaming BReg's answer back as Envoy relays it.
+// access profile, streaming BReg's answer back as Envoy relays it. The credential and profile
+// come from the roles this file declares in statisticsFunctions, never from the manifest: the
+// manifest must name the same role for each function, or the call is refused before it is made.
 export async function startServiceSession({ manifest, breg }) {
   const wire = await import(pathToFileURL(join(clientPackage, 'preview', 'call-pass.mjs')).href)
   const passes = wire.createCallPasses({ limit: 64 })
   const door = await wire.startCallListener({ passes, log: () => {} })
   const serviceProducts = manifest.functionServiceProducts ?? {}
+  const forwarders = new Map(Object.entries(statisticsFunctions).map(([name, role]) => [name, { role, forward: forwardAs(role) }]))
   function forwardAs(role) {
     return async (request, response, _product, path, rawQuery) => {
       const url = new URL(path + (rawQuery ? '?' + rawQuery : ''), breg)
@@ -392,12 +395,16 @@ export async function startServiceSession({ manifest, breg }) {
   }
   // The platform headers Session's machine check sets on one admitted call.
   function machineCall(name, client) {
-    const { role, products } = serviceProducts[name]
+    const declared = forwarders.get(name)
+    const { role, products } = serviceProducts[name] ?? {}
+    if (declared === undefined || role !== declared.role) {
+      throw new Error(`The bundle names a service role for ${name} that the statistics fixture does not declare.`)
+    }
     const callId = wire.newCallId()
     const timeout = 10_000
     const pass = passes.mint({
       owner: client, functionName: name, callId, products: [], serviceProducts: products,
-      declarationDigest: manifest.declarationDigest, deadline: performance.now() + timeout, forward: forwardAs(role),
+      declarationDigest: manifest.declarationDigest, deadline: performance.now() + timeout, forward: declared.forward,
     })
     return {
       [wire.functionCallHeaders.pass]: pass, [wire.functionCallHeaders.id]: callId,
