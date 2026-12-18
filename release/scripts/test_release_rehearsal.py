@@ -145,6 +145,15 @@ class ReleaseRehearsalTest(unittest.TestCase):
             index for index, step in enumerate(steps)
             if step.get("name") == "Setup Node"
         ))
+        # Stale advisory bindings fail here, before a candidate is requested.
+        sources = next(
+            step for step in steps
+            if step.get("name") == "Require advisory baselines bound to this source"
+        )
+        self.assertNotIn("if", sources)
+        self.assertEqual(steps.index(strict) + 1, steps.index(sources))
+        self.assertIn("release/scripts/check_advisory_baseline_sources.py", sources["run"])
+        self.assertIn('--unit "${REHEARSAL_UNIT}"', sources["run"])
         # Exercise the current post-retirement inventory.
         env = {
             **os.environ,

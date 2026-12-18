@@ -2951,6 +2951,9 @@ jobs:
       - name: Test rstack release component inventory
         run: python3 -m unittest release/scripts/test_rstack_components.py
 
+      - name: Test advisory baseline source binding
+        run: python3 -m unittest release/scripts/test_check_advisory_baseline_sources.py
+
       - name: Test release unit ownership
         run: python3 -m unittest release/scripts/test_release_units.py
 

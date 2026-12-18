@@ -287,3 +287,54 @@ fn unclassified_binary_payload_is_rejected() {
         );
     }
 }
+
+/// The manifest a release candidate builds for this workspace version, from
+/// the release tooling's real payload inventory and component derivation
+/// (`release/scripts/rstack_release_manifest.py`), must parse and select
+/// every component on every platform. A hand-written fixture cannot catch a
+/// payload the tooling publishes that this validator refuses.
+#[test]
+fn the_release_tooling_inventory_parses_and_selects_every_component() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let output = std::process::Command::new("python3")
+        .arg("-B")
+        .arg(root.join("release/scripts/rstack_release_manifest.py"))
+        .args(["--version", env!("CARGO_PKG_VERSION")])
+        .output()
+        .expect("python3 runs the release tooling");
+    assert!(
+        output.status.success(),
+        "the release tooling builds the manifest: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let manifest = ReleaseManifest::parse(&output.stdout)
+        .expect("rstack accepts the manifest the release tooling builds");
+    assert_eq!(
+        manifest.release.tag,
+        concat!("v", env!("CARGO_PKG_VERSION"))
+    );
+    for platform in ["linux-amd64", "linux-arm64", "macos-arm64"] {
+        let plan = manifest
+            .components
+            .select(platform, registry_rstack::Selection::All)
+            .unwrap_or_else(|error| panic!("{platform}: {error}"));
+        let published: Vec<_> = manifest
+            .components
+            .components
+            .iter()
+            .filter(|(_, component)| component.platforms.contains_key(platform))
+            .map(|(name, _)| name.clone())
+            .collect();
+        assert!(!published.is_empty(), "{platform} publishes components");
+        assert_eq!(plan.components, published, "{platform}");
+        for name in &published {
+            manifest
+                .components
+                .select(
+                    platform,
+                    registry_rstack::Selection::Names(vec![name.clone()]),
+                )
+                .unwrap_or_else(|error| panic!("{platform} {name}: {error}"));
+        }
+    }
+}
