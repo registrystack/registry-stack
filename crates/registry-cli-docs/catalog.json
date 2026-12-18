@@ -7881,6 +7881,244 @@
               "subcommands": []
             },
             {
+              "name": "status-extract",
+              "invocation": "bregctl data status-extract",
+              "about": "Write a status reconciliation extract of one Record type for Evidence",
+              "long_about": "Write a status reconciliation extract of one Record type for Evidence. The file holds the selector and status values of every current record of the type, so it is as sensitive as the register: keep it on a memory-backed volume and remove it after the run.",
+              "usage": "bregctl data status-extract [OPTIONS] --package <ABSOLUTE_DIRECTORY> --breg-url <URL> --record-type <ID> --profile <ID> --field <FIELD_ID> --status-field <FIELD_ID> --publisher <ABSOLUTE_URI> --mapping <HANDLE> --output <FILE>",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--package <ABSOLUTE_DIRECTORY>",
+                  "description": "Absolute closed package directory of the package Base Registry Engine (BReg) has activated. The run is refused when its compiled registry revision differs from the one BReg serves. A symbolic link at any component of this path is refused.",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--breg-url <URL>",
+                  "description": "Base Registry Engine base URL. HTTP is accepted only for loopback hosts",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--access-token-file <ABSOLUTE_FILE>",
+                  "description": "Absolute, owner-only file containing one bearer access token and no other credential material. It is read again when BReg refuses a page as unauthenticated. Give this, or the private-key JWT settings. A symbolic link at any component of this path is refused.",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--token-endpoint <URL>",
+                  "description": "Token endpoint of the issuer, for the private-key JWT client credentials exchange. HTTP is accepted only for loopback hosts",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--client-id <ID>",
+                  "description": "Client identifier registered at the issuer",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--issuer <URI>",
+                  "description": "Issuer identifier, used as the client assertion's audience",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--resource <URI>",
+                  "description": "Resource indicator the token is requested for: the BReg resource",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--scope <SCOPE>",
+                  "description": "Scope to request. Repeat for every scope",
+                  "always_required": false,
+                  "repeatable": true,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--client-key-file <ABSOLUTE_FILE>",
+                  "description": "Absolute, owner-only file holding the client's private JWK. A symbolic link at any component of this path is refused.",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--record-type <ID>",
+                  "description": "Compiled Record type identifier. The extract covers every current record of the type, with no filter",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--profile <ID>",
+                  "description": "Compiled export-enabled access profile that reads every record of the type through its snapshot route",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--field <FIELD_ID>",
+                  "description": "Compiled field id of a selector field, as the package declares it. Repeat for every field of the one declared unique key the extract is keyed by. The extract writes each value under this id, as a Record hook's projected values carry it",
+                  "always_required": true,
+                  "repeatable": true,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--status-field <FIELD_ID>",
+                  "description": "Compiled field id of the status field",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--publisher <ABSOLUTE_URI>",
+                  "description": "Absolute URI that identifies this registry as the extract's publisher",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--mapping <HANDLE>",
+                  "description": "Handle of the Evidence status mapping the extract serves",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--output <FILE>",
+                  "description": "JSON Lines output file. It must not exist: the file appears, owner-only, only once it is complete. A path holding a `..` component is refused. A symbolic link at any component of this path is refused.",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json",
+                    "junit"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help (see a summary with '-h')",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--access-token-file <ABSOLUTE_FILE>",
+                    "--client-id <ID>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--access-token-file <ABSOLUTE_FILE>",
+                    "--client-key-file <ABSOLUTE_FILE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--access-token-file <ABSOLUTE_FILE>",
+                    "--issuer <URI>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--access-token-file <ABSOLUTE_FILE>",
+                    "--resource <URI>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--access-token-file <ABSOLUTE_FILE>",
+                    "--scope <SCOPE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--access-token-file <ABSOLUTE_FILE>",
+                    "--token-endpoint <URL>"
+                  ]
+                }
+              ],
+              "subcommands": []
+            },
+            {
               "name": "runs",
               "invocation": "bregctl data runs",
               "about": "List or cancel retained ingestion runs through their authenticated runtime routes",

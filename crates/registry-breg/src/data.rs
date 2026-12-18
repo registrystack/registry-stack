@@ -1468,14 +1468,6 @@ impl DataExportPlan {
     }
 }
 
-/// One member of a status extract projection: the name the extract writes it
-/// under and the Record API field it is read from.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StatusExtractField {
-    pub name: String,
-    pub api_field: String,
-}
-
 /// Why a compiled registry cannot serve a complete status extract under the
 /// named profile. Each refusal names the part of the profile or the binding
 /// that is wrong and carries no record value.
@@ -1485,9 +1477,7 @@ pub enum StatusExtractPlanError {
     UnknownRecordType,
     #[error("the access profile does not grant the Record type")]
     UnknownProfile,
-    #[error("two projection members share the name {0}")]
-    DuplicateName(String),
-    #[error("the Record API field {0} is bound more than once")]
+    #[error("the field {0} is named more than once")]
     DuplicateField(String),
     #[error("the access profile does not declare allowDataExport for the Record type")]
     ExportNotAllowed,
@@ -1507,15 +1497,14 @@ pub enum StatusExtractPlanError {
     TaskGrant,
     #[error("the disclosure condition {0} can withhold whole records from the access profile")]
     RecordDisclosureCondition(String),
-    #[error("the disclosure condition {condition} can withhold the field {api_field} from the access profile")]
-    FieldDisclosureCondition {
-        condition: String,
-        api_field: String,
-    },
-    #[error("the Record API field {0} is not a stored field of the Record type")]
-    UnknownField(String),
+    #[error("the disclosure condition {condition} can withhold the field {field} from the access profile")]
+    FieldDisclosureCondition { condition: String, field: String },
+    #[error("the field {field} is not a stored field of the Record type; its stored fields are {}", .valid.join(", "))]
+    UnknownField { field: String, valid: Vec<String> },
     #[error("the access profile cannot read the field {0} in a snapshot")]
     FieldNotReadable(String),
+    #[error("the field {0} is stored encrypted, and an extract never carries an encrypted field")]
+    EncryptedField(String),
     #[error("the selector fields are not exactly one declared unique key of the Record type")]
     NotAUniqueKey,
 }
@@ -1535,8 +1524,34 @@ pub struct StatusExtractPlan {
     profile_id: String,
     record_route: String,
     maximum_page_size: u16,
-    selectors: Vec<StatusExtractField>,
-    status: StatusExtractField,
+    selectors: Vec<StatusExtractMember>,
+    status: StatusExtractMember,
+}
+
+/// One field a status extract carries: its compiled field id, which names it
+/// in the extract as a Record hook's projected values name it, and its Record
+/// API name, which the snapshot answer uses.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StatusExtractMember {
+    field_id: String,
+    api_field: String,
+}
+
+impl StatusExtractMember {
+    pub fn field_id(&self) -> &str {
+        &self.field_id
+    }
+
+    /// The name the snapshot answer carries the value under.
+    pub fn api_field(&self) -> &str {
+        &self.api_field
+    }
+
+    /// The name the extract writes the value under. This is the one place
+    /// that choice is made.
+    pub fn projection_name(&self) -> &str {
+        &self.field_id
+    }
 }
 
 impl fmt::Debug for StatusExtractPlan {
@@ -1550,13 +1565,14 @@ impl fmt::Debug for StatusExtractPlan {
 
 impl StatusExtractPlan {
     /// Check the binding against the compiled registry, reporting every
-    /// refusal it finds rather than the first.
+    /// refusal it finds rather than the first. `selectors` and `status` are
+    /// compiled field ids.
     pub fn from_compiled(
         registry: &CompiledRegistry,
         entity_id: &str,
         profile_id: &str,
-        selectors: Vec<StatusExtractField>,
-        status: StatusExtractField,
+        selectors: Vec<String>,
+        status: String,
     ) -> Result<Self, Vec<StatusExtractPlanError>> {
         let entity = registry
             .entities()
@@ -1569,16 +1585,10 @@ impl StatusExtractPlan {
         let mut errors = Vec::new();
 
         let members = selectors.iter().chain(std::iter::once(&status));
-        let mut names = BTreeSet::new();
-        let mut api_fields = BTreeSet::new();
-        for member in members.clone() {
-            if !names.insert(member.name.as_str()) {
-                errors.push(StatusExtractPlanError::DuplicateName(member.name.clone()));
-            }
-            if !api_fields.insert(member.api_field.as_str()) {
-                errors.push(StatusExtractPlanError::DuplicateField(
-                    member.api_field.clone(),
-                ));
+        let mut named = BTreeSet::new();
+        for field_id in members.clone() {
+            if !named.insert(field_id.as_str()) {
+                errors.push(StatusExtractPlanError::DuplicateField(field_id.clone()));
             }
         }
 
@@ -1643,20 +1653,31 @@ impl StatusExtractPlan {
             errors.push(StatusExtractPlanError::TaskGrant);
         }
 
-        let mut field_ids = BTreeMap::new();
-        for member in members {
-            let Some(field) = stored_field_by_api_name(entity, &member.api_field) else {
-                errors.push(StatusExtractPlanError::UnknownField(
-                    member.api_field.clone(),
-                ));
+        // Field id to API name, for every named field the Record type stores.
+        let mut api_fields = BTreeMap::new();
+        for field_id in members {
+            let Some(field) = entity
+                .stored_fields
+                .iter()
+                .find(|field| field.logical.id == *field_id)
+            else {
+                errors.push(StatusExtractPlanError::UnknownField {
+                    field: field_id.clone(),
+                    valid: entity
+                        .stored_fields
+                        .iter()
+                        .map(|field| field.logical.id.clone())
+                        .collect(),
+                });
                 continue;
             };
-            if snapshot.is_some_and(|query| !query.projection_fields.contains(&field.logical.id)) {
-                errors.push(StatusExtractPlanError::FieldNotReadable(
-                    member.api_field.clone(),
-                ));
+            if field.logical.encryption.is_some() {
+                errors.push(StatusExtractPlanError::EncryptedField(field_id.clone()));
             }
-            field_ids.insert(member.api_field.as_str(), field.logical.id.as_str());
+            if snapshot.is_some_and(|query| !query.projection_fields.contains(field_id)) {
+                errors.push(StatusExtractPlanError::FieldNotReadable(field_id.clone()));
+            }
+            api_fields.insert(field_id.as_str(), field.logical.api_name.as_str());
         }
 
         for condition in &entity.disclosure_conditions {
@@ -1668,11 +1689,11 @@ impl StatusExtractPlan {
                     StatusExtractPlanError::RecordDisclosureCondition(condition.id.clone()),
                 ),
                 DisclosureWithhold::Fields(withheld) => {
-                    for (api_field, field_id) in &field_ids {
+                    for field_id in api_fields.keys() {
                         if withheld.contains(*field_id) {
                             errors.push(StatusExtractPlanError::FieldDisclosureCondition {
                                 condition: condition.id.clone(),
-                                api_field: (*api_field).to_owned(),
+                                field: (*field_id).to_owned(),
                             });
                         }
                     }
@@ -1682,7 +1703,8 @@ impl StatusExtractPlan {
 
         let selector_ids = selectors
             .iter()
-            .filter_map(|member| field_ids.get(member.api_field.as_str()).copied())
+            .map(String::as_str)
+            .filter(|field_id| api_fields.contains_key(field_id))
             .collect::<BTreeSet<_>>();
         if selector_ids.len() == selectors.len() && !is_unique_key(entity, &selector_ids) {
             errors.push(StatusExtractPlanError::NotAUniqueKey);
@@ -1694,13 +1716,23 @@ impl StatusExtractPlan {
         let maximum_page_size = snapshot
             .expect("a plan without a snapshot query was refused above")
             .max_page_size;
+        // The field ids borrow from `selectors` and `status`, which move into
+        // the plan below.
+        let api_fields = api_fields
+            .into_iter()
+            .map(|(field_id, api_field)| (field_id.to_owned(), api_field.to_owned()))
+            .collect::<BTreeMap<_, _>>();
+        let member = |field_id: String| StatusExtractMember {
+            api_field: api_fields[&field_id].clone(),
+            field_id,
+        };
         Ok(Self {
             entity_id: entity_id.to_owned(),
             profile_id: profile_id.to_owned(),
             record_route: entity.route.clone(),
             maximum_page_size,
-            selectors,
-            status,
+            selectors: selectors.into_iter().map(member).collect(),
+            status: member(status),
         })
     }
 
@@ -1723,20 +1755,23 @@ impl StatusExtractPlan {
         self.maximum_page_size
     }
 
-    pub fn selectors(&self) -> &[StatusExtractField] {
+    /// The selector fields, which together form one declared unique key.
+    pub fn selectors(&self) -> &[StatusExtractMember] {
         &self.selectors
     }
 
-    pub fn status(&self) -> &StatusExtractField {
+    pub fn status(&self) -> &StatusExtractMember {
         &self.status
     }
 
-    /// Every Record API field the extract reads, selectors first.
+    /// Every field the extract carries, selectors first.
+    pub fn members(&self) -> impl Iterator<Item = &StatusExtractMember> {
+        self.selectors.iter().chain(std::iter::once(&self.status))
+    }
+
+    /// The Record API names the snapshot read selects, selectors first.
     pub fn api_fields(&self) -> impl Iterator<Item = &str> {
-        self.selectors
-            .iter()
-            .chain(std::iter::once(&self.status))
-            .map(|member| member.api_field.as_str())
+        self.members().map(StatusExtractMember::api_field)
     }
 }
 

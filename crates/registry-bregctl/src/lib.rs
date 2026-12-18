@@ -1488,6 +1488,10 @@ enum DataCommand {
     /// Export records through the ordinary authenticated list API.
     Export(DataExportArgs),
     /// Write a status reconciliation extract of one Record type for Evidence.
+    ///
+    /// The file holds the selector and status values of every current record
+    /// of the type, so it is as sensitive as the register: keep it on a
+    /// memory-backed volume and remove it after the run.
     #[command(name = "status-extract")]
     StatusExtract(DataStatusExtractArgs),
     /// List or cancel retained ingestion runs through their authenticated runtime routes.
@@ -1824,7 +1828,9 @@ struct DataExportArgs {
 struct DataStatusExtractArgs {
     #[command(flatten)]
     posture: PostureArgs,
-    /// Absolute closed package directory used only for deterministic planning.
+    /// Absolute closed package directory of the package Base Registry Engine (BReg) has activated.
+    /// The run is refused when its compiled registry revision differs from
+    /// the one BReg serves.
     #[arg(long, value_name = "ABSOLUTE_DIRECTORY")]
     package: PathBuf,
 
@@ -1832,9 +1838,9 @@ struct DataStatusExtractArgs {
     #[arg(long, value_name = "URL")]
     breg_url: String,
 
-    /// File containing one bearer access token and no other credential
-    /// material. It is read again when BReg refuses a page as
-    /// unauthenticated. Give this, or the private-key JWT settings.
+    /// Absolute, owner-only file containing one bearer access token and no
+    /// other credential material. It is read again when BReg refuses a page
+    /// as unauthenticated. Give this, or the private-key JWT settings.
     #[arg(
         long,
         value_name = "ABSOLUTE_FILE",
@@ -1877,14 +1883,16 @@ struct DataStatusExtractArgs {
     #[arg(long, value_name = "ID")]
     profile: String,
 
-    /// Selector field as `<name>=<Record API field>`. Repeat for every field
-    /// of the one unique key the extract is keyed by.
-    #[arg(long = "selector", value_name = "NAME=FIELD", required = true)]
-    selectors: Vec<String>,
+    /// Compiled field id of a selector field, as the package declares it.
+    /// Repeat for every field of the one declared unique key the extract is
+    /// keyed by. The extract writes each value under this id, as a Record
+    /// hook's projected values carry it.
+    #[arg(long = "field", value_name = "FIELD_ID", required = true)]
+    fields: Vec<String>,
 
-    /// Status field as `<name>=<Record API field>`.
-    #[arg(long, value_name = "NAME=FIELD")]
-    status: String,
+    /// Compiled field id of the status field.
+    #[arg(long, value_name = "FIELD_ID")]
+    status_field: String,
 
     /// Absolute URI that identifies this registry as the extract's publisher.
     #[arg(long, value_name = "ABSOLUTE_URI")]

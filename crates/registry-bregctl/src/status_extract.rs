@@ -7,7 +7,10 @@
 //! field, and the revision of each record as JSON Lines in the
 //! `registry.evidence.status-reconciliation-extract/v1` format. The first page
 //! captures a snapshot reference that every later page continues, so the whole
-//! file describes one committed position.
+//! file describes one committed position. Before that first page, the
+//! command compares the compiled registry revision BReg serves with the local
+//! package's, so the profile checks it runs on the package describe the
+//! profile BReg enforces.
 //!
 //! A consumer reads a record missing from a complete extract as a removed
 //! record, so the command refuses every profile condition that would leave a
@@ -22,7 +25,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use registry_breg::data::{StatusExtractField, StatusExtractPlan, StatusExtractPlanError};
+use registry_breg::data::{StatusExtractPlan, StatusExtractPlanError};
 use registry_breg_client::{
     BRegProblemCode, BRegRecordOptions, BRegSnapshotContinuation, BRegSnapshotListRequest,
     BRegSnapshotPage, BaseRegistryClient, BaseRegistryClientConfig, BaseRegistryClientError,
@@ -40,10 +43,11 @@ use time::OffsetDateTime;
 use zeroize::Zeroizing;
 
 use crate::data_lifecycle::{
-    create_write_temporary, data_runtime, inspect_data_package, parse_breg_url, read_access_token,
-    resolve_write_destination, sync_publication_parent, DataLifecycleError,
+    create_write_temporary, data_runtime, inspect_data_package, parse_breg_url,
+    read_owner_only_access_token, resolve_write_destination, sync_publication_parent,
+    DataLifecycleError,
 };
-use crate::safe_path::SafeEntry;
+use crate::safe_path::{SafeDir, SafeEntry};
 use crate::{
     diagnostic, report, tool_diagnostic, write_ctl_report, write_result, DataStatusExtractArgs,
     DiagnosticArtifact, FailureReport, OutputFormat, Refusal, SuggestedAction,
@@ -62,7 +66,6 @@ const MAXIMUM_EXTRACT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAXIMUM_CLIENT_KEY_BYTES: u64 = 64 * 1024;
 /// The longest mapping handle and the longest projection member name.
 const MAXIMUM_MAPPING_BYTES: usize = 128;
-const MAXIMUM_NAME_BYTES: usize = 64;
 /// The longest publisher URI.
 const MAXIMUM_PUBLISHER_BYTES: usize = 2048;
 /// The largest page the Record API serves.
@@ -81,16 +84,14 @@ const PRIVATE_KEY_JWT_FLAGS: [&str; 5] = [
 ];
 
 /// Why an extract was refused. Every variant is value-free: it names a flag,
-/// a profile part, a projection member name, or a fixed protocol code.
+/// a profile part, a compiled field id, a compiled registry revision, or a
+/// fixed protocol code.
 #[derive(Debug)]
 pub(crate) enum StatusExtractError {
     Data(DataLifecycleError),
-    /// A `--selector` or `--status` value is not `<name>=<API field>`.
-    Binding {
-        flag: &'static str,
-    },
-    /// A projection member name is not a handle.
-    Name {
+    /// A `--field` or `--status-field` value is empty or holds a control
+    /// character. Whether the Record type declares it is the plan's check.
+    FieldName {
         flag: &'static str,
     },
     Mapping,
@@ -101,10 +102,23 @@ pub(crate) enum StatusExtractError {
     /// The private-key JWT client cannot be built as configured.
     TokenSettings(TokenError),
     ClientKey,
+    /// The access token file is not an absolute, owner-only, single-link
+    /// regular file holding one bearer token.
+    AccessTokenFile,
     /// The production posture refuses a plain-HTTP token endpoint.
     TokenEndpointDevelopmentPeer,
     Plan(StatusExtractPlanError),
+    /// The package given with `--package` compiles to another registry
+    /// revision than the one BReg serves at `--breg-url`. Both are digests of
+    /// compiled models, never record values.
+    PackageMismatch {
+        package: String,
+        served: String,
+    },
     OutputExists,
+    /// BReg answered `503 source.unavailable`. An outage, a timeout, an audit
+    /// failure and a snapshot refused after a history erasure share that
+    /// answer, so the cause is never inferred from it.
     SnapshotUnavailable,
     Authentication,
     Token(TokenError),
@@ -112,12 +126,18 @@ pub(crate) enum StatusExtractError {
         status: u16,
         code: Option<String>,
     },
+    /// A record answer lacks this field, which the plan found readable.
     FieldAbsent {
-        name: String,
+        field: String,
     },
     Revision,
     RecordLimit,
     ByteLimit,
+    /// The extract was published but its directory entry could not be made
+    /// durable; `removed` says whether the published file was removed again.
+    DirectorySync {
+        removed: bool,
+    },
     Response,
     Interrupted,
 }
@@ -133,6 +153,8 @@ impl From<DataLifecycleError> for StatusExtractError {
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct StatusExtractOutcome {
     pub package_revision: String,
+    /// The compiled registry revision BReg served, equal to the package's.
+    pub registry_revision: String,
     pub entity_id: String,
     pub profile_id: String,
     pub extract_id: String,
@@ -150,6 +172,7 @@ pub(crate) struct StatusExtractSuccessReport {
     ok: bool,
     command: &'static str,
     package_revision: String,
+    registry_revision: String,
     #[serde(rename = "recordType")]
     entity_id: String,
     profile_id: String,
@@ -185,8 +208,8 @@ pub(crate) fn command(
             token,
             entity: &args.entity,
             profile: &args.profile,
-            selectors: &args.selectors,
-            status: &args.status,
+            fields: &args.fields,
+            status_field: &args.status_field,
             publisher: &args.publisher,
             mapping: &args.mapping,
             output: &args.output,
@@ -197,6 +220,7 @@ pub(crate) fn command(
         ok: true,
         command: COMMAND,
         package_revision: outcome.package_revision,
+        registry_revision: outcome.registry_revision,
         entity_id: outcome.entity_id,
         profile_id: outcome.profile_id,
         extract_id: outcome.extract_id,
@@ -232,6 +256,7 @@ pub(crate) fn write_success(
                 ("publisher", report.publisher.clone()),
                 ("published at", report.published_at.clone()),
                 ("package revision", report.package_revision.clone()),
+                ("registry revision", report.registry_revision.clone()),
                 ("record type", report.entity_id.clone()),
                 ("profile", report.profile_id.clone()),
                 ("records", report.record_count.to_string()),
@@ -250,8 +275,10 @@ pub(crate) struct StatusExtractRequest<'a> {
     pub token: TokenSettings<'a>,
     pub entity: &'a str,
     pub profile: &'a str,
-    pub selectors: &'a [String],
-    pub status: &'a str,
+    /// The selector fields' compiled field ids.
+    pub fields: &'a [String],
+    /// The status field's compiled field id.
+    pub status_field: &'a str,
     pub publisher: &'a str,
     pub mapping: &'a str,
     pub output: &'a Path,
@@ -299,7 +326,29 @@ pub(crate) fn run(
     }
     let credentials =
         Credentials::resolve(&request.token, peer_policy).map_err(|error| vec![error])?;
+    let runtime = data_runtime().map_err(one)?;
+    let mut client = credentials
+        .client(&breg_url, peer_policy)
+        .map_err(|error| vec![error])?;
+    let registry_revision = runtime
+        .block_on(served_registry_revision(
+            &plan,
+            &credentials,
+            &breg_url,
+            peer_policy,
+            &mut client,
+        ))
+        .map_err(|error| vec![error])?;
+    if registry_revision != inspected.registry().revision() {
+        return Err(vec![StatusExtractError::PackageMismatch {
+            package: inspected.registry().revision().to_owned(),
+            served: registry_revision,
+        }]);
+    }
 
+    // The client clock, read before the first snapshot request: every record
+    // reflects the source at this instant or later. BReg's snapshot answer
+    // carries no commit time to take instead.
     let published_at = published_at();
     let extract_id = extract_id(&published_at).map_err(|error| vec![error])?;
     let header = ExtractHeader {
@@ -311,7 +360,6 @@ pub(crate) fn run(
         published_at: &published_at,
     };
     let interrupted = InterruptFlag::register().map_err(|error| vec![error])?;
-    let runtime = data_runtime().map_err(one)?;
     let mut writer = ExtractWriter::create(destination, &header).map_err(|error| vec![error])?;
     runtime
         .block_on(read_snapshot(
@@ -319,6 +367,7 @@ pub(crate) fn run(
             &credentials,
             &breg_url,
             peer_policy,
+            &mut client,
             &mut writer,
             &interrupted,
         ))
@@ -329,6 +378,7 @@ pub(crate) fn run(
     let written = writer.finish().map_err(|error| vec![error])?;
     Ok(StatusExtractOutcome {
         package_revision: inspected.package_revision().to_owned(),
+        registry_revision,
         entity_id: plan.entity_id().to_owned(),
         profile_id: plan.profile_id().to_owned(),
         extract_id,
@@ -349,18 +399,16 @@ fn one(error: DataLifecycleError) -> Vec<StatusExtractError> {
 /// found rather than the first.
 fn check_arguments(
     request: &StatusExtractRequest<'_>,
-) -> Result<(Vec<StatusExtractField>, StatusExtractField), Vec<StatusExtractError>> {
+) -> Result<(Vec<String>, String), Vec<StatusExtractError>> {
     let mut errors = Vec::new();
-    let mut selectors = Vec::new();
-    for selector in request.selectors {
-        match parse_binding(selector, "--selector") {
-            Ok(field) => selectors.push(field),
-            Err(error) => errors.push(error),
-        }
+    if !request.fields.iter().all(|field| valid_field_name(field)) {
+        errors.push(StatusExtractError::FieldName { flag: "--field" });
     }
-    let status = parse_binding(request.status, "--status")
-        .map_err(|error| errors.push(error))
-        .ok();
+    if !valid_field_name(request.status_field) {
+        errors.push(StatusExtractError::FieldName {
+            flag: "--status-field",
+        });
+    }
     if !valid_handle(request.mapping, MAXIMUM_MAPPING_BYTES) {
         errors.push(StatusExtractError::Mapping);
     }
@@ -370,32 +418,17 @@ fn check_arguments(
     if let Some(missing) = missing_token_settings(&request.token) {
         errors.push(StatusExtractError::TokenSettingsMissing(missing));
     }
-    match status {
-        Some(status) if errors.is_empty() => Ok((selectors, status)),
-        _ => Err(errors),
+    if errors.is_empty() {
+        Ok((request.fields.to_vec(), request.status_field.to_owned()))
+    } else {
+        Err(errors)
     }
 }
 
-/// Read `<name>=<API field>`. The name is what the extract writes the value
-/// under; the API field is the Record API field it is read from.
-fn parse_binding(
-    value: &str,
-    flag: &'static str,
-) -> Result<StatusExtractField, StatusExtractError> {
-    let (name, api_field) = value
-        .split_once('=')
-        .filter(|(name, api_field)| !name.is_empty() && !api_field.is_empty())
-        .ok_or(StatusExtractError::Binding { flag })?;
-    if api_field.contains('=') || api_field.chars().any(char::is_control) {
-        return Err(StatusExtractError::Binding { flag });
-    }
-    if !valid_handle(name, MAXIMUM_NAME_BYTES) {
-        return Err(StatusExtractError::Name { flag });
-    }
-    Ok(StatusExtractField {
-        name: name.to_owned(),
-        api_field: api_field.to_owned(),
-    })
+/// A compiled field id as given: nonempty, with no control character.
+/// Whether the Record type declares it is the plan's check.
+fn valid_field_name(value: &str) -> bool {
+    !value.is_empty() && !value.chars().any(char::is_control)
 }
 
 /// A handle as the Evidence authoring form spells one: a lowercase ASCII
@@ -486,7 +519,7 @@ impl Credentials {
         peer_policy: PeerPolicy,
     ) -> Result<Self, StatusExtractError> {
         if let Some(path) = settings.access_token_file {
-            read_access_token(path)?;
+            read_owner_only_access_token(path).map_err(|_| StatusExtractError::AccessTokenFile)?;
             return Ok(Credentials::File(path.to_owned()));
         }
         let (
@@ -541,8 +574,9 @@ impl Credentials {
             .with_user_agent(STATUS_EXTRACT_USER_AGENT);
         match self {
             Credentials::File(path) => {
-                let token = BearerToken::new(read_access_token(path)?)
-                    .map_err(|_| DataLifecycleError::Token)?;
+                let token = read_owner_only_access_token(path)
+                    .map_err(|_| StatusExtractError::AccessTokenFile)?;
+                let token = BearerToken::new(token).map_err(|_| DataLifecycleError::Token)?;
                 let client =
                     BaseRegistryClient::new(config).map_err(|_| DataLifecycleError::BRegUrl)?;
                 Ok(client.with_bearer_token(token))
@@ -632,6 +666,36 @@ impl Drop for InterruptFlag {
     }
 }
 
+/// The compiled registry revision BReg serves at `/v1/registry` to the
+/// extract's profile. It is a digest over the compiled model, access
+/// profiles and disclosure conditions included, so it equals the local
+/// package's revision only when the plan's checks describe the profile BReg
+/// enforces.
+async fn served_registry_revision(
+    plan: &StatusExtractPlan,
+    credentials: &Credentials,
+    base: &ServiceBaseUrl,
+    peer_policy: PeerPolicy,
+    client: &mut BaseRegistryClient,
+) -> Result<String, StatusExtractError> {
+    let document = with_one_reauthentication(
+        client,
+        || credentials.client(base, peer_policy),
+        async |client: &BaseRegistryClient| client.registry_metadata(Some(plan.profile_id())).await,
+    )
+    .await?;
+    served_revision_from(document.value.as_bytes())
+}
+
+/// The `revision` member of a Registry Metadata document.
+fn served_revision_from(document: &[u8]) -> Result<String, StatusExtractError> {
+    serde_json::from_slice::<Value>(document)
+        .ok()
+        .and_then(|document| document.get("revision")?.as_str().map(str::to_owned))
+        .filter(|revision| !revision.is_empty())
+        .ok_or(StatusExtractError::Response)
+}
+
 /// Read every page of one snapshot into the writer. The first request
 /// captures the snapshot reference; every later page continues it.
 async fn read_snapshot(
@@ -639,6 +703,7 @@ async fn read_snapshot(
     credentials: &Credentials,
     base: &ServiceBaseUrl,
     peer_policy: PeerPolicy,
+    client: &mut BaseRegistryClient,
     writer: &mut ExtractWriter,
     interrupted: &InterruptFlag,
 ) -> Result<(), StatusExtractError> {
@@ -653,14 +718,13 @@ async fn read_snapshot(
             plan.maximum_page_size().clamp(1, MAXIMUM_API_PAGE_SIZE),
         ))
         .map_err(|_| StatusExtractError::Response)?;
-    let mut client = credentials.client(base, peer_policy)?;
     let mut continuation: Option<BRegSnapshotContinuation> = None;
     loop {
         if interrupted.raised() {
             return Err(StatusExtractError::Interrupted);
         }
         let page = with_one_reauthentication(
-            &mut client,
+            client,
             || credentials.client(base, peer_policy),
             async |client: &BaseRegistryClient| match &continuation {
                 None => {
@@ -729,29 +793,25 @@ fn read_error(error: BaseRegistryClientError) -> StatusExtractError {
 }
 
 /// One record line: the revision as a JSON integer, and exactly the selector
-/// fields and the status field under their projection names, as served.
+/// fields and the status field under their compiled field ids, with values as
+/// the Record API serves them.
 fn record_line(
     plan: &StatusExtractPlan,
     record: &RegistryRecord,
 ) -> Result<Vec<u8>, StatusExtractError> {
     let revision = parse_revision(&record.revision_id)?;
     let mut projection = Map::new();
-    for member in plan
-        .selectors()
-        .iter()
-        .chain(std::iter::once(plan.status()))
-    {
-        // An absent member and a null one are refused alike: neither keys a
-        // subject or states a status, and writing the line would let the
-        // consumer read the record as present with nothing to compare.
-        let value = record
-            .domain_data
-            .get(&member.api_field)
-            .filter(|value| !value.is_null())
-            .ok_or_else(|| StatusExtractError::FieldAbsent {
-                name: member.name.clone(),
-            })?;
-        projection.insert(member.name.clone(), value.clone());
+    for member in plan.members() {
+        // A null value is written as null, as a Record hook carries it; the
+        // consumer decides what it means. An absent member is refused: the
+        // plan checked the profile reads it, so its absence is a malformed
+        // answer, and writing the line would drop a member silently.
+        let value = record.domain_data.get(member.api_field()).ok_or_else(|| {
+            StatusExtractError::FieldAbsent {
+                field: member.field_id().to_owned(),
+            }
+        })?;
+        projection.insert(member.projection_name().to_owned(), value.clone());
     }
     let mut line = serde_json::to_vec(&ExtractRecord {
         kind: "record",
@@ -801,6 +861,7 @@ struct ExtractTrailer {
     record_count: u64,
 }
 
+#[derive(Debug)]
 struct WrittenExtract {
     record_count: u64,
     byte_length: u64,
@@ -869,7 +930,18 @@ impl ExtractWriter {
     /// Write the trailer, make the file durable, publish it under the target
     /// name without replacing anything there, and make the directory entry
     /// durable.
-    fn finish(mut self) -> Result<WrittenExtract, StatusExtractError> {
+    fn finish(self) -> Result<WrittenExtract, StatusExtractError> {
+        self.finish_with(sync_publication_parent)
+    }
+
+    /// [`Self::finish`] with the directory sync given, so a test can make it
+    /// fail. A published file whose directory entry cannot be made durable
+    /// is removed again: the run reports a refusal, and a refusal leaves no
+    /// output.
+    fn finish_with(
+        mut self,
+        sync_parent: impl FnOnce(&SafeDir) -> Result<(), DataLifecycleError>,
+    ) -> Result<WrittenExtract, StatusExtractError> {
         let mut trailer = serde_json::to_vec(&ExtractTrailer {
             kind: "trailer",
             record_count: self.record_count,
@@ -894,7 +966,11 @@ impl ExtractWriter {
                 _ => StatusExtractError::Data(DataLifecycleError::Output),
             }
         })?;
-        sync_publication_parent(self.destination.parent())?;
+        if sync_parent(self.destination.parent()).is_err() {
+            return Err(StatusExtractError::DirectorySync {
+                removed: self.destination.remove_file().is_ok(),
+            });
+        }
         let digest = std::mem::take(&mut self.digest).finalize();
         Ok(WrittenExtract {
             record_count: self.record_count,
@@ -908,7 +984,14 @@ impl Drop for ExtractWriter {
     fn drop(&mut self) {
         drop(self.file.take());
         if let Some(temporary) = self.temporary.take() {
-            let _ = self.destination.parent().remove_file(&temporary);
+            // Drop has no caller to return the failure to, so it is written
+            // to standard error, naming the temporary file and nothing it holds.
+            if self.destination.parent().remove_file(&temporary).is_err() {
+                eprintln!(
+                    "warning: bregctl could not remove the temporary file {} beside the output; remove it by hand",
+                    temporary.to_string_lossy()
+                );
+            }
         }
     }
 }
@@ -950,18 +1033,10 @@ fn diagnostics(error: StatusExtractError) -> Vec<crate::ToolDiagnostic> {
         E::Data(error) => {
             return crate::data_lifecycle_failure(COMMAND, PREFIX, error).diagnostics;
         }
-        E::Binding { flag } => arguments(
-            "binding.invalid",
+        E::FieldName { flag } => arguments(
+            "field.invalid",
             flag.trim_start_matches('-'),
-            format!("{flag} takes <name>=<Record API field>, with a nonempty name and field"),
-        ),
-        E::Name { flag } => arguments(
-            "name.invalid",
-            flag.trim_start_matches('-'),
-            format!(
-                "the name in {flag} is not a handle: a lowercase letter, then at most {} lowercase letters, digits, '.', '_' or '-'",
-                MAXIMUM_NAME_BYTES - 1
-            ),
+            format!("{flag} takes a nonempty compiled field id with no control character"),
         ),
         E::Mapping => arguments(
             "mapping.invalid",
@@ -996,6 +1071,11 @@ fn diagnostics(error: StatusExtractError) -> Vec<crate::ToolDiagnostic> {
             "clientKeyFile",
             "--client-key-file must be an absolute, owner-only regular file holding one private JWK".to_owned(),
         ),
+        E::AccessTokenFile => arguments(
+            "access-token-file.refused",
+            "accessTokenFile",
+            "--access-token-file must be an absolute, owner-only, single-link regular file holding one bearer token".to_owned(),
+        ),
         E::TokenEndpointDevelopmentPeer => tool_diagnostic(
             diagnostic(
                 &format!("{PREFIX}.development-peer"),
@@ -1008,6 +1088,17 @@ fn diagnostics(error: StatusExtractError) -> Vec<crate::ToolDiagnostic> {
             ),
         ),
         E::Plan(error) => plan_diagnostic(error),
+        E::PackageMismatch { package, served } => tool_diagnostic(
+            diagnostic(
+                &format!("{PREFIX}.package-mismatch"),
+                "package",
+                &format!(
+                    "the package given with --package compiles to registry revision {package}, but BReg at --breg-url serves {served}, so the profile checks do not describe the profile BReg enforces"
+                ),
+            ),
+            DiagnosticArtifact::DataOperation,
+            recovery("Point --package at the package BReg has activated, or --breg-url at the registry the package was built for."),
+        ),
         E::OutputExists => tool_diagnostic(
             diagnostic(
                 &format!("{PREFIX}.output.exists"),
@@ -1020,8 +1111,8 @@ fn diagnostics(error: StatusExtractError) -> Vec<crate::ToolDiagnostic> {
         E::SnapshotUnavailable => transport(
             "snapshot.unavailable",
             "snapshot",
-            "BReg answered the snapshot read as unavailable. After a history erasure BReg serves no snapshot until coverage is re-established".to_owned(),
-            recovery("If history was erased, run bregctl history rebaseline, then run the extract again. Otherwise retry when BReg is available."),
+            "BReg answered a read with source.unavailable; no extract was written".to_owned(),
+            recovery("Retry when BReg is available. The BReg runtime's logs name the cause."),
         ),
         E::Authentication => transport(
             "authentication.refused",
@@ -1058,10 +1149,10 @@ fn diagnostics(error: StatusExtractError) -> Vec<crate::ToolDiagnostic> {
             },
             SuggestedAction::VerifyDataTransport,
         ),
-        E::FieldAbsent { name } => operation(
+        E::FieldAbsent { field } => operation(
             "record.field-absent",
             "projection",
-            format!("a record has no value for the projection member {name}, so no line can be written for it"),
+            format!("BReg answered a record without the field {field}, which the profile reads, so no line can be written for it"),
         ),
         E::Revision => transport(
             "response.invalid",
@@ -1079,6 +1170,23 @@ fn diagnostics(error: StatusExtractError) -> Vec<crate::ToolDiagnostic> {
             "byteLength",
             format!("the extract would be larger than {MAXIMUM_EXTRACT_BYTES} bytes"),
         ),
+        E::DirectorySync { removed } => tool_diagnostic(
+            diagnostic(
+                &format!("{PREFIX}.output.unavailable"),
+                "output",
+                if removed {
+                    "the output directory could not be synced after the extract was published, so the extract was removed again"
+                } else {
+                    "the output directory could not be synced after the extract was published, and removing the extract failed: the file at --output is not durable and must not be used"
+                },
+            ),
+            DiagnosticArtifact::DataOperation,
+            recovery(if removed {
+                "Check the output file system, then run the extract again."
+            } else {
+                "Delete the file at --output, check the output file system, then run the extract again."
+            }),
+        ),
         E::Response => transport(
             "response.invalid",
             "snapshot",
@@ -1086,8 +1194,8 @@ fn diagnostics(error: StatusExtractError) -> Vec<crate::ToolDiagnostic> {
             SuggestedAction::VerifyDataTransport,
         ),
         E::Interrupted => transport(
-            "interrupted",
-            "transport",
+            "run.unavailable",
+            "run",
             "the run was interrupted; no extract was written".to_owned(),
             recovery("Run the extract again."),
         ),
@@ -1100,8 +1208,7 @@ fn plan_diagnostic(error: StatusExtractPlanError) -> crate::ToolDiagnostic {
     let (code, path) = match &error {
         P::UnknownRecordType => ("record-type.unknown", "recordType"),
         P::UnknownProfile => ("profile.unknown", "profile"),
-        P::DuplicateName(_) => ("binding.duplicate-name", "selector"),
-        P::DuplicateField(_) => ("binding.duplicate-field", "selector"),
+        P::DuplicateField(_) => ("field.duplicate", "field"),
         P::ExportNotAllowed => ("profile.export-not-allowed", "profile"),
         P::SnapshotNotGranted => ("profile.snapshot-not-granted", "profile"),
         P::RequiredFilters => ("profile.required-filters", "profile"),
@@ -1111,10 +1218,11 @@ fn plan_diagnostic(error: StatusExtractPlanError) -> crate::ToolDiagnostic {
         P::ActingFor => ("profile.acting-for", "profile"),
         P::TaskGrant => ("profile.task-grant", "profile"),
         P::RecordDisclosureCondition(_) => ("profile.disclosure-condition", "profile"),
-        P::FieldDisclosureCondition { .. } => ("field.disclosure-condition", "selector"),
-        P::UnknownField(_) => ("field.unknown", "selector"),
-        P::FieldNotReadable(_) => ("field.not-readable", "selector"),
-        P::NotAUniqueKey => ("selector.not-unique-key", "selector"),
+        P::FieldDisclosureCondition { .. } => ("field.disclosure-condition", "field"),
+        P::UnknownField { .. } => ("field.unknown", "field"),
+        P::FieldNotReadable(_) => ("field.not-readable", "field"),
+        P::EncryptedField(_) => ("field.encrypted", "field"),
+        P::NotAUniqueKey => ("field.not-unique-key", "field"),
     };
     tool_diagnostic(
         diagnostic(&format!("{PREFIX}.{code}"), path, &error.to_string()),
@@ -1126,6 +1234,7 @@ fn plan_diagnostic(error: StatusExtractPlanError) -> crate::ToolDiagnostic {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use registry_breg::data::StatusExtractMember;
 
     fn settings() -> TokenSettings<'static> {
         TokenSettings {
@@ -1162,37 +1271,12 @@ mod tests {
     }
 
     #[test]
-    fn bindings_need_a_handle_name_and_a_field() {
-        assert_eq!(
-            parse_binding("national_id=nationalId", "--selector").unwrap(),
-            StatusExtractField {
-                name: "national_id".to_owned(),
-                api_field: "nationalId".to_owned(),
-            }
-        );
-        for value in ["nationalId", "=nationalId", "national_id=", "a=b=c"] {
-            assert!(
-                matches!(
-                    parse_binding(value, "--selector"),
-                    Err(StatusExtractError::Binding { flag: "--selector" })
-                ),
-                "{value}"
-            );
-        }
-        for value in [
-            "NationalId=nationalId",
-            "1d=nationalId",
-            "national id=nationalId",
-        ] {
-            assert!(
-                matches!(
-                    parse_binding(value, "--status"),
-                    Err(StatusExtractError::Name { flag: "--status" })
-                ),
-                "{value}"
-            );
-        }
-        assert!(parse_binding(&format!("{}=f", "a".repeat(65)), "--selector").is_err());
+    fn field_names_are_nonempty_and_free_of_control_characters() {
+        assert!(valid_field_name("nationalId"));
+        assert!(valid_field_name("national-id"));
+        assert!(!valid_field_name(""));
+        assert!(!valid_field_name("national\nId"));
+        assert!(!valid_field_name("national\u{7f}Id"));
     }
 
     #[test]
@@ -1216,8 +1300,8 @@ mod tests {
             token: settings(),
             entity: "entry",
             profile: "status-extract",
-            selectors: &["bad".to_owned()],
-            status: "Status=status",
+            fields: &["code".to_owned(), String::new()],
+            status_field: "state\u{0}",
             publisher: "relative",
             mapping: "Mapping",
             output: Path::new("/extract.jsonl"),
@@ -1230,8 +1314,8 @@ mod tests {
         assert_eq!(
             kinds,
             [
-                "Binding { flag: \"--selector\" }",
-                "Name { flag: \"--status\" }",
+                "FieldName { flag: \"--field\" }",
+                "FieldName { flag: \"--status-field\" }",
                 "Mapping",
                 "Publisher",
                 "TokenSettingsMissing([\"--token-endpoint\", \"--client-id\", \"--issuer\", \"--resource\", \"--client-key-file\"])",
@@ -1249,8 +1333,8 @@ mod tests {
         assert_eq!(
             codes,
             [
-                "data.status-extract.binding.invalid",
-                "data.status-extract.name.invalid",
+                "data.status-extract.field.invalid",
+                "data.status-extract.field.invalid",
                 "data.status-extract.mapping.invalid",
                 "data.status-extract.publisher.invalid",
                 "data.status-extract.token-settings.missing",
@@ -1341,7 +1425,7 @@ mod tests {
 
     #[test]
     fn the_two_token_forms_are_exclusive_and_status_is_given_once() {
-        let selector = ["--selector", "code=code", "--status", "state=state"];
+        let selector = ["--field", "code", "--status-field", "state"];
         assert!(
             parse(&selector).is_ok(),
             "the token form is checked after parsing"
@@ -1364,13 +1448,13 @@ mod tests {
             );
         }
         let mut twice = selector.to_vec();
-        twice.extend(["--status", "other=other"]);
+        twice.extend(["--status-field", "other"]);
         assert_eq!(
             parse(&twice).unwrap_err().kind(),
             clap::error::ErrorKind::ArgumentConflict
         );
         assert_eq!(
-            parse(&["--status", "state=state"]).unwrap_err().kind(),
+            parse(&["--status-field", "state"]).unwrap_err().kind(),
             clap::error::ErrorKind::MissingRequiredArgument
         );
     }
@@ -1379,6 +1463,8 @@ mod tests {
     const PROFILE: &str = "status-extract";
 
     /// A Record type keyed by `code`, read whole through its snapshot route.
+    /// `record_state` has the API name `recordState`, so it tells a field id
+    /// from an API name.
     fn project() -> Value {
         serde_json::json!({
             "apiVersion": "id.registrystack.org/formats/breg/project/v1",
@@ -1398,7 +1484,9 @@ mod tests {
                      "classification": "internal"},
                     {"id": "state", "type": "string", "maximumLength": 32,
                      "classification": "internal"},
-                    {"id": "protected", "type": "boolean", "classification": "internal"}
+                    {"id": "protected", "type": "boolean", "classification": "internal"},
+                    {"id": "record_state", "type": "string", "maximumLength": 32,
+                     "classification": "internal"}
                 ],
                 "constraints": [{"type": "unique", "id": "code-key", "fields": ["code"]}]
             }},
@@ -1409,7 +1497,7 @@ mod tests {
                 "permissions": {"records": [{
                     "recordType": ENTITY,
                     "operations": ["list", "snapshot"],
-                    "readableFields": ["code", "region", "state", "protected"],
+                    "readableFields": ["code", "region", "state", "protected", "record_state"],
                     "allowDataExport": true,
                     "rowBoundaries": "unrestricted"
                 }]}
@@ -1459,41 +1547,25 @@ mod tests {
         .collect()
     }
 
-    fn member(name: &str, api_field: &str) -> StatusExtractField {
-        StatusExtractField {
-            name: name.to_owned(),
-            api_field: api_field.to_owned(),
-        }
-    }
-
     fn plan_errors(
         registry: &registry_breg::CompiledRegistry,
         profile: &str,
         entity: &str,
-        selectors: &[(&str, &str)],
-        status: (&str, &str),
+        selectors: &[&str],
+        status: &str,
     ) -> Vec<StatusExtractPlanError> {
         StatusExtractPlan::from_compiled(
             registry,
             entity,
             profile,
-            selectors
-                .iter()
-                .map(|(name, field)| member(name, field))
-                .collect(),
-            member(status.0, status.1),
+            selectors.iter().map(|field| (*field).to_owned()).collect(),
+            status.to_owned(),
         )
         .expect_err("the plan is refused")
     }
 
-    fn refused(project: &Value, selectors: &[(&str, &str)]) -> Vec<StatusExtractPlanError> {
-        plan_errors(
-            &compile(project),
-            PROFILE,
-            ENTITY,
-            selectors,
-            ("status", "state"),
-        )
+    fn refused(project: &Value, selectors: &[&str]) -> Vec<StatusExtractPlanError> {
+        plan_errors(&compile(project), PROFILE, ENTITY, selectors, "state")
     }
 
     #[test]
@@ -1502,8 +1574,8 @@ mod tests {
             &compile(&project()),
             ENTITY,
             PROFILE,
-            vec![member("record_code", "code")],
-            member("status", "state"),
+            vec!["code".to_owned()],
+            "state".to_owned(),
         )
         .unwrap();
         assert_eq!(plan.record_route(), "entries");
@@ -1516,14 +1588,14 @@ mod tests {
         let mut no_export = project();
         permission(&mut no_export)["allowDataExport"] = Value::Bool(false);
         assert_eq!(
-            refused(&no_export, &[("code", "code")]),
+            refused(&no_export, &["code"]),
             [StatusExtractPlanError::ExportNotAllowed]
         );
 
         let mut list_only = project();
         permission(&mut list_only)["operations"] = serde_json::json!(["list"]);
         assert_eq!(
-            refused(&list_only, &[("code", "code")]),
+            refused(&list_only, &["code"]),
             [StatusExtractPlanError::SnapshotNotGranted]
         );
     }
@@ -1534,7 +1606,7 @@ mod tests {
         permission(&mut bounded)["rowBoundaries"] =
             serde_json::json!([{"field": "region", "claim": "regions", "operator": "in"}]);
         assert_eq!(
-            refused(&bounded, &[("code", "code")]),
+            refused(&bounded, &["code"]),
             [StatusExtractPlanError::RowBoundaries]
         );
 
@@ -1553,7 +1625,7 @@ mod tests {
         tasked_profile["actorKind"] = Value::from("agent");
         tasked_profile["requesterClients"] = serde_json::json!(["agent-client"]);
         tasked_profile["requiredPurposes"] = serde_json::json!(["record-review"]);
-        assert!(refused(&tasked, &[("code", "code")]).contains(&StatusExtractPlanError::TaskGrant));
+        assert!(refused(&tasked, &["code"]).contains(&StatusExtractPlanError::TaskGrant));
 
         let mut withheld = project();
         withheld["recordTypes"][ENTITY]["disclosureConditions"] = serde_json::json!({
@@ -1561,7 +1633,7 @@ mod tests {
                                "withhold": "record", "exemptProfiles": ["officer"]}
         });
         assert_eq!(
-            refused(&withheld, &[("code", "code")]),
+            refused(&withheld, &["code"]),
             [StatusExtractPlanError::RecordDisclosureCondition(
                 "hide-protected".to_owned()
             )]
@@ -1573,8 +1645,8 @@ mod tests {
                 &compile(&withheld),
                 ENTITY,
                 PROFILE,
-                vec![member("code", "code")],
-                member("status", "state"),
+                vec!["code".to_owned()],
+                "state".to_owned(),
             )
             .is_ok(),
             "an exempt profile reads every record"
@@ -1599,24 +1671,62 @@ mod tests {
         let mut unreadable = project();
         permission(&mut unreadable)["readableFields"] = serde_json::json!(["code", "region"]);
         assert_eq!(
-            refused(&unreadable, &[("code", "code")]),
+            refused(&unreadable, &["code"]),
             [StatusExtractPlanError::FieldNotReadable("state".to_owned())]
         );
 
         assert_eq!(
-            refused(&project(), &[("code", "missing")]),
-            [StatusExtractPlanError::UnknownField("missing".to_owned())]
+            refused(&project(), &["recordState"]),
+            [StatusExtractPlanError::UnknownField {
+                field: "recordState".to_owned(),
+                valid: ["code", "region", "state", "protected", "record_state"]
+                    .map(str::to_owned)
+                    .to_vec(),
+            }],
+            "an API name is not a field id, and the refusal lists the ids"
         );
+    }
+
+    #[test]
+    fn an_encrypted_field_is_refused_before_any_read() {
+        let mut encrypted = project();
+        let record_type = &mut encrypted["recordTypes"][ENTITY];
+        record_type["classification"] = Value::from("restricted");
+        record_type["fields"].as_array_mut().unwrap().push(
+            serde_json::json!({"id": "secret", "type": "string", "maximumLength": 64,
+                                     "classification": "restricted", "encrypted": true}),
+        );
+        for profile in [PROFILE, "officer"] {
+            encrypted["accessProfiles"][profile]["permissions"]["records"][0]["readableFields"]
+                .as_array_mut()
+                .unwrap()
+                .push(Value::from("secret"));
+        }
+        let registry = compile(&encrypted);
+        assert_eq!(
+            plan_errors(&registry, PROFILE, ENTITY, &["code"], "secret"),
+            [StatusExtractPlanError::EncryptedField("secret".to_owned())]
+        );
+        let Refusal::Tool(report) = refusal(vec![StatusExtractError::Plan(
+            StatusExtractPlanError::EncryptedField("secret".to_owned()),
+        )]) else {
+            panic!("a plan refusal is the command's own report");
+        };
+        assert_eq!(
+            report.diagnostics[0].code,
+            "data.status-extract.field.encrypted"
+        );
+        assert!(report.diagnostics[0].message.contains("secret"));
     }
 
     #[test]
     fn selectors_must_be_exactly_one_declared_unique_key() {
         assert_eq!(
-            refused(&project(), &[("region", "region")]),
+            refused(&project(), &["region"]),
             [StatusExtractPlanError::NotAUniqueKey]
         );
         assert_eq!(
-            refused(&project(), &[("code", "code"), ("region", "region")]),
+            refused(&project(), &["code", "region"]),
             [StatusExtractPlanError::NotAUniqueKey]
         );
 
@@ -1626,34 +1736,22 @@ mod tests {
             "when": [{"type": "field-is-not-null", "field": "region"}]
         }]);
         assert_eq!(
-            refused(&conditional, &[("code", "code")]),
+            refused(&conditional, &["code"]),
             [StatusExtractPlanError::NotAUniqueKey],
             "a key that holds only for some records does not key every line"
         );
     }
 
     #[test]
-    fn a_repeated_name_or_field_is_refused() {
+    fn a_repeated_field_is_refused() {
         assert_eq!(
-            refused(&project(), &[("code", "code"), ("code", "region")]),
-            [
-                StatusExtractPlanError::DuplicateName("code".to_owned()),
-                StatusExtractPlanError::NotAUniqueKey
-            ]
-        );
-        assert_eq!(
-            refused(&project(), &[("code", "code"), ("other", "code")]),
+            refused(&project(), &["code", "code"]),
             [StatusExtractPlanError::DuplicateField("code".to_owned())]
         );
         assert_eq!(
-            plan_errors(
-                &compile(&project()),
-                PROFILE,
-                ENTITY,
-                &[("code", "code")],
-                ("code", "state")
-            ),
-            [StatusExtractPlanError::DuplicateName("code".to_owned())]
+            plan_errors(&compile(&project()), PROFILE, ENTITY, &["code"], "code"),
+            [StatusExtractPlanError::DuplicateField("code".to_owned())],
+            "the status field cannot also be a selector field"
         );
     }
 
@@ -1661,23 +1759,11 @@ mod tests {
     fn an_unknown_record_type_or_profile_is_refused() {
         let registry = compile(&project());
         assert_eq!(
-            plan_errors(
-                &registry,
-                PROFILE,
-                "missing",
-                &[("code", "code")],
-                ("s", "state")
-            ),
+            plan_errors(&registry, PROFILE, "missing", &["code"], "state"),
             [StatusExtractPlanError::UnknownRecordType]
         );
         assert_eq!(
-            plan_errors(
-                &registry,
-                "missing",
-                ENTITY,
-                &[("code", "code")],
-                ("s", "state")
-            ),
+            plan_errors(&registry, "missing", ENTITY, &["code"], "state"),
             [StatusExtractPlanError::UnknownProfile]
         );
     }
@@ -1698,26 +1784,22 @@ mod tests {
             &consent,
             "food-targeting",
             "person",
-            &[("code", "person-code")],
-            ("district", "district")
+            &["person-code"],
+            "district"
         )
         .contains(&StatusExtractPlanError::ConsentRequirement));
 
         let membership = fixture("fixtures/organization-membership-access");
-        assert!(plan_errors(
-            &membership,
-            "member",
-            "facility",
-            &[("label", "label")],
-            ("status", "label")
-        )
-        .contains(&StatusExtractPlanError::MembershipBoundaries));
+        assert!(
+            plan_errors(&membership, "member", "facility", &["label"], "label")
+                .contains(&StatusExtractPlanError::MembershipBoundaries)
+        );
     }
 
     #[test]
     fn plan_refusals_name_the_profile_or_binding_part() {
         let Refusal::Tool(report) = refusal(
-            refused(&project(), &[("region", "region")])
+            refused(&project(), &["region"])
                 .into_iter()
                 .chain([StatusExtractPlanError::ExportNotAllowed])
                 .map(StatusExtractError::Plan)
@@ -1733,47 +1815,353 @@ mod tests {
         assert_eq!(
             named,
             [
-                ("data.status-extract.selector.not-unique-key", "selector"),
+                ("data.status-extract.field.not-unique-key", "field"),
                 ("data.status-extract.profile.export-not-allowed", "profile"),
             ]
         );
         assert!(report.diagnostics[1].message.contains("allowDataExport"));
     }
 
-    #[test]
-    fn a_record_without_a_projected_value_is_refused_by_name() {
-        let plan = StatusExtractPlan::from_compiled(
+    /// Keyed by `code`, with `record_state` (API name `recordState`) as the
+    /// status field.
+    fn keyed_plan() -> StatusExtractPlan {
+        StatusExtractPlan::from_compiled(
             &compile(&project()),
             ENTITY,
             PROFILE,
-            vec![member("record_code", "code")],
-            member("status", "state"),
+            vec!["code".to_owned()],
+            "record_state".to_owned(),
         )
-        .unwrap();
-        let record = |data: Value| RegistryRecord {
+        .unwrap()
+    }
+
+    fn record(data: Value) -> RegistryRecord {
+        RegistryRecord {
             record_id: "00000000-0000-4000-8000-000000000001".to_owned(),
             revision_id: "7".to_owned(),
             domain_data: serde_json::from_value(data).unwrap(),
             extensions: Default::default(),
-        };
+        }
+    }
+
+    #[test]
+    fn a_plan_reads_api_names_and_writes_field_ids() {
+        let plan = keyed_plan();
+        assert_eq!(
+            plan.api_fields().collect::<Vec<_>>(),
+            ["code", "recordState"]
+        );
+        assert_eq!(
+            plan.members()
+                .map(StatusExtractMember::projection_name)
+                .collect::<Vec<_>>(),
+            ["code", "record_state"]
+        );
+    }
+
+    #[test]
+    fn a_record_line_holds_exactly_the_named_fields_under_their_field_ids() {
         let line = record_line(
-            &plan,
-            &record(serde_json::json!({"code": "A-1", "state": "valid"})),
+            &keyed_plan(),
+            &record(serde_json::json!({"code": "A-1", "recordState": "valid", "region": "north"})),
         )
         .unwrap();
         assert_eq!(
             line,
-            b"{\"kind\":\"record\",\"revision\":7,\"projection\":{\"record_code\":\"A-1\",\"status\":\"valid\"}}\n"
+            b"{\"kind\":\"record\",\"revision\":7,\"projection\":{\"code\":\"A-1\",\"record_state\":\"valid\"}}\n",
+            "keyed by field id, with no other member even when the API serves more"
         );
+    }
+
+    #[test]
+    fn a_null_selector_or_status_is_written_as_null() {
+        let line = record_line(
+            &keyed_plan(),
+            &record(serde_json::json!({"code": null, "recordState": null})),
+        )
+        .unwrap();
+        assert_eq!(
+            line,
+            b"{\"kind\":\"record\",\"revision\":7,\"projection\":{\"code\":null,\"record_state\":null}}\n"
+        );
+    }
+
+    #[test]
+    fn a_record_answer_without_a_planned_field_is_refused_by_field_id() {
         for data in [
             serde_json::json!({"code": "A-1"}),
-            serde_json::json!({"code": "A-1", "state": null}),
+            serde_json::json!({"code": "A-1", "record_state": "valid"}),
         ] {
             assert!(matches!(
-                record_line(&plan, &record(data)),
-                Err(StatusExtractError::FieldAbsent { name }) if name == "status"
+                record_line(&keyed_plan(), &record(data)),
+                Err(StatusExtractError::FieldAbsent { field }) if field == "record_state"
             ));
         }
+    }
+
+    const SELECTOR_CANARY: &str = "SELECTOR-VALUE-MUST-NOT-LEAK";
+    const STATUS_CANARY: &str = "STATUS-VALUE-MUST-NOT-LEAK";
+
+    #[test]
+    fn refusals_and_reports_carry_no_record_value() {
+        let plan = keyed_plan();
+        let mut errors = Vec::new();
+        for data in [
+            serde_json::json!({"code": SELECTOR_CANARY}),
+            serde_json::json!({"recordState": STATUS_CANARY}),
+        ] {
+            errors.push(record_line(&plan, &record(data)).unwrap_err());
+        }
+        let mut revision =
+            record(serde_json::json!({"code": SELECTOR_CANARY, "recordState": STATUS_CANARY}));
+        revision.revision_id = SELECTOR_CANARY.to_owned();
+        errors.push(record_line(&plan, &revision).unwrap_err());
+        let Refusal::Tool(report) = refusal(errors) else {
+            panic!("a run refusal is the command's own report");
+        };
+        let rendered = serde_json::to_string(&report).unwrap();
+        assert!(!rendered.contains(SELECTOR_CANARY) && !rendered.contains(STATUS_CANARY));
+
+        let success = StatusExtractSuccessReport {
+            ok: true,
+            command: COMMAND,
+            package_revision: "sha256:package".to_owned(),
+            registry_revision: "sha256:registry".to_owned(),
+            entity_id: ENTITY.to_owned(),
+            profile_id: PROFILE.to_owned(),
+            extract_id: "20261218T000000Z-0000000000000000".to_owned(),
+            mapping: "entry-status".to_owned(),
+            publisher: "https://registry.example.test".to_owned(),
+            published_at: "2026-12-18T00:00:00Z".to_owned(),
+            media_type: STATUS_EXTRACT_MEDIA_TYPE,
+            record_count: 1,
+            byte_length: 1,
+            sha256: "0".repeat(64),
+        };
+        assert_eq!(
+            serde_json::to_value(&success)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            [
+                "byteLength",
+                "command",
+                "extractId",
+                "mapping",
+                "mediaType",
+                "ok",
+                "packageRevision",
+                "profileId",
+                "publishedAt",
+                "publisher",
+                "recordCount",
+                "recordType",
+                "registryRevision",
+                "sha256"
+            ],
+            "the report names the file and never a value from it"
+        );
+        let mut json = Vec::new();
+        let mut text = Vec::new();
+        let mut stderr = Vec::new();
+        let _ = write_success(&success, OutputFormat::Json, &mut json, &mut stderr);
+        let _ = write_success(&success, OutputFormat::Human, &mut text, &mut stderr);
+        let report: Value = serde_json::from_slice(&json).unwrap();
+        assert_eq!(report["registryRevision"], "sha256:registry");
+        assert!(String::from_utf8(text)
+            .unwrap()
+            .contains("registry revision"));
+        assert!(stderr.is_empty());
+    }
+
+    fn diagnostic_of(error: StatusExtractError) -> crate::ToolDiagnostic {
+        let mut diagnostics = diagnostics(error);
+        assert_eq!(diagnostics.len(), 1);
+        diagnostics.remove(0)
+    }
+
+    #[test]
+    fn interruptions_and_unavailable_answers_are_operational() {
+        for error in [
+            StatusExtractError::Interrupted,
+            StatusExtractError::Data(DataLifecycleError::Transport),
+            StatusExtractError::SnapshotUnavailable,
+            StatusExtractError::DirectorySync { removed: true },
+            StatusExtractError::Refused {
+                status: 503,
+                code: None,
+            },
+        ] {
+            let diagnostic = diagnostic_of(error);
+            assert!(
+                crate::tool_diagnostic_is_operational(&diagnostic),
+                "{} exits 3",
+                diagnostic.code
+            );
+        }
+        for error in [
+            StatusExtractError::Authentication,
+            StatusExtractError::OutputExists,
+            StatusExtractError::Response,
+        ] {
+            let diagnostic = diagnostic_of(error);
+            assert!(
+                !crate::tool_diagnostic_is_operational(&diagnostic),
+                "{} is a refusal",
+                diagnostic.code
+            );
+        }
+    }
+
+    #[test]
+    fn an_unavailable_snapshot_names_no_cause_it_cannot_know() {
+        let diagnostic = diagnostic_of(StatusExtractError::SnapshotUnavailable);
+        assert_eq!(diagnostic.code, "data.status-extract.snapshot.unavailable");
+        let rendered = serde_json::to_string(&diagnostic).unwrap();
+        assert!(!rendered.contains("rebaseline") && !rendered.contains("erase"));
+    }
+
+    #[test]
+    fn the_served_revision_is_read_from_the_registry_document() {
+        assert_eq!(
+            served_revision_from(br#"{"id":"r","revision":"sha256:abc","recordTypes":[]}"#)
+                .unwrap(),
+            "sha256:abc"
+        );
+        for document in [
+            &b"{}"[..],
+            br#"{"revision":""}"#,
+            br#"{"revision":1}"#,
+            b"not json",
+        ] {
+            assert!(matches!(
+                served_revision_from(document),
+                Err(StatusExtractError::Response)
+            ));
+        }
+    }
+
+    #[test]
+    fn a_package_mismatch_names_both_sources_and_both_revisions() {
+        let diagnostic = diagnostic_of(StatusExtractError::PackageMismatch {
+            package: "sha256:local".to_owned(),
+            served: "sha256:served".to_owned(),
+        });
+        assert_eq!(diagnostic.code, "data.status-extract.package-mismatch");
+        assert!(!crate::tool_diagnostic_is_operational(&diagnostic));
+        for part in ["--package", "--breg-url", "sha256:local", "sha256:served"] {
+            assert!(diagnostic.message.contains(part), "{part}");
+        }
+    }
+
+    fn header() -> ExtractHeader<'static> {
+        ExtractHeader {
+            kind: "header",
+            schema: STATUS_EXTRACT_SCHEMA,
+            extract_id: "20261218T000000Z-0000000000000000",
+            publisher: "https://registry.example.test",
+            mapping: "entry-status",
+            published_at: "2026-12-18T00:00:00Z",
+        }
+    }
+
+    fn entries(directory: &Path) -> Vec<String> {
+        std::fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_published_extract_whose_directory_cannot_be_synced_is_removed() {
+        let scratch = tempfile::tempdir().unwrap();
+        let output = scratch.path().join("extract.jsonl");
+        let mut writer =
+            ExtractWriter::create(resolve_write_destination(&output).unwrap(), &header()).unwrap();
+        writer
+            .record(b"{\"kind\":\"record\",\"revision\":1,\"projection\":{}}\n")
+            .unwrap();
+        let synced = std::cell::Cell::new(false);
+        let error = writer
+            .finish_with(|_| {
+                synced.set(true);
+                Err(DataLifecycleError::Output)
+            })
+            .unwrap_err();
+        assert!(synced.get(), "the sync runs after the link");
+        assert!(matches!(
+            error,
+            StatusExtractError::DirectorySync { removed: true }
+        ));
+        assert!(!output.exists());
+        assert!(entries(scratch.path()).is_empty(), "no temporary remains");
+    }
+
+    #[test]
+    fn a_finished_extract_is_owner_only_and_matches_its_digest() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let output = scratch.path().join("extract.jsonl");
+        let mut writer =
+            ExtractWriter::create(resolve_write_destination(&output).unwrap(), &header()).unwrap();
+        writer
+            .record(b"{\"kind\":\"record\",\"revision\":1,\"projection\":{}}\n")
+            .unwrap();
+        let written = writer.finish_with(|_| Ok(())).unwrap();
+        let bytes = std::fs::read(&output).unwrap();
+        assert_eq!(written.record_count, 1);
+        assert_eq!(written.byte_length, bytes.len() as u64);
+        assert_eq!(
+            written.sha256,
+            Sha256::digest(&bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        );
+        assert!(bytes.ends_with(b"{\"kind\":\"trailer\",\"recordCount\":1}\n"));
+        assert_eq!(
+            std::fs::metadata(&output).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(entries(scratch.path()), ["extract.jsonl"]);
+    }
+
+    #[test]
+    fn a_dropped_writer_removes_its_temporary() {
+        let scratch = tempfile::tempdir().unwrap();
+        let output = scratch.path().join("extract.jsonl");
+        let writer =
+            ExtractWriter::create(resolve_write_destination(&output).unwrap(), &header()).unwrap();
+        assert_eq!(entries(scratch.path()).len(), 1);
+        drop(writer);
+        assert!(entries(scratch.path()).is_empty());
+    }
+
+    #[test]
+    fn a_shared_access_token_file_is_refused_before_any_request() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let token = scratch.path().join("token");
+        std::fs::write(&token, b"synthetic-token").unwrap();
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let settings = TokenSettings {
+            access_token_file: Some(token.as_path()),
+            ..settings()
+        };
+        assert!(matches!(
+            Credentials::resolve(&settings, PeerPolicy::AcceptDevelopmentPeer),
+            Err(StatusExtractError::AccessTokenFile)
+        ));
+        assert_eq!(
+            diagnostic_of(StatusExtractError::AccessTokenFile).code,
+            "data.status-extract.access-token-file.refused"
+        );
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(Credentials::resolve(&settings, PeerPolicy::AcceptDevelopmentPeer).is_ok());
     }
 
     #[test]

@@ -1505,7 +1505,43 @@ pub(crate) fn read_access_token(path: &Path) -> Result<String, DataLifecycleErro
     }
     let bytes =
         read_bounded_regular(path, MAX_TOKEN_BYTES).map_err(|_| DataLifecycleError::Token)?;
-    let token = std::str::from_utf8(&bytes).map_err(|_| DataLifecycleError::Token)?;
+    parse_access_token(&bytes)
+}
+
+/// Read the access token as [`read_access_token`] does, from a file this
+/// user owns, that no other user can read, and that has a single link: the
+/// file is a bearer credential. The checks apply to the file opened, and the
+/// token is read from that same file.
+pub(crate) fn read_owner_only_access_token(path: &Path) -> Result<String, DataLifecycleError> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    if !path.is_absolute() {
+        return Err(DataLifecycleError::Token);
+    }
+    let entry = SafeEntry::resolve(path).map_err(|_| DataLifecycleError::Token)?;
+    let file = entry.open_read().map_err(|_| DataLifecycleError::Token)?;
+    let metadata = file.metadata().map_err(|_| DataLifecycleError::Token)?;
+    if !metadata.is_file()
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.mode() & 0o077 != 0
+        || metadata.nlink() != 1
+        || metadata.len() == 0
+        || metadata.len() > MAX_TOKEN_BYTES
+    {
+        return Err(DataLifecycleError::Token);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_TOKEN_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| DataLifecycleError::Token)?;
+    if bytes.len() as u64 > MAX_TOKEN_BYTES {
+        return Err(DataLifecycleError::Token);
+    }
+    parse_access_token(&bytes)
+}
+
+fn parse_access_token(bytes: &[u8]) -> Result<String, DataLifecycleError> {
+    let token = std::str::from_utf8(bytes).map_err(|_| DataLifecycleError::Token)?;
     let token = token.trim_end_matches(['\r', '\n']);
     if token.is_empty()
         || token.len() > MAX_TOKEN_BYTES as usize
@@ -1826,6 +1862,41 @@ mod tests {
 
     use super::*;
     use registry_breg::data::execute_export_page;
+
+    #[test]
+    fn an_owner_only_access_token_file_is_read_and_a_shared_one_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let token = scratch.path().join("token");
+        fs::write(&token, b"synthetic-token\n").unwrap();
+        fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            read_owner_only_access_token(&token).unwrap(),
+            "synthetic-token"
+        );
+        for mode in [0o640, 0o604, 0o644] {
+            fs::set_permissions(&token, fs::Permissions::from_mode(mode)).unwrap();
+            assert!(
+                matches!(
+                    read_owner_only_access_token(&token),
+                    Err(DataLifecycleError::Token)
+                ),
+                "mode {mode:o}"
+            );
+        }
+        fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
+        let second_link = scratch.path().join("token-link");
+        fs::hard_link(&token, &second_link).unwrap();
+        assert!(matches!(
+            read_owner_only_access_token(&token),
+            Err(DataLifecycleError::Token)
+        ));
+        assert!(matches!(
+            read_owner_only_access_token(Path::new("token")),
+            Err(DataLifecycleError::Token)
+        ));
+    }
 
     #[test]
     fn a_development_peer_ingestion_answer_keeps_its_refusal_kind() {
