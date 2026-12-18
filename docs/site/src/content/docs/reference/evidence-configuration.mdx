@@ -123,7 +123,11 @@ or upgrades the `evidence_status` schema in that database, then serves with the 
 migration role needs `CREATE` on the database. The runtime role needs to read and write the
 tables in `evidence_status`. If the database cannot be reached or migrated, startup stops with
 exit code 3 and `evidence.deployment.credential-status-unavailable`, naming no value. TLS is
-verified by default, against the platform's roots or the optional `caBundleRef`.
+verified by default, against the platform's roots or the optional `caBundleRef`. `rstack dev`
+generates the status keys but starts no status database, so point `credentialStatus.database`
+at a PostgreSQL you run. With status on, the starter's `adult-status-route` journey still asks for
+the signed JWS, so `rstack dev` reports `"request-adult-status" expected HTTP 200, observed 403`
+and exits 1 after ready: remove that step from `dev-journeys.yaml`.
 
 Evidence then serves each status list at `GET /status/v1/lists/{list-id}` on its main listener,
 with no authentication and its own rate limit. Credentials name that URL on the origin of

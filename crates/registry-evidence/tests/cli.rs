@@ -5350,10 +5350,17 @@ fn serve_names_why_the_audit_boundary_refused_to_initialize() {
             "evidence.posture.local-assurance"
         );
         assert_eq!(setting["fields"]["pointer"], "/assuranceProfile");
-        assert_eq!(
-            lines.collect::<String>(),
-            case.expected,
-            "{}: unexpected diagnostic",
+        // The class line is unchanged; the check diagnostic with its code
+        // and fix follows it.
+        let rest = lines.collect::<String>();
+        assert!(
+            rest.starts_with(case.expected),
+            "{}: unexpected diagnostic\n{rest}",
+            case.label
+        );
+        assert!(
+            rest.contains("[evidence.deployment.audit-"),
+            "{}: no audit diagnostic code\n{rest}",
             case.label
         );
     }
@@ -8942,6 +8949,66 @@ fn a_requirement_declaring_credential_status_starts_against_its_status_database(
         "{stderr}"
     );
     assert!(!stderr.contains("issuing is not available"), "{stderr}");
+    assert!(!stderr.contains("127.0.0.1"), "{stderr}");
+}
+
+/// `serve` refused for want of a status key keeps its class line and adds
+/// the code, the member and the fix, and exits 1.
+#[test]
+fn serve_names_a_missing_status_key_with_its_member_and_fix() {
+    let deployment = stage_credential_status_deployment();
+    declare_credential_status(&deployment);
+    deployment.remove("secrets/status-pseudonym-key");
+    deployment.seal();
+    let output = invoke(&deployment.path("runtime.yaml"), &["serve"]);
+    deployment.unseal();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("evidence: runtime credential status initialization failed"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("evidence.deployment.invalid-input"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("/credentialStatus/pseudonymKeys/current/keyRef"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("Provision the secret the credentialStatus member's reference names"),
+        "{stderr}"
+    );
+}
+
+/// `serve` refused for an unreachable status database keeps its class line,
+/// adds `evidence.deployment.credential-status-unavailable` with the fix, and
+/// exits 3 as `check` does.
+#[test]
+fn serve_names_an_unreachable_status_database_and_exits_3() {
+    let deployment = stage_credential_status_deployment();
+    declare_credential_status(&deployment);
+    for member in ["status-runtime-url", "status-migration-url"] {
+        deployment.write_secret(member, "postgresql://evidence@127.0.0.1:1/evidence");
+    }
+    deployment.seal();
+    let output = invoke(&deployment.path("runtime.yaml"), &["serve"]);
+    deployment.unseal();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(3), "{stderr}");
+    assert!(
+        stderr.contains("evidence: the credential status database is unavailable"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("evidence.deployment.credential-status-unavailable"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("Point credentialStatus.database at a PostgreSQL"),
+        "{stderr}"
+    );
     assert!(!stderr.contains("127.0.0.1"), "{stderr}");
 }
 
