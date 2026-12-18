@@ -9550,6 +9550,69 @@ mod credential_status_commands {
         })
     }
 
+    /// While another credential-status command holds the companion audit
+    /// file, a change says so and writes nothing.
+    #[test]
+    fn a_change_names_the_credential_status_command_holding_the_audit_file() {
+        use registry_evidence::audit::EvidenceAuditLog;
+        use registry_platform_audit::{AuditDestination, FileDestination};
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let url = runtime.block_on(fresh_database());
+        let deployment = stage_credential_status_deployment();
+        declare_credential_status(&deployment);
+        deployment.replace(
+            "runtime.yaml",
+            "    migrationUrlRef: secret:file/status-migration-url\n",
+            "    migrationUrlRef: secret:file/status-migration-url\n    transport: loopback-plaintext\n",
+        );
+        for member in ["status-runtime-url", "status-migration-url"] {
+            deployment.write_secret(member, &url);
+        }
+        let companion = AuditDestination::File(
+            FileDestination::new(deployment.path("audit.jsonl"))
+                .expect("the audit destination is valid"),
+        )
+        .for_process("credential-status")
+        .expect("the companion destination derives");
+        let holder = runtime
+            .block_on(EvidenceAuditLog::initialize(
+                companion,
+                b"audit-hash-secret-32-bytes-minimum-value".to_vec(),
+                1,
+                registry_platform_config::Posture::Production,
+            ))
+            .expect("the other command's audit writer initializes");
+
+        let mut arguments = vec!["--requirement", "adult-status"];
+        let selector_arguments: Vec<String> = selectors()
+            .into_iter()
+            .flat_map(|selector| ["--selector".to_owned(), selector])
+            .collect();
+        arguments.extend(selector_arguments.iter().map(String::as_str));
+        arguments.extend([
+            "--operator-reference",
+            OPERATOR,
+            "--case-reference",
+            CASE,
+            "--reason",
+            "lost-device",
+        ]);
+        deployment.seal();
+        let output =
+            invoke_credential_status(&deployment.path("runtime.yaml"), "suspend", &arguments);
+        deployment.unseal();
+
+        assert_eq!(output.status.code(), Some(3));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "evidence: another credential-status invocation holds the single-writer lock on \
+             its companion audit file; wait for it to finish before starting this one\n"
+        );
+        drop(holder);
+    }
+
     #[test]
     fn an_operator_changes_status_through_the_evidence_binary() {
         let runtime = tokio::runtime::Runtime::new().unwrap();
