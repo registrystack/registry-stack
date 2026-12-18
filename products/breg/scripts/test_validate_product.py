@@ -74,7 +74,10 @@ class BRegProductCatalogTests(unittest.TestCase):
         )
         extension_rows = matrix["invariants"][24:]
         self.assertEqual(
-            [f"BREG-NEG-{index:02d}" for index in range(25, 316) if index not in {61, 62}],
+            [
+                identifier.replace("BREG-SEC-", "BREG-NEG-")
+                for identifier in VALIDATOR.SECURITY_INVARIANT_IDS[24:]
+            ],
             [invariant["negativeId"] for invariant in extension_rows],
         )
         for invariant in extension_rows:
