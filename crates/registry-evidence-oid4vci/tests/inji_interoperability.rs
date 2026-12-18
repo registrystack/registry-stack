@@ -1346,8 +1346,33 @@ async fn collect_and_present(document: Value) -> Value {
     let credential = credentials[0]["credential"]
         .as_str()
         .expect("the first credential is text");
+    assert_signed_by_the_provider_not_the_delivery_host(credential);
     verify_presentation(credential, &first, &issuer, &relying_policy);
     metadata
+}
+
+/// The adapter delivers the credential unchanged, so its signed `iss` stays
+/// the Evidence `providedBy`, not the delivery host's credential issuer. A
+/// status list a credential names must sit on the origin of this `iss`, so the
+/// delivery host can never name the list a relying party fetches.
+fn assert_signed_by_the_provider_not_the_delivery_host(credential: &str) {
+    let issuer_jwt = credential
+        .split('~')
+        .next()
+        .expect("an SD-JWT VC starts with its issuer-signed JWT");
+    let payload = issuer_jwt
+        .split('.')
+        .nth(1)
+        .expect("the issuer-signed JWT has a payload");
+    let payload: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(payload)
+            .expect("the payload is base64url"),
+    )
+    .expect("the payload is JSON");
+    let provided_by: Value = serde_json::from_str(DEFINITIONS).expect("the definitions are JSON");
+    assert_eq!(payload["iss"], provided_by["providedBy"]);
+    assert_ne!(payload["iss"], CREDENTIAL_ISSUER);
 }
 
 #[tokio::test]
