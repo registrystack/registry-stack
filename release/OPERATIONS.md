@@ -603,6 +603,32 @@ mirror metadata by hand. Review release notes and migration guidance before
 running it: the command preserves human review dates and the CLI publication
 record. `registry-release prepare` remains the final planner; it validates the
 prepared tree without editing it and cannot pass until the archive lock exists.
+Before requesting review, check the prepared branch against this list. None
+of these is enforced by a tool yet, so the reviewer reads them:
+
+- [ ] Archived source links name the release being prepared:
+      `grep -n 'blob/main\|tree/main' release/notes/<version>.md` prints nothing.
+- [ ] `docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx` names
+      the floor `FORWARD_PATH_FLOOR` in `release/scripts/rehearse-upgrade.py`
+      and the builds `release-upgrade-rehearsal.yml` uses.
+- [ ] `git diff <previous tag> -- products/*/CHANGELOG.md`: each changed
+      changelog has a heading for this release.
+- [ ] Each changed `release/security/*-advisory-baseline.json` names the exact
+      evidence run and its `reference_source_revision`, and the handoff
+      repeats both.
+- [ ] The activation commands in `release/notes/<version>.md` define
+      `SUCCESSOR_PACKAGE` as `BUILD_DIR/package`, take `SUCCESSOR_DIGEST` from
+      the digest `bregctl package` prints, and match `upgrade-and-retire.mdx`.
+- [ ] Every operator-visible change in the `draft-notes` PR list is in
+      `release/notes/<version>.md`, with development previews marked as such.
+- [ ] The latest scheduled `RegistryStack CI` run passed `TypeScript live
+      against running products`. Its "Run live Node, Deno and Chromium tests"
+      step prints `ℹ skipped` for each live matrix: record that count. A pull
+      request never runs this job.
+- [ ] Each `BREAKING` changelog line that makes a runtime file refuse to load
+      has migration notes in `release/notes/<version>.md`, and the upgrade
+      rehearsal or a recorded manual run uses that product's runtime file.
+
 Do not mix release-workflow or release-tool implementation changes into this PR. Merge
 after the rehearsal and protected checks pass. The merge commit is the intended
 candidate source. The exact protected-main revision accepted by
@@ -1880,6 +1906,14 @@ selector. If this step is skipped, the next release preparation fails `npm test`
 and `validate-docsets`, and the Pages deployment fails once a published release
 other than that newest candidate is newer than the selector, until every
 published release before it is promoted.
+
+Once the release is published, run the archive tutorial
+[Review an application and send an approval notice](../docs/site/src/content/docs/tutorials/review-an-application-and-send-a-notice.mdx)
+from the published assets, the published unified Python client and the
+release's source archive, once on Linux amd64 and once on macOS arm64. Record
+both results in the publication record PR. Its page test runs from a checkout
+and skips asset preparation, and the candidate reference host proves the same
+workflow from images on Linux only, so nothing else checks this path.
 
 ## Failure handling
 
