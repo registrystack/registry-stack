@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use registry_evidence_verifier::{
     model::{Evidence, PublicValue},
+    status_list::StatusOutcome,
     verifier::ExpectedSubjectDocument,
 };
 use serde::{Deserialize, Serialize};
@@ -165,6 +166,7 @@ pub struct VerifiedAssertion {
     values: BTreeMap<String, PublicValue>,
     subject_continuity: SubjectContinuity,
     retained_verification: RetainedEvidenceVerification,
+    credential_status: Option<StatusOutcome>,
 }
 
 #[derive(Clone)]
@@ -175,6 +177,7 @@ pub struct VerifiedAudienceScopedCredential {
     values: BTreeMap<String, PublicValue>,
     subject_continuity: SubjectContinuity,
     retained_verification: RetainedEvidenceVerification,
+    credential_status: Option<StatusOutcome>,
 }
 
 pub enum VerifiedAudienceScopedEvidence {
@@ -289,6 +292,14 @@ macro_rules! verified_accessors {
             #[must_use]
             pub fn retained_verification(&self) -> &RetainedEvidenceVerification {
                 &self.retained_verification
+            }
+            /// The credential status this result was verified with, as
+            /// [`VerifiedEvidence::credential_status`] reports it. `None` for a
+            /// credential without a status reference, which includes every
+            /// signed JWS assertion.
+            #[must_use]
+            pub fn credential_status(&self) -> Option<StatusOutcome> {
+                self.credential_status
             }
         }
     };
@@ -592,6 +603,7 @@ pub(crate) fn progressive_result(
                 values,
                 subject_continuity: continuity,
                 retained_verification,
+                credential_status: verified.credential_status,
             },
         )),
         EvidenceResponseFormat::SdJwtVc => {
@@ -606,6 +618,7 @@ pub(crate) fn progressive_result(
                     values,
                     subject_continuity: continuity,
                     retained_verification,
+                    credential_status: verified.credential_status,
                 },
             ))
         }

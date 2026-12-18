@@ -201,6 +201,14 @@ A verified result's `credential_status` is `"valid"` or, under `"accept"`,
 reference. Request batch members are signed JWS assertions, which carry no
 status, so a batch never fetches a list.
 
+A progressive `request()` result, `VerifiedAssertion` or
+`VerifiedAudienceScopedCredential`, reports the same word as
+`credential_status`, which is `None` for a credential without a status
+reference, every signed JWS assertion included. A client built with
+`from_profile()` or `from_profile_with_authorization()` takes no status
+settings, so its `request()` refuses an unavailable status and reads at most
+1048576 bytes of list.
+
 ### Panics
 
 PyO3 already catches panics that cross the FFI boundary: every generated

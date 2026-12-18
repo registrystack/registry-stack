@@ -199,6 +199,7 @@ test('every native progressive result getter is wrapped', () => {
   assert.deepEqual(ownGetterNames(native.AudienceScopedResult.prototype).sort(), [
     'assertion',
     'credential',
+    'credentialStatus',
     'evidence',
     'responseFormat',
     'retainedVerification',

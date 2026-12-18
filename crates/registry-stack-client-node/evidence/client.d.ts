@@ -93,12 +93,19 @@ export interface ProgressiveVerifiedResult {
 export interface ProgressiveVerifiedAssertion extends ProgressiveVerifiedResult {
   readonly assertion: Buffer
   readonly credential: null
+  /** A signed JWS assertion carries no status reference. */
+  readonly credentialStatus: null
 }
 
 /** An SD-JWT VC result. The assertion member of the native result is `null`. */
 export interface ProgressiveVerifiedAudienceScopedCredential extends ProgressiveVerifiedResult {
   readonly assertion: null
   readonly credential: string
+  /**
+   * `valid`, or `unavailable` when the client accepts an unavailable status;
+   * `null` for a credential without a status reference.
+   */
+  readonly credentialStatus: 'valid' | 'suspended' | 'revoked' | 'unavailable' | null
 }
 
 export type ProgressiveResult =

@@ -416,7 +416,11 @@ class SubjectContinuity:
     receipt: SubjectBindingReceipt
 
 class VerifiedAssertion:
-    """A locally verified signed JWS assertion, retaining its exact bytes."""
+    """A locally verified signed JWS assertion, retaining its exact bytes.
+
+    `credential_status` is always `None`: a signed JWS assertion carries no
+    status reference.
+    """
 
     evidence: Any
     trace_id: Optional[str]
@@ -425,9 +429,16 @@ class VerifiedAssertion:
     subject_continuity: SubjectContinuity
     assertion: bytes
     retained_verification: bytes
+    credential_status: Optional[Literal["valid", "suspended", "revoked", "unavailable"]]
 
 class VerifiedAudienceScopedCredential:
-    """A locally verified audience-scoped SD-JWT VC response."""
+    """A locally verified audience-scoped SD-JWT VC response.
+
+    `credential_status` is the status of a credential that carries a status
+    reference: `"valid"`, or `"unavailable"` when the client accepts an
+    unavailable status. Suspended and revoked credentials never verify. It is
+    `None` for a credential without one.
+    """
 
     evidence: Any
     trace_id: Optional[str]
@@ -436,6 +447,7 @@ class VerifiedAudienceScopedCredential:
     subject_continuity: SubjectContinuity
     credential: str
     retained_verification: bytes
+    credential_status: Optional[Literal["valid", "suspended", "revoked", "unavailable"]]
 
 def verify_retained(context: bytes, response: bytes) -> VerifiedEvidence:
     """Verify retained bytes as a current decision without network I/O."""

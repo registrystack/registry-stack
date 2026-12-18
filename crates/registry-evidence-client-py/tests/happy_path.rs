@@ -1081,3 +1081,247 @@ fn a_credential_without_status_reports_no_credential_status() {
         },
     );
 }
+
+/// The client key the progressive profile authenticates with: a synthetic
+/// P-256 key, handed to `from_profile` in memory.
+fn profile_client_key() -> serde_json::Value {
+    serde_json::json!({
+        "kty": "EC", "crv": "P-256", "alg": "ES256",
+        "kid": "_QkPweRjMZxmIHnz7v8tj3coTKx-90L2LRsZbkeP_Bo",
+        "d": "MInq88dvxx-e1-MEfmdes4I6Gt2QbsKoEmYyk2j0Oj4",
+        "x": "3kpzAK6fK6xyfqbdp0HvfZCqfgz7MajMviKyM6bsNE4",
+        "y": "GkSdSn8xqge52rp9Sv-4qPaw1Q9TJ2eMUyY22flavLU",
+    })
+}
+
+/// Run one progressive `request()` against a stub deployment whose evidence
+/// route answers with `answer(request_nonce, signing_key)`, through a client
+/// built from a profile, and hand the outcome to `inspect`.
+fn progressive_outcome<R>(
+    response_format: &str,
+    provided_by: &str,
+    answer: fn(&str, &SigningKey) -> (Vec<u8>, &'static str),
+    inspect: impl FnOnce(Python<'_>, PyResult<Bound<'_, PyAny>>) -> R,
+) -> R {
+    let signing_key = fresh_signing_key();
+    let runtime = tokio::runtime::Runtime::new().expect("the stub's runtime starts");
+    let server = runtime.block_on(MockServer::start());
+    let origin = server.uri();
+    let json = |body: serde_json::Value, media: &str| {
+        ResponseTemplate::new(200)
+            .insert_header("traceparent", TRACEPARENT)
+            .set_body_raw(body.to_string(), media)
+    };
+    let revision = format!("sha256:{}", "0".repeat(64));
+    let contracts = serde_json::json!({
+        "apiVersion": "id.registrystack.org/formats/evidence/client-contracts/v1",
+        "kind": "EvidenceClientContracts",
+        "assuranceProfile": "local",
+        "audience": "urn:example:audience",
+        "issuedBy": "urn:example:issuer",
+        "providedBy": provided_by,
+        "definitions": [{
+            "handle": "status-holds",
+            "requirement": "urn:example:requirement:v1",
+            "configurationRevision": revision,
+            "kind": "criterion",
+            "evidenceType": "urn:example:evidence-type:v1",
+            "purpose": "example-purpose",
+            "responseFormats": [response_format],
+            "referenceFrameworks": ["urn:example:framework:v1"],
+            "subjects": [{
+                "role": "subject",
+                "cardinality": "one",
+                "selector": {
+                    "profile": "national-id",
+                    "valueOrigin": "request",
+                    "maximumAggregateBytes": 64,
+                    "fields": [{"type": "string", "name": "record_reference", "minimumBytes": 1, "maximumBytes": 64}]
+                }
+            }],
+            "concepts": [{"handle": "status-holds", "concept": "urn:example:concept:status-holds", "required": true, "form": {"type": "boolean"}}]
+        }]
+    });
+    runtime.block_on(async {
+        Mock::given(method("GET"))
+            .and(path_matcher("/.well-known/oauth-protected-resource"))
+            .respond_with(
+                json(
+                    serde_json::json!({
+                        "resource": origin, "authorization_servers": [origin],
+                        "jwks_uri": format!("{origin}/.well-known/evidence/jwks.json"),
+                        "bearer_methods_supported": ["header"],
+                    }),
+                    "application/json",
+                )
+                .insert_header("registry-posture", "development"),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_matcher("/.well-known/oauth-authorization-server"))
+            .respond_with(json(
+                serde_json::json!({
+                    "issuer": origin, "token_endpoint": format!("{origin}/token"),
+                    "grant_types_supported": ["client_credentials"],
+                    "token_endpoint_auth_methods_supported": ["private_key_jwt"],
+                }),
+                "application/json",
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_matcher("/.well-known/evidence/jwks.json"))
+            .respond_with(json(
+                trusted_jwks_json(&signing_key),
+                "application/jwk-set+json",
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path_matcher("/token"))
+            .respond_with(json(
+                serde_json::json!({
+                    "access_token": "profile-token", "token_type": "Bearer",
+                    "expires_in": 300, "scope": "evidence:invoke",
+                }),
+                "application/json",
+            ))
+            .mount(&server)
+            .await;
+        let answering_key = signing_key.clone();
+        Mock::given(method("POST"))
+            .and(path_matcher("/v1/evidence"))
+            .respond_with(move |request: &wiremock::Request| {
+                let body: serde_json::Value =
+                    serde_json::from_slice(&request.body).expect("the request is JSON");
+                let nonce = body["requestNonce"]
+                    .as_str()
+                    .expect("the request carries a nonce");
+                let (payload, media) = answer(nonce, &answering_key);
+                ResponseTemplate::new(200)
+                    .insert_header("traceparent", TRACEPARENT)
+                    .set_body_raw(payload, media)
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+    });
+
+    let directory = std::env::temp_dir().join(format!(
+        "evidence-py-progressive-status-{}-{}",
+        std::process::id(),
+        response_format
+    ));
+    fs::create_dir_all(&directory).expect("the profile directory is created");
+    fs::write(
+        directory.join("reviewed-contracts.json"),
+        contracts.to_string(),
+    )
+    .expect("the contracts are written");
+    let profile_path = directory.join("client.json");
+    fs::write(
+        &profile_path,
+        serde_json::json!({
+            "apiVersion": "id.registrystack.org/formats/evidence/client-profile/v1",
+            "kind": "EvidenceClientProfile", "baseUrl": origin, "clientId": "profile-client",
+            "privateKey": {"type": "environment", "variable": "UNUSED_PROGRESSIVE_STATUS_KEY"},
+            "trust": {"type": "local-loopback-discovery"},
+            "contracts": {"type": "reviewed", "file": "reviewed-contracts.json"},
+            "oauth": {
+                "clientAssertionAudience": origin, "resource": "urn:registry:evidence",
+                "scopes": ["evidence:invoke"],
+            },
+            "expected": {"definitions": {"status-holds": {
+                "configurationRevision": revision,
+                "evidenceType": "urn:example:evidence-type:v1",
+                "purpose": "example-purpose", "assuranceProfile": "local",
+                "responseFormat": response_format,
+            }}},
+        })
+        .to_string(),
+    )
+    .expect("the profile is written");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        for file in ["client.json", "reviewed-contracts.json"] {
+            fs::set_permissions(directory.join(file), fs::Permissions::from_mode(0o600))
+                .expect("the file mode is set");
+        }
+    }
+
+    let outcome = Python::attach(|py| {
+        let module = evidence_client_module(py);
+        let client = module
+            .getattr("EvidenceClient")
+            .expect("the class exists")
+            .call_method1(
+                "from_profile",
+                (
+                    profile_path.to_str().expect("the path is UTF-8"),
+                    python_json(py, &profile_client_key()),
+                ),
+            )
+            .expect("the profile client is constructed");
+        let kwargs = pyo3::types::PyDict::new(py);
+        kwargs
+            .set_item("handle", "status-holds")
+            .expect("the handle is set");
+        kwargs
+            .set_item("response_format", response_format)
+            .expect("the format is set");
+        kwargs
+            .set_item("record_reference", "R-001")
+            .expect("the selector is set");
+        inspect(py, client.call_method("request", (), Some(&kwargs)))
+    });
+    fs::remove_dir_all(&directory).expect("the profile directory is removed");
+    outcome
+}
+
+#[test]
+fn a_progressive_result_without_a_credential_status_reports_none() {
+    progressive_outcome(
+        "signed-jws",
+        "urn:example:provider",
+        |nonce, signing_key| {
+            (
+                sign(
+                    &evidence_for(
+                        nonce,
+                        &format!("urn:evidence:subject:v1_{}", "P".repeat(43)),
+                    ),
+                    signing_key,
+                ),
+                EVIDENCE_JWS_MEDIA_TYPE,
+            )
+        },
+        |_, outcome| {
+            let result = outcome.expect("the progressive request verifies");
+            assert_eq!(credential_status(&result), None);
+        },
+    );
+}
+
+#[test]
+fn a_progressive_credential_whose_status_list_is_unavailable_is_refused_by_default() {
+    progressive_outcome(
+        "sd-jwt-vc",
+        CLOSED_PROVIDER,
+        status_bearing_answer,
+        |py, outcome| {
+            let error = outcome.expect_err("an unavailable status is refused");
+            let attribute = |name: &str| -> String {
+                error
+                    .value(py)
+                    .getattr(name)
+                    .expect("the exception carries the attribute")
+                    .extract()
+                    .expect("the attribute is a string")
+            };
+            assert_eq!(attribute("kind"), "verification");
+            assert_eq!(attribute("code"), "status");
+        },
+    );
+}
