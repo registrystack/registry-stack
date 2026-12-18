@@ -209,8 +209,9 @@ redirect, a list that is too large, expired or signed by another key) leaves the
 unavailable, never valid. An unavailable status is refused unless the policy says
 `whenUnavailable: accept`, and even then the result reports `unavailable`.
 
-The Python, Node.js and Rust clients do this for you when they verify a response they requested,
-batches included. They fetch each list once per call and keep no cache. Set the same two choices
+The Python, Node.js and Rust clients do this for you when they verify a response they requested.
+They fetch the list once per call and keep no cache. Batch members are signed JWS answers, which
+carry no status. Set the same two choices
 on the client configuration (`statusWhenUnavailable` and `maximumStatusListBytes` in Node.js,
 `status_when_unavailable` and `maximum_status_list_bytes` in Python). Offline, `evidence verify` and `evidence verify-presentation` never fetch:
 pass a list you saved with `--status-list <file>`. Without it, a credential with `status` is
