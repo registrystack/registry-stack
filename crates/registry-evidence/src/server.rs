@@ -41,9 +41,6 @@ use registry_platform_httpsec::CspBuilder;
 use registry_platform_oidc::call_context::{
     ACTING_FOR_ACTOR_HEADER, ACTING_FOR_HEADER, TXN_TOKEN_HEADER,
 };
-use registry_platform_ratelimit::token_bucket::{
-    TokenBucketConfig, TokenBucketError, TokenBucketLimiter,
-};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -84,11 +81,6 @@ pub(crate) const STATUS_LIST_ROUTE: &str = "/status/v1/lists/{list_id}";
 const STATUS_LIST_PATH_PREFIX: &str = "/status/v1/lists/";
 pub(crate) const SOURCE_CHANGE_ROUTE: &str = "/status/v1/source-changes";
 const STATUS_LIST_MEDIA_TYPE: &str = "application/statuslist+jwt";
-/// The status list route's own budget. The route takes no credential, so its
-/// one limiter key is a fixed label and no caller can add a key.
-const STATUS_LIST_LIMITER_KEY: &str = "status-list";
-const STATUS_LIST_REQUESTS_PER_MINUTE: u32 = 6_000;
-const STATUS_LIST_BURST: u32 = 600;
 
 /// Every route template this listener registers.
 ///
@@ -129,7 +121,6 @@ struct ServerState {
     request_slots: Arc<Semaphore>,
     evaluations: EvaluationTracker,
     evaluation_time: Option<chrono::DateTime<chrono::Utc>>,
-    status_list_limiter: Arc<TokenBucketLimiter>,
 }
 
 impl ServerState {
@@ -191,13 +182,6 @@ fn build_app_with_tracker_at(
         request_slots: Arc::new(Semaphore::new(maximum_concurrent_requests)),
         evaluations: evaluations.clone(),
         evaluation_time,
-        status_list_limiter: Arc::new(
-            TokenBucketLimiter::new(TokenBucketConfig {
-                requests_per_minute: STATUS_LIST_REQUESTS_PER_MINUTE,
-                burst: STATUS_LIST_BURST,
-            })
-            .expect("the status list budget is positive"),
-        ),
     });
     let public_origin = &state.runtime.bundle().config.service.public_origin;
     let authentication_challenge = authentication_challenge(public_origin.as_str());
@@ -1068,22 +1052,6 @@ async fn ready(State(state): State<Arc<ServerState>>, request: Request<Body>) ->
 /// writes no audit record: a list carries no subject.
 async fn status_list(State(state): State<Arc<ServerState>>, request: Request<Body>) -> Response {
     let operation = operation_id(request.extensions());
-    match state
-        .status_list_limiter
-        .check(STATUS_LIST_LIMITER_KEY, 1)
-        .await
-    {
-        Ok(()) => {}
-        Err(TokenBucketError::Exceeded { .. }) => {
-            return refusal_response(
-                RefusalCode::RateLimited,
-                "rate-limit",
-                FailedCheck::RateLimit,
-                &operation,
-            )
-        }
-        Err(_) => return problem_response(PlainCode::ServiceUnavailable, "rate-limit", &operation),
-    }
     if request.uri().query().is_some() {
         return empty_response(StatusCode::NOT_IMPLEMENTED);
     }

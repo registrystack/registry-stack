@@ -409,28 +409,6 @@ async fn the_route_answers_503_once_the_token_has_expired() {
 }
 
 #[tokio::test]
-async fn the_route_has_its_own_rate_limit() {
-    let (publisher, _signer) = published().await;
-    let fixture = runtime_with(Some(publisher)).await;
-    let http = TestServer::new(build_app_at_for_test(Arc::clone(&fixture.runtime), now()));
-    let mut limited = None;
-    for _ in 0..700 {
-        let response = http.get(&route(&list_id())).await;
-        if response.status_code() == StatusCode::TOO_MANY_REQUESTS {
-            limited = Some(response);
-            break;
-        }
-        response.assert_status_ok();
-    }
-    let limited = limited.expect("the burst is spent before 700 requests");
-    assert_eq!(limited.header("retry-after"), "1");
-    assert_eq!(
-        limited.json::<Value>()["code"],
-        json!("evidence.rate-limited")
-    );
-}
-
-#[tokio::test]
 async fn readiness_and_the_age_gauge_report_the_staleness_clock() {
     let publisher = publisher();
     publisher.record_listing(&[], Some(Utc::now() - TimeDelta::hours(2)));
