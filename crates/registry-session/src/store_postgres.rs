@@ -2063,6 +2063,82 @@ mod tests {
         schema.drop().await;
     }
 
+    /// A reap whose connection goes silent gives up by its deadline and
+    /// closes that connection instead of returning it to the pool. The next
+    /// reap takes a fresh connection and removes what is over, with no
+    /// restart.
+    #[tokio::test]
+    async fn a_reap_over_a_silent_connection_gives_up_discards_it_and_the_next_reap_runs() {
+        let schema = Scratch::migrated("reap_silent").await;
+        let relay = Relay::start().await;
+        let store = store_over(&schema, Some(relay.port)).await;
+        let postgres = ok(store.postgres_backend().ok_or(()), "a PostgreSQL store");
+        let pooled = postgres.pool.status().size;
+        assert_eq!(pooled, 1, "the clock read left one connection in the pool");
+        relay.pause(true);
+        let started = Instant::now();
+        assert_eq!(
+            guarded(store.reap(), "the reap answers in time").await,
+            (0, 0)
+        );
+        assert!(
+            started.elapsed() <= STATEMENT_BOUND + Duration::from_secs(1),
+            "the reap took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            postgres.pool.status().size,
+            pooled - 1,
+            "the silent connection is closed, not returned to the pool"
+        );
+        relay.pause(false);
+
+        let direct = schema.connect().await;
+        let flow_key = fresh_key();
+        ok(
+            guarded(
+                pending::insert_pending_sign_in(
+                    &direct,
+                    &keys(),
+                    &flow_key,
+                    &pending::tests::payload("reaped"),
+                    Duration::from_secs(600),
+                    10,
+                ),
+                "store a sign-in in time",
+            )
+            .await,
+            "store a sign-in",
+        );
+        ok(
+            guarded(
+                direct.execute(
+                    "UPDATE pending_sign_ins SET deadline = now() - interval '1 second'",
+                    &[],
+                ),
+                "expire the sign-in in time",
+            )
+            .await,
+            "expire the sign-in",
+        );
+        assert_eq!(
+            guarded(store.reap(), "the next reap answers in time").await,
+            (1, 0),
+            "the next reap removes the expired sign-in"
+        );
+        let left: i64 = ok(
+            guarded(
+                direct.query_one("SELECT count(*) FROM pending_sign_ins", &[]),
+                "count the sign-ins in time",
+            )
+            .await,
+            "count the sign-ins",
+        )
+        .get(0);
+        assert_eq!(left, 0);
+        schema.drop().await;
+    }
+
     /// A sweep behind a statement that holds its table answers by its
     /// deadline, the database lets go of the abandoned statement too, and the
     /// next sweep runs once the table is free, with no restart.
