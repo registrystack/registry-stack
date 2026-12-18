@@ -4418,6 +4418,45 @@ mod tests {
         );
     }
 
+    /// A retained verification fetches no list either: a status reference is
+    /// unavailable, decided under the retained policy's rule. The version 1
+    /// policy a prepared request retains states none, so the default refuses
+    /// it under the status class; a version 2 policy that accepts an
+    /// unavailable status releases it as unavailable.
+    #[tokio::test]
+    async fn retained_verification_judges_a_status_reference_unavailable() {
+        let fixture = signed_evidence();
+        let provider = "https://evidence.example";
+        let client = client(&fixture);
+        let (prepared, response) = status_bearing_exchange(&client, &fixture, provider, 0).await;
+        let retained = client.retain_verification(&prepared);
+        assert_eq!(
+            retained
+                .verify_as_of(&response.body, fixture.now)
+                .map(|verified| verified.credential_status()),
+            Err(EvidenceClientError::Verification(VerificationError::Status))
+        );
+
+        let mut document = serde_json::to_value(&retained).expect("the context serializes");
+        document["verificationPolicy"]["apiVersion"] = serde_json::json!(
+            registry_evidence_verifier::verifier::VERIFICATION_POLICY_API_VERSION_V2
+        );
+        document["verificationPolicy"]["credentialStatus"] =
+            serde_json::json!({"whenUnavailable": "accept"});
+        let accepting = RetainedEvidenceVerification::from_slice(
+            &serde_json::to_vec(&document).expect("the context serializes"),
+        )
+        .expect("the version 2 context reads");
+        assert_eq!(
+            accepting
+                .verify_as_of(&response.body, fixture.now)
+                .map(|verified| verified.credential_status()),
+            Ok(Some(StatusOutcome::Unavailable(
+                StatusUnavailable::NotFetched
+            )))
+        );
+    }
+
     /// An adopter's own user agent is how a deployment operator recognizes the
     /// relying party in its logs, so it has to reach the wire.
     #[tokio::test]

@@ -115,8 +115,10 @@ impl RetainedEvidenceVerification {
     /// This verification is synchronous, offline, and idempotent. The returned
     /// value has no HTTP trace identifier because only response bytes were
     /// retained here. It never fetches a status list: a credential that
-    /// carries a status reference is judged under the retained policy with no
-    /// list, so its status is unavailable.
+    /// carries a status reference has an unavailable status, decided under the
+    /// retained policy's `credentialStatus` rule. The version 1 policy a
+    /// prepared request retains states none, so the default rule refuses it
+    /// under the status class.
     pub fn verify(&self, response: &[u8]) -> Result<VerifiedEvidence, EvidenceClientError> {
         self.verify_as_of(response, Utc::now())
     }
@@ -136,8 +138,9 @@ impl RetainedEvidenceVerification {
 
     /// Offline verification: a credential's status, when it carries one, is
     /// judged with no list, so it is unavailable and `credential_status`
-    /// decides. `None` keeps the retained document's own rule, under which a
-    /// version 1 document refuses any credential that carries status.
+    /// decides. `None` keeps the retained document's own rule, or the default
+    /// rule, which refuses an unavailable status, for a version 1 document
+    /// that states none.
     pub(crate) fn verify_with_revocations(
         &self,
         response: &[u8],
@@ -178,9 +181,12 @@ impl RetainedEvidenceVerification {
                 "the retained policy states a time bound the verification policy contract forbids",
             )
         })?;
-        if let Some(credential_status) = credential_status {
-            policy = policy.with_credential_status(credential_status);
-        }
+        // A version 1 retained policy states no status rule; the default one
+        // judges a status reference rather than refusing it as a payload.
+        let credential_status = credential_status
+            .or_else(|| policy.credential_status().copied())
+            .unwrap_or_default();
+        policy = policy.with_credential_status(credential_status);
         let report = match self.response_format {
             EvidenceResponseFormat::SignedJws => {
                 verify_flattened_jws_report(response, &self.trusted_jwks, &policy)
