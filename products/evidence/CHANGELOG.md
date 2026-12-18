@@ -14,7 +14,8 @@
   `GET /status/v1/lists/{list-id}`. The entry is written in the signing
   transaction, and a ledger failure answers 503 with nothing released.
   Startup creates the `evidence_status` schema with the migration URL. A
-  deployment without status behaves as before and needs no database.
+  deployment without status behaves as before and needs no database. The
+  credential status formats are new in v0.61.0 and may change.
 - A version 2 verification policy checks a credential's status and takes an
   optional `credentialStatus` block (`whenUnavailable: refuse` by default, and
   `maximumListBytes`). `evidence verify` and `evidence verify-presentation`
@@ -33,7 +34,9 @@
   code and fix, after the unchanged class line. A start refused for an
   unavailable dependency (the audit destination, secrets, sources, the
   signer, the call-context keys, rate limits or the status database) exits 3
-  instead of 1. Other start refusals still exit 1.
+  instead of 1. Other start refusals still exit 1. A supervisor or script
+  that treats exit 1 as the only start failure must treat any non-zero exit
+  as one.
 - BREAKING: In `registry-evidence-verifier`, `StatusUnknown` is now
   `StatusUnavailable`, `StatusOutcome::Invalid` is `Revoked` and
   `StatusOutcome::Unknown` is `Unavailable`. Both verification policy
@@ -57,8 +60,8 @@
   (`products/evidence/contracts/status-reconciliation-extract.yaml`). A run
   only suspends, stops with exit 4 when it would suspend more than the
   mapping's `maximumChangePercent` until a person reruns it with
-  `--accept-guard <count>` for that one run, removes
-  the extract on every exit and writes one run audit record.
+  `--accept-guard <count>`, an upper bound for that one run, removes the
+  extract when a run ends and writes one run audit record.
   `confirm-revoked-run` and `reinstate-run` record a person's decision on
   what a run suspended.
 - Signed source changes at `POST /status/v1/source-changes`, from publishers
