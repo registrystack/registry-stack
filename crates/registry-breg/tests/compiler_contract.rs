@@ -10683,3 +10683,75 @@ fn entity_schema_marks_the_validity_interval_and_the_non_overlap_scopes() {
     );
     assert!(schema("note").get("x-registry-temporal").is_none());
 }
+
+fn proposal_recovery_project(operations: Value) -> Value {
+    json!({
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1",
+        "kind":"BRegProject",
+        "project":{"id":"proposal-recovery-finding","version":"1","defaultLanguage":"en",
+            "canonicalBaseIri":"https://proposal-recovery-finding.example.test"},
+        "datasets":{"directory": {}},
+        "recordTypes":{"target": {
+            "primaryDataset":"directory","route":"targets","mutationMode":"mutable",
+            "mutationPolicy":{"patch":"proposal-required"},
+            "fields":[
+                {"id":"name","type":"string","required":true,"maximumLength":64,"classification":"internal"},
+                {"id":"jurisdiction","type":"string","required":true,"maximumLength":64,"classification":"internal"}
+            ]
+        }},
+        "actions":{"correct-name": {
+            "execution":{"mode":"proposal","proposal":{
+                "review":{"type":"none"},"application":{"mode":"manual"},"retention":{"mode":"retain"}}},
+            "inputs":[
+                {"id":"target","type":"reference","target":"target","required":true,"classification":"internal"},
+                {"id":"value","type":"string","required":true,"maximumLength":64,"classification":"internal"}
+            ],
+            "commitGuards":{"targets":[{"input":"target","revision":"unchanged"}]},
+            "plan":{"type":"fixed","effects":[{"id":"name","target":{"fromInput":"target"},
+                "operation":"patch","set":{"name":{"fromInput":"value"}}}]}
+        }},
+        "accessProfiles":{"clerk": {
+            "default":true,"principalClaim":"sub","requiredScopes":["proposal:manage"],
+            "permissions":{
+                "records":[{"recordType":"target","operations":["create","get"],
+                    "readableFields":["name","jurisdiction"],"writableFields":["name","jurisdiction"],
+                    "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]}],
+                "actions":[{"action":"correct-name","operations":["start"],"targets":[{"recordType":"target","rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]}]}],
+                "proposals":[{"action":"correct-name","operations":operations,"party":"owner",
+                    "targets":[{"recordType":"target","rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]}]}]
+            }
+        }}
+    })
+}
+
+fn recovery_findings(operations: Value) -> Vec<String> {
+    let project =
+        parse_project_json(&serde_json::to_vec(&proposal_recovery_project(operations)).unwrap())
+            .unwrap();
+    compile_project(&project, &[], CompileProfile::Authoring)
+        .expect("Proposal recovery fixture compiles")
+        .findings()
+        .iter()
+        .filter(|finding| finding.code == "breg.proposal.recovery-grant-missing")
+        .map(|finding| finding.path.clone())
+        .collect()
+}
+
+#[test]
+fn proposal_action_without_a_recovery_grant_is_a_finding() {
+    assert_eq!(
+        recovery_findings(json!(["get", "submit", "apply"])),
+        ["actions[id=correct-name].execution.proposal"],
+        "no profile can cancel"
+    );
+    assert_eq!(
+        recovery_findings(json!(["submit", "cancel"])),
+        ["actions[id=correct-name].execution.proposal"],
+        "Cancel without a condition source in the same grant"
+    );
+    assert!(recovery_findings(json!(["get", "cancel"])).is_empty());
+    assert!(
+        recovery_findings(json!(["get", "list", "cancel"])).is_empty(),
+        "Get also inspects, and List or Get supplies the Cancel condition"
+    );
+}

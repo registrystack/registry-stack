@@ -8845,13 +8845,20 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                     SuggestedAction::RestoreActiveProposalRecovery,
                 );
             }
-            registry_breg::migration::MigrationError::ActiveProposalRecoveryUnavailable => (
-                "apply.proposals.recovery-required",
-                "proposal",
-                "active Proposals must retain inspection and cancellation in the candidate package; restore those permissions before activating the candidate",
-                DiagnosticArtifact::PackageActivation,
-                SuggestedAction::RestoreActiveProposalRecovery,
-            ),
+            registry_breg::migration::MigrationError::ActiveProposalRecoveryUnavailable(
+                stranded,
+            ) => {
+                return source_failure(
+                    command,
+                    diagnostic(
+                        "apply.proposals.recovery-required",
+                        "proposal",
+                        &stranded_proposals_message(&stranded),
+                    ),
+                    DiagnosticArtifact::PackageActivation,
+                    SuggestedAction::RestoreActiveProposalRecovery,
+                );
+            }
             registry_breg::migration::MigrationError::UnrecognizedDatabase => (
                 "apply.database.unrecognized",
                 "database",
@@ -11269,6 +11276,50 @@ fn compiler_findings(compiled: &CompiledRegistry) -> Vec<registry_platform_yaml:
         .cloned()
         .map(check::compiler_diagnostic)
         .collect()
+}
+
+/// The drain path before an Action leaves Proposal mode: close it to new work,
+/// let its requesters or the operator end what is open, then remove it.
+const DRAIN_BEFORE_REMOVAL: &str = "first keep the Action and remove its Start grants so no new Proposal starts; requesters then apply or cancel the open ones, the operator can cancel blocked ones, and the removal passes once none is open";
+
+/// Name each Action whose open Proposals the candidate would strand, how many,
+/// and how to resolve that case.
+fn stranded_proposals_message(
+    stranded: &[registry_breg::proposal_retention::UnrecoverableProposals],
+) -> String {
+    use registry_breg::proposal_retention::ProposalRecoveryGap;
+    let actions = stranded
+        .iter()
+        .map(|entry| {
+            let (cause, resolution) = match entry.gap {
+                ProposalRecoveryGap::ActionRemoved => (
+                    "the candidate removes the Action",
+                    DRAIN_BEFORE_REMOVAL,
+                ),
+                ProposalRecoveryGap::NotProposalMode => (
+                    "the candidate no longer runs the Action as a Proposal",
+                    DRAIN_BEFORE_REMOVAL,
+                ),
+                ProposalRecoveryGap::NoRecoveryGrant => (
+                    "the candidate changes the Action, which blocks them, and no access profile holds both Get and Cancel on it",
+                    "grant one profile Get and Cancel on the Action, or leave the Action's definition unchanged so they stay open",
+                ),
+            };
+            let proposals = if entry.open == 1 {
+                "Proposal"
+            } else {
+                "Proposals"
+            };
+            format!(
+                "`{}` has {} open {proposals}: {cause}; {resolution}",
+                entry.action_id, entry.open
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(". ");
+    format!(
+        "{actions}. Nothing was changed: the registry remains ready with no pinned target. `bregctl proposal-retention list` shows the open Proposals"
+    )
 }
 
 fn source_failure(
@@ -23360,6 +23411,49 @@ fn webhook_drain_requires_bounded_attempts_and_time_before_io() {
 }
 
 #[cfg(test)]
+#[test]
+fn plan_and_apply_name_each_action_whose_open_proposals_would_be_stranded() {
+    use registry_breg::proposal_retention::{ProposalRecoveryGap, UnrecoverableProposals};
+    let stranded = vec![
+        UnrecoverableProposals {
+            action_id: "correct-name".to_owned(),
+            open: 3,
+            gap: ProposalRecoveryGap::NoRecoveryGrant,
+        },
+        UnrecoverableProposals {
+            action_id: "retired-request".to_owned(),
+            open: 1,
+            gap: ProposalRecoveryGap::ActionRemoved,
+        },
+    ];
+    for command in ["plan", "apply"] {
+        let report = lifecycle_failure(
+            command,
+            ApplyLifecycleError::Apply(
+                registry_breg::migration::MigrationError::ActiveProposalRecoveryUnavailable(
+                    stranded.clone(),
+                ),
+            ),
+        );
+        let diagnostic = &report.diagnostics[0];
+        assert_eq!(diagnostic.code, "apply.proposals.recovery-required");
+        assert!(diagnostic
+            .message
+            .contains("`correct-name` has 3 open Proposals: the candidate changes the Action"));
+        assert!(diagnostic
+            .message
+            .contains("grant one profile Get and Cancel on the Action"));
+        assert!(diagnostic
+            .message
+            .contains("`retired-request` has 1 open Proposal: the candidate removes the Action"));
+        assert!(diagnostic.message.contains("no pinned target"));
+        assert!(diagnostic
+            .message
+            .contains("bregctl proposal-retention list"));
+        assert!(!diagnostic.message.contains("restore"));
+    }
+}
+
 #[test]
 fn plan_and_apply_report_retained_local_hooks_without_reconciliation() {
     let retained = registry_breg::postgres::RetainedLocalHookDeliveries {

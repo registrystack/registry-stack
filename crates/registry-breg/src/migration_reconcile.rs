@@ -299,7 +299,7 @@ impl From<MigrationError> for ReconcileError {
             | MigrationError::FieldEncryptionLookupCollision { .. }
             | MigrationError::FieldEncryptionRetainedProposalSnapshots { .. }
             | MigrationError::BlindIndexReindexRowLimit { .. }
-            | MigrationError::ActiveProposalRecoveryUnavailable
+            | MigrationError::ActiveProposalRecoveryUnavailable(_)
             | MigrationError::BackupEvidence
             | MigrationError::BackupBindingDocument(_)
             | MigrationError::ActivationAuditIncomplete

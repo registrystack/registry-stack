@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Successor activation preserves one usable public recovery path for pending Proposals.
+//! Successor activation preserves one usable public recovery path for pending
+//! Proposals the candidate would block, and asks for none when it blocks none.
 #![cfg(feature = "postgres-test")]
 
 #[path = "support/client_http.rs"]
@@ -15,7 +16,9 @@ mod proposal_activation;
 use registry_breg::api::{VerifiedClaimValue, VerifiedRequestClaims};
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::parse_project_json;
-use registry_breg::proposal_retention::ProposalRetentionError;
+use registry_breg::proposal_retention::{
+    ProposalRecoveryGap, ProposalRetentionError, UnrecoverableProposals,
+};
 use registry_breg_client::{
     BRegActionInvocationRequest, BRegCreateRequest, BRegDirectWrite, BRegIdempotencyKey,
     BRegProposal, BRegProposalQuery, BRegProposalState, BRegRecordFormat,
@@ -156,6 +159,33 @@ fn split_recovery_source(source: &Value) -> Value {
     candidate
 }
 
+/// Rename the Action's plan effect, which changes its definition revision,
+/// so every Proposal frozen under the original revision is blocked.
+fn changed_action_source(source: &Value) -> Value {
+    let mut candidate = source.clone();
+    candidate["actions"]["correct-name"]["plan"]["effects"][0]["id"] = json!("rename");
+    candidate
+}
+
+/// The same project with the Action published under another id, so Proposals
+/// started under `correct-name` have no Action in the candidate.
+fn renamed_action_source(source: &Value) -> Value {
+    serde_json::from_str(
+        &serde_json::to_string(source)
+            .unwrap()
+            .replace("correct-name", "correct-title"),
+    )
+    .unwrap()
+}
+
+fn unrecoverable(open: u64, gap: ProposalRecoveryGap) -> ProposalRetentionError {
+    ProposalRetentionError::ActiveProposalRecoveryUnavailable(vec![UnrecoverableProposals {
+        action_id: "correct-name".into(),
+        open,
+        gap,
+    }])
+}
+
 fn listed_recovery_source(source: &Value) -> Value {
     let mut candidate = source.clone();
     set_operations(&mut candidate["accessProfiles"]["clerk"], json!(["get"]));
@@ -252,20 +282,32 @@ fn assert_same_action_revision(
     );
 }
 
+fn assert_changed_action_revision(
+    original: &registry_breg::CompiledRegistry,
+    candidate: &registry_breg::CompiledRegistry,
+) {
+    assert_ne!(
+        original.actions().actions[0].definition_revision,
+        candidate.actions().actions[0].definition_revision,
+        "the candidate must reinterpret the frozen Action"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn successor_recovery_requires_one_profile_with_a_condition_source_and_cancel() {
     let source = registry_source();
     let original = compile(&source);
     let fixture = client_http::ClientFixture::start(original.clone(), claims()).await;
     let _draft = start_proposal(&fixture).await;
+    let changed = changed_action_source(&source);
 
-    let mut get_and_cancel = source.clone();
+    let mut get_and_cancel = changed.clone();
     set_operations(
         &mut get_and_cancel["accessProfiles"]["clerk"],
         json!(["get", "cancel"]),
     );
     let get_and_cancel = compile(&get_and_cancel);
-    assert_same_action_revision(&original, &get_and_cancel);
+    assert_changed_action_revision(&original, &get_and_cancel);
     registry_breg::proposal_retention::guard_successor_activation(
         &fixture.database.admin,
         &get_and_cancel,
@@ -273,8 +315,8 @@ async fn successor_recovery_requires_one_profile_with_a_condition_source_and_can
     .await
     .expect("one profile can recover through Get and Cancel");
 
-    let list_and_cancel = compile(&listed_recovery_source(&source));
-    assert_same_action_revision(&original, &list_and_cancel);
+    let list_and_cancel = compile(&listed_recovery_source(&changed));
+    assert_changed_action_revision(&original, &list_and_cancel);
     registry_breg::proposal_retention::guard_successor_activation(
         &fixture.database.admin,
         &list_and_cancel,
@@ -282,16 +324,73 @@ async fn successor_recovery_requires_one_profile_with_a_condition_source_and_can
     .await
     .expect("one profile can recover through a promoted List condition and Cancel");
 
-    let split = compile(&split_recovery_source(&source));
-    assert_same_action_revision(&original, &split);
+    let split = compile(&split_recovery_source(&changed));
+    assert_changed_action_revision(&original, &split);
     assert_eq!(
         registry_breg::proposal_retention::guard_successor_activation(
             &fixture.database.admin,
             &split,
         )
         .await,
-        Err(ProposalRetentionError::ActiveProposalRecoveryUnavailable),
+        Err(unrecoverable(1, ProposalRecoveryGap::NoRecoveryGrant)),
         "Get and Cancel in different authority contexts cannot produce a usable condition"
+    );
+
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn successor_that_keeps_the_action_revision_needs_no_recovery_grant() {
+    let source = registry_source();
+    let original = compile(&source);
+    let fixture = client_http::ClientFixture::start(original.clone(), claims()).await;
+    let _draft = start_proposal(&fixture).await;
+
+    let split = compile(&split_recovery_source(&source));
+    assert_same_action_revision(&original, &split);
+    registry_breg::proposal_retention::guard_successor_activation(&fixture.database.admin, &split)
+        .await
+        .expect("a candidate that blocks no open Proposal needs no recovery grant");
+
+    let mut without_cancel = source.clone();
+    set_operations(
+        &mut without_cancel["accessProfiles"]["clerk"],
+        json!(["get", "list", "edit", "submit"]),
+    );
+    let without_cancel = compile(&without_cancel);
+    assert_same_action_revision(&original, &without_cancel);
+    registry_breg::proposal_retention::guard_successor_activation(
+        &fixture.database.admin,
+        &without_cancel,
+    )
+    .await
+    .expect("no profile needs Cancel while every open Proposal keeps its revision");
+
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn successor_without_the_action_of_open_proposals_is_refused() {
+    let source = registry_source();
+    let original = compile(&source);
+    let fixture = client_http::ClientFixture::start(original.clone(), claims()).await;
+    let draft = start_proposal(&fixture).await;
+    let _submitted = submit_proposal(&fixture, &draft).await;
+
+    let renamed = compile(&renamed_action_source(&source));
+    assert!(renamed
+        .actions()
+        .actions
+        .iter()
+        .all(|action| action.id != "correct-name"));
+    assert_eq!(
+        registry_breg::proposal_retention::guard_successor_activation(
+            &fixture.database.admin,
+            &renamed,
+        )
+        .await,
+        Err(unrecoverable(1, ProposalRecoveryGap::ActionRemoved)),
+        "a removed Action leaves its open Proposals with no recovery path"
     );
 
     fixture.finish().await;
@@ -379,8 +478,8 @@ async fn refused_split_recovery_successor_preserves_activation_and_pending_work(
     let fixture = client_http::ClientFixture::start(original.clone(), claims()).await;
     let draft = start_proposal(&fixture).await;
     let submitted = submit_proposal(&fixture, &draft).await;
-    let split = split_recovery_source(&source);
-    assert_same_action_revision(&original, &compile(&split));
+    let split = split_recovery_source(&changed_action_source(&source));
+    assert_changed_action_revision(&original, &compile(&split));
     let package = proposal_activation::verified_successor(
         &fixture,
         &fixture.registry,
@@ -421,9 +520,14 @@ async fn refused_split_recovery_successor_preserves_activation_and_pending_work(
         ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(10)).unwrap(),
         fixture.database.activation_audit(),
     );
+    let ProposalRetentionError::ActiveProposalRecoveryUnavailable(expected) =
+        unrecoverable(1, ProposalRecoveryGap::NoRecoveryGrant)
+    else {
+        unreachable!()
+    };
     assert_eq!(
         apply_verified_package(request).await,
-        Err(MigrationError::ActiveProposalRecoveryUnavailable)
+        Err(MigrationError::ActiveProposalRecoveryUnavailable(expected))
     );
 
     let after = fixture
@@ -469,8 +573,8 @@ async fn listed_recovery_profile_cancels_after_real_successor_activation() {
     let fixture = client_http::ClientFixture::start(original.clone(), claims()).await;
     let draft = start_proposal(&fixture).await;
     let submitted = submit_proposal(&fixture, &draft).await;
-    let candidate = listed_recovery_source(&source);
-    assert_same_action_revision(&original, &compile(&candidate));
+    let candidate = listed_recovery_source(&changed_action_source(&source));
+    assert_changed_action_revision(&original, &compile(&candidate));
 
     let (registry, identity) = proposal_activation::activate_successor(&fixture, &candidate).await;
     assert_ne!(identity.activation_id, fixture.identity.activation_id);
@@ -533,6 +637,48 @@ async fn listed_recovery_profile_cancels_after_real_successor_activation() {
         .value;
     assert_eq!(observed.state(), BRegProposalState::Cancelled);
     assert_eq!(observed.revision(), cancelled.revision());
+
+    drop(current);
+    fixture.finish().await;
+}
+
+#[cfg(feature = "tooling")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unchanged_action_with_open_proposals_activates_without_a_cancel_grant() {
+    let source = registry_source();
+    let original = compile(&source);
+    let fixture = client_http::ClientFixture::start(original.clone(), claims()).await;
+    let draft = start_proposal(&fixture).await;
+    let submitted = submit_proposal(&fixture, &draft).await;
+    let mut candidate = source.clone();
+    set_operations(
+        &mut candidate["accessProfiles"]["clerk"],
+        json!(["get", "list", "edit", "submit", "apply"]),
+    );
+    assert_same_action_revision(&original, &compile(&candidate));
+
+    let (registry, identity) = proposal_activation::activate_successor(&fixture, &candidate).await;
+    assert_ne!(identity.activation_id, fixture.identity.activation_id);
+    let current = successor_client(&fixture, registry, identity).await;
+    let metadata = current
+        .client
+        .registry_contract(Some("clerk"))
+        .await
+        .unwrap();
+    let get = metadata.value.select_proposal_get("clerk").unwrap();
+    let observed = current
+        .client
+        .get_proposal(&get, submitted.id())
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(observed.state(), BRegProposalState::Submitted);
+    assert_eq!(observed.revision(), submitted.revision());
+    assert_eq!(observed.effect_digest(), submitted.effect_digest());
+    assert!(
+        observed.blocked_reason().is_none(),
+        "an unchanged Action leaves its open Proposals unblocked"
+    );
 
     drop(current);
     fixture.finish().await;

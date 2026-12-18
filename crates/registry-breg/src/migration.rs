@@ -213,8 +213,10 @@ pub enum MigrationError {
         row_count: u64,
         maximum_total_rows: u64,
     },
-    #[error("active Proposals must retain inspection and cancellation in the candidate package")]
-    ActiveProposalRecoveryUnavailable,
+    /// Refused before maintenance began: the candidate would strand the
+    /// open Proposals each entry names.
+    #[error("the candidate package would strand open Proposals with no recovery path")]
+    ActiveProposalRecoveryUnavailable(Vec<crate::proposal_retention::UnrecoverableProposals>),
     #[error("destructive backup evidence is invalid")]
     BackupEvidence,
     /// The shared reader refused the backup binding document; the report
@@ -1971,9 +1973,9 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
         };
         if let Err(error) = proposals_guarded {
             let refused = match error {
-                crate::proposal_retention::ProposalRetentionError::ActiveProposalRecoveryUnavailable => {
-                    MigrationError::ActiveProposalRecoveryUnavailable
-                }
+                crate::proposal_retention::ProposalRetentionError::ActiveProposalRecoveryUnavailable(
+                    stranded,
+                ) => MigrationError::ActiveProposalRecoveryUnavailable(stranded),
                 _ => MigrationError::ApplyFailed,
             };
             return refuse_and_release(connection, attempt, &target, refused).await;
@@ -2252,11 +2254,13 @@ async fn rehearse_begin(
             request.package.registry(),
         )
         .await
-        .map_err(|error| match error {
-            crate::proposal_retention::ProposalRetentionError::ActiveProposalRecoveryUnavailable => {
-                MigrationError::ActiveProposalRecoveryUnavailable
-            }
+        .map_err(|error| {
+            match error {
+            crate::proposal_retention::ProposalRetentionError::ActiveProposalRecoveryUnavailable(
+                stranded,
+            ) => MigrationError::ActiveProposalRecoveryUnavailable(stranded),
             _ => MigrationError::ApplyFailed,
+        }
         })?;
     }
     connection

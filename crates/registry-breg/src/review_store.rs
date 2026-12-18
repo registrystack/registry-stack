@@ -2928,6 +2928,44 @@ pub async fn run_one_submission(
     Ok(true)
 }
 
+/// The reason a Review cancel names when the requester cancelled, rebased or
+/// revised the Proposal.
+pub const WITHDRAWN_CANCELLATION_REASON: &str = "source proposal withdrawn or superseded";
+/// The reason a Review cancel names when a package activation changed the
+/// Proposal's Action, so the frozen submission can no longer be applied.
+pub const PACKAGE_CHANGED_CANCELLATION_REASON: &str =
+    "source package changed the proposal's action; the proposal is blocked until its requester rebases or cancels it";
+
+/// Whether an activation withdrew this submission: it is still the submitted
+/// version, and the active package no longer has its Action at the revision
+/// the submission was frozen under.
+async fn package_changed_cancellation(
+    client: &tokio_postgres::Client,
+    registry: &crate::model::CompiledRegistry,
+    action_id: &str,
+    proposal_id: Uuid,
+    submission_version: i64,
+) -> Result<bool, MutationError> {
+    let frozen = client
+        .query_opt(
+            "SELECT action_revision FROM registry_internal.registry_proposal_state
+              WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3
+                AND state='submitted'",
+            &[&action_id, &proposal_id, &submission_version],
+        )
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
+    Ok(frozen.is_some_and(|row| {
+        let frozen: String = row.get(0);
+        registry
+            .actions()
+            .actions
+            .iter()
+            .find(|action| action.id == action_id)
+            .is_none_or(|action| action.definition_revision != frozen)
+    }))
+}
+
 pub async fn run_one_cancellation(
     client: &mut tokio_postgres::Client,
     authority_id: &str,
@@ -2962,13 +3000,32 @@ pub async fn run_one_cancellation(
     let proposal_id: Uuid = row.get(1);
     let version: i64 = row.get(2);
     let authority: String = row.get(3);
-    let key = format!("{}-cancel", row.get::<_, String>(4));
     let accepted: ReviewRequestAccepted =
         serde_json::from_value(row.get(5)).map_err(|_| MutationError::Unavailable)?;
     let lease_until: chrono::DateTime<chrono::Utc> = row.get(6);
+    // The cause is part of the request the authority keys its idempotency on,
+    // so each cause has its own key: a retry that finds another cause asks
+    // again under a new key, which the authority answers as already terminal.
+    let (key_suffix, reason) = if package_changed_cancellation(
+        client,
+        mutations.registry(),
+        &entity_id,
+        proposal_id,
+        version,
+    )
+    .await?
+    {
+        (
+            "cancel-package-changed",
+            PACKAGE_CHANGED_CANCELLATION_REASON,
+        )
+    } else {
+        ("cancel", WITHDRAWN_CANCELLATION_REASON)
+    };
+    let key = format!("{}-{key_suffix}", row.get::<_, String>(4));
     let cancellation = registry_review_client::ReviewCancelRequest {
         subject: accepted.subject.clone(),
-        reason: "source proposal withdrawn or superseded".to_owned(),
+        reason: reason.to_owned(),
     };
     match review_client
         .cancel_request(
