@@ -11,7 +11,7 @@ locale: en
 standards_referenced: []
 ---
 
-This page states what Base Registry Engine (BReg) guarantees, what stays outside its trust boundary, the 25 numbered operator obligations, and the 32 accepted residual risks (`BREG-RES-01` to `BREG-RES-32`). Machine-checked invariant rows (`BREG-SEC-NN`) live in `products/breg/contracts/security-invariant-matrix.yaml`. For deployment steps, see [Deploy and serve](../../operate/breg/).
+This page states what Base Registry Engine (BReg) guarantees, what stays outside its trust boundary, the 25 numbered operator obligations, and the 33 accepted residual risks (`BREG-RES-01` to `BREG-RES-33`). Machine-checked invariant rows (`BREG-SEC-NN`) live in `products/breg/contracts/security-invariant-matrix.yaml`. For deployment steps, see [Deploy and serve](../../operate/breg/).
 
 {/* Evidence: products/breg/contracts/security-invariant-matrix.yaml, invariants. */}
 
@@ -763,6 +763,14 @@ Ordered by operator impact, each with condition, consequence, mitigation, and re
 
 - **Condition / consequence**: `bregctl data status-extract` writes the named key fields and status field of every live Record of one type to one file, under an export-enabled service profile. Anyone who reads that file before it is removed learns those values for the whole register. `bregctl data status-extract` refuses encrypted fields, a profile that could leave a Record out without saying so, and a local package that differs from the one BReg serves, but it does not control where the file goes after the run.
 - **Mitigation**: write the extract owner-only to a memory-backed volume that only the reconciling process can read, remove it after the run, and give the export profile only the key and status fields the reconciliation needs. Related: `BREG-SEC-313`, `BREG-SEC-314`.
+
+### `BREG-RES-33`: a Proposal read of a pending create writes no subject access entry
+
+- **Condition / consequence**: a review-context read, task-grant context read, message review receipt, or file download releases the values of a Record that the Proposal creates and that is not yet applied. The read is checked under the caller's current Record read rule, but no Record exists to log against, so it writes no `accessLog` entry. Until Apply, the subject access log is not a complete account of who read the values of a person being registered.
+- **Mitigation**: keep reviewer and staff grants on created Record types narrow, and read the Proposal read audit beside the subject access log for a person whose registration is pending. After Apply, every read writes its entry. Related: `BREG-SEC-136`, `BREG-SEC-50`.
+
+{/* Evidence: crates/registry-breg/src/mutation/proposal/context_projection.rs, target_reads (released only for Patch targets and applied Proposals);
+    crates/registry-breg/src/mutation/proposal.rs, record_proposal_record_reads. */}
 
 ## Report a vulnerability
 
