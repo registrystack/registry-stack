@@ -1306,14 +1306,22 @@ async fn run_credential_status_command(
                 .ok()
         });
         let audit = match destination {
-            Some(destination) => registry_evidence::audit::EvidenceAuditLog::initialize(
+            Some(destination) => match registry_evidence::audit::EvidenceAuditLog::initialize(
                 destination,
                 audit_key.expose_secret().to_vec(),
                 bundle.config.audit.hash_key_version.get(),
                 declared.posture,
             )
             .await
-            .ok(),
+            {
+                Ok(audit) => Some(audit),
+                // Only another credential-status command opens this file.
+                Err(EvidenceAuditError::Audit(error @ AuditError::SinkLocked { .. })) => {
+                    eprintln!("evidence: {}", error.operator_description());
+                    return Ok(ExitCode::from(3));
+                }
+                Err(_) => None,
+            },
             None => None,
         };
         let Some(audit) = audit else {
