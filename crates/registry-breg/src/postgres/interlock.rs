@@ -2040,6 +2040,7 @@ impl DedicatedApplyConnection {
         registry: &CompiledRegistry,
         compatibility: Option<&crate::proposal_retention::ProposalActivationCompatibilityInventory>,
         predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
+        events: crate::proposal_events::ActivationEventCapture<'_>,
         current: Option<&ExpectedRegistryIdentity>,
         target: &ExpectedRegistryIdentity,
         transition: MaintenanceTransition<'_>,
@@ -2080,6 +2081,7 @@ impl DedicatedApplyConnection {
             registry,
             compatibility,
             predecessor,
+            events,
             current,
             target,
         )
@@ -2336,6 +2338,7 @@ impl DedicatedApplyConnection {
         registry: &CompiledRegistry,
         compatibility: Option<&crate::proposal_retention::ProposalActivationCompatibilityInventory>,
         predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
+        events: crate::proposal_events::ActivationEventCapture<'_>,
         current: Option<&ExpectedRegistryIdentity>,
         predecessor_history_descriptor: Option<&HistorySchemaDescriptor>,
         target: &ExpectedRegistryIdentity,
@@ -2365,6 +2368,7 @@ impl DedicatedApplyConnection {
             registry,
             compatibility,
             predecessor,
+            events,
             current,
             target,
         )
@@ -2891,6 +2895,7 @@ async fn finish_proposal_activation_in(
     registry: &CompiledRegistry,
     compatibility: Option<&crate::proposal_retention::ProposalActivationCompatibilityInventory>,
     predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
+    events: crate::proposal_events::ActivationEventCapture<'_>,
     current: Option<&ExpectedRegistryIdentity>,
     target: &ExpectedRegistryIdentity,
 ) -> Result<()> {
@@ -2922,9 +2927,9 @@ async fn finish_proposal_activation_in(
     crate::proposal_retention::mark_incompatible_proposals(
         transaction,
         registry,
-        &target.package_digest,
-        &target.activation_id,
+        target,
         same_package.as_ref().or(predecessor),
+        events,
     )
     .await
     .map_err(|_| PostgresKernelError::RegistryUnavailable)?;

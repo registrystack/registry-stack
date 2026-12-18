@@ -543,3 +543,128 @@ async fn native_observer_candidates_have_no_application_authority_even_under_a_f
     );
     fixture.finish().await;
 }
+
+/// A successor that changes the target Record type, and so the Action's
+/// definition revision, which blocks the Proposals open on it.
+fn changed(source: &Value) -> Value {
+    let mut successor = source.clone();
+    successor["recordTypes"]["target"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"extra","type":"boolean","required":false,"classification":"internal"}));
+    successor
+}
+
+async fn submitted_proposal(fixture: &client_http::ClientFixture) {
+    let client = &fixture.http.client;
+    let draft = start(client).await;
+    lifecycle(client, &draft, "submit").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn activation_records_one_blocked_event_that_an_unfiltered_hook_receives() {
+    let scripts = [("all", NONE), ("submitted", NONE)];
+    let source = model::source(json!([
+        model::local_hook("all", json!([])),
+        model::local_hook("submitted", json!(["submitted"]))
+    ]));
+    let fixture =
+        client_http::ClientFixture::start(compile(source.clone(), &scripts), claims()).await;
+    submitted_proposal(&fixture).await;
+    let state = || async {
+        let row = fixture
+            .database
+            .admin
+            .query_one(
+                "SELECT workflow_revision,blocked_reason FROM registry_internal.registry_proposal_state",
+                &[],
+            )
+            .await
+            .unwrap();
+        (row.get::<_, i64>(0), row.get::<_, Option<String>>(1))
+    };
+    let (revision, blocked) = state().await;
+    assert_eq!(blocked, None);
+    let deliveries = count(&fixture, "registry_webhook_deliveries").await;
+    let candidate = compile(changed(&source), &scripts);
+    // The second activation finds the Proposal blocked already.
+    for _ in 0..2 {
+        let (mut connection, task) = fixture.database.connect_admin().await;
+        let tx = connection.transaction().await.unwrap();
+        registry_breg::proposal_retention::mark_incompatible_proposals_for_test(
+            &tx,
+            &candidate,
+            &format!("sha256:{}", "c".repeat(64)),
+            &uuid::Uuid::new_v4().to_string(),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        drop(connection);
+        task.abort();
+    }
+    assert_eq!(
+        state().await,
+        (revision + 1, Some("package-changed".to_owned())),
+        "the block advances the workflow revision once"
+    );
+    let rows = fixture
+        .database
+        .admin
+        .query(
+            "SELECT payload FROM registry_internal.registry_outbox WHERE event_type='proposal.blocked'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1, "exactly one blocked event");
+    let envelope: Value = serde_json::from_slice(&rows[0].get::<_, Vec<u8>>(0)).unwrap();
+    let data = &envelope["data"];
+    assert_eq!(data["transition"], "blocked");
+    assert_eq!(data["fromState"], "submitted");
+    assert_eq!(data["state"], "submitted");
+    assert_eq!(data["authorityKind"], "system");
+    assert_eq!(data["turn"], "party");
+    assert_eq!(data["revision"], revision + 1);
+    assert!(data["effectDigest"].as_str().unwrap().starts_with("sha256:"));
+    let validator = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&registry_breg::proposal_hooks::proposal_event_schema())
+        .unwrap();
+    assert!(validator.is_valid(data), "the event matches its schema");
+    assert_eq!(
+        count(&fixture, "registry_webhook_deliveries").await,
+        deliveries + 1,
+        "only the hook without a transitions filter receives blocked"
+    );
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn activation_refuses_to_block_proposals_whose_blocked_events_have_no_destination() {
+    use registry_breg::proposal_retention::{guard_successor_activation, ProposalRetentionError};
+    let mut hook = model::url_hook();
+    hook["transitions"] = json!(["blocked"]);
+    let source = model::source(json!([hook]));
+    let fixture = client_http::ClientFixture::start(compile(source.clone(), &[]), claims()).await;
+    submitted_proposal(&fixture).await;
+    let candidate = compile(changed(&source), &[]);
+    assert_eq!(
+        guard_successor_activation(&fixture.database.admin, &candidate, None, None).await,
+        Err(ProposalRetentionError::BlockedEventDestinationUnavailable(
+            vec!["correct-name".to_owned()]
+        ))
+    );
+    let (_root, destinations) = runtime(&candidate, Some(9));
+    guard_successor_activation(&fixture.database.admin, &candidate, None, Some(&destinations))
+        .await
+        .expect("a bound destination admits the activation");
+    let mut quiet = model::url_hook();
+    quiet["transitions"] = json!(["applied"]);
+    let quiet = compile(changed(&model::source(json!([quiet]))), &[]);
+    guard_successor_activation(&fixture.database.admin, &quiet, None, None)
+        .await
+        .expect("a url hook that ignores blocked needs no destination at activation");
+    assert_eq!(count(&fixture, "registry_outbox").await, 2, "the guard captures nothing");
+    fixture.finish().await;
+}

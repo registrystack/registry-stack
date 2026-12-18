@@ -8961,6 +8961,20 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                     SuggestedAction::RestoreActiveProposalRecovery,
                 );
             }
+            registry_breg::migration::MigrationError::BlockedProposalEventDestinationUnavailable(
+                actions,
+            ) => {
+                return source_failure(
+                    command,
+                    diagnostic(
+                        "apply.proposals.event-destination-required",
+                        "destinations.hooks",
+                        &blocked_event_destinations_message(&actions),
+                    ),
+                    DiagnosticArtifact::RuntimeConfiguration,
+                    SuggestedAction::CorrectRuntimeConfiguration,
+                );
+            }
             registry_breg::migration::MigrationError::UnrecognizedDatabase => (
                 "apply.database.unrecognized",
                 "database",
@@ -9324,6 +9338,13 @@ fn reconcile_lifecycle_failure(error: ReconcileLifecycleError) -> FailureReport 
             "the migration database configuration was refused",
             DiagnosticArtifact::DatabaseMigration,
             SuggestedAction::VerifyMigrationAuthority,
+        ),
+        ReconcileLifecycleError::EventDestinations(ref reason) => (
+            "migration.reconcile.hook-destinations.refused",
+            "destinations.hooks",
+            reason.as_str(),
+            DiagnosticArtifact::RuntimeConfiguration,
+            SuggestedAction::CorrectRuntimeConfiguration,
         ),
         ReconcileLifecycleError::Audit => (
             "migration.reconcile.audit.unavailable",
@@ -11386,6 +11407,20 @@ const DRAIN_BEFORE_REMOVAL: &str = "first keep the Action and remove its Start g
 
 /// Name each Action whose open Proposals the candidate would strand, how many,
 /// and how to resolve that case.
+/// Why activation refused to block open Proposals whose `blocked` events
+/// have no bound `url` destination. Action identifiers are authored
+/// configuration; destination secrets and Proposal content never appear.
+fn blocked_event_destinations_message(actions: &[String]) -> String {
+    let actions = actions
+        .iter()
+        .map(|action| format!("`{action}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "activation would block open Proposals on {actions}, whose hooks deliver blocked events to a url destination this runtime configuration does not bind. Nothing was changed: the registry remains ready with no pinned target. Supply each hook's event destination under destinations.hooks in the runtime configuration, then run plan or apply again"
+    )
+}
+
 fn stranded_proposals_message(
     stranded: &[registry_breg::proposal_retention::UnrecoverableProposals],
 ) -> String {
@@ -23541,6 +23576,29 @@ fn webhook_drain_requires_bounded_attempts_and_time_before_io() {
     };
     assert_eq!(args.max_attempts, 2);
     assert_eq!(args.timeout_seconds, 1);
+}
+
+#[cfg(test)]
+#[test]
+fn plan_and_apply_name_the_actions_whose_blocked_events_need_a_destination() {
+    for command in ["plan", "apply"] {
+        let report = lifecycle_failure(
+            command,
+            ApplyLifecycleError::Apply(
+                registry_breg::migration::MigrationError::BlockedProposalEventDestinationUnavailable(
+                    vec!["correct-name".to_owned()],
+                ),
+            ),
+        );
+        let diagnostic = &report.diagnostics[0];
+        assert_eq!(diagnostic.code, "apply.proposals.event-destination-required");
+        assert_eq!(diagnostic.path, "destinations.hooks");
+        assert!(diagnostic.message.contains("`correct-name`"));
+        assert!(diagnostic.message.contains("Nothing was changed"));
+        assert!(diagnostic
+            .message
+            .contains("under destinations.hooks in the runtime configuration"));
+    }
 }
 
 #[cfg(test)]

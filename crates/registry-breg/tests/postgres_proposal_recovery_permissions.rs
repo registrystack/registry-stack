@@ -314,6 +314,7 @@ async fn successor_recovery_requires_one_profile_with_a_condition_source_and_can
         &fixture.database.admin,
         &get_and_cancel,
         None,
+        None,
     )
     .await
     .expect("one profile can recover through Get and Cancel");
@@ -323,6 +324,7 @@ async fn successor_recovery_requires_one_profile_with_a_condition_source_and_can
     registry_breg::proposal_retention::guard_successor_activation(
         &fixture.database.admin,
         &list_and_cancel,
+        None,
         None,
     )
     .await
@@ -334,6 +336,7 @@ async fn successor_recovery_requires_one_profile_with_a_condition_source_and_can
         registry_breg::proposal_retention::guard_successor_activation(
             &fixture.database.admin,
             &split,
+            None,
             None
         )
         .await,
@@ -357,6 +360,7 @@ async fn successor_that_keeps_the_action_revision_needs_no_recovery_grant() {
         &fixture.database.admin,
         &split,
         None,
+        None,
     )
     .await
     .expect("a candidate that blocks no open Proposal needs no recovery grant");
@@ -371,6 +375,7 @@ async fn successor_that_keeps_the_action_revision_needs_no_recovery_grant() {
     registry_breg::proposal_retention::guard_successor_activation(
         &fixture.database.admin,
         &without_cancel,
+        None,
         None,
     )
     .await
@@ -397,6 +402,7 @@ async fn successor_without_the_action_of_open_proposals_is_refused() {
         registry_breg::proposal_retention::guard_successor_activation(
             &fixture.database.admin,
             &renamed,
+            None,
             None
         )
         .await,
@@ -824,6 +830,7 @@ async fn a_release_that_moves_an_unchanged_actions_revision_keeps_its_submission
             &fixture.database.admin,
             &compiled_candidate,
             None,
+            None,
         )
         .await,
         Err(unrecoverable(1, ProposalRecoveryGap::NoRecoveryGrant)),
@@ -837,6 +844,7 @@ async fn a_release_that_moves_an_unchanged_actions_revision_keeps_its_submission
         &fixture.database.admin,
         &compiled_candidate,
         Some(&predecessor),
+        None,
     )
     .await
     .expect("an unchanged Action blocks nothing, so it needs no Cancel grant");

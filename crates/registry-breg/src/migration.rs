@@ -217,6 +217,11 @@ pub enum MigrationError {
     /// open Proposals each entry names.
     #[error("the candidate package would strand open Proposals with no recovery path")]
     ActiveProposalRecoveryUnavailable(Vec<crate::proposal_retention::UnrecoverableProposals>),
+    /// Refused before maintenance began: activation would block open
+    /// Proposals on these Actions, whose hooks deliver `blocked` events to a
+    /// `url` destination the runtime configuration does not bind.
+    #[error("activation would block open Proposals whose blocked events have no bound destination")]
+    BlockedProposalEventDestinationUnavailable(Vec<String>),
     #[error("destructive backup evidence is invalid")]
     BackupEvidence,
     /// The shared reader refused the backup binding document; the report
@@ -968,6 +973,7 @@ pub struct ApplyVerifiedPackageRequest<'a> {
     predecessor_migration_baseline: Option<&'a CompiledRegistryMigrationBaseline>,
     verified_predecessor: Option<&'a VerifiedPredecessorPackage>,
     event_destination_compatibility_inventory: Option<&'a EventDestinationCompatibilityInventory>,
+    event_destinations: Option<&'a crate::event_destination::ActivatedEventDestinationRegistry>,
     proposal_activation_compatibility_inventory:
         Option<&'a crate::proposal_retention::ProposalActivationCompatibilityInventory>,
     field_encryption: Option<AppliedFieldEncryptionKeySource<'a>>,
@@ -1017,6 +1023,7 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
             predecessor_migration_baseline: None,
             verified_predecessor: None,
             event_destination_compatibility_inventory: None,
+            event_destinations: None,
             proposal_activation_compatibility_inventory: None,
             field_encryption: None,
             fault_after_committed_chunks: None,
@@ -1048,6 +1055,7 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
             predecessor_migration_baseline: None,
             verified_predecessor: None,
             event_destination_compatibility_inventory: None,
+            event_destinations: None,
             proposal_activation_compatibility_inventory: None,
             field_encryption: None,
             fault_after_committed_chunks: None,
@@ -1141,6 +1149,28 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
     ) -> Self {
         self.event_destination_compatibility_inventory = Some(inventory);
         self
+    }
+
+    /// Bind the target runtime's activated event destinations. Activation
+    /// delivers the `blocked` event of each Proposal it newly blocks to the
+    /// Action's `url` hooks through them; without them, an activation that
+    /// would need one is refused before maintenance.
+    #[must_use]
+    pub fn with_event_destinations(
+        mut self,
+        destinations: &'a crate::event_destination::ActivatedEventDestinationRegistry,
+    ) -> Self {
+        self.event_destinations = Some(destinations);
+        self
+    }
+
+    /// Where activation captures the lifecycle events of the Proposals it blocks.
+    fn activation_events(&self) -> crate::proposal_events::ActivationEventCapture<'a> {
+        let events = crate::proposal_events::ActivationEventCapture::new(self.deployment.instance_id());
+        match self.event_destinations {
+            Some(destinations) => events.with_destinations(destinations),
+            None => events,
+        }
     }
 
     /// Bind the field-encryption key source a reviewed field-encryption
@@ -1978,16 +2008,12 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
                 connection.client_for_activation_inspection(),
                 request.package.registry(),
                 request.verified_predecessor_baseline(),
+                request.event_destinations,
             )
             .await
         };
         if let Err(error) = proposals_guarded {
-            let refused = match error {
-                crate::proposal_retention::ProposalRetentionError::ActiveProposalRecoveryUnavailable(
-                    stranded,
-                ) => MigrationError::ActiveProposalRecoveryUnavailable(stranded),
-                _ => MigrationError::ApplyFailed,
-            };
+            let refused = guard_refusal(error);
             return refuse_and_release(connection, attempt, &target, refused).await;
         }
     }
@@ -2071,6 +2097,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
                 request.package.registry(),
                 request.proposal_activation_compatibility_inventory,
                 request.verified_predecessor_baseline(),
+                request.activation_events(),
                 current,
                 &target,
                 MaintenanceTransition {
@@ -2225,6 +2252,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
             registry,
             request.proposal_activation_compatibility_inventory,
             request.verified_predecessor_baseline(),
+            request.activation_events(),
             current,
             successor_history.and_then(|(_, descriptor)| descriptor),
             &target,
@@ -2265,16 +2293,10 @@ async fn rehearse_begin(
             connection.client_for_activation_inspection(),
             request.package.registry(),
             request.verified_predecessor_baseline(),
+            request.event_destinations,
         )
         .await
-        .map_err(|error| {
-            match error {
-            crate::proposal_retention::ProposalRetentionError::ActiveProposalRecoveryUnavailable(
-                stranded,
-            ) => MigrationError::ActiveProposalRecoveryUnavailable(stranded),
-            _ => MigrationError::ApplyFailed,
-        }
-        })?;
+        .map_err(guard_refusal)?;
     }
     connection
         .rehearse_successor_package(
@@ -2286,6 +2308,20 @@ async fn rehearse_begin(
         )
         .await
         .map_err(activation_begin_refusal)
+}
+
+/// The named refusal of the Proposal activation guard.
+fn guard_refusal(error: crate::proposal_retention::ProposalRetentionError) -> MigrationError {
+    use crate::proposal_retention::ProposalRetentionError;
+    match error {
+        ProposalRetentionError::ActiveProposalRecoveryUnavailable(stranded) => {
+            MigrationError::ActiveProposalRecoveryUnavailable(stranded)
+        }
+        ProposalRetentionError::BlockedEventDestinationUnavailable(actions) => {
+            MigrationError::BlockedProposalEventDestinationUnavailable(actions)
+        }
+        _ => MigrationError::ApplyFailed,
+    }
 }
 
 fn activation_begin_refusal(error: crate::postgres::PostgresKernelError) -> MigrationError {
