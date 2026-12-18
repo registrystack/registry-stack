@@ -2119,6 +2119,135 @@ async fn real_postgres_acting_for_parties_apply_field_grants_and_list_only_used_
     fixture.database.cleanup().await;
 }
 
+/// A write route that refuses `Registry-Acting-For` as not applicable does so
+/// before it writes: no Record row, revision, commit, outbox entry or
+/// idempotency receipt, and no committed audit record. The same key then
+/// serves the request without the header.
+#[tokio::test]
+async fn real_postgres_acting_for_refused_writes_leave_no_side_effect() {
+    let project = acting_for_project();
+    let compiled = ActingForFixture::compile(&project);
+    let tables = ["organization", "membership", "facility"]
+        .map(|id| compiled.entities()[id].physical_table.clone());
+    let fixture = ActingForFixture::create_with(project).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let org = fixture.create_org(&steward, "NSE Org", "nse-org").await;
+    let (membership, membership_etag) = fixture
+        .create_membership(&steward, &org, "member-nse", true, None, None, "nse-m")
+        .await;
+    let (s, headers, facility) = fixture
+        .send(
+            Method::POST,
+            "/v1/records/facilities?accessProfile=steward",
+            &steward,
+            &[("idempotency-key", "nse-f")],
+            Some(json!({"data": {"organization": org, "label": "NSE Clinic"}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{facility}");
+    let facility = facility["data"]["recordId"].as_str().unwrap().to_owned();
+    let facility_etag = etag_of(&headers);
+
+    let state = async || {
+        let [organizations, memberships, facilities] = &tables;
+        fixture
+            .database
+            .admin
+            .query_one(
+                &format!(
+                    "SELECT jsonb_build_array(
+                       (SELECT jsonb_agg(o ORDER BY o.record_id) FROM registry_data.\"{organizations}\" o),
+                       (SELECT jsonb_agg(m ORDER BY m.record_id) FROM registry_data.\"{memberships}\" m),
+                       (SELECT jsonb_agg(f ORDER BY f.record_id) FROM registry_data.\"{facilities}\" f),
+                       (SELECT count(*) FROM registry_internal.registry_revisions),
+                       (SELECT count(*) FROM registry_internal.registry_revision_commits),
+                       (SELECT count(*) FROM registry_internal.registry_revision_commit_members),
+                       (SELECT count(*) FROM registry_internal.registry_outbox),
+                       (SELECT count(*) FROM registry_internal.registry_idempotency))"
+                ),
+                &[],
+            )
+            .await
+            .unwrap()
+            .get::<_, Value>(0)
+    };
+    let create = || {
+        (
+            Method::POST,
+            "/v1/records/facilities?accessProfile=steward".to_owned(),
+            vec![("idempotency-key", "nse-create".to_owned())],
+            json!({"data": {"organization": org, "label": "NSE Annex"}}),
+        )
+    };
+    // The steward's grants carry no membership boundary, so every route
+    // refuses the header whichever party it names.
+    let writes = [
+        create(),
+        (
+            Method::PATCH,
+            format!("/v1/records/facilities/{facility}?accessProfile=steward"),
+            vec![
+                ("idempotency-key", "nse-patch".to_owned()),
+                ("if-match", facility_etag.clone()),
+            ],
+            json!([{"op": "replace", "path": "/data/label", "value": "NSE Moved"}]),
+        ),
+        (
+            Method::DELETE,
+            format!("/v1/records/memberships/{membership}?accessProfile=steward"),
+            vec![
+                ("idempotency-key", "nse-tombstone".to_owned()),
+                ("if-match", membership_etag.clone()),
+            ],
+            Value::Null,
+        ),
+        (
+            Method::POST,
+            "/v1/records/facilities:batch?accessProfile=steward".to_owned(),
+            vec![("idempotency-key", "nse-batch".to_owned())],
+            json!({"items": [{"operation": "create",
+                              "data": {"organization": org, "label": "NSE Batch"}}]}),
+        ),
+    ];
+    let before = state().await;
+    for (method, path, headers, body) in writes {
+        let audit_before = fixture.audit_capture.entries().len();
+        let mut headers: Vec<(&str, &str)> = headers
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        headers.push(("registry-acting-for", &org));
+        let body = (!body.is_null()).then_some(body);
+        let (s, _, refused) = fixture
+            .send(method.clone(), &path, &steward, &headers, body)
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{method} {path}: {refused}");
+        assert_eq!(
+            refused["code"], "request.acting-for-not-applicable",
+            "{method} {path}"
+        );
+        assert_eq!(state().await, before, "{method} {path} left a side effect");
+        let committed = fixture.audit_capture.entries()[audit_before..]
+            .iter()
+            .filter(|entry| entry["record"]["outcome"] == "committed")
+            .count();
+        assert_eq!(committed, 0, "{method} {path} audited a commit");
+    }
+    // No receipt holds the key, so it serves the headerless request.
+    let (method, path, headers, body) = create();
+    let (s, _, created) = fixture
+        .send(
+            method,
+            &path,
+            &steward,
+            &[(headers[0].0, &headers[0].1)],
+            Some(body),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{created}");
+    fixture.database.cleanup().await;
+}
+
 #[tokio::test]
 async fn real_postgres_acting_for_pool_isolation_across_aborted_transaction() {
     // Pool size 1 guarantees every request shares the exact same physical PostgreSQL connection.
