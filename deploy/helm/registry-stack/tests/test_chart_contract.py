@@ -2555,6 +2555,48 @@ class OneHostTest(ChartTest):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("targets coordinator, which this release does not serve", refused.stderr)
 
+    def test_an_unrouted_coordinator_changes_only_the_policies_of_products_it_calls(self):
+        # A project that serves Coordinator but routes no Session upstream to
+        # it renders every other component exactly as a project without
+        # Coordinator does: the route alone opens Session to Coordinator.
+        # The products Coordinator calls admit it as a client whatever Session
+        # routes, so exactly their NetworkPolicies differ.
+        values = (FIXTURE, WORKFLOW, ONE_HOST)
+        base = ["--set", "coordinator.ingress.enabled=false"]
+        called = {("NetworkPolicy", f"pilot-registry-stack-{product}")
+                  for product in ("breg", "casework", "messaging")}
+
+        def others(args):
+            result = helm_template(base + args, values=values)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            documents = {}
+            for text in result.stdout.split("\n---\n"):
+                kind = re.search(r"^kind: (\S+)$", text, re.MULTILINE)
+                name = re.search(r"^metadata:\n(?:  .*\n)*?  name: (\S+)$", text, re.MULTILINE)
+                if kind is None or name is None or "coordinator" in name.group(1):
+                    continue
+                self.assertNotIn((kind.group(1), name.group(1)), documents)
+                documents[(kind.group(1), name.group(1))] = text
+            return documents
+
+        unrouted = others([])
+        absent = others(["--set", "coordinator.enabled=false", "--set", "coordinator.serve=false"])
+        self.assertIn(("Deployment", self.SESSION), unrouted)
+        self.assertEqual(sorted(unrouted), sorted(absent))
+        changed = {key for key, text in unrouted.items() if text != absent[key]}
+        self.assertEqual(changed, called)
+        docs = render(base, values=values)
+
+        def admitted(name):
+            policy = named(docs, "NetworkPolicy", name)
+            return [peer for rule in policy["spec"]["ingress"] for peer in rule.get("from", [])]
+
+        for _, name in called:
+            with self.subTest(policy=name):
+                self.assertIn({"podSelector": self.selector("coordinator")}, admitted(name))
+        self.assertNotIn({"podSelector": self.selector("session")},
+                         admitted("pilot-registry-stack-coordinator"))
+
     def test_coordinator_route_requires_both_network_policies(self):
         for component in ("session", "coordinator"):
             with self.subTest(component=component):
