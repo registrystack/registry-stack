@@ -8,9 +8,14 @@
   SD-JWT VC, holder-bound and OID4VCI profiles and of both verification policy
   schemas carry the status reference. A requirement may declare
   `credentialStatus: {}` and the runtime file takes a `credentialStatus`
-  block. Until issuing with status ships, startup refuses a requirement that
-  declares it. A deployment without status behaves as before and needs no
-  database.
+  block with the status ledger's PostgreSQL database and two key rings. Such
+  a requirement offers only SD-JWT VC representations, and may then set
+  `validitySeconds` up to ten years. Every SD-JWT VC it issues carries a
+  random entry in a status list that Evidence signs and serves at
+  `GET /status/v1/lists/{list-id}`. The entry is written in the signing
+  transaction, and a ledger failure answers 503 with nothing released.
+  Startup creates the `evidence_status` schema with the migration URL. A
+  deployment without status behaves as before and needs no database.
 - A version 2 verification policy checks a credential's status and takes an
   optional `credentialStatus` block (`whenUnavailable: refuse` by default, and
   `maximumListBytes`). `evidence verify` and `evidence verify-presentation`

@@ -5,7 +5,7 @@ status: current
 owner: registry-docs
 source_repos:
   - registry-stack
-last_reviewed: "2026-08-08"
+last_reviewed: "2026-12-18"
 doc_type: reference
 locale: en
 standards_referenced: []
@@ -83,10 +83,10 @@ key in the bundle and one block in `runtime.yaml`.
 
 - `requirements[].credentialStatus` (in `evidence.yaml`, `assertionDefinitions.*.credentialStatus`)
   is written `{}`. It says every SD-JWT VC issued for that requirement carries a status list
-  reference. The requirement must offer `sd-jwt-vc` or `sd-jwt-vc-batch`, because only those
-  carry status. Without the key, credentials carry no status and Evidence needs no database.
-  A `validitySeconds` above one year needs this key. Today one year is also the highest
-  `validitySeconds` allowed, so that rule cannot yet apply.
+  reference. The requirement then offers only `sd-jwt-vc` and `sd-jwt-vc-batch`, so every answer
+  it issues can be withdrawn. Without the key, credentials carry no status and Evidence needs no
+  database. A `validitySeconds` above one year (31536000) needs this key, up to ten years
+  (315360000).
 - `credentialStatus` in `runtime.yaml` turns status on for the deployment. Without it, Evidence
   opens no database connection and serves no status list. It needs three members:
   - `database` is the status ledger's PostgreSQL connection, written like every other product's
@@ -97,7 +97,9 @@ key in the bundle and one block in `runtime.yaml`.
     is a `version` and a `keyRef` secret reference to at least 32 bytes.
 - `listMaximumAgeDays` (default 30), `publicationIntervalSeconds` (default 300) and
   `listLifetimeSeconds` (default 86400) set how long a list takes entries, how often it is
-  republished, and how long each published list stays valid. Omit them to use the defaults.
+  republished, and how long each published list stays valid. `stalenessBoundHours` (default 36)
+  caps how long a list stays valid after the last successful reconciliation. Omit them to use the
+  defaults.
 
 Startup refuses the deployment, naming the member and never a value, when:
 
@@ -111,9 +113,21 @@ Startup refuses the deployment, naming the member and never a value, when:
   pseudonymization key, or the subject-binding secret
 
 A `credentialStatus` block with no requirement declaring status is accepted and opens nothing.
-This release does not issue credentials with status yet: a deployment where a requirement
-declares `credentialStatus` passes these checks, then startup refuses it with a message saying
-credential status issuing is not available in this release.
+
+When a requirement declares `credentialStatus`, startup connects with the migration URL, creates
+or upgrades the `evidence_status` schema in that database, then serves with the runtime URL. The
+migration role needs `CREATE` on the database. The runtime role needs to read and write the
+tables in `evidence_status`. If the database cannot be reached or migrated, startup stops with
+exit code 3 and `evidence.deployment.credential-status-unavailable`, naming no value. TLS is
+verified by default, against the platform's roots or the optional `caBundleRef`.
+
+Evidence then serves each status list at `GET /status/v1/lists/{list-id}` on its main listener,
+with no authentication and its own rate limit. Credentials name that URL on the origin of
+`service.providerId`, so route that origin to Evidence. Nothing else needs a port.
+
+Issuing waits for the ledger: each credential's list entry is written in the same database
+transaction that signs it. If the ledger fails, the request answers 503, no credential leaves,
+and the audit records the failure with the category `credential-status`.
 
 ## Check commands
 
