@@ -202,6 +202,7 @@ BReg never copies raw provider error text.
 An Action is unchanged when this release computes the same definition revision from the active package's archived model as from the candidate.
 "Unchanged" means the Action's behaviour (its inputs, effects, Plan, guards, evidence, mode, and execution policy); access grants, row boundaries, hooks, and labels are outside it.
 Open Proposals on an unchanged Action keep their state across the activation, even when an earlier release stored a different revision string for them, and a draft takes the current revision.
+Such a carried submission's document states the current revision as `actionRevision` and the revision it was submitted under as `submittedActionRevision`, also once it is applied or cancelled, until a later activation.
 Activating a package that changes an Action marks its open submitted Proposals `package-changed`, closes their queued or blocked application jobs, and withdraws their open Reviews in the same transaction.
 The block stays: a later activation never lifts it, even one that restores the Action, so the requester must Rebase and Submit (or Cancel).
 A Proposal already blocked by an application refusal keeps that block, its Review, and its Revise path when the Action is unchanged; when the Action changed, `package-changed` replaces the application block and the `proposal.blocked` event names the earlier reason as `fromBlockedReason`.

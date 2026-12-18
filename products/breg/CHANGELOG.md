@@ -253,6 +253,18 @@
   single-root lookups bind an exact equality predicate instead of
   `$p::uuid IS NULL OR ...`) and add JSONB `@>` containment predicates for
   non-Decimal, non-null exact filters.
+- BREAKING: a Proposal document, and its review document, state the
+  Action revision the Proposal answers to under the active package. A
+  submission an activation carried across an unchanged Action shows the
+  current revision as `actionRevision` and the revision it was submitted
+  under in the new optional member `submittedActionRevision`, also in the
+  answer to its Apply or Cancel; after a later activation an ended
+  Proposal shows its stored revision again. Revise, Apply and Cancel of a
+  carried submission now pass the Rust client's receipt check, and the
+  client recovers a command prepared before the activation. Released
+  clients reject the new member: upgrade the client with the runtime.
+  `bregctl proposal-retention list` adds `carriedActionRevision` for such
+  a submission.
 - BREAKING: `GET /v1/acting-for/parties` applies field grants. A source
   carries `validFrom` or `validUntil` only when one of the caller's listed
   profiles may read that field on the membership source, so a caller with no

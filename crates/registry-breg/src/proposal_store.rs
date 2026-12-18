@@ -688,7 +688,8 @@ pub(crate) struct ProposalDocument {
     /// The Action revision the Proposal was started or frozen under.
     pub action_revision: String,
     /// The Action revision the active activation carried the current
-    /// submission under, when it found the Action unchanged.
+    /// submission under, when it found the Action unchanged. It stays once
+    /// the submission ends, until a later activation.
     pub carried_action_revision: Option<String>,
     pub action_title: Option<String>,
     pub input: Option<Map<String, Value>>,
@@ -753,7 +754,7 @@ pub(crate) async fn load_document_with_ask(
                      USING(action_id,proposal_id,submission_version)
                    JOIN registry_internal.registry_state active ON active.singleton
                   WHERE c.action_id=p.action_id AND c.proposal_id=p.proposal_id
-                    AND c.submission_version=p.submission_version AND p.state='submitted'
+                    AND c.submission_version=p.submission_version
                     AND c.frozen_action_revision=p.action_revision
                     AND c.effect_digest=f.effect_digest AND c.closure_digest IS NULL
                     AND c.candidate_package_digest=active.active_package_digest

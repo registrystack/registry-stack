@@ -3086,7 +3086,18 @@ async fn earlier_release_fixture(
     Value,
     proposal_activation::PublishedPackage,
 ) {
-    let source = reviewed_source(true, true, false);
+    earlier_release_fixture_with(authority, true).await
+}
+
+async fn earlier_release_fixture_with(
+    authority: &Authority,
+    automatic: bool,
+) -> (
+    client_http::ClientFixture,
+    Value,
+    proposal_activation::PublishedPackage,
+) {
+    let source = reviewed_source(automatic, true, false);
     let bindings = authority.registry.clone();
     let (fixture, published) = proposal_activation::start_over_published_package(
         &source,
@@ -3157,8 +3168,116 @@ async fn carry_rows(fixture: &client_http::ClientFixture, id: Uuid, activation: 
         .get(0)
 }
 
-/// Revise the blocked submission through the active package's routes.
-async fn revise_blocked(
+/// Run one lifecycle command on a Proposal through the Rust client against
+/// the active package's routes, so the client's receipt check sees the answer.
+#[allow(clippy::too_many_arguments)]
+async fn client_transition(
+    fixture: &client_http::ClientFixture,
+    registry: &registry_breg::CompiledRegistry,
+    identity: &ExpectedRegistryIdentity,
+    authority: &Authority,
+    id: Uuid,
+    operation: &str,
+    key: &str,
+) -> Result<registry_breg_client::BRegProposal, registry_breg_client::BaseRegistryClientError> {
+    let (http, _) = active_package_client(fixture, registry, identity, authority, claims()).await;
+    let observed = get_through(&http.client, id).await;
+    let body = if operation == "apply" {
+        json!({"submissionVersion":observed.submission_version(),
+            "effectDigest":observed.effect_digest().unwrap()})
+    } else {
+        json!({})
+    };
+    let prepared = http
+        .client
+        .prepare_proposal(
+            &observed,
+            operation,
+            body,
+            &BRegIdempotencyKey::parse(key).unwrap(),
+        )
+        .unwrap();
+    http.client
+        .execute_proposal(&prepared)
+        .await
+        .map(|complete| complete.value)
+}
+
+async fn get_through(
+    client: &registry_breg_client::BaseRegistryClient,
+    id: Uuid,
+) -> registry_breg_client::BRegProposal {
+    let metadata = client.registry_contract(Some("clerk")).await.unwrap();
+    let get = metadata.value.select_proposal_get("clerk").unwrap();
+    client
+        .get_proposal(&get, &id.to_string())
+        .await
+        .unwrap()
+        .value
+}
+
+/// Read a Proposal under the active package's routes.
+async fn active_proposal(
+    fixture: &client_http::ClientFixture,
+    registry: &registry_breg::CompiledRegistry,
+    identity: &ExpectedRegistryIdentity,
+    authority: &Authority,
+    id: Uuid,
+) -> registry_breg_client::BRegProposal {
+    let (http, _) = active_package_client(fixture, registry, identity, authority, claims()).await;
+    get_through(&http.client, id).await
+}
+
+/// A carried submission answers to the candidate's revision and names the
+/// revision it was submitted under.
+fn assert_carried(
+    proposal: &registry_breg_client::BRegProposal,
+    package: &registry_breg::CompiledRegistry,
+) {
+    assert_eq!(
+        proposal.action_revision(),
+        package.actions().actions[0].definition_revision
+    );
+    assert_eq!(proposal.submitted_action_revision(), Some(EARLIER_REVISION));
+}
+
+/// An uncarried Proposal answers to its stored revision alone.
+fn assert_stored(proposal: &registry_breg_client::BRegProposal) {
+    assert_eq!(proposal.action_revision(), EARLIER_REVISION);
+    assert_eq!(proposal.submitted_action_revision(), None);
+}
+
+/// A client whose base URL stays the same while the routes behind it move to
+/// another package, as a deployment's do across an activation.
+struct MovableHttp {
+    http: client_http::ClientHttp,
+    routes: Arc<std::sync::RwLock<axum::Router>>,
+}
+
+impl MovableHttp {
+    async fn start(service: Arc<registry_breg::api::HttpService>) -> Self {
+        use tower::ServiceExt;
+        let routes = Arc::new(std::sync::RwLock::new(registry_breg::api::router(service)));
+        let shared = routes.clone();
+        let router = axum::Router::new().fallback_service(tower::service_fn(
+            move |request: axum::extract::Request| {
+                let current = shared.read().unwrap().clone();
+                async move { current.oneshot(request).await }
+            },
+        ));
+        Self {
+            http: client_http::ClientHttp::start(router, claims()).await,
+            routes,
+        }
+    }
+
+    fn serve(&self, service: Arc<registry_breg::api::HttpService>) {
+        *self.routes.write().unwrap() = registry_breg::api::router(service);
+    }
+}
+
+/// Revise a carried submission through the Rust client.
+async fn revise_carried(
     fixture: &client_http::ClientFixture,
     registry: &registry_breg::CompiledRegistry,
     identity: &ExpectedRegistryIdentity,
@@ -3166,51 +3285,294 @@ async fn revise_blocked(
     id: Uuid,
     key: &str,
 ) {
-    use tower::ServiceExt;
-    let (service, _) = active_package_service(fixture, registry, identity, authority);
-    let send = |request: axum::http::Request<axum::body::Body>| {
-        let service = service.clone();
-        async move {
-            let response = registry_breg::api::router(service)
-                .layer(axum::Extension(claims()))
-                .oneshot(request)
-                .await
-                .unwrap();
-            let status = response.status();
-            let headers = response.headers().clone();
-            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
-                .await
-                .unwrap();
-            (
-                status,
-                headers,
-                serde_json::from_slice::<Value>(&bytes).unwrap(),
-            )
-        }
-    };
-    let path = format!("/v1/proposals/{id}");
-    let (status, headers, observed) = send(
-        axum::http::Request::get(&path)
-            .body(axum::body::Body::empty())
-            .unwrap(),
+    let revised = client_transition(fixture, registry, identity, authority, id, "revise", key)
+        .await
+        .expect("the carried submission revises through the client");
+    assert_eq!(
+        revised.state(),
+        registry_breg_client::BRegProposalState::Draft
+    );
+}
+
+/// An unblocked submission in Review, carried across an activation that
+/// leaves its Action unchanged, revises through the client.
+#[tokio::test]
+async fn a_carried_submission_revises_through_the_client() {
+    let authority = Authority::start(false, true).await;
+    let (fixture, source, published) = earlier_release_fixture(&authority).await;
+    let id = submitted(&fixture, "carried-revise").await;
+    send(&fixture, &authority).await;
+    let (package, identity) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &relabelled(&source),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{observed}");
-    let (status, _, revised) = send(
-        axum::http::Request::post(format!("{path}/revise"))
-            .header("content-type", "application/json")
-            .header("if-match", headers["etag"].clone())
-            .header("idempotency-key", key)
-            .body(axum::body::Body::from("{}"))
+    assert_eq!(carry_rows(&fixture, id, &identity.activation_id).await, 1);
+    assert_carried(
+        &active_proposal(&fixture, package.registry(), &identity, &authority, id).await,
+        package.registry(),
+    );
+    let listed = retention(&fixture, package.registry(), &identity)
+        .list(Some("correct-name"), None, 10)
+        .await
+        .unwrap();
+    let item = &listed.proposals[0];
+    assert_eq!(item.contract_fingerprint.as_deref(), Some(EARLIER_REVISION));
+    assert_eq!(
+        item.carried_action_revision.as_deref(),
+        Some(
+            package.registry().actions().actions[0]
+                .definition_revision
+                .as_str()
+        ),
+        "the operator list names the revision a carried submission answers to"
+    );
+    revise_carried(
+        &fixture,
+        package.registry(),
+        &identity,
+        &authority,
+        id,
+        "carried-revise-revise",
+    )
+    .await;
+    fixture.finish().await;
+}
+
+/// A carried submission cancels through the client, and its answer names
+/// the revision it answers to. After a later activation, which carries no
+/// ended Proposal, its document shows the stored revision again.
+#[tokio::test]
+async fn a_carried_submission_cancels_through_the_client() {
+    let authority = Authority::start(false, true).await;
+    let (fixture, source, published) = earlier_release_fixture(&authority).await;
+    let id = submitted(&fixture, "carried-cancel").await;
+    send(&fixture, &authority).await;
+    let (package, identity) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &relabelled(&source),
+    )
+    .await;
+    assert_eq!(carry_rows(&fixture, id, &identity.activation_id).await, 1);
+    let cancelled = client_transition(
+        &fixture,
+        package.registry(),
+        &identity,
+        &authority,
+        id,
+        "cancel",
+        "carried-cancel-cancel",
+    )
+    .await
+    .expect("the carried submission cancels through the client");
+    assert_eq!(
+        cancelled.state(),
+        registry_breg_client::BRegProposalState::Cancelled
+    );
+    assert_carried(&cancelled, package.registry());
+
+    let identity =
+        proposal_activation::reactivate_for_role_change(&fixture, &package, &identity).await;
+    assert_eq!(carry_rows(&fixture, id, &identity.activation_id).await, 0);
+    assert_stored(&active_proposal(&fixture, package.registry(), &identity, &authority, id).await);
+    fixture.finish().await;
+}
+
+/// An approved carried submission applies through the client.
+#[tokio::test]
+async fn a_carried_submission_applies_through_the_client() {
+    // The authority reports the approval again when Apply asks.
+    let authority = Authority::start_with_results(false, true, [ResultReply::Approved; 2]).await;
+    let (fixture, source, published) = earlier_release_fixture_with(&authority, false).await;
+    let id = submitted(&fixture, "carried-apply").await;
+    send(&fixture, &authority).await;
+    let accepted = authority.state.accepted.lock().unwrap().clone().unwrap();
+    reconcile_with_result_id(&fixture, &accepted, authority.state.result_id).await;
+    let (package, identity) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &relabelled(&source),
+    )
+    .await;
+    assert_eq!(carry_rows(&fixture, id, &identity.activation_id).await, 1);
+    let applied = client_transition(
+        &fixture,
+        package.registry(),
+        &identity,
+        &authority,
+        id,
+        "apply",
+        "carried-apply-apply",
+    )
+    .await
+    .expect("the carried submission applies through the client");
+    assert_eq!(
+        applied.state(),
+        registry_breg_client::BRegProposalState::Applied
+    );
+    assert_carried(&applied, package.registry());
+    fixture.finish().await;
+}
+
+/// A Review in progress at the reviewing service when the activation moves
+/// the review document's revision still decides the carried submission,
+/// which then applies.
+#[tokio::test]
+async fn a_review_in_progress_across_the_activation_still_decides_the_carried_submission() {
+    use tower::ServiceExt;
+    // The authority reports the approval again when Apply asks.
+    let authority = Authority::start_with_results(false, true, [ResultReply::Approved; 2]).await;
+    let (fixture, source, published) = earlier_release_fixture_with(&authority, false).await;
+    let id = submitted(&fixture, "carried-review").await;
+    send(&fixture, &authority).await;
+    let accepted = authority.state.accepted.lock().unwrap().clone().unwrap();
+    let (package, identity) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &relabelled(&source),
+    )
+    .await;
+    assert_eq!(carry_rows(&fixture, id, &identity.activation_id).await, 1);
+    let (service, mutations) =
+        active_package_service(&fixture, package.registry(), &identity, &authority);
+    let response = registry_breg::api::router(service)
+        .layer(axum::Extension(claims()))
+        .oneshot(
+            axum::http::Request::get(format!("/v1/proposals/{id}/review-status"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let status: Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
             .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        status["actionRevision"],
+        package.registry().actions().actions[0].definition_revision,
+        "the review document states the revision the Proposal answers to"
+    );
+    assert!(status.get("submittedActionRevision").is_none(), "{status}");
+
+    let mut client = fixture.pool.get_for_test().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    reconcile_result(
+        &tx,
+        AUTHORITY,
+        &accepted,
+        &result(
+            &accepted,
+            authority.state.result_id,
+            ReviewResultStatus::Approved,
+        ),
+        &mutations,
+    )
+    .await
+    .expect("the decision lands on the carried submission");
+    tx.commit().await.unwrap();
+    let applied = client_transition(
+        &fixture,
+        package.registry(),
+        &identity,
+        &authority,
+        id,
+        "apply",
+        "carried-review-apply",
+    )
+    .await
+    .expect("the decided carried submission applies");
+    assert_eq!(
+        applied.state(),
+        registry_breg_client::BRegProposalState::Applied
+    );
+    fixture.finish().await;
+}
+
+/// A command prepared before the activation recovers and runs after it on a
+/// carried submission, and a command sent before it replays after it.
+#[tokio::test]
+async fn commands_from_before_the_activation_recover_and_replay_after_it() {
+    let authority = Authority::start(false, true).await;
+    let (fixture, source, published) = earlier_release_fixture(&authority).await;
+    let prepared_id = submitted(&fixture, "recover-prepared").await;
+    let sent_id = submitted(&fixture, "recover-sent").await;
+    let movable = MovableHttp::start(fixture.service()).await;
+    let client = &movable.http.client;
+    let mut attempts = Vec::new();
+    for (id, key) in [
+        (prepared_id, "recover-prepared-cancel"),
+        (sent_id, "recover-sent-cancel"),
+    ] {
+        let observed = get_through(client, id).await;
+        attempts.push(
+            client
+                .prepare_proposal(
+                    &observed,
+                    "cancel",
+                    json!({}),
+                    &BRegIdempotencyKey::parse(key).unwrap(),
+                )
+                .unwrap(),
+        );
+    }
+    let first = client.execute_proposal(&attempts[1]).await.unwrap().value;
+
+    let (package, identity) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &relabelled(&source),
     )
     .await;
     assert_eq!(
-        status,
-        StatusCode::OK,
-        "the application-blocked submission revises: {revised}"
+        carry_rows(&fixture, prepared_id, &identity.activation_id).await,
+        1
     );
-    assert_eq!(revised["state"], "draft", "{revised}");
+    movable.serve(active_package_service(&fixture, package.registry(), &identity, &authority).0);
+
+    let current = get_through(client, prepared_id).await;
+    assert_carried(&current, package.registry());
+    let recovered = client
+        .recover_proposal(&current, &attempts[0])
+        .expect("a command prepared before the activation recovers");
+    let cancelled = client
+        .execute_proposal(&recovered)
+        .await
+        .expect("the recovered command runs on the carried submission")
+        .value;
+    assert_eq!(
+        cancelled.state(),
+        registry_breg_client::BRegProposalState::Cancelled
+    );
+    assert_carried(&cancelled, package.registry());
+
+    let replayed = client
+        .execute_proposal(&attempts[1])
+        .await
+        .expect("a command sent before the activation replays after it")
+        .value;
+    assert_eq!(replayed.revision(), first.revision());
+    assert_eq!(
+        replayed.state(),
+        registry_breg_client::BRegProposalState::Cancelled
+    );
+    assert_stored(&get_through(client, sent_id).await);
+    fixture.finish().await;
 }
 
 /// An application-blocked submission with an accepted Review, on an Action
@@ -3242,7 +3604,7 @@ async fn an_unchanged_action_keeps_an_application_blocked_submission_as_it_was()
         "the block, the accepted Review, the job and the revision stay as they were"
     );
     assert_eq!(carry_rows(&fixture, id, &identity.activation_id).await, 1);
-    revise_blocked(
+    revise_carried(
         &fixture,
         package.registry(),
         &identity,
@@ -3281,7 +3643,7 @@ async fn a_role_change_keeps_a_carried_submission_refused_at_application() {
         proposal_activation::reactivate_for_role_change(&fixture, &package, &identity).await;
     assert_eq!(proposal_trace(&fixture, id).await, before);
     assert_eq!(carry_rows(&fixture, id, &identity.activation_id).await, 1);
-    revise_blocked(
+    revise_carried(
         &fixture,
         package.registry(),
         &identity,
@@ -3319,6 +3681,13 @@ async fn a_changed_action_replaces_an_application_block_with_a_package_change() 
         None,
     )
     .await;
+    let blocked = active_proposal(&fixture, package.registry(), &identity, &authority, id).await;
+    assert_eq!(
+        blocked.action_revision(),
+        fixture.registry.actions().actions[0].definition_revision,
+        "a package-blocked Proposal shows the revision it was submitted under"
+    );
+    assert_eq!(blocked.submitted_action_revision(), None);
     let after = proposal_trace(&fixture, id).await;
     assert_eq!(after["blocked"], "package-changed");
     assert_eq!(after["reviews"], json!([["cancelling", true]]));

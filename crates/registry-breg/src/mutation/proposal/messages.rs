@@ -581,8 +581,17 @@ fn message_receipt_projection_allows(
             held.iter().all(|(name, value)| match name.as_str() {
                 // Lifecycle observations and link conditions are part of
                 // the original response. Using any link requires fresh admission.
-                "actionRevision" | "submissionVersion" | "revision" | "state" | "effectDigest"
-                | "applicationStatus" | "blockedReason" | "status" | "turn" | "links" => true,
+                "actionRevision"
+                | "submittedActionRevision"
+                | "submissionVersion"
+                | "revision"
+                | "state"
+                | "effectDigest"
+                | "applicationStatus"
+                | "blockedReason"
+                | "status"
+                | "turn"
+                | "links" => true,
                 "messages" => current[name].is_object(),
                 "asks" => current.get(name).is_some_and(|live| {
                     public_asks_visible(value, live)
