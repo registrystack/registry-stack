@@ -192,6 +192,10 @@ fn every_set_list_refuses_a_repeat_at_the_repeat() {
         .replace(
             "users:\n",
             "userTypes:\n  - id: farmer\n    name: Farmer\n    attributes: [national_id]\nusers:\n",
+        )
+        .replace(
+            "      registry_actor_kind: human\n",
+            "      registry_actor_kind: human\n      review_districts: [north]\n",
         );
     read_text(&sets).expect("reads");
     for (from, to, at) in [
@@ -215,6 +219,11 @@ fn every_set_list_refuses_a_repeat_at_the_repeat() {
             "attributes: [national_id]",
             "attributes: [national_id, national_id]",
             "/userTypes/0/attributes/1",
+        ),
+        (
+            "review_districts: [north]",
+            "review_districts: [north, north]",
+            "/users/0/claims/review_districts/1",
         ),
     ] {
         assert!(sets.contains(from), "{from}");
@@ -779,23 +788,39 @@ fn more_than_sixteen_claims_are_refused_at_the_map() {
     }
 }
 
-/// A list claim holds each value once: a repeat is refused at the later
-/// copy, for a user and a machine client, and never as a list too long.
+/// A list claim is a set (CFG-ID-6): a repeat is refused with
+/// `config.duplicate-item` at the later copy, naming the first, for a user
+/// and a machine client, and never as a list too long.
 #[test]
 fn a_repeated_claim_value_is_refused_at_the_repeat() {
-    let duplicate = "identity.deployment.duplicate-claim-value";
+    let duplicates = |text: &str| -> Vec<(String, Vec<String>)> {
+        let Err(error) = read_text(text) else {
+            return Vec::new();
+        };
+        error
+            .report()
+            .expect("a refused file")
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| {
+                assert_eq!(diagnostic.code, "config.duplicate-item", "{}", diagnostic.path);
+                (
+                    diagnostic.path.clone(),
+                    diagnostic.related.iter().map(|related| related.path.clone()).collect(),
+                )
+            })
+            .collect()
+    };
     for (from, principal) in [
         ("      registry_actor_kind: human\n", "/users/0"),
         ("      registry_actor_kind: service\n", "/clients/0"),
     ] {
         let with = |list: &str| DEPLOYMENT.replace(from, &format!("{from}      review_districts: {list}\n"));
+        let claim = format!("{principal}/claims/review_districts");
         assert_eq!(placed_codes(&with("[north, south]")), [], "{principal}");
         assert_eq!(
-            placed_codes(&with("[north, south, north, south]")),
-            [
-                at(duplicate, &format!("{principal}/claims/review_districts/2")),
-                at(duplicate, &format!("{principal}/claims/review_districts/3")),
-            ],
+            duplicates(&with("[north, south, north]")),
+            [(format!("{claim}/2"), vec![format!("{claim}/0")])],
             "{principal}"
         );
         let distinct: Vec<String> = (0..32).map(|n| format!("d{n}")).collect();
@@ -807,8 +832,8 @@ fn a_repeated_claim_value_is_refused_at_the_repeat() {
         let mut repeated = distinct.clone();
         repeated[31] = "d7".to_owned();
         assert_eq!(
-            placed_codes(&with(&format!("[{}]", repeated.join(", ")))),
-            [at(duplicate, &format!("{principal}/claims/review_districts/31"))],
+            duplicates(&with(&format!("[{}]", repeated.join(", ")))),
+            [(format!("{claim}/31"), vec![format!("{claim}/7")])],
             "{principal}"
         );
         let Err(error) = read_text(&with("[north, north]")) else {

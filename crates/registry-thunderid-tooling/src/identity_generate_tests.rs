@@ -4639,7 +4639,7 @@ fn a_staff_claim_list_holds_each_value_once() {
     assert_eq!(
         repeated.check(),
         refused_at(
-            "identity.deployment.duplicate-claim-value",
+            "config.duplicate-item",
             "/users/0/claims/review_districts/1"
         )
     );
@@ -4651,7 +4651,7 @@ fn a_staff_claim_list_holds_each_value_once() {
     assert_eq!(
         found,
         refused_at(
-            "identity.deployment.duplicate-claim-value",
+            "config.duplicate-item",
             "/users/0/claims/review_districts/1"
         )
     );

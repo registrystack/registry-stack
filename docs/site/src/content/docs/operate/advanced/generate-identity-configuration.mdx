@@ -189,10 +189,11 @@ it concerns, such as `/users/0/claims/review_districts`, and a refused list valu
 such as `/users/0/claims/review_districts/1`. Every offending claim is reported in one run.
 
 A list claim holds each value once, because the products read its values as a set. A repeat,
-such as `review_districts: [north, north]`, is refused with
-`identity.deployment.duplicate-claim-value` at the later copy, here
-`/users/0/claims/review_districts/1`. List each value once. The 32-value limit counts entries as
-written, so a list of 32 entries with one repeat is refused only for the repeat.
+such as `review_districts: [north, north]`, is refused with `config.duplicate-item` at the later
+copy, here `/users/0/claims/review_districts/1`, as a repeat in any other list is. List each value
+once. A repeat is refused when the file is read, before the claims are checked, so the other claim
+refusals appear on the next run. The 32-value limit counts entries as written, so a list of 32
+entries with one repeat is refused only for the repeat.
 
 For example, a case officer reviews cases in two districts. The BReg facts declare the claim.
 
