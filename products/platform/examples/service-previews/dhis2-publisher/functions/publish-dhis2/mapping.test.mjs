@@ -77,17 +77,16 @@ test('a release that is not the header\'s pinned final version is refused', () =
 
 test('unmapped keys, ambiguous unknowns, missing cells and collisions refuse the release', () => {
   const mapping = checkMapping(testMapping())
-  const sexes = { field: 'sex', vocabulary: 'sex', codes: ['female', 'male'] }
-  const unknownCell = (value, status) => ({ period: '2026-03', dimensions: { district: '_U', sex: 'female' }, measure: 'count', value, status })
+  const sexes = { field: 'sex', vocabulary: 'sex', codes: ['female', 'male', '_T'] }
   const cases = [
     // A district the mapping does not know.
-    [{ dimensions: [{ field: 'district', vocabulary: 'district', codes: ['north', 'south', 'central', 'east'] }, sexes] }, 'unmapped-key'],
+    [{ dimensions: [{ field: 'district', vocabulary: 'district', codes: ['north', 'south', 'central', 'east', '_T'] }, sexes] }, 'unmapped-key'],
     // A dimension the mapping does not grain.
-    [{ dimensions: [{ field: 'district', vocabulary: 'district', codes: ['north', 'south', 'central'] }, sexes,
-      { field: 'age-band', vocabulary: 'age-band', codes: ['infant'] }] }, 'unmapped-key'],
+    [{ dimensions: [{ field: 'district', vocabulary: 'district', codes: ['north', 'south', 'central', '_T'] }, sexes,
+      { field: 'age-band', vocabulary: 'age-band', codes: ['infant', '_T'] }] }, 'unmapped-key'],
     // Births of unknown district would vanish from every DHIS2 total.
-    [{ extraCells: [unknownCell(5, 'rounded')] }, 'ambiguous-unknown'],
-    [{ extraCells: [unknownCell(null, 'suppressed')] }, 'ambiguous-unknown'],
+    [{ unknown: { female: 5 } }, 'ambiguous-unknown'],
+    [{ unknown: { female: 'suppressed' } }, 'ambiguous-unknown'],
     [{ extraCells: [{ period: '2026-03', dimensions: { district: 'north', sex: 'female' }, measure: 'count', value: 5, status: 'rounded' }] }, 'colliding-key'],
     [{ cells: { 'north,female': 'rounded' } }, 'invalid-cell'],
   ]
@@ -96,7 +95,7 @@ test('unmapped keys, ambiguous unknowns, missing cells and collisions refuse the
     assert.throws(() => desiredValues(mapping, document), refusedWith(code), code)
   }
   // An exact zero of unknown district changes nothing and is left out.
-  const zero = releaseDocument('2026-03', 1, { extraCells: [unknownCell(0, 'exact')] })
+  const zero = releaseDocument('2026-03', 1, { unknown: {} })
   assert.equal(desiredValues(mapping, zero).size, 6)
   // A mapped cell that is absent is never read as zero.
   const missing = releaseDocument('2026-03', 1)
@@ -121,6 +120,28 @@ test('a totals-only mapping delivers the sex total and no detail', () => {
     return change
   }))
   const desired = desiredValues(mapping, releaseDocument('2026-03', 1))
-  assert.deepEqual([...desired.values()], ['60', '60', '60'])
+  assert.deepEqual([...desired.values()], ['20', '20', '20'])
   assert.ok([...desired.keys()].every(entry => entry.split('|')[3] === ids.total))
+})
+
+// The bytes BReg's own test pins for a count-only release document:
+// `the_canonical_bytes_of_a_count_only_document_are_pinned` in
+// crates/registry-breg/tests/statistics.rs. BReg appends the total code `_T` to
+// every dimension's codes, and `_U` before it when the field is optional.
+const bregReleaseBytes = '{"cells":[{"dimensions":{"region":"north"},"measure":"count","period":"2025-01","status":"rounded","value":5}],' +
+  '"dataset":{"definitionDigest":"definition-sha256","granularity":"month","id":"enrolments","measures":[{"id":"count","type":"count"}],"periodKind":"flow","population":"programme eq \'cash-transfer\'","unit":"household"},' +
+  '"dimensions":[{"codes":["north","_T"],"field":"region","vocabulary":"regions"}],' +
+  '"disclosure":{"method":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,"roundingRule":"nearest-multiple-halves-up","totals":"rounded-independently"},' +
+  '"periods":[{"code":"2025-01","end":"2025-02-01","ended":true,"referenceDate":"2025-01-31","start":"2025-01-01"}],' +
+  '"release":{"computedAt":"2025-02-01T00:00:00Z","packageDigest":"package-sha256","period":"2025-01","snapshot":"opaque-snapshot","status":"final","version":7}}'
+
+test('a release document as BReg writes it maps, with its total code skipped', () => {
+  const mapping = checkMapping(testMapping(change => {
+    change.grain = { orgUnit: 'region', categories: [], totalOnly: [] }
+    change.orgUnits = { north: ids.north }
+    change.measures = { count: { dataElement: ids.element, categoryOptionCombos: { '': ids.female } } }
+    return change
+  }))
+  const desired = desiredValues(mapping, JSON.parse(bregReleaseBytes))
+  assert.deepEqual([...desired], [[[ids.element, '202501', ids.north, ids.female, ids.aoc].join('|'), '5']])
 })

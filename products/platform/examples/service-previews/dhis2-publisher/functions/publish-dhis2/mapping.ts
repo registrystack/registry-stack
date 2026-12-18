@@ -272,7 +272,10 @@ export function desiredValues(mapping: Mapping, document: StatisticsDocument): D
   if (declared.size !== fields.length || fields.some(field => !declared.has(field))) {
     refuse('unmapped-key', 'The release dimensions are not the ones the mapping grains.')
   }
+  // BReg lists the total `_T` in every dimension's codes; the district total is
+  // never mapped. An unknown `_U` is left to the per-cell rule below.
   for (const district of declared.get(grain.orgUnit) ?? []) {
+    if (district === total || district === unknown) continue
     if (!Object.hasOwn(mapping.orgUnits, district)) refuse('unmapped-key', 'A release district has no organisation unit.')
   }
   const released = new Set(document.dataset.measures?.map(measure => measure.id) ?? [])

@@ -36,19 +36,33 @@ const sexes = ['female', 'male']
 /**
  * A released document for one month. `cells` overrides a cell by
  * 'district,sex' with a number or a withheld status; every other detail cell
- * is a rounded 10. Totals add up the stated detail as BReg states them.
+ * is a rounded 10. `unknown` adds BReg's unknown district `_U`, as for an
+ * optional field, with its cells by sex (an exact 0 unless given). Totals add
+ * up the stated detail, rounded to the base of 5 as BReg rounds totals
+ * independently; a withheld detail cell adds nothing here.
  */
-export function releaseDocument(period, version, { cells = {}, variant = '', dimensions, extraCells = [] } = {}) {
+export function releaseDocument(period, version, { cells = {}, variant = '', dimensions, extraCells = [], unknown } = {}) {
+  const rows = unknown ? [...districts, '_U'] : districts
   const detail = {}
-  for (const district of districts) for (const sex of sexes) detail[district + ',' + sex] = cells[district + ',' + sex] ?? 10
+  for (const district of rows) {
+    for (const sex of sexes) {
+      detail[district + ',' + sex] = district === '_U' ? unknown[sex] ?? 0 : cells[district + ',' + sex] ?? 10
+    }
+  }
+  const stated = (value, exact) => value === 0 || exact ? 'exact' : 'rounded'
   const cell = (district, sex, value) => typeof value === 'number'
-    ? { period, dimensions: { district, sex }, measure: 'count', value, status: cells.exact?.includes(district + ',' + sex) || value === 0 ? 'exact' : 'rounded' }
+    ? { period, dimensions: { district, sex }, measure: 'count', value, status: stated(value, cells.exact?.includes(district + ',' + sex)) }
     : { period, dimensions: { district, sex }, measure: 'count', value: null, status: value }
+  const sum = (district, sex) => {
+    const value = Object.entries(detail).filter(([at, entry]) => typeof entry === 'number'
+      && (district === '_T' || at.startsWith(district + ',')) && (sex === '_T' || at.endsWith(',' + sex)))
+      .reduce((total, [, entry]) => total + entry, 0)
+    return Math.round(value / 5) * 5
+  }
   const all = []
-  for (const district of [...districts, '_T']) {
+  for (const district of [...rows, '_T']) {
     for (const sex of [...sexes, '_T']) {
-      if (district !== '_T' && sex !== '_T') all.push(cell(district, sex, detail[district + ',' + sex]))
-      else all.push({ period, dimensions: { district, sex }, measure: 'count', value: 60, status: 'rounded' })
+      all.push(cell(district, sex, district !== '_T' && sex !== '_T' ? detail[district + ',' + sex] : sum(district, sex)))
     }
   }
   const [start, end] = [period + '-01', period + '-28']
@@ -61,9 +75,11 @@ export function releaseDocument(period, version, { cells = {}, variant = '', dim
       code: period, start, end, referenceDate: end, ended: true,
       version: { version, status: 'final', contentDigest: digestOf('content ' + period + ' ' + version + variant), snapshot: null },
     }],
+    // BReg appends the total code to every dimension's codes
+    // (DimensionDomain::document in crates/registry-breg/src/statistics.rs).
     dimensions: dimensions ?? [
-      { field: 'district', vocabulary: 'district', codes: districts },
-      { field: 'sex', vocabulary: 'sex', codes: sexes },
+      { field: 'district', vocabulary: 'district', codes: [...rows, '_T'] },
+      { field: 'sex', vocabulary: 'sex', codes: [...sexes, '_T'] },
     ],
     cells: [...all, ...extraCells],
     release: { period, version, status: 'final', snapshot: null, computedAt: timestamp, packageDigest: digestOf('package ' + period + ' ' + version) },
