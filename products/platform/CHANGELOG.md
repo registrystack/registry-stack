@@ -4,6 +4,15 @@
 
 - Update Wasmtime LTS to 48.0.12 in the platform executor and BReg handler SDK
   for RUSTSEC-2026-0691, RUSTSEC-2026-0692 and RUSTSEC-2026-0693.
+- `rstack dev` preview routes read BReg statistics: `{dataset}:live`,
+  `:exact`, `/releases`, `/releases:series`, `/releases/{period}` and
+  `/releases/{period}/versions/{version}`. Each route is checked against the
+  published dataset and the actor's read grant before any process starts,
+  and a route that publishes or withdraws a release is refused. The gateway
+  relays product answers up to BReg's 8 MiB document cap and keeps BReg's
+  `Repr-Digest` header, so a page or a machine function reading statistics
+  through its service role sees what it would see deployed.
+
 - `rstack identity generate` accepts a function's `store` list, so a
   service that declares a service store can generate its identity.
 
