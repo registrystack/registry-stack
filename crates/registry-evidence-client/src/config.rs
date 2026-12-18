@@ -9,6 +9,7 @@ use std::{fmt, sync::Arc, time::Duration};
 
 use registry_evidence_verifier::{
     model::JwksDocument,
+    status_list::{CredentialStatusPolicy, WhenUnavailable},
     verifier::{revoked_key_ids_are_usable, trusted_keys_are_usable},
 };
 use registry_platform_httputil::DEFAULT_OUTBOUND_CONNECT_TIMEOUT;
@@ -83,6 +84,8 @@ pub struct EvidenceClientConfig {
     pub(crate) trusted_root_certificates: Option<Zeroizing<Vec<u8>>>,
     pub(crate) maximum_response_bytes: u64,
     pub(crate) max_metadata_bytes: u64,
+    status_when_unavailable: WhenUnavailable,
+    maximum_status_list_bytes: u64,
 }
 
 impl EvidenceClientConfig {
@@ -104,6 +107,8 @@ impl EvidenceClientConfig {
             trusted_root_certificates: None,
             maximum_response_bytes: DEFAULT_MAXIMUM_RESPONSE_BYTES,
             max_metadata_bytes: DEFAULT_MAX_METADATA_BYTES,
+            status_when_unavailable: WhenUnavailable::Refuse,
+            maximum_status_list_bytes: CredentialStatusPolicy::DEFAULT_MAXIMUM_LIST_BYTES,
         })
     }
 
@@ -150,6 +155,8 @@ impl EvidenceClientConfig {
             trusted_root_certificates: None,
             maximum_response_bytes: DEFAULT_MAXIMUM_RESPONSE_BYTES,
             max_metadata_bytes: DEFAULT_MAX_METADATA_BYTES,
+            status_when_unavailable: WhenUnavailable::Refuse,
+            maximum_status_list_bytes: CredentialStatusPolicy::DEFAULT_MAXIMUM_LIST_BYTES,
         }
     }
 
@@ -195,6 +202,8 @@ impl EvidenceClientConfig {
             trusted_root_certificates: None,
             maximum_response_bytes: DEFAULT_MAXIMUM_RESPONSE_BYTES,
             max_metadata_bytes: DEFAULT_MAX_METADATA_BYTES,
+            status_when_unavailable: WhenUnavailable::Refuse,
+            maximum_status_list_bytes: CredentialStatusPolicy::DEFAULT_MAXIMUM_LIST_BYTES,
         }
     }
 
@@ -239,6 +248,43 @@ impl EvidenceClientConfig {
     pub fn with_max_metadata_bytes(mut self, max_metadata_bytes: u64) -> Self {
         self.max_metadata_bytes = max_metadata_bytes;
         self
+    }
+
+    /// What an unavailable credential status does: refuse the credential, the
+    /// default, or accept it and report the status as unavailable, never as
+    /// valid. Suspended and revoked always refuse. A credential without a
+    /// status reference is unaffected.
+    #[must_use]
+    pub fn with_status_when_unavailable(mut self, when_unavailable: WhenUnavailable) -> Self {
+        self.status_when_unavailable = when_unavailable;
+        self
+    }
+
+    /// Bound the status list token a status check reads, 1 byte through
+    /// 4 MiB; 1 MiB by default. A larger list is unavailable.
+    #[must_use]
+    pub fn with_maximum_status_list_bytes(mut self, maximum_status_list_bytes: u64) -> Self {
+        self.maximum_status_list_bytes = maximum_status_list_bytes;
+        self
+    }
+
+    #[must_use]
+    pub fn status_when_unavailable(&self) -> WhenUnavailable {
+        self.status_when_unavailable
+    }
+
+    #[must_use]
+    pub fn maximum_status_list_bytes(&self) -> u64 {
+        self.maximum_status_list_bytes
+    }
+
+    /// How this relying party judges a credential that carries a status
+    /// reference, as a version 2 verification policy states it.
+    pub(crate) fn credential_status(&self) -> Result<CredentialStatusPolicy, EvidenceClientError> {
+        CredentialStatusPolicy::new(self.status_when_unavailable, self.maximum_status_list_bytes)
+            .map_err(|_| {
+                EvidenceClientError::configuration("the status list bound must be 1 byte to 4 MiB")
+            })
     }
 
     #[must_use]
@@ -360,6 +406,7 @@ impl EvidenceClientConfig {
                 "the timeouts must be greater than zero",
             ));
         }
+        self.credential_status()?;
         Ok(())
     }
 }
@@ -378,6 +425,8 @@ impl fmt::Debug for EvidenceClientConfig {
             .field("user_agent", &self.user_agent)
             .field("maximum_response_bytes", &self.maximum_response_bytes)
             .field("max_metadata_bytes", &self.max_metadata_bytes)
+            .field("status_when_unavailable", &self.status_when_unavailable)
+            .field("maximum_status_list_bytes", &self.maximum_status_list_bytes)
             .finish_non_exhaustive()
     }
 }
@@ -621,6 +670,34 @@ mod tests {
             .with_connect_timeout(Duration::ZERO)
             .validate()
             .is_err());
+    }
+
+    #[test]
+    fn the_status_settings_default_to_the_policy_defaults_and_hold_its_bounds() {
+        let default = config("https://evidence.example.org");
+        assert_eq!(default.status_when_unavailable(), WhenUnavailable::Refuse);
+        assert_eq!(default.maximum_status_list_bytes(), 1_048_576);
+        assert_eq!(
+            default.credential_status(),
+            Ok(CredentialStatusPolicy::default())
+        );
+        for bytes in [1, 4_194_304] {
+            assert!(config("https://evidence.example.org")
+                .with_status_when_unavailable(WhenUnavailable::Accept)
+                .with_maximum_status_list_bytes(bytes)
+                .validate()
+                .is_ok());
+        }
+        for bytes in [0, 4_194_305] {
+            assert_eq!(
+                config("https://evidence.example.org")
+                    .with_maximum_status_list_bytes(bytes)
+                    .validate(),
+                Err(EvidenceClientError::configuration(
+                    "the status list bound must be 1 byte to 4 MiB"
+                ))
+            );
+        }
     }
 
     #[test]

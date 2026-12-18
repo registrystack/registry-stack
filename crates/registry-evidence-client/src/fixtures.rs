@@ -22,7 +22,7 @@ use p256::{ecdsa::SigningKey, elliptic_curve::Generate as _};
 use registry_evidence_verifier::{
     model::{Evidence, HolderPublicKey, JwksDocument},
     sdjwt_vc::issuance_input,
-    EVIDENCE_JWS_CTY, EVIDENCE_JWS_TYP, EVIDENCE_SCHEMA_V1,
+    status_list, EVIDENCE_JWS_CTY, EVIDENCE_JWS_TYP, EVIDENCE_SCHEMA_V1,
 };
 use registry_platform_crypto::{sign, PrivateJwk};
 use registry_platform_sdjwt::SdJwtIssuer;
@@ -133,6 +133,58 @@ impl SignedEvidenceFixture {
             .expect("the fixture SD-JWT VC is issued")
             .jwt
             .into_bytes()
+    }
+
+    /// The SD-JWT VC encoding of an assertion from the https provider
+    /// `provided_by`, carrying `status` in its issuer-signed payload.
+    pub(crate) async fn sign_sd_jwt_vc_with_status(
+        &self,
+        request_nonce: &str,
+        provided_by: &str,
+        status: Value,
+    ) -> Vec<u8> {
+        let mut payload = self.payload(request_nonce, PURPOSE);
+        payload["providedBy"] = json!(provided_by);
+        let evidence: Evidence =
+            serde_json::from_value(payload).expect("the fixture payload is Evidence");
+        let mut input = issuance_input(&evidence, None, &BTreeMap::new())
+            .expect("the fixture maps onto the SD-JWT VC profile");
+        input.status = Some(status);
+        SdJwtIssuer::from_jwk(self.signing_key.clone())
+            .expect("the fixture key initializes the issuer")
+            .issue(input)
+            .await
+            .expect("the fixture SD-JWT VC is issued")
+            .jwt
+            .into_bytes()
+    }
+
+    /// A status list token for `uri`, current at the fixture instant, holding
+    /// `values` at two bits each and signed with the fixture's published key.
+    pub(crate) fn sign_status_list(&self, uri: &str, values: &[u8]) -> Vec<u8> {
+        let now = self.now.timestamp();
+        let header = URL_SAFE_NO_PAD.encode(
+            json!({"alg": "ES256", "kid": self.key_id, "typ": "statuslist+jwt"}).to_string(),
+        );
+        let claims = URL_SAFE_NO_PAD.encode(
+            json!({
+                "sub": uri,
+                "iat": now - 60,
+                "exp": now + 3600,
+                "ttl": 300,
+                "status_list": {
+                    "bits": 2,
+                    "lst": URL_SAFE_NO_PAD.encode(
+                        status_list::encode(2, values).expect("the fixture list encodes"),
+                    ),
+                },
+            })
+            .to_string(),
+        );
+        let signing_input = format!("{header}.{claims}");
+        let signature =
+            sign(signing_input.as_bytes(), &self.signing_key).expect("the fixture key signs");
+        format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature)).into_bytes()
     }
 
     /// A signed assertion that states the `holder-presented` channel, with a

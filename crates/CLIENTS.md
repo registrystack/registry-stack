@@ -52,6 +52,15 @@ or unify distinct authority contracts. Shared HTTP/token primitives live in
   that was never established, a connect timeout included, as a known failure,
   and the Casework client's `mutation_class` is `Ambiguous` exactly when
   `is_outcome_unknown` holds.
+  The one named exception to "no resource following" is the Evidence client's
+  status list fetch (`verify_with_status_check`, which `request_and_verify`
+  runs). It fetches the list a verified credential's `status` names only when
+  that list is an HTTPS URL on the origin of the credential's `iss`, and refuses
+  any other before connecting. It sends one GET with
+  `Accept: application/statuslist+jwt` and no credential, follows no redirect,
+  and reads at most `maximum_status_list_bytes` (1 MiB by default, 4 MiB at
+  most). It never retries or caches. Any other answer leaves the status
+  unavailable, never valid.
   Acquire credentials only for operations the product contract protects.
 - Scope Rust product clients to one inbound request, including through the
   facade. If you parse headers, take `registry-platform-httpsec` from the

@@ -570,6 +570,8 @@ impl StatusOutcome {
 pub enum StatusUnavailable {
     #[error("no status list token could be obtained")]
     NotFetched,
+    #[error("the status list is not an https URL on the origin of the credential's iss")]
+    ListOrigin,
     #[error("the status list token exceeds the size bound")]
     TokenTooLarge,
     #[error("the status list token is not a compact JWS")]

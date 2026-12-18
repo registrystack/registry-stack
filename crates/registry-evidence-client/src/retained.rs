@@ -6,9 +6,11 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, Utc};
 use registry_evidence_verifier::{
     model::{Evidence, FlattenedJws, JwksDocument, SubjectBinding},
+    status_list::{CredentialStatusPolicy, StatusOutcome, StatusReference, StatusUnavailable},
     verifier::{
-        revoked_key_ids_are_usable, trusted_keys_are_usable, verify_flattened_jws,
-        verify_sd_jwt_vc, EvidenceVerificationPolicyDocument, ExpectedSubjectDocument,
+        check_credential_status, revoked_key_ids_are_usable, trusted_keys_are_usable,
+        verify_flattened_jws_report, verify_sd_jwt_vc_report, EvidenceVerificationPolicy,
+        EvidenceVerificationPolicyDocument, ExpectedSubjectDocument, VerificationError,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -127,16 +129,35 @@ impl RetainedEvidenceVerification {
         response: &[u8],
         now: DateTime<Utc>,
     ) -> Result<VerifiedEvidence, EvidenceClientError> {
-        self.verify_with_revocations(response, now, None, None)
+        self.verify_with_revocations(response, now, None, None, None)
     }
 
+    /// Offline verification: a credential's status, when it carries one, is
+    /// judged with no list, so it is unavailable and `credential_status`
+    /// decides. `None` keeps the retained document's own rule, under which a
+    /// version 1 document refuses any credential that carries status.
     pub(crate) fn verify_with_revocations(
         &self,
         response: &[u8],
         now: DateTime<Utc>,
         revoked_key_ids: Option<&[String]>,
         trace_id: Option<String>,
+        credential_status: Option<CredentialStatusPolicy>,
     ) -> Result<VerifiedEvidence, EvidenceClientError> {
+        self.check(response, now, revoked_key_ids, credential_status)?
+            .finish(Err(StatusUnavailable::NotFetched), trace_id)
+    }
+
+    /// Every check but credential status, for a response that must be
+    /// current: an assertion outside its validity interval is refused here,
+    /// before any status list could be fetched for it.
+    pub(crate) fn check(
+        &self,
+        response: &[u8],
+        now: DateTime<Utc>,
+        revoked_key_ids: Option<&[String]>,
+        credential_status: Option<CredentialStatusPolicy>,
+    ) -> Result<CheckedResponse, EvidenceClientError> {
         self.validate()?;
         let mut policy_document = self.verification_policy.clone();
         if let RetainedSubjectExpectation::AcceptFirstUse { roles } = &self.subject_expectation {
@@ -150,17 +171,20 @@ impl RetainedEvidenceVerification {
         if let Some(revoked_key_ids) = revoked_key_ids {
             policy_document.revoked_key_ids = revoked_key_ids.to_vec();
         }
-        let policy = policy_document.try_into_policy(now).map_err(|_| {
+        let mut policy = policy_document.try_into_policy(now).map_err(|_| {
             EvidenceClientError::configuration(
                 "the retained policy states a time bound the verification policy contract forbids",
             )
         })?;
-        let evidence = match self.response_format {
+        if let Some(credential_status) = credential_status {
+            policy = policy.with_credential_status(credential_status);
+        }
+        let report = match self.response_format {
             EvidenceResponseFormat::SignedJws => {
-                verify_flattened_jws(response, &self.trusted_jwks, &policy)
+                verify_flattened_jws_report(response, &self.trusted_jwks, &policy)
             }
             EvidenceResponseFormat::SdJwtVc => {
-                verify_sd_jwt_vc(response, &self.trusted_jwks, &policy)
+                verify_sd_jwt_vc_report(response, &self.trusted_jwks, &policy)
             }
             // Unreachable: `validate` refuses the batch format above, so the
             // caller is told what it did rather than shown a parse failure for
@@ -168,7 +192,15 @@ impl RetainedEvidenceVerification {
             EvidenceResponseFormat::SdJwtVcBatch => return Err(batch_is_not_one_response()),
         }
         .map_err(EvidenceClientError::Verification)?;
-        Ok(VerifiedEvidence { evidence, trace_id })
+        if !report.currently_valid {
+            return Err(EvidenceClientError::Verification(VerificationError::Time));
+        }
+        Ok(CheckedResponse {
+            evidence: report.evidence,
+            status: report.status,
+            trusted_jwks: self.trusted_jwks.clone(),
+            policy,
+        })
     }
 
     fn validate(&self) -> Result<(), EvidenceClientError> {
@@ -284,6 +316,68 @@ fn untrusted_sd_jwt_vc_subjects(response: &[u8]) -> Option<Vec<SubjectBinding>> 
     let mut claims =
         serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&claims).ok()?;
     serde_json::from_value(claims.remove("subjects")?).ok()
+}
+
+/// A response that passed every check but credential status, which is judged
+/// last, after its status list was fetched or could not be.
+pub(crate) struct CheckedResponse {
+    evidence: Evidence,
+    status: Option<StatusReference>,
+    trusted_jwks: JwksDocument,
+    policy: EvidenceVerificationPolicy,
+}
+
+impl CheckedResponse {
+    /// The status list this credential names, when it carries one.
+    pub(crate) fn status_reference(&self) -> Option<&StatusReference> {
+        self.status.as_ref()
+    }
+
+    /// The credential's `iss`, the origin its status list must share.
+    pub(crate) fn issuer(&self) -> &str {
+        &self.evidence.provided_by
+    }
+
+    /// Judge the credential status from the fetched list token, or from the
+    /// reason there is none, and release the evidence only if the policy
+    /// accepts it. A credential without a status reference is released as
+    /// before.
+    pub(crate) fn finish(
+        self,
+        token: Result<Vec<u8>, StatusUnavailable>,
+        trace_id: Option<String>,
+    ) -> Result<VerifiedEvidence, EvidenceClientError> {
+        let credential_status = match (&self.status, self.policy.credential_status()) {
+            (None, _) => None,
+            (Some(reference), Some(policy)) => {
+                let outcome = match &token {
+                    Ok(bytes) => check_credential_status(
+                        reference,
+                        Some(bytes),
+                        &self.trusted_jwks,
+                        &self.policy.revoked_key_ids,
+                        self.policy.now,
+                        policy,
+                    ),
+                    Err(reason) => StatusOutcome::Unavailable(*reason),
+                };
+                policy
+                    .decide(outcome)
+                    .map_err(EvidenceClientError::Verification)?;
+                Some(outcome)
+            }
+            // The verifier reports a reference only under a policy that judges
+            // status, so this is unreachable; it refuses rather than releases.
+            (Some(_), None) => {
+                return Err(EvidenceClientError::Verification(VerificationError::Status))
+            }
+        };
+        Ok(VerifiedEvidence {
+            evidence: self.evidence,
+            trace_id,
+            credential_status,
+        })
+    }
 }
 
 #[cfg(test)]

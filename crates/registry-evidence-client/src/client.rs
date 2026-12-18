@@ -12,6 +12,7 @@ use std::{
 use chrono::{DateTime, Utc};
 use registry_evidence_verifier::{
     model::{ChannelKind, Evidence, JwksDocument, PresentedCredential},
+    status_list::StatusOutcome,
     verifier::ExpectedSubjectDocument,
     EVIDENCE_REQUEST_BATCH_MEDIA_TYPE, EVIDENCE_REQUEST_BATCH_SCHEMA_V1,
 };
@@ -60,6 +61,7 @@ use crate::{
     },
     response_format::EvidenceResponseFormat,
     retained::RetainedEvidenceVerification,
+    status::fetch_status_list,
     token::TokenProvider,
     wire::{
         decode_definitions_response, decode_response_object, EvidenceRequestBatchResponseItemWire,
@@ -278,6 +280,7 @@ impl std::fmt::Debug for RawEvidenceResponse {
 pub struct VerifiedEvidence {
     pub(crate) evidence: Evidence,
     pub(crate) trace_id: Option<String>,
+    pub(crate) credential_status: Option<StatusOutcome>,
 }
 
 impl VerifiedEvidence {
@@ -307,6 +310,15 @@ impl VerifiedEvidence {
     #[must_use]
     pub fn trace_id(&self) -> Option<&str> {
         self.trace_id.as_deref()
+    }
+
+    /// The status of a credential that carries a status reference: valid, or
+    /// unavailable when the client is configured to accept an unavailable
+    /// status. `None` for a credential without one. Suspended and revoked
+    /// credentials never verify, so they never appear here.
+    #[must_use]
+    pub fn credential_status(&self) -> Option<StatusOutcome> {
+        self.credential_status
     }
 
     /// The role-bound subject bindings this payload carries, as pinned
@@ -594,7 +606,7 @@ impl EvidenceClient {
             .with_channel_policy(request.channel_policy.clone())?;
         let retained = client.retain_verification(&prepared);
         let raw = client.send(&prepared).await?;
-        let verified = client.verify(&prepared, &raw)?;
+        let verified = client.verify_with_status_check(&prepared, &raw).await?;
         progressive_result(
             &definition,
             request.response_format,
@@ -1362,7 +1374,8 @@ impl EvidenceClient {
         self.verify_as_of(prepared, response, Utc::now())
     }
 
-    /// Request evidence and verify it, in one step.
+    /// Request evidence and verify it, in one step, including the credential
+    /// status check of [`EvidenceClient::verify_with_status_check`].
     ///
     /// This spends the single send `prepared` allows, exactly as
     /// [`EvidenceClient::send`] does, so calling it twice with one prepared
@@ -1372,7 +1385,65 @@ impl EvidenceClient {
         prepared: &PreparedEvidenceRequest,
     ) -> Result<VerifiedEvidence, EvidenceClientError> {
         let response = self.send(prepared).await?;
-        self.verify(prepared, &response)
+        self.verify_with_status_check(prepared, &response).await
+    }
+
+    /// Verify a response now, and check the status of a credential that
+    /// carries a status reference against its live status list.
+    ///
+    /// Every other check runs first and offline, exactly as in
+    /// [`EvidenceClient::verify`]. Only a credential that passed them all and
+    /// names a status list leads to a request: one GET, over HTTPS, to the
+    /// list on the origin of the credential's `iss`, refused before any
+    /// connection when it is anywhere else. No redirect is followed, nothing
+    /// is retried or cached, and the list is read up to the configured
+    /// [`EvidenceClientConfig::maximum_status_list_bytes`]. The list is
+    /// verified against the pinned key set. Suspended and revoked refuse the
+    /// credential; a list that could not be fetched or verified is
+    /// unavailable, which refuses it unless the configuration accepts an
+    /// unavailable status. A credential without a status reference makes no
+    /// request and verifies as under [`EvidenceClient::verify`].
+    ///
+    /// [`EvidenceClient::verify`] and [`EvidenceClient::verify_as_of`] stay
+    /// offline: for a status-bearing credential they judge an unavailable
+    /// status.
+    pub async fn verify_with_status_check(
+        &self,
+        prepared: &PreparedEvidenceRequest,
+        response: &RawEvidenceResponse,
+    ) -> Result<VerifiedEvidence, EvidenceClientError> {
+        self.verify_with_status_check_as_of(prepared, response, Utc::now())
+            .await
+    }
+
+    /// [`EvidenceClient::verify_with_status_check`] as of one instant, which
+    /// judges both the assertion and the fetched list.
+    pub(crate) async fn verify_with_status_check_as_of(
+        &self,
+        prepared: &PreparedEvidenceRequest,
+        response: &RawEvidenceResponse,
+        now: DateTime<Utc>,
+    ) -> Result<VerifiedEvidence, EvidenceClientError> {
+        let credential_status = self.config.credential_status()?;
+        let checked = self.retain_verification(prepared).check(
+            &response.body,
+            now,
+            Some(&self.config.revoked_key_ids),
+            Some(credential_status),
+        )?;
+        let token = match checked.status_reference() {
+            Some(reference) => {
+                fetch_status_list(
+                    &self.http,
+                    reference,
+                    checked.issuer(),
+                    credential_status.maximum_list_bytes(),
+                )
+                .await
+            }
+            None => Ok(Vec::new()),
+        };
+        checked.finish(token, response.trace_id.clone())
     }
 
     /// Verify a retained response as of an explicit instant.
@@ -1417,6 +1488,7 @@ impl EvidenceClient {
             now,
             Some(&self.config.revoked_key_ids),
             response.trace_id.clone(),
+            Some(self.config.credential_status()?),
         )
     }
 
@@ -1964,6 +2036,7 @@ mod tests {
         response_format::EvidenceResponseFormat,
         token::StaticToken,
     };
+    use registry_evidence_verifier::status_list::{StatusUnavailable, WhenUnavailable};
     use registry_evidence_verifier::{
         model::{ChannelKind, SubjectLinkMode},
         verifier::{
@@ -3994,6 +4067,209 @@ mod tests {
                 .expect("the stub records what it received")
                 .is_empty(),
             "the credential must not follow a redirect"
+        );
+    }
+
+    /// A status list path on the provider's origin, as the runtime serves it.
+    const STATUS_LIST_PATH: &str = "/status/v1/lists/AAAAAAAAAAAAAAAAAAAAAA";
+
+    /// An SD-JWT VC request whose provider is `provider`, and the response to
+    /// it carrying a status reference to index `idx` of a list on that origin.
+    async fn status_bearing_exchange(
+        client: &EvidenceClient,
+        fixture: &SignedEvidenceFixture,
+        provider: &str,
+        idx: u64,
+    ) -> (PreparedEvidenceRequest, RawEvidenceResponse) {
+        let mut request_spec = spec(SubjectExpectations::AcceptFirstUse);
+        request_spec.response_format = EvidenceResponseFormat::SdJwtVc;
+        request_spec.provided_by = provider.to_owned();
+        let prepared = client
+            .prepare(request_spec)
+            .expect("the SD-JWT VC request is prepared");
+        let body = fixture
+            .sign_sd_jwt_vc_with_status(
+                prepared.request_nonce(),
+                provider,
+                serde_json::json!({
+                    "status_list": {"idx": idx, "uri": format!("{provider}{STATUS_LIST_PATH}")}
+                }),
+            )
+            .await;
+        (prepared, raw(body))
+    }
+
+    fn accepting_unavailable(base_url: &str, fixture: &SignedEvidenceFixture) -> EvidenceClient {
+        EvidenceClient::new(
+            config_for(base_url, fixture).with_status_when_unavailable(WhenUnavailable::Accept),
+        )
+        .expect("the client is configured")
+    }
+
+    /// A credential without a status reference verifies exactly as before:
+    /// the status check makes no request and reports no status.
+    #[tokio::test]
+    async fn a_credential_without_status_is_verified_without_a_status_request() {
+        let fixture = signed_evidence();
+        let server = MockServer::start().await;
+        let client = client_for(&server.uri(), &fixture);
+        let mut request_spec = spec(SubjectExpectations::AcceptFirstUse);
+        request_spec.response_format = EvidenceResponseFormat::SdJwtVc;
+        let prepared = client
+            .prepare(request_spec)
+            .expect("the request is prepared");
+        let response = raw(fixture.sign_sd_jwt_vc(prepared.request_nonce()).await);
+
+        let verified = client
+            .verify_with_status_check_as_of(&prepared, &response, fixture.now)
+            .await
+            .expect("a credential without status verifies");
+        assert_eq!(verified.credential_status(), None);
+        assert_eq!(
+            client
+                .verify_as_of(&prepared, &response, fixture.now)
+                .expect("offline verification is unchanged")
+                .credential_status(),
+            None
+        );
+        assert!(server
+            .received_requests()
+            .await
+            .expect("the stub records requests")
+            .is_empty());
+    }
+
+    /// The list is judged after every other check, against the pinned key set:
+    /// valid releases the evidence and reports valid, and suspended and revoked
+    /// refuse it under every policy.
+    #[tokio::test]
+    async fn a_fetched_list_releases_a_valid_credential_and_refuses_a_suspended_or_revoked_one() {
+        let fixture = signed_evidence();
+        let provider = "https://evidence.example";
+        let list =
+            fixture.sign_status_list(&format!("{provider}{STATUS_LIST_PATH}"), &[0, 1, 2, 0]);
+        for client in [
+            client(&fixture),
+            accepting_unavailable("https://evidence.example.org/", &fixture),
+        ] {
+            for (idx, expected) in [
+                (0, Ok(Some(StatusOutcome::Valid))),
+                (
+                    1,
+                    Err(EvidenceClientError::Verification(VerificationError::Status)),
+                ),
+                (
+                    2,
+                    Err(EvidenceClientError::Verification(VerificationError::Status)),
+                ),
+            ] {
+                let (prepared, response) =
+                    status_bearing_exchange(&client, &fixture, provider, idx).await;
+                let checked = client
+                    .retain_verification(&prepared)
+                    .check(
+                        &response.body,
+                        fixture.now,
+                        Some(&[]),
+                        Some(
+                            client
+                                .config
+                                .credential_status()
+                                .expect("the policy builds"),
+                        ),
+                    )
+                    .expect("every check but status passes");
+                assert_eq!(
+                    checked.status_reference().map(|reference| reference.idx()),
+                    Some(idx)
+                );
+                assert_eq!(
+                    checked
+                        .finish(Ok(list.clone()), None)
+                        .map(|verified| verified.credential_status()),
+                    expected,
+                    "index {idx}"
+                );
+            }
+        }
+    }
+
+    /// A list that cannot be obtained is unavailable: refused under the default
+    /// configuration, and accepted as unavailable, never valid, only when the
+    /// client is configured to accept it. Both lists here are on the origin of
+    /// `iss` over HTTPS; one has nothing listening, and the other is a plain
+    /// HTTP stub, so the TLS handshake fails and no request is ever read.
+    #[tokio::test]
+    async fn an_unobtainable_list_is_refused_by_default_and_accepted_only_as_unavailable() {
+        let fixture = signed_evidence();
+        let stub = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                fixture.sign_status_list("https://unused.example/", &[0]),
+                "application/statuslist+jwt",
+            ))
+            .mount(&stub)
+            .await;
+        let closed = closed_loopback_origin().replacen("http://", "https://", 1);
+        let plain_http = format!("https://{}", stub.address());
+        for provider in [closed, plain_http] {
+            let refusing = client(&fixture);
+            let (prepared, response) =
+                status_bearing_exchange(&refusing, &fixture, &provider, 0).await;
+            assert_eq!(
+                refusing
+                    .verify_with_status_check_as_of(&prepared, &response, fixture.now)
+                    .await
+                    .map(|verified| verified.credential_status()),
+                Err(EvidenceClientError::Verification(VerificationError::Status)),
+                "{provider}"
+            );
+
+            let accepting = accepting_unavailable("https://evidence.example.org/", &fixture);
+            let (prepared, response) =
+                status_bearing_exchange(&accepting, &fixture, &provider, 0).await;
+            let verified = accepting
+                .verify_with_status_check_as_of(&prepared, &response, fixture.now)
+                .await
+                .expect("an unavailable status is accepted when configured");
+            assert_eq!(
+                verified.credential_status(),
+                Some(StatusOutcome::Unavailable(StatusUnavailable::NotFetched)),
+                "{provider}"
+            );
+        }
+        assert!(
+            stub.received_requests()
+                .await
+                .expect("the stub records requests")
+                .is_empty(),
+            "a status list was read over plain HTTP"
+        );
+    }
+
+    /// `verify` and `verify_as_of` stay offline and synchronous: a status
+    /// reference is judged with no list, so it is unavailable.
+    #[tokio::test]
+    async fn offline_verification_judges_a_status_reference_unavailable() {
+        let fixture = signed_evidence();
+        let provider = "https://evidence.example";
+        let refusing = client(&fixture);
+        let (prepared, response) = status_bearing_exchange(&refusing, &fixture, provider, 0).await;
+        assert_eq!(
+            refusing
+                .verify_as_of(&prepared, &response, fixture.now)
+                .map(|verified| verified.credential_status()),
+            Err(EvidenceClientError::Verification(VerificationError::Status))
+        );
+        let accepting = accepting_unavailable("https://evidence.example.org/", &fixture);
+        let (prepared, response) = status_bearing_exchange(&accepting, &fixture, provider, 0).await;
+        assert_eq!(
+            accepting
+                .verify_as_of(&prepared, &response, fixture.now)
+                .map(|verified| verified.credential_status()),
+            Ok(Some(StatusOutcome::Unavailable(
+                StatusUnavailable::NotFetched
+            )))
         );
     }
 
