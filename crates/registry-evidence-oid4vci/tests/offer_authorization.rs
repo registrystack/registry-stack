@@ -93,7 +93,6 @@ fn signing_key_pair(seed: u8) -> (Value, Value) {
 }
 
 struct OfferFixtureConfig {
-    claims: registry_platform_oidc::ClaimNames,
     issuer: String,
     audience: String,
     algorithm: AccessTokenAlgorithm,
@@ -120,7 +119,6 @@ fn resource_server(config: &OfferFixtureConfig, key_set: &Value) -> MintResource
         .with_max_token_lifetime(Some(std::time::Duration::from_secs(900))),
         fetcher,
     )))
-    .with_claim_names(config.claims.clone())
     .with_required_scopes(config.required_scopes.items().to_vec())
 }
 
@@ -130,7 +128,6 @@ fn offer_config(
     algorithm: AccessTokenAlgorithm,
 ) -> OfferFixtureConfig {
     OfferFixtureConfig {
-        claims: Default::default(),
         issuer: issuer.to_owned(),
         audience: audience.to_owned(),
         algorithm,

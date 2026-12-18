@@ -278,7 +278,6 @@ mod description_tests {
         let documents = runtime_documents().unwrap();
         let schema: Value = serde_json::from_str(&documents[RUNTIME_SCHEMA_FILE]).unwrap();
         for pointer in [
-            "/$defs/OffersDocument/properties/claims/description",
             "/$defs/OffersDocument/properties/requiredScopes/description",
             "/$defs/OfferIssuer/properties/algorithms/description",
             "/$defs/OfferIssuer/properties/maximumTokenLifetimeSeconds/description",

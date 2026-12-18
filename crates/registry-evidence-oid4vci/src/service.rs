@@ -4388,9 +4388,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn offer_endpoint_refuses_malformed_expired_and_renamed_grants() {
+    async fn offer_endpoint_refuses_malformed_expired_and_partial_grants() {
         use crate::authorizer::MintResourceServer;
-        use registry_platform_oidc::ClaimNames;
 
         let directory = canonical_tempdir();
         let key = private_jwk("offer-auth");
@@ -4412,88 +4411,69 @@ mod tests {
             .trim_end_matches('/')
             .to_owned();
         let now = chrono::Utc::now().timestamp();
-        for renamed in [false, true] {
-            let mut config = load_deployment(directory.path());
-            config.offers.issuers = crate::config::tests::test_issuer_set(
-                &issuer_url,
-                &format!("{issuer_url}/jwks"),
-                "unrestricted",
+        let mut config = load_deployment(directory.path());
+        config.offers.issuers = crate::config::tests::test_issuer_set(
+            &issuer_url,
+            &format!("{issuer_url}/jwks"),
+            "unrestricted",
+        );
+        config.offers.required_scopes = crate::config::Restriction::Unrestricted;
+        let authorizer = MintResourceServer::from_config(&config.offers).unwrap();
+        let issuer = Arc::new(RecordingIssuer::new());
+        let server = TestServer::new(build_app(Arc::new(DeliveryService::with_halves(
+            config,
+            Arc::new(authorizer),
+            issuer.clone(),
+            test_audit(),
+        ))));
+        for state in ["ordinary", "malformed", "expired", "live", "partial"] {
+            let mut claims = json!({
+                "iss":issuer_url, "aud":"https://wallet.example.org",
+                "sub":"offer-client", "client_id":"offer-client", "iat":now, "exp":now+300,
+                "registry_actor_kind": if state == "ordinary" { "service" } else { "agent" }, "registry_purpose":"delivery",
+                "scope": "oid4vci:offer",
+            });
+            if state == "partial" {
+                claims["registry_grant_id"] = json!("grant-a");
+            } else if state != "ordinary" {
+                claims["registry_grant_id"] = json!("grant-a");
+                claims["registry_grant_source_issuer"] = json!("https://casework.example.org");
+                claims["registry_grant_client"] = json!("offer-client");
+                claims["registry_grant_resource"] = json!("https://wallet.example.org");
+                claims["registry_grant_exp"] =
+                    json!(if state == "expired" { now } else { now + 300 });
+                claims["registry_grant_bounds"] =
+                    json!({"type":"evidence","requirement":CONFIGURATION_ID});
+                claims["registry_approver"] = json!("approver-pseudonym");
+                if state == "malformed" {
+                    claims["registry_grant_id"] = json!(42);
+                }
+            }
+            let token = proof_jwt_with_header(
+                &key,
+                json!({"alg":"ES256","typ":"at+jwt","kid":"offer-auth"}),
+                claims,
             );
-            config.offers.required_scopes = crate::config::Restriction::Unrestricted;
-            let mut names = ClaimNames::default();
-            if renamed {
-                names.grant_id = "task_id".into();
-                names.grant_source_issuer = "task_source".into();
-                names.grant_client = "task_client".into();
-                names.grant_resource = "task_resource".into();
-                names.grant_exp = "task_exp".into();
-                names.grant_bounds = "task_bounds".into();
-                names.approver = "task_approver".into();
+            let response = server
+                .post(OFFERS_PATH)
+                .add_header("authorization", format!("Bearer {token}"))
+                .json(&offer_body(false))
+                .await;
+            assert_eq!(
+                response.status_code(),
+                if state == "ordinary" {
+                    StatusCode::CREATED
+                } else {
+                    StatusCode::FORBIDDEN
+                },
+                "state={state}"
+            );
+            if state != "ordinary" {
+                assert!(response.maybe_header("www-authenticate").is_none());
+                assert_eq!(response.json::<Value>()["error"], "access_denied");
             }
-            config.offers.claims = names.clone();
-            let authorizer = MintResourceServer::from_config(&config.offers).unwrap();
-            let issuer = Arc::new(RecordingIssuer::new());
-            let server = TestServer::new(build_app(Arc::new(DeliveryService::with_halves(
-                config,
-                Arc::new(authorizer),
-                issuer.clone(),
-                test_audit(),
-            ))));
-            for state in [
-                "ordinary",
-                "malformed",
-                "expired",
-                "live",
-                "reserved-default",
-            ] {
-                let mut claims = json!({
-                    "iss":issuer_url, "aud":"https://wallet.example.org",
-                    "sub":"offer-client", "client_id":"offer-client", "iat":now, "exp":now+300,
-                    "registry_actor_kind": if state == "ordinary" { "service" } else { "agent" }, "registry_purpose":"delivery",
-                    "scope": "oid4vci:offer",
-                });
-                if state == "reserved-default" {
-                    claims["registry_grant_id"] = json!("grant-a");
-                } else if state != "ordinary" {
-                    claims[&names.grant_id] = json!("grant-a");
-                    claims[&names.grant_source_issuer] = json!("https://casework.example.org");
-                    claims[&names.grant_client] = json!("offer-client");
-                    claims[&names.grant_resource] = json!("https://wallet.example.org");
-                    claims[&names.grant_exp] =
-                        json!(if state == "expired" { now } else { now + 300 });
-                    claims[&names.grant_bounds] =
-                        json!({"type":"evidence","requirement":CONFIGURATION_ID});
-                    claims[&names.approver] = json!("approver-pseudonym");
-                    if state == "malformed" {
-                        claims[&names.grant_id] = json!(42);
-                    }
-                }
-                let token = proof_jwt_with_header(
-                    &key,
-                    json!({"alg":"ES256","typ":"at+jwt","kid":"offer-auth"}),
-                    claims,
-                );
-                let response = server
-                    .post(OFFERS_PATH)
-                    .add_header("authorization", format!("Bearer {token}"))
-                    .json(&offer_body(false))
-                    .await;
-                assert_eq!(
-                    response.status_code(),
-                    if state == "ordinary" {
-                        StatusCode::CREATED
-                    } else {
-                        StatusCode::FORBIDDEN
-                    },
-                    "renamed={renamed}, state={state}"
-                );
-                if state != "ordinary" {
-                    assert!(response.maybe_header("www-authenticate").is_none());
-                    assert_eq!(response.json::<Value>()["error"], "access_denied");
-                }
-            }
-            assert!(issuer.requests().is_empty());
         }
+        assert!(issuer.requests().is_empty());
     }
 
     #[tokio::test]

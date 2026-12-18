@@ -4634,7 +4634,6 @@ async fn admission_gates_refuse_unadmitted_clients_and_missing_scopes() {
                 principal_claim: "sub".to_owned(),
                 requester_tags_claim: "evidence_tags".to_owned(),
                 evidence_audience_claim: "evidence_audience".to_owned(),
-                contextual_claims: registry_platform_oidc::ClaimNames::default(),
                 actor_claim: None,
             },
         )
@@ -13990,7 +13989,6 @@ fn authenticator_with_client_admission(
             principal_claim: "sub".to_owned(),
             requester_tags_claim: "evidence_tags".to_owned(),
             evidence_audience_claim: "evidence_audience".to_owned(),
-            contextual_claims: registry_platform_oidc::ClaimNames::default(),
             actor_claim: actor_claim.map(str::to_owned),
         },
     )
@@ -14024,7 +14022,6 @@ fn fetching_authenticator(jwks_uri: &str) -> Authenticator {
             principal_claim: "sub".to_owned(),
             requester_tags_claim: "evidence_tags".to_owned(),
             evidence_audience_claim: "evidence_audience".to_owned(),
-            contextual_claims: registry_platform_oidc::ClaimNames::default(),
             actor_claim: None,
         },
     )

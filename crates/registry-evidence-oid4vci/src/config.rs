@@ -105,6 +105,10 @@ const REMOVED_KEYS: &[RemovedKey] = &[
         replacement: "Declare it under offers.issuers.ISSUER_ID.",
     },
     RemovedKey {
+        path: "offers.claims",
+        replacement: "Delete offers.claims. The service refuses any task grant under the fixed names registry_actor_kind, registry_purpose, registry_grant_id, registry_grant_source_issuer, registry_grant_client, registry_grant_resource, registry_grant_exp, registry_grant_bounds and registry_approver; an issuer that writes other names must write these instead.",
+    },
+    RemovedKey {
         path: "tokenClient.privateKeyFile",
         replacement: "Write tokenClient.privateKeyRef as secret:file/<name> under secretProviders.file.root, or secret:env/<NAME> with secretProviders.environment enabled.",
     },
@@ -428,8 +432,6 @@ impl Restriction {
 /// tokens from, and nothing here is derived from that one.
 #[derive(Debug)]
 pub struct OfferAuthorizationConfig {
-    /// Contextual claim names for offer tokens.
-    pub claims: registry_platform_oidc::ClaimNames,
     pub issuers: CallerIssuers<OfferIssuer>,
     /// Scopes every offer token must carry.
     pub required_scopes: Restriction,
@@ -852,57 +854,6 @@ pub struct TokenClientDocument {
     pub scopes: Option<UniqueList<ExternalId>>,
 }
 
-/// The contextual claim names an offer-token issuer uses. Each is distinct,
-/// and none is a registered or authentication claim.
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
-pub struct ClaimNamesDocument {
-    pub actor_kind: ExternalId,
-    pub purpose: ExternalId,
-    pub grant_id: ExternalId,
-    pub grant_source_issuer: ExternalId,
-    pub grant_client: ExternalId,
-    pub grant_resource: ExternalId,
-    pub grant_exp: ExternalId,
-    pub grant_bounds: ExternalId,
-    pub approver: ExternalId,
-}
-
-impl Default for ClaimNamesDocument {
-    fn default() -> Self {
-        let names = registry_platform_oidc::ClaimNames::default();
-        let name = |text: String| ExternalId::new(text).expect("a default claim name is valid");
-        Self {
-            actor_kind: name(names.actor_kind),
-            purpose: name(names.purpose),
-            grant_id: name(names.grant_id),
-            grant_source_issuer: name(names.grant_source_issuer),
-            grant_client: name(names.grant_client),
-            grant_resource: name(names.grant_resource),
-            grant_exp: name(names.grant_exp),
-            grant_bounds: name(names.grant_bounds),
-            approver: name(names.approver),
-        }
-    }
-}
-
-impl ClaimNamesDocument {
-    fn to_claim_names(&self) -> registry_platform_oidc::ClaimNames {
-        registry_platform_oidc::ClaimNames {
-            actor_kind: self.actor_kind.to_string(),
-            purpose: self.purpose.to_string(),
-            grant_id: self.grant_id.to_string(),
-            grant_source_issuer: self.grant_source_issuer.to_string(),
-            grant_client: self.grant_client.to_string(),
-            grant_resource: self.grant_resource.to_string(),
-            grant_exp: self.grant_exp.to_string(),
-            grant_bounds: self.grant_bounds.to_string(),
-            approver: self.approver.to_string(),
-        }
-    }
-}
-
 /// The keyword `unrestricted`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UnrestrictedKeyword;
@@ -1116,10 +1067,6 @@ impl CallerIssuerEntry for OfferIssuer {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OffersDocument {
-    /// Contextual claim names for offer tokens. Align these with Evidence
-    /// when both services verify tokens from the same deployment.
-    #[serde(default)]
-    pub claims: ClaimNamesDocument,
     #[serde(rename(deserialize = "registry-platform-yaml/shared-block/oidc-issuers"))]
     #[cfg_attr(feature = "schema", schemars(flatten))]
     pub issuers: CallerIssuers<OfferIssuer>,
@@ -1573,7 +1520,6 @@ impl DeliveryDocument {
                 }),
             },
             offers: OfferAuthorizationConfig {
-                claims: self.offers.claims.to_claim_names(),
                 issuers: self.offers.issuers,
                 required_scopes: self
                     .offers
@@ -1647,14 +1593,6 @@ impl OffersDocument {
             .required_scopes
             .get(witness)
             .map_or(&[][..], IdentifierRestriction::items);
-        if self.claims.to_claim_names().validate().is_err() {
-            findings.push(Finding::error(
-                "evidence.oid4vci.claim-names",
-                "/offers/claims",
-                "the offer contextual claim names must be valid, distinct, and not registered or authentication claims",
-                "Give each contextual claim its own name, none of them a registered JWT or authentication claim.",
-            ));
-        }
         for (id, entry) in self.issuers.iter() {
             let prefix = format!("{OFFER_ISSUERS}/{}", id.as_str());
             let audience = &entry.core.provider.audience;
@@ -2704,16 +2642,28 @@ store:
         }
     }
 
+    /// Task-grant claim names are the fixed `registry_*` names, so the block
+    /// that renamed them is refused with the edit to make, even when it
+    /// spells a default.
     #[test]
-    fn offer_claim_names_load_and_reject_shadowing() {
-        let configured = VALID.replace("offers:\n", "offers:\n  claims:\n    grantId: task_id\n");
-        let config = load_from(&configured).expect("custom contextual claim names load");
-        assert_eq!(config.offers.claims.grant_id, "task_id");
-        assert_eq!(config.offers.claims.purpose, "registry_purpose");
-        for name in ["sub", "registry_grant_source_issuer"] {
-            let invalid = configured.replace("grantId: task_id", &format!("grantId: {name}"));
-            assert_eq!(refused(&invalid), ["evidence.oid4vci.claim-names"]);
-        }
+    fn offer_claim_names_are_refused_as_removed() {
+        let configured = VALID.replace(
+            "offers:\n",
+            "offers:\n  claims:\n    grantId: registry_grant_id\n",
+        );
+        assert_ne!(configured, VALID);
+        let error = load_from(&configured).expect_err("the removed block is refused");
+        let removed = error
+            .diagnostics()
+            .iter()
+            .find(|diagnostic| diagnostic.code == "config.removed-key")
+            .unwrap_or_else(|| panic!("no removed-key finding: {error}"));
+        assert_eq!(removed.path, "/offers/claims");
+        assert!(
+            removed.suggested_action.contains("registry_grant_id"),
+            "{}",
+            removed.suggested_action
+        );
     }
 
     #[test]

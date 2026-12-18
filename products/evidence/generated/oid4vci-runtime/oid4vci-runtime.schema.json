@@ -95,49 +95,6 @@
         }
       ]
     },
-    "ClaimNamesDocument": {
-      "additionalProperties": false,
-      "description": "The contextual claim names an offer-token issuer uses. Each is distinct,\nand none is a registered or authentication claim.",
-      "properties": {
-        "actorKind": {
-          "$ref": "#/$defs/ExternalId",
-          "default": "registry_actor_kind"
-        },
-        "approver": {
-          "$ref": "#/$defs/ExternalId",
-          "default": "registry_approver"
-        },
-        "grantBounds": {
-          "$ref": "#/$defs/ExternalId",
-          "default": "registry_grant_bounds"
-        },
-        "grantClient": {
-          "$ref": "#/$defs/ExternalId",
-          "default": "registry_grant_client"
-        },
-        "grantExp": {
-          "$ref": "#/$defs/ExternalId",
-          "default": "registry_grant_exp"
-        },
-        "grantId": {
-          "$ref": "#/$defs/ExternalId",
-          "default": "registry_grant_id"
-        },
-        "grantResource": {
-          "$ref": "#/$defs/ExternalId",
-          "default": "registry_grant_resource"
-        },
-        "grantSourceIssuer": {
-          "$ref": "#/$defs/ExternalId",
-          "default": "registry_grant_source_issuer"
-        },
-        "purpose": {
-          "$ref": "#/$defs/ExternalId",
-          "default": "registry_purpose"
-        }
-      },
-      "type": "object"
-    },
     "DeclaredActorKind": {
       "description": "An actor kind an operator declares for a caller.",
       "enum": [
@@ -451,21 +408,6 @@
       "additionalProperties": false,
       "description": "The authorization boundary of the adopter-facing offer endpoint.",
       "properties": {
-        "claims": {
-          "$ref": "#/$defs/ClaimNamesDocument",
-          "default": {
-            "actorKind": "registry_actor_kind",
-            "approver": "registry_approver",
-            "grantBounds": "registry_grant_bounds",
-            "grantClient": "registry_grant_client",
-            "grantExp": "registry_grant_exp",
-            "grantId": "registry_grant_id",
-            "grantResource": "registry_grant_resource",
-            "grantSourceIssuer": "registry_grant_source_issuer",
-            "purpose": "registry_purpose"
-          },
-          "description": "Contextual claim names for offer tokens. Align these with Evidence\nwhen both services verify tokens from the same deployment."
-        },
         "issuers": {
           "additionalProperties": {
             "$ref": "#/$defs/OfferIssuer"

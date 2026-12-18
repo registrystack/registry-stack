@@ -998,7 +998,7 @@ pub fn resolve_offline_fixture_authorization(
                 .ok_or(AuthorizationError::Unauthorized(
                     FailedCheck::TaskGrantBinding,
                 ))?;
-            let names = &bundle.config.authentication.oidc.claims;
+            let names = &registry_platform_oidc::ClaimNames::default();
             let now = chrono::Utc::now().timestamp();
             let mut grant_claims = serde_json::json!({
                 "sub": "offline-fixture-principal",

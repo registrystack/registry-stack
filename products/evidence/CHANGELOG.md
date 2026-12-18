@@ -80,6 +80,19 @@
 - The deployment target takes an optional `credentialStatus` block, which
   `evidencectl package` projects unchanged into the runtime file, so a
   requirement that declares status packages from its target.
+- BREAKING: The bundle and the authoring target no longer accept
+  `authentication.oidc.claims`, and the OID4VCI runtime file no longer accepts
+  `offers.claims`. Evidence and the OID4VCI service read the task-grant and
+  contextual claims only under their fixed `registry_*` names
+  (`registry_actor_kind`, `registry_purpose`, `registry_approver` and the six
+  `registry_grant_*` claims), the names the Casework task-grant signer and the
+  generated exchange write. Before upgrading, delete the member from the
+  target, rebuild the package, and delete `offers.claims` from the OID4VCI
+  runtime file. A file that keeps either is refused with `config.removed-key`.
+  An issuer that writes other names must write these names instead. The
+  `evidence.generate-identity-facts.claim-name-unsupported` refusal of
+  `evidencectl generate identity-facts` and the `offers.claims` refusal of
+  `evidence-oid4vci generate identity-facts` are gone with the settings.
 
 ## 0.60.0
 

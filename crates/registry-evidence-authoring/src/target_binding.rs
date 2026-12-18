@@ -10,7 +10,7 @@ use registry_platform_yaml::{
 };
 
 use crate::project::DisplayLogo;
-pub use crate::target_value::{TargetClaimName, TargetIssuerId};
+pub use crate::target_value::TargetIssuerId;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 
@@ -192,8 +192,6 @@ pub struct TargetOidcAuthentication {
     pub principal_claim: String,
     pub requester_tags_claim: String,
     pub evidence_audience_claim: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub claims: Option<TargetClaimNames>,
     pub required_scopes: TargetAdmissionGate,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor_claim: Option<String>,
@@ -309,30 +307,6 @@ pub enum TargetAccessTokenAlgorithm {
     EdDSA,
     ES256,
     RS256,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct TargetClaimNames {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub actor_kind: Option<TargetClaimName>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub purpose: Option<TargetClaimName>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub grant_id: Option<TargetClaimName>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub grant_source_issuer: Option<TargetClaimName>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub grant_client: Option<TargetClaimName>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub grant_resource: Option<TargetClaimName>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub grant_exp: Option<TargetClaimName>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub grant_bounds: Option<TargetClaimName>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approver: Option<TargetClaimName>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

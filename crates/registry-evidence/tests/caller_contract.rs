@@ -289,6 +289,30 @@ fn each_removed_member_names_its_place_in_the_issuer_entry() {
     }
 }
 
+/// Task-grant claim names are the fixed `registry_*` names Casework and the
+/// exchange issuer write, so the member that renamed them is refused with the
+/// edit to make, even when it spells a default.
+#[test]
+fn a_task_grant_claim_name_mapping_is_refused_as_removed() {
+    let mut bundle = bundle(json!({
+        "first": entry(ISSUER_A, AUDIENCE_A, ISSUER_A, json!([CLIENT_A]))
+    }));
+    bundle["authentication"]["oidc"]["claims"] = json!({"grantId": "registry_grant_id"});
+    let report = refusal(&bundle);
+    let diagnostic = report
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| {
+            diagnostic.path == "/authentication/oidc/claims"
+                && diagnostic.code == "config.removed-key"
+        })
+        .unwrap_or_else(|| panic!("the removed member is named: {report:?}"));
+    assert!(
+        diagnostic.suggested_action.contains("registry_grant_id"),
+        "{diagnostic:?}"
+    );
+}
+
 #[test]
 fn an_absent_scope_claim_reads_scope() {
     let bundle = bundle(json!({

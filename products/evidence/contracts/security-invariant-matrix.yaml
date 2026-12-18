@@ -183,9 +183,9 @@ invariants:
     enforcement: Evidence validates unauthenticated network access against the development posture, local assurance, and an exact numeric-loopback HTTP origin with an explicit non-zero port. The reviewed endpoint and governed connection must agree on authentication none, and runtime binding cannot substitute an origin or TLS policy. The compiled header policy sends no Authorization header for that endpoint. Production and evidence-grade transport checks reject unauthenticated HTTP and GraphQL endpoints; signed Evidence host protocols always require authenticated source access.
     negative_test: sec-local-source-none-boundary
   - id: V1-I37
-    rule: Each configured product or shared contextual-authorization claim names a distinct token member, and none names a registered JWT claim; only principalClaim may name sub.
-    threat: One verified member is read as two different authorization inputs, or an input is read from a member the issuer wrote for another purpose, such as a grant source issuer taken from the audience Evidence validates against itself.
-    enforcement: Authentication validation refuses repeated names across both claim sets and the registered-claim set at startup, on the resource server, so the rule holds for every configured OIDC issuer rather than only for issuers that refuse to mint such tokens.
+    rule: Each configured product claim names a token member distinct from the others and from the fixed registry_* contextual-authorization claims, and none names a registered JWT claim; only principalClaim may name sub.
+    threat: One verified member is read as two different authorization inputs, or an input is read from a member the issuer wrote for another purpose, such as requester tags taken from the task grant's purpose.
+    enforcement: Authentication validation refuses repeated names across the product claims, the fixed contextual claims and the registered-claim set at startup, on the resource server, so the rule holds for every configured OIDC issuer rather than only for issuers that refuse to mint such tokens.
     negative_test: sec-authority-claim-names-closed
   - id: V1-I38
     rule: Every authorization path that can activate a Source supplies the role, selector profile and required fields its reviewed input bindings name.
