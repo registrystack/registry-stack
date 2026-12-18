@@ -301,6 +301,32 @@ fn empty_status_values_are_refused() {
     );
 }
 
+/// A source value is an external identifier bounded at 256 bytes: one of
+/// 200 two-byte characters fits the identifier but not the byte bound.
+#[test]
+fn a_status_value_over_256_bytes_is_refused() {
+    let long = "\u{e9}".repeat(200);
+    let project = project_with_source_changes(|mapping| {
+        mapping["statusValues"] = json!({long.clone(): "revoked"});
+    });
+    assert_eq!(
+        codes(&project::validate_project(&project)),
+        ["credential-status-source-values"]
+    );
+}
+
+/// A control character is refused as the source value is read, as for any
+/// external identifier.
+#[test]
+fn a_status_value_with_a_control_character_is_refused_when_read() {
+    let mut value = project_value();
+    let mut mapping = source_changes();
+    mapping["statusValues"] = json!({"with\u{7}bell": "revoked"});
+    value["assertionDefinitions"][DEFINITION]["credentialStatus"] =
+        json!({"sourceChanges": mapping});
+    assert!(serde_json::from_value::<EvidenceProject>(value).is_err());
+}
+
 #[test]
 fn a_status_outside_the_three_statuses_is_refused() {
     let mut value = project_value();
