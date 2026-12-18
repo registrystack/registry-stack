@@ -1755,6 +1755,12 @@ fn generate_with_function_keys(
         }
     }
 
+    extras.list_claims = facts
+        .claims
+        .iter()
+        .filter(|(_, kind)| **kind == ClaimType::StringArray)
+        .map(|(name, _)| name.clone())
+        .collect();
     for user_type in &deployment.user_types {
         extras.user_types.push(ExtensionUserType {
             id: local::derived_uuid(&format!("{sid}:user-type:{}", user_type.id)),

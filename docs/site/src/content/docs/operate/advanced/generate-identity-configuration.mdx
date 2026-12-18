@@ -241,6 +241,55 @@ stays a single handle. Each user carries only their own list.
     crates/registry-thunderid-tooling/src/identity_deployment.rs, check_claims();
     crates/registry-thunderid-tooling/fixtures/identity/deployment.yaml, service.yaml and facts-breg.yaml. */}
 
+### Give staff created in ThunderID several values
+
+An extension user type in `userTypes` lists the attributes its users carry beyond username, email
+and password. Each attribute takes the type the products' identity facts declare for it. With the
+BReg facts above, `review_districts` is a list of strings in the generated user type even when no
+user of that type is in the deployment file. Staff you create later in ThunderID can then hold
+several districts. An attribute no product declares, such as `national_id` below, is a string.
+
+```yaml
+userTypes:
+  - id: staff
+    name: Staff
+    attributes: [review_districts, national_id]
+```
+
+Users in the deployment file do not change the generated type. A user of the type whose claim has
+the other type is refused with `identity.deployment.claim-type` at the claim, such as
+`/users/0/claims/review_districts`.
+
+{/* Evidence: crates/registry-thunderid-tooling/src/render.rs, DeploymentExtras list_claims and build();
+    crates/registry-thunderid-tooling/src/identity_generate_tests.rs, a_user_type_attribute_takes_the_declared_type_with_no_users(),
+    a_user_type_renders_the_same_once_users_carry_the_attribute() and a_user_type_refuses_a_scalar_user_claim_against_a_list_type(). */}
+
+#### Change an attribute from a string to a list
+
+ThunderID checks staff attributes against the user type. While the user type holds
+`review_districts` as a string, ThunderID refuses to create or update a user with a list for it.
+The response is HTTP 400 with code `USR-1019` and the message "Schema validation failed". This
+happens when the user type was generated before a product declared the claim as `string-array`.
+
+To correct it, generate again and give ThunderID the new `resources/`, then restart ThunderID. On
+the pinned ThunderID 1.0.3:
+
+1. ThunderID starts with the changed user type while users still hold a single string.
+2. A user stored with a string keeps it. Reading the user returns the string.
+3. ThunderID refuses any update to that user that keeps the string, and any new user with a
+   string, with `USR-1019`.
+4. An update that writes the attribute as a list, such as `["north"]`, or that removes it, is
+   accepted.
+
+Update each user of the type who still holds a string to a list.
+
+{/* Evidence: crates/registry-thunderid-tooling/thunderid-version.json;
+    crates/registry-thunderid-tooling/src/render.rs, DeploymentExtras list_claims. */}
+{/* TODO[evidence]: the ThunderID responses above were observed by hand against the pinned
+    1.0.3 image (file-declared user type, staff created through the user API, restart with the
+    type changed). No repository test holds them yet. Whether ThunderID signs in a user who
+    still holds a string was not checked. */}
+
 ## Check a saved BReg identity-facts report
 
 If you saved the JSON report from a completed `bregctl --format json generate identity-facts`

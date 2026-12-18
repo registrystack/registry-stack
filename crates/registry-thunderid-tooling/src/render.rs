@@ -337,7 +337,8 @@ pub(crate) struct Output {
 pub(crate) struct ExtensionUserType {
     pub id: String,
     pub name: String,
-    /// Optional string attributes, beyond username, email and password.
+    /// Optional attributes, beyond username, email and password: a list of
+    /// strings when the products declare one, otherwise a string.
     pub attributes: Vec<String>,
 }
 
@@ -353,6 +354,8 @@ pub(crate) struct DeploymentExtras {
     pub app_user_types: std::collections::BTreeMap<String, Vec<String>>,
     /// Application id to its public logo URL.
     pub app_logo_urls: std::collections::BTreeMap<String, String>,
+    /// The claims the products' identity facts declare as lists of strings.
+    pub list_claims: BTreeSet<String>,
 }
 
 /// How secrets reach the rendered documents.
@@ -664,8 +667,11 @@ pub(crate) fn build(
             .and_then(|extras| extras.user_type_of.get(user_id))
             .map_or("RegistryPerson", String::as_str)
     };
-    // A user type's attribute is a list when its users state a list for it,
-    // as for agent schema attributes.
+    // A user type's attribute is a list when the products' identity facts
+    // declare it as one, so the type is the same before and after its users
+    // exist. A development session has no facts: there an attribute is a
+    // list when its users state a list for it, as for agent schema
+    // attributes.
     let user_schema = |type_name: &str, declared: &[String]| {
         let users: Vec<_> = description
             .synthetic_users
@@ -689,11 +695,14 @@ pub(crate) fn build(
             .chain(users.iter().flat_map(|user| user.attributes.keys()))
         {
             schema.entry(name.clone()).or_insert_with(|| {
-                if users
-                    .iter()
-                    .filter_map(|user| user.attributes.get(name))
-                    .any(Value::is_array)
-                {
+                let array = match extras {
+                    Some(extras) => extras.list_claims.contains(name),
+                    None => users
+                        .iter()
+                        .filter_map(|user| user.attributes.get(name))
+                        .any(Value::is_array),
+                };
+                if array {
                     json!({
                         "type": "array", "items": {"type": "string"}, "displayName": name,
                     })
