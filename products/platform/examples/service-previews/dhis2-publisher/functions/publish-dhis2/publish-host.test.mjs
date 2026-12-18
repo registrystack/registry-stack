@@ -146,7 +146,7 @@ async function statisticsBreg() {
     const url = new URL(request.url, 'http://breg')
     calls.push([request.method, url.pathname, url.searchParams.get('accessProfile'), request.headers.authorization ?? null])
     const problem = (status, code) => response.writeHead(status, { 'content-type': 'application/problem+json' })
-      .end(JSON.stringify({ type: 'https://id.registrystack.org/problems/breg/' + code, title: code, status, code }))
+      .end(JSON.stringify({ type: 'https://id.registrystack.org/problems/registry-breg/' + code.replace('.', '/'), title: code, status, code }))
     if (request.method !== 'GET' || url.searchParams.get('accessProfile') !== profile || request.headers.authorization !== credential) {
       problem(403, 'profile.not-authorized')
       return
@@ -162,8 +162,8 @@ async function statisticsBreg() {
     }
     const match = /^\/v1\/statistics\/births\/releases\/([0-9-]+)\/versions\/([0-9]+)$/u.exec(url.pathname)
     const entry = match && releases.get(match[1] + '/' + match[2])
-    if (!entry) problem(404, 'statistics.release-not-found')
-    else if (entry.withdrawn) problem(410, 'statistics.release-withdrawn')
+    if (!entry) problem(404, 'resource.not-found')
+    else if (entry.withdrawn) problem(410, 'statistical-dataset.version-withdrawn')
     else response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(entry.document))
   })
   return {

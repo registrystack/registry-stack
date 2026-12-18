@@ -61,8 +61,8 @@ Each call is one bounded run. The run:
    effective category combination holds each mapped combination. Each mapped
    data element must store zero, sum values, and hold integers.
 3. Rechecks periods it delivered before by reading each pinned version. A
-   confirmed withdrawal (`410 statistics.release-withdrawn`) removes the values
-   it owns.
+   confirmed withdrawal (`410 statistical-dataset.version-withdrawn`)
+   removes the values it owns.
 4. Reads up to four pages of release headers, including withdrawals, and acts
    on up to 12 periods. It saves its position in the store, so the next run
    resumes there. A full pass starts again from the first page.
