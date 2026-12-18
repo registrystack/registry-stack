@@ -1293,6 +1293,11 @@ impl EvidenceClient {
 
     /// Verify every available response member against the policy at the same
     /// position, or refuse the whole envelope.
+    ///
+    /// Every member is a signed JWS under the request batch contract, and a
+    /// signed JWS carries no credential status, so batch verification makes no
+    /// status list request and every member's
+    /// [`VerifiedEvidence::credential_status`] is `None`.
     pub fn verify_batch(
         &self,
         prepared: &PreparedEvidenceRequestBatch,
@@ -3143,6 +3148,55 @@ mod tests {
             Some(VerifiedEvidenceRequestBatchItem::NotAvailable)
         ));
         assert_eq!(verified.trace_id(), Some(TRACE_ID));
+    }
+
+    /// A request batch member is a signed JWS, which carries no credential
+    /// status, so batch verification needs no status list. An SD-JWT VC that
+    /// names a status list cannot enter as a member: the envelope is refused
+    /// before anything is verified or fetched.
+    #[tokio::test]
+    async fn request_batch_members_carry_no_credential_status() {
+        let fixture = signed_evidence();
+        let client = client(&fixture);
+        let prepared = client
+            .prepare_batch(request_batch_spec(1))
+            .expect("the request batch is prepared");
+        let verified = client
+            .verify_batch_as_of(
+                &prepared,
+                &raw_request_batch(vec![available_batch_item(
+                    fixture.sign(prepared.request_nonce(0).expect("the first nonce")),
+                )]),
+                fixture.now,
+            )
+            .expect("the signed JWS member verifies");
+        let Some(VerifiedEvidenceRequestBatchItem::Available(member)) = verified.item(0) else {
+            panic!("the member should be available")
+        };
+        assert_eq!(member.credential_status(), None);
+
+        let provider = "https://evidence.example";
+        let status_bearing = fixture
+            .sign_sd_jwt_vc_with_status(
+                prepared.request_nonce(0).expect("the first nonce"),
+                provider,
+                serde_json::json!({
+                    "status_list": {"idx": 0, "uri": format!("{provider}{STATUS_LIST_PATH}")}
+                }),
+            )
+            .await;
+        let refused = client.verify_batch_as_of(
+            &prepared,
+            &raw_request_batch(vec![serde_json::json!({
+                "result": "evidence",
+                "evidence": String::from_utf8(status_bearing).expect("the SD-JWT VC is text"),
+            })]),
+            fixture.now,
+        );
+        assert!(
+            matches!(refused, Err(EvidenceClientError::Protocol { .. })),
+            "{refused:?}"
+        );
     }
 
     #[test]

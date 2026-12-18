@@ -259,6 +259,7 @@ pub use registry_evidence_verifier::{
         PresentedCredential, PublicValue, ScalarOrEntityReference, StructuredValue,
         StructuredValueForm, SubjectBinding, SubjectBindingMode, SubjectLinkMode, SupportedValue,
     },
+    status_list::{StatusOutcome, StatusUnavailable, WhenUnavailable},
     verifier::{
         EvidenceVerificationPolicyDocument, ExpectedFormDocument, ExpectedListDocument,
         ExpectedListFormDocument, ExpectedListItemFormDocument, ExpectedOutputDocument,

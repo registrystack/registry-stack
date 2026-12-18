@@ -114,7 +114,9 @@ impl RetainedEvidenceVerification {
     ///
     /// This verification is synchronous, offline, and idempotent. The returned
     /// value has no HTTP trace identifier because only response bytes were
-    /// retained here.
+    /// retained here. It never fetches a status list: a credential that
+    /// carries a status reference is judged under the retained policy with no
+    /// list, so its status is unavailable.
     pub fn verify(&self, response: &[u8]) -> Result<VerifiedEvidence, EvidenceClientError> {
         self.verify_as_of(response, Utc::now())
     }
