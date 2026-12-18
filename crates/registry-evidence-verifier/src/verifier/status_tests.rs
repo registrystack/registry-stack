@@ -607,6 +607,10 @@ fn a_version_2_document_round_trips_through_its_wire_form() {
 /// The bounds enforced here are the version 2 contracts', and the one-year
 /// assertion lifetime cap is the same constant under both versions.
 #[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "reads a published contract to assert on it; it reads no operator configuration"
+)]
 fn the_enforced_version_2_bounds_are_the_contract_bounds() {
     for contract in [
         include_bytes!("../../../../products/evidence/contracts/verification-policy-v2.schema.yaml")
