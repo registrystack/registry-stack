@@ -19,7 +19,7 @@
 
 use futures::executor::block_on;
 use registry_platform_crypto::jws::sign_compact_jws;
-use registry_platform_crypto::{LocalJwkSigner, PrivateJwk};
+use registry_platform_crypto::{LocalJwkSigner, PrivateJwk, SigningAlgorithm};
 use serde_json::{json, Map, Value};
 use thiserror::Error;
 use ulid::Ulid;
@@ -74,6 +74,17 @@ pub enum ClientAssertionError {
     CannotSign,
 }
 
+/// The algorithms a client assertion may be signed with: every classical
+/// algorithm the crypto crate signs with. ML-DSA client assertions are not
+/// offered yet, so an ML-DSA key is refused rather than used.
+pub const CLIENT_ASSERTION_ALGORITHMS: [SigningAlgorithm; 5] = [
+    SigningAlgorithm::EdDsa,
+    SigningAlgorithm::Es256,
+    SigningAlgorithm::Rs256,
+    SigningAlgorithm::Es384,
+    SigningAlgorithm::Rs384,
+];
+
 /// What one assertion asserts.
 #[derive(Debug, Clone, Copy)]
 pub struct ClientAssertionRequest<'a> {
@@ -127,9 +138,12 @@ pub fn sign_client_assertion(
     }
     // The header names the algorithm so the server can verify without guessing,
     // which means it must state what this key actually signs with rather than
-    // one fixed name.
+    // one fixed name. ML-DSA client assertions are not offered yet, so the key
+    // must use one of the classical algorithms.
     key.algorithm()
-        .map_err(|_| ClientAssertionError::UnsupportedAlgorithm)?;
+        .ok()
+        .filter(|algorithm| CLIENT_ASSERTION_ALGORITHMS.contains(algorithm))
+        .ok_or(ClientAssertionError::UnsupportedAlgorithm)?;
 
     let mut header = Map::new();
     header.insert(
@@ -464,6 +478,23 @@ mod tests {
             sign_client_assertion(&key, &request(DEFAULT_ASSERTION_LIFETIME_SECONDS)),
             Err(ClientAssertionError::UnsupportedAlgorithm)
         );
+    }
+
+    /// ML-DSA client assertions are not offered yet: an ML-DSA key is refused
+    /// before anything is signed, and the refusal names no key material.
+    #[test]
+    fn an_ml_dsa_key_is_refused() {
+        use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+
+        let mut key = generate_private_jwk(GeneratedKeyAlgorithm::MlDsa65).expect("ML-DSA-65 key");
+        key.kid = Some(KEY_ID.to_owned());
+        let error = sign_client_assertion(&key, &request(DEFAULT_ASSERTION_LIFETIME_SECONDS))
+            .expect_err("an ML-DSA key must be refused");
+        assert_eq!(error, ClientAssertionError::UnsupportedAlgorithm);
+        let text = error.to_string();
+        for value in [key.priv_key.as_deref(), key.pub_key.as_deref()] {
+            assert!(!text.contains(value.expect("key member")), "{text}");
+        }
     }
 
     /// Each of these produces an assertion no server can act on, so each is
