@@ -38,6 +38,14 @@ pub const AUTHORIZATION_REFUSAL_AUDIT_SCHEMA: &str =
 /// Envelope schema of an `evidence authority activate` request or response.
 pub const ACTIVATION_AUDIT_SCHEMA: &str = "evidence-activation-audit/v1";
 const ACTIVATION_EVENT: &str = "evidence.authority-activation";
+/// Keyed-reference domain of the operator who made or approved a change.
+pub(crate) const STATUS_OPERATOR_REFERENCE_DOMAIN: &str = "evidence-status-operator-reference-v1";
+/// Keyed-reference domain of an operator change's case reference.
+pub(crate) const STATUS_CASE_REFERENCE_DOMAIN: &str = "evidence-status-case-reference-v1";
+/// The one scope of every status keyed reference, so an operator who holds
+/// the audit key matches one entry's or one operator's records across
+/// changes.
+pub(crate) const STATUS_REFERENCE_SCOPE: &str = "credential-status";
 /// Envelope schema of one unauthenticated public certificate check.
 pub const PUBLIC_CHECK_AUDIT_SCHEMA: &str = "registry.evidence.audit.public-check/v1";
 /// Envelope schema of one credential status record
