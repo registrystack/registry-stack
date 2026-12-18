@@ -53,6 +53,11 @@ fn accept(
 
 `verify_flattened_jws_report` and `verify_sd_jwt_vc_report` are the same checks
 with cryptographic authenticity reported separately from current validity.
+The strict `verify_sd_jwt_vc` and `verify_sd_jwt_vc_presentation` fetch no
+status list, so they judge a status-bearing credential as unavailable under
+the policy's `credentialStatus` rule; to judge its status from its list, call
+the `_report` variant and pass its status reference to
+`check_credential_status`.
 
 A serialized verification policy is a complete document with `apiVersion`
 and `kind` first. Prepared requests, prepared batch policies, and retained
