@@ -282,6 +282,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_akp_key_carrying_its_seed_is_refused_as_private() {
+        let bytes =
+            set(r#"{"kty":"AKP","kid":"pq","alg":"ML-DSA-65","pub":"AQAB","priv":"canary"}"#);
+        let error = refusal(&bytes);
+        assert_eq!(
+            error,
+            StaticJwksError::PrivateKeyMember {
+                key: 0,
+                member: "priv"
+            }
+        );
+        assert!(!error.to_string().contains("canary"), "{error}");
+    }
+
+    #[test]
     fn structural_refusals() {
         assert_eq!(refusal(b"not-json"), StaticJwksError::NotJson);
         assert_eq!(

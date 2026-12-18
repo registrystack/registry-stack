@@ -54,7 +54,7 @@ const EXPECTATIONS_FORMAT: FormatSpec<'static> = FormatSpec {
     },
     removed_keys: &[],
 };
-const PRIVATE_JWK_MEMBERS: [&str; 8] = ["d", "p", "q", "dp", "dq", "qi", "k", "oth"];
+const PRIVATE_JWK_MEMBERS: [&str; 9] = ["d", "p", "q", "dp", "dq", "qi", "k", "oth", "priv"];
 const SIGNING_ALGORITHMS: [&str; 5] = ["RS256", "ES256", "EdDSA", "HS256", "HS512"];
 
 /// Present a synthetic bearer to an in-process corpus router.

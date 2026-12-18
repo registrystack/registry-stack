@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 
 const ISSUER: &str = "https://issuer.example.test/realms/journey";
 const AUDIENCE: &str = "https://api.example.test";
-const PRIVATE_JWK_MEMBERS: [&str; 8] = ["d", "p", "q", "dp", "dq", "qi", "k", "oth"];
+const PRIVATE_JWK_MEMBERS: [&str; 9] = ["d", "p", "q", "dp", "dq", "qi", "k", "oth", "priv"];
 
 #[test]
 fn the_private_member_list_is_the_platform_list() {

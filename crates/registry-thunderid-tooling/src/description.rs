@@ -459,7 +459,8 @@ fn deployment_email(value: &str) -> bool {
 }
 
 /// The members of a private JWK. A public JWKS carries none of them.
-pub(crate) const PRIVATE_JWK_MEMBERS: [&str; 8] = ["d", "p", "q", "dp", "dq", "qi", "k", "oth"];
+pub(crate) const PRIVATE_JWK_MEMBERS: [&str; 9] =
+    ["d", "p", "q", "dp", "dq", "qi", "k", "oth", "priv"];
 
 impl IssuerDescription {
     /// Validate the closed description. Every refusal here is fixed text
