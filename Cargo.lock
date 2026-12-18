@@ -6380,6 +6380,7 @@ dependencies = [
  "registry-evidence-verifier",
  "registry-linkml",
  "registry-manifest-core",
+ "registry-platform-audit",
  "registry-platform-buildinfo",
  "registry-platform-canonical-json",
  "registry-platform-config",

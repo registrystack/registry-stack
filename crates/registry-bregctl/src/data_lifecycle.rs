@@ -1078,7 +1078,7 @@ fn map_run_recovery_client_error(error: BaseRegistryClientError) -> DataLifecycl
     }
 }
 
-fn data_runtime() -> Result<tokio::runtime::Runtime, DataLifecycleError> {
+pub(crate) fn data_runtime() -> Result<tokio::runtime::Runtime, DataLifecycleError> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1247,19 +1247,25 @@ async fn read_data_http_body(
     read_bounded(response, MAX_DATA_HTTP_RESPONSE_BYTES as u64).await
 }
 
-struct InspectedDataPackage {
+pub(crate) struct InspectedDataPackage {
     package_revision: String,
     schema_fingerprint: String,
     registry: registry_breg::CompiledRegistry,
 }
 
 impl InspectedDataPackage {
-    fn registry(&self) -> &registry_breg::CompiledRegistry {
+    pub(crate) fn registry(&self) -> &registry_breg::CompiledRegistry {
         &self.registry
+    }
+
+    pub(crate) fn package_revision(&self) -> &str {
+        &self.package_revision
     }
 }
 
-fn inspect_data_package(package: &Path) -> Result<InspectedDataPackage, DataLifecycleError> {
+pub(crate) fn inspect_data_package(
+    package: &Path,
+) -> Result<InspectedDataPackage, DataLifecycleError> {
     if !package.is_absolute() {
         return Err(DataLifecycleError::PackagePath);
     }
@@ -1510,7 +1516,7 @@ pub(crate) fn read_access_token(path: &Path) -> Result<String, DataLifecycleErro
     Ok(token.to_owned())
 }
 
-fn parse_breg_url(value: &str) -> Result<ServiceBaseUrl, DataLifecycleError> {
+pub(crate) fn parse_breg_url(value: &str) -> Result<ServiceBaseUrl, DataLifecycleError> {
     let url = Url::parse(value).map_err(|_| DataLifecycleError::BRegUrl)?;
     ServiceBaseUrl::new(url).map_err(|_| DataLifecycleError::BRegUrl)
 }
@@ -1688,7 +1694,7 @@ fn write_atomic_create_new_entry(
 /// Resolve an output path to its held parent directory descriptor. Every later
 /// staging, append, link, rename, and cleanup runs through the returned
 /// descriptor, so replacing an ancestor afterwards cannot redirect the write.
-fn resolve_write_destination(path: &Path) -> Result<SafeEntry, DataLifecycleError> {
+pub(crate) fn resolve_write_destination(path: &Path) -> Result<SafeEntry, DataLifecycleError> {
     if path.as_os_str().is_empty() || super::has_parent_component(path) {
         return Err(DataLifecycleError::Output);
     }
@@ -1712,25 +1718,34 @@ fn check_write_destination(
 }
 
 fn write_atomic_temporary(parent: &SafeDir, bytes: &[u8]) -> Result<OsString, DataLifecycleError> {
+    let (temporary, mut file) = create_write_temporary(parent)?;
+    if file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .is_err()
+    {
+        drop(file);
+        let _ = parent.remove_file(&temporary);
+        return Err(DataLifecycleError::Output);
+    }
+    drop(file);
+    Ok(temporary)
+}
+
+/// Create an owner-only staging file beside a destination, through the held
+/// parent descriptor. The name is fresh: an existing entry of that name, a
+/// symbolic link included, is skipped rather than opened.
+pub(crate) fn create_write_temporary(
+    parent: &SafeDir,
+) -> Result<(OsString, File), DataLifecycleError> {
     for _ in 0..MAX_ATOMIC_WRITE_TEMP_ATTEMPTS {
         let temporary =
             atomic_write_temporary_name(DATA_WRITE_COUNTER.fetch_add(1, Ordering::Relaxed));
-        let mut file = match parent.create_new(&temporary, 0o600) {
-            Ok(file) => file,
+        match parent.create_new(&temporary, 0o600) {
+            Ok(file) => return Ok((temporary, file)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(_) => return Err(DataLifecycleError::Output),
-        };
-        if file
-            .write_all(bytes)
-            .and_then(|()| file.sync_all())
-            .is_err()
-        {
-            drop(file);
-            let _ = parent.remove_file(&temporary);
-            return Err(DataLifecycleError::Output);
         }
-        drop(file);
-        return Ok(temporary);
     }
     Err(DataLifecycleError::Output)
 }
@@ -1739,7 +1754,7 @@ fn write_atomic_temporary(parent: &SafeDir, bytes: &[u8]) -> Result<OsString, Da
 /// A rename or link that survives in the page cache alone can be lost by a
 /// crash, which would leave an output whose checkpoint reverted to an earlier
 /// page and a tail no resume could account for.
-fn sync_publication_parent(parent: &SafeDir) -> Result<(), DataLifecycleError> {
+pub(crate) fn sync_publication_parent(parent: &SafeDir) -> Result<(), DataLifecycleError> {
     if publication_sync_faulted() {
         return Err(DataLifecycleError::Output);
     }
