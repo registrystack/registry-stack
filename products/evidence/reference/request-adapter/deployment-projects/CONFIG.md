@@ -202,7 +202,6 @@ artifact, or alternate evaluator is introduced by the assurance profile.
 | `authentication.oidc.principalClaim` | yes | The only claim used for the principal. Its absence denies; `client_id`, `azp`, request data, and proxy headers are not fallbacks. |
 | `authentication.oidc.requesterTagsClaim` | yes | Claim containing the requester tags matched against an authority profile. |
 | `authentication.oidc.evidenceAudienceClaim` | yes | Claim containing the exact evidence audience. The public request cannot choose another audience. |
-| `authentication.oidc.claims` | no | Direct claim-name mapping for shared actor, purpose, grant id, authority, source issuer, client, resource, expiration, bounds, and approver claims. Omission uses the documented `registry_*` names. The names must be distinct from each other, Evidence product claims, and registered authentication claims. `registry_assertion_issuer` is deliberately not among them, and is reserved against being used as one of these names: the issuer derives it from the verified subject token rather than any deployment minting it, so there is no foreign vocabulary to adapt to, and a name changed at one end only would leave `authentication.oidc.issuers.ISSUER_ID.assertionIssuers` reading a claim the token does not carry, which applies no rule rather than refusing. |
 | `authentication.oidc.issuers.ISSUER_ID.maximumTokenLifetimeSeconds` | yes | Positive maximum accepted `exp - iat`, up to 86,400 seconds. Its presence requires `iat`, `exp > iat`, and an interval within the maximum. |
 | `authentication.oidc.issuers.ISSUER_ID.revokedKeyIds` | yes | Explicit emergency denylist, including an empty list. It is checked before cached JWKS key selection. |
 | `authentication.oidc.issuers.ISSUER_ID.allowedClients` | yes | Machine-client admission every bundle decides, matched against the verified token's `client_id`/`azp` and never `sub`. The keyword `unrestricted` admits every client the issuer vouched for and is reported as an explicit production setting. A list admits exactly the clients it names and must be non-empty, unique, and bounded (at most 32 entries of 1..=128 bytes). Omission and an empty list are refused. A bundle with a task-grant authority profile must list its clients. Audience plus static issuer-governed attributes alone cannot establish that a client was granted this resource's permission, which is what `requiredScopes` closes. |
@@ -1354,16 +1353,6 @@ audit.hashKeyVersion
 authentication
 authentication.oidc
 authentication.oidc.actorClaim
-authentication.oidc.claims
-authentication.oidc.claims.actorKind
-authentication.oidc.claims.approver
-authentication.oidc.claims.grantBounds
-authentication.oidc.claims.grantClient
-authentication.oidc.claims.grantExp
-authentication.oidc.claims.grantId
-authentication.oidc.claims.grantResource
-authentication.oidc.claims.grantSourceIssuer
-authentication.oidc.claims.purpose
 authentication.oidc.evidenceAudienceClaim
 authentication.oidc.issuers
 authentication.oidc.issuers.*

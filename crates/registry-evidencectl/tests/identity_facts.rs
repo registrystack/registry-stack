@@ -239,15 +239,14 @@ fn a_named_principal_claim_is_declared_and_required_on_every_token() {
     );
 }
 
-/// Evidence reads the actor kind and the task grant from the claims its
-/// target names, but the issuer writes them under the platform names only:
-/// a renamed claim would leave every token without the claim Evidence reads.
+/// The task-grant and contextual claim names are fixed, so a target that
+/// still maps them is refused by the reader before any fact is derived, even
+/// when the mapping spells a default.
 #[test]
-fn a_renamed_contextual_claim_is_refused() {
-    for (member, renamed) in [
-        ("actorKind", "actor_type"),
-        ("purpose", "use_purpose"),
-        ("grantId", "task_grant_id"),
+fn a_target_task_grant_claim_name_mapping_is_refused_and_writes_nothing() {
+    for (member, name) in [
+        ("actorKind", "actor_type_canary"),
+        ("grantId", "registry_grant_id"),
     ] {
         let directory = tempfile::tempdir().unwrap();
         let project = directory.path().join("project");
@@ -260,55 +259,33 @@ fn a_renamed_contextual_claim_is_refused() {
             &target,
             text.replace(
                 "    principalClaim: sub\n",
-                &format!("    principalClaim: sub\n    claims:\n      {member}: {renamed}\n"),
+                &format!("    principalClaim: sub\n    claims:\n      {member}: {name}\n"),
             ),
         )
         .unwrap();
         let output = directory.path().join("facts.yaml");
         let refused = generate(&project, &output);
-        let stdout = String::from_utf8_lossy(&refused.stdout);
-        assert!(!refused.status.success(), "{member}: {stdout}");
+        let reported = format!(
+            "{}{}",
+            String::from_utf8_lossy(&refused.stdout),
+            String::from_utf8_lossy(&refused.stderr)
+        );
+        assert!(!refused.status.success(), "{member}: {reported}");
         assert!(
-            stdout.contains("evidence.generate-identity-facts.claim-name-unsupported"),
-            "{member}: {stdout}"
+            reported.contains("config.removed-key"),
+            "{member}: {reported}"
         );
         assert!(
-            stdout.contains(&format!("authentication.oidc.claims.{member}")),
-            "{stdout}"
+            reported.contains("/authentication/oidc/claims")
+                || reported.contains("authentication.oidc.claims"),
+            "{member}: {reported}"
         );
         assert!(
-            !stdout.contains(renamed),
-            "names no authored value: {stdout}"
+            !reported.contains("actor_type_canary"),
+            "names no authored value: {reported}"
         );
         assert!(!output.exists(), "a refused generate writes nothing");
     }
-}
-
-/// A claims block that names the platform defaults changes nothing.
-#[test]
-fn a_contextual_claim_named_as_the_default_is_accepted() {
-    let directory = tempfile::tempdir().unwrap();
-    let project = directory.path().join("project");
-    fs::create_dir(&project).unwrap();
-    copy_project(&project);
-    let target = project.join("local-target.yaml");
-    let text = fs::read_to_string(&target).unwrap();
-    fs::write(
-        &target,
-        text.replace(
-            "    principalClaim: sub\n",
-            "    principalClaim: sub\n    claims:\n      actorKind: registry_actor_kind\n      grantId: registry_grant_id\n",
-        ),
-    )
-    .unwrap();
-    let output = directory.path().join("facts.yaml");
-    report(&generate(&project, &output));
-    let unchanged = directory.path().join("unchanged.yaml");
-    report(&generate(&example(), &unchanged));
-    assert_eq!(
-        fs::read_to_string(&output).unwrap(),
-        fs::read_to_string(&unchanged).unwrap()
-    );
 }
 
 #[test]

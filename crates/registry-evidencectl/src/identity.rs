@@ -308,9 +308,6 @@ fn deployed(project: &Path, target_path: &Path, issuer_id: Option<&str>) -> Resu
             "authentication.oidc.requiredScopes is unrestricted; list the scopes the issuer grants Evidence.".to_owned(),
         ));
     };
-    if let Some(names) = &oidc.claims {
-        default_contextual_claims(&serde_json::to_value(names)?)?;
-    }
     let claims = ClaimNames {
         requester_tags: oidc.requester_tags_claim.clone(),
         evidence_audience: oidc.evidence_audience_claim.clone(),
@@ -388,46 +385,6 @@ fn deployed(project: &Path, target_path: &Path, issuer_id: Option<&str>) -> Resu
         &SecretResolver::disabled(),
     );
     Ok(stated)
-}
-
-/// Each member of `authentication.oidc.claims` and the platform name the
-/// issuer writes that claim under: the actor kind on every token it issues,
-/// the task grant and its purpose on every exchanged token.
-const CONTEXTUAL_CLAIMS: [(&str, &str); 9] = [
-    ("actorKind", "registry_actor_kind"),
-    ("purpose", "registry_purpose"),
-    ("grantId", "registry_grant_id"),
-    ("grantSourceIssuer", "registry_grant_source_issuer"),
-    ("grantClient", "registry_grant_client"),
-    ("grantResource", "registry_grant_resource"),
-    ("grantExp", "registry_grant_exp"),
-    ("grantBounds", "registry_grant_bounds"),
-    ("approver", "registry_approver"),
-];
-
-/// Refuse a target that renames a contextual claim. Evidence reads it under
-/// the configured name, but the generated issuer writes it under the
-/// platform name only, so every token would lack the claim Evidence reads.
-fn default_contextual_claims(names: &Value) -> Result<()> {
-    let names = names
-        .as_object()
-        .context("authentication.oidc.claims did not serialize as a map")?;
-    for (member, name) in names {
-        let Some((_, platform)) = CONTEXTUAL_CLAIMS.iter().find(|(known, _)| known == member)
-        else {
-            return Err(refuse(
-                "evidence.generate-identity-facts.claim-name-unsupported",
-                format!("authentication.oidc.claims.{member} names a claim hosted generation does not know; remove it."),
-            ));
-        };
-        if name.as_str() != Some(*platform) {
-            return Err(refuse(
-                "evidence.generate-identity-facts.claim-name-unsupported",
-                format!("authentication.oidc.claims.{member} is not the default `{platform}`, which hosted generation does not support yet; set it to `{platform}` or remove it."),
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// The values a gate lists, or `None` when it admits everything. Each gate

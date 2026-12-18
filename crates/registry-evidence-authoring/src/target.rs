@@ -33,7 +33,9 @@ pub const TARGET: FormatSpec<'static> = FormatSpec {
 
 /// The flat 0.44 connection form, whose endpoint members now sit under one
 /// pack endpoint. Each member says where it moved, so an operator moves the
-/// origin, credential and trust profile instead of deleting them.
+/// origin, credential and trust profile instead of deleting them. The
+/// task-grant claim-name mapping is refused with the edit to make, because
+/// those names are fixed.
 const TARGET_REMOVED_KEYS: &[RemovedKey<'static>] = &[
     RemovedKey {
         pointer: "/connections/*/origin",
@@ -59,11 +61,16 @@ const TARGET_REMOVED_KEYS: &[RemovedKey<'static>] = &[
         pointer: "/connections/*/tokenTimeoutMilliseconds",
         replacement: RETIRED_CONNECTION_BUDGET,
     },
+    RemovedKey {
+        pointer: "/authentication/oidc/claims",
+        replacement: RETIRED_TASK_GRANT_CLAIM_NAMES,
+    },
 ];
 const MOVED_ORIGIN: &str = "Move it to connections.<id>.endpoints.<pack endpoint id>.origin, one entry per endpoint the pack declares; see https://docs.registrystack.org/products/registry-evidence/authoring-form/#migrate-a-retired-source-project.";
 const MOVED_AUTHENTICATION: &str = "Move it unchanged to connections.<id>.endpoints.<pack endpoint id>.authentication; see https://docs.registrystack.org/products/registry-evidence/authoring-form/#migrate-a-retired-source-project.";
 const MOVED_TLS_TRUST_PROFILE: &str = "Move it to connections.<id>.endpoints.<pack endpoint id>.tlsTrustProfile; see https://docs.registrystack.org/products/registry-evidence/authoring-form/#migrate-a-retired-source-project.";
 const RETIRED_CONNECTION_CONCURRENCY: &str = "Delete it from the authored target; the operator sets concurrency in the runtime file, at sourceConnections.<id>.endpoints.<id>.maximumConcurrency (1 to 256, default 8). Bound each attempt with connections.<id>.endpoints.<pack endpoint id>.attemptTimeoutMilliseconds and the whole acquisition with sourceAcquisition; see https://docs.registrystack.org/products/registry-evidence/authoring-form/#migrate-a-retired-source-project.";
+const RETIRED_TASK_GRANT_CLAIM_NAMES: &str = "Delete it. Evidence reads the task-grant and contextual claims only under their fixed names, registry_actor_kind, registry_purpose, registry_grant_id, registry_grant_source_issuer, registry_grant_client, registry_grant_resource, registry_grant_exp, registry_grant_bounds and registry_approver; an issuer that writes other names must write these instead.";
 const RETIRED_CONNECTION_BUDGET: &str = "Delete it; a connection no longer sets this budget. Bound each attempt with connections.<id>.endpoints.<pack endpoint id>.attemptTimeoutMilliseconds and the whole acquisition with sourceAcquisition; see https://docs.registrystack.org/products/registry-evidence/authoring-form/#migrate-a-retired-source-project.";
 pub const AUTHORITY: FormatSpec<'static> = FormatSpec {
     kind: AUTHORITY_KIND,

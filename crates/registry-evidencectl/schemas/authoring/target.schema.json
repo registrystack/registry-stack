@@ -317,46 +317,6 @@
       ],
       "type": "object"
     },
-    "TargetClaimName": {
-      "description": "The name of one direct JWT claim, within 128 ASCII bytes. Dots are literal characters. Omit to retain the governed runtime's default claim name; claim-role uniqueness and reserved names are revalidated with the complete authentication configuration.",
-      "maxLength": 128,
-      "minLength": 1,
-      "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,127}$",
-      "type": "string"
-    },
-    "TargetClaimNames": {
-      "additionalProperties": false,
-      "properties": {
-        "actorKind": {
-          "$ref": "#/$defs/TargetClaimName"
-        },
-        "approver": {
-          "$ref": "#/$defs/TargetClaimName"
-        },
-        "grantBounds": {
-          "$ref": "#/$defs/TargetClaimName"
-        },
-        "grantClient": {
-          "$ref": "#/$defs/TargetClaimName"
-        },
-        "grantExp": {
-          "$ref": "#/$defs/TargetClaimName"
-        },
-        "grantId": {
-          "$ref": "#/$defs/TargetClaimName"
-        },
-        "grantResource": {
-          "$ref": "#/$defs/TargetClaimName"
-        },
-        "grantSourceIssuer": {
-          "$ref": "#/$defs/TargetClaimName"
-        },
-        "purpose": {
-          "$ref": "#/$defs/TargetClaimName"
-        }
-      },
-      "type": "object"
-    },
     "TargetConnection": {
       "additionalProperties": false,
       "properties": {
@@ -839,9 +799,6 @@
       "properties": {
         "actorClaim": {
           "type": "string"
-        },
-        "claims": {
-          "$ref": "#/$defs/TargetClaimNames"
         },
         "evidenceAudienceClaim": {
           "type": "string"

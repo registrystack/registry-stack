@@ -1071,6 +1071,33 @@ fn a_retired_flat_target_connection_names_where_each_member_moved() {
     }
 }
 
+/// Task-grant claim names are the fixed `registry_*` names Casework and the
+/// exchange issuer write, so a target that renames them is refused by the
+/// schema and by the reader, which names the edit to make.
+#[test]
+fn a_target_task_grant_claim_name_mapping_is_refused_as_removed() {
+    let mut document = yaml_as_json(NORMALIZED_TARGET);
+    document["authentication"]["oidc"]["claims"] =
+        serde_json::json!({"grantId": "registry_grant_id"});
+    assert!(!schema(TARGET_SCHEMA_FILE).is_valid(&document));
+    let report = target::read_target(
+        "local-target.yaml",
+        &serde_json::to_vec(&document).expect("target renders"),
+    )
+    .expect_err("the removed member is refused");
+    let diagnostic = report
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.path == "/authentication/oidc/claims")
+        .unwrap_or_else(|| panic!("the removed member is named: {}", report.render_human()));
+    assert_eq!(diagnostic.code, "config.removed-key");
+    assert!(
+        diagnostic.suggested_action.contains("registry_grant_id"),
+        "{}",
+        diagnostic.suggested_action
+    );
+}
+
 #[test]
 fn the_target_model_retains_complete_production_deployment_options() {
     let mut document = yaml_as_json(NORMALIZED_TARGET);
@@ -1086,12 +1113,6 @@ fn the_target_model_retains_complete_production_deployment_options() {
         serde_json::json!(["service-client"]);
     document["authentication"]["oidc"]["issuers"]["primary"]["assertionIssuers"] =
         serde_json::json!({"service-client":["urn:example:issuer:grants"]});
-    document["authentication"]["oidc"]["claims"] = serde_json::json!({
-        "actorKind":"actor", "purpose":"purpose", "grantId":"grant_id",
-        "grantSourceIssuer":"grant_source", "grantClient":"grant_client",
-        "grantResource":"grant_resource", "grantExp":"grant_exp",
-        "grantBounds":"grant_bounds", "approver":"approver"
-    });
     document["authentication"]["oidc"]["actorClaim"] = serde_json::json!("actor");
     document["authentication"]["oidc"]["issuers"]["primary"]["tlsTrustProfile"] =
         serde_json::json!("private-ca");
@@ -1264,11 +1285,9 @@ fn target_digest_syntax_is_checked_before_runtime_delegation() {
 }
 
 #[test]
-fn target_identifiers_claim_names_and_protocol_constants_keep_their_meaning() {
+fn target_identifiers_and_protocol_constants_keep_their_meaning() {
     let mut document = yaml_as_json(NORMALIZED_TARGET);
     document["service"]["issuer"] = serde_json::json!("urn:Example:Issuer:é");
-    document["authentication"]["oidc"]["claims"] =
-        serde_json::json!({"grantSourceIssuer":"Grant_Source.Issuer-1"});
     document["authentication"]["oidc"]["issuers"]["primary"]["assertionIssuers"] =
         serde_json::json!({"urn:Example.Client:1":["urn:Example:Issuer:1"]});
     document["authentication"]["oidc"]["issuers"]["primary"]["algorithms"] =
@@ -1282,10 +1301,6 @@ fn target_identifiers_claim_names_and_protocol_constants_keep_their_meaning() {
     let (_, issuer) = target.service.governed_values().unwrap();
     assert_eq!(issuer["uri"], "urn:Example:Issuer:é");
     let governed = target.authentication.governed_value().unwrap();
-    assert_eq!(
-        governed["oidc"]["claims"]["grantSourceIssuer"],
-        "Grant_Source.Issuer-1"
-    );
     assert_eq!(
         governed["oidc"]["issuers"]["primary"]["assertionIssuers"]["urn:Example.Client:1"][0],
         "urn:Example:Issuer:1"
@@ -1308,31 +1323,6 @@ fn target_identifiers_claim_names_and_protocol_constants_keep_their_meaning() {
         let mut document = document.clone();
         document["service"]["issuer"] = serde_json::json!(invalid);
         assert_target_value_refused(&document, "/service/issuer");
-    }
-    for member in [
-        "actorKind",
-        "purpose",
-        "grantId",
-        "grantSourceIssuer",
-        "grantClient",
-        "grantResource",
-        "grantExp",
-        "grantBounds",
-        "approver",
-    ] {
-        for invalid in [
-            "claim name".to_owned(),
-            "1claim".to_owned(),
-            "claim/name".to_owned(),
-            "a".repeat(129),
-        ] {
-            let mut document = document.clone();
-            document["authentication"]["oidc"]["claims"][member] = serde_json::json!(invalid);
-            assert_target_value_refused(
-                &document,
-                &format!("/authentication/oidc/claims/{member}"),
-            );
-        }
     }
     let mut invalid = document;
     invalid["authentication"]["oidc"]["issuers"]["primary"]["algorithms"] =

@@ -588,9 +588,7 @@ key set under `secretProviders.file.root`.
 `service.issuer` is an absolute Evidence issuer identifier, including a URN,
 within 512 Unicode characters and without whitespace or control characters. It
 names the signer and is never fetched. The OIDC issuer and connection origins
-use their separate network URL rules. Members under `authentication.oidc.claims`
-name direct JWT claims: dots are literal characters, and `grantSourceIssuer`
-there names a claim rather than holding an issuer URL.
+use their separate network URL rules.
 
 Optional `assertionIssuers` maps external client identifiers, preserved exactly,
 to the issuer strings they may assert. A present map has one to 32 clients,
@@ -1010,16 +1008,6 @@ authentication.callContext.jwksSource.type
 authentication.callContext.trustDomain
 authentication.oidc
 authentication.oidc.actorClaim
-authentication.oidc.claims
-authentication.oidc.claims.actorKind
-authentication.oidc.claims.approver
-authentication.oidc.claims.grantBounds
-authentication.oidc.claims.grantClient
-authentication.oidc.claims.grantExp
-authentication.oidc.claims.grantId
-authentication.oidc.claims.grantResource
-authentication.oidc.claims.grantSourceIssuer
-authentication.oidc.claims.purpose
 authentication.oidc.evidenceAudienceClaim
 authentication.oidc.issuers
 authentication.oidc.issuers.*

@@ -409,6 +409,10 @@ const RETIRED_SOURCE_FORM: &str = "The tagged Source form is retired: a Source b
 /// The fix for each other member of the retired tagged Source form.
 const RETIRED_SOURCE_MEMBER: &str = "Retired with the tagged Source form; the Adapter pack route declares this now. See https://docs.registrystack.org/products/registry-evidence/authoring-form/#migrate-a-retired-source-project.";
 
+/// The edit for a member that renamed the task-grant and contextual claims,
+/// which Evidence reads only under their fixed names.
+const TASK_GRANT_CLAIM_NAMES_REMOVED: &str = "Delete it. Evidence reads the task-grant and contextual claims only under their fixed names, registry_actor_kind, registry_purpose, registry_grant_id, registry_grant_source_issuer, registry_grant_client, registry_grant_resource, registry_grant_exp, registry_grant_bounds and registry_approver; an issuer that writes other names must write these instead.";
+
 /// Bundle keys an earlier grammar accepted, each refused with the key that
 /// replaced it. The envelope replaced the `version` member, the access-token
 /// rules moved under `authentication.oidc`, a request's bounds took the
@@ -459,7 +463,11 @@ pub const EVIDENCE_BUNDLE_REMOVED_KEYS: &[registry_platform_yaml::RemovedKey<'st
     },
     registry_platform_yaml::RemovedKey {
         pointer: "/authentication/claims",
-        replacement: "Declare authentication.oidc.claims instead.",
+        replacement: TASK_GRANT_CLAIM_NAMES_REMOVED,
+    },
+    registry_platform_yaml::RemovedKey {
+        pointer: "/authentication/oidc/claims",
+        replacement: TASK_GRANT_CLAIM_NAMES_REMOVED,
     },
     registry_platform_yaml::RemovedKey {
         pointer: "/authentication/maximumTokenLifetimeSeconds",
@@ -4216,9 +4224,6 @@ pub struct OidcAuthenticationConfig {
     pub principal_claim: String,
     pub requester_tags_claim: String,
     pub evidence_audience_claim: String,
-    /// Direct contextual authorization claim names shared by all issuer entries.
-    #[serde(default)]
-    pub claims: registry_platform_oidc::ClaimNames,
     /// The scope gate checked after signature verification and before reading
     /// authority claims. Listed values are RFC 6749 scope tokens.
     pub required_scopes: AdmissionGate,
@@ -4234,7 +4239,6 @@ impl PartialEq for OidcAuthenticationConfig {
             && self.principal_claim == other.principal_claim
             && self.requester_tags_claim == other.requester_tags_claim
             && self.evidence_audience_claim == other.evidence_audience_claim
-            && self.claims == other.claims
             && self.required_scopes == other.required_scopes
             && self.actor_claim == other.actor_claim
     }
@@ -4486,9 +4490,6 @@ impl OidcAuthenticationConfig {
         }
         // Ordered principal first, because `sub` is legitimate for that claim
         // alone and the shadowing check below reads the rest of the list.
-        self.claims.validate().map_err(|_| {
-            ConfigError::Invalid("contextual authorization claim names are invalid")
-        })?;
         let product_claims = [
             Some(&self.principal_claim),
             Some(&self.requester_tags_claim),
@@ -4502,18 +4503,19 @@ impl OidcAuthenticationConfig {
             validate_claim_name(claim)?;
         }
         // Two claims naming one member means the same value is read as two
-        // different things, such as requester tags read as a principal or a
-        // grant id read as a grant source issuer.
+        // different things, such as requester tags read as a principal or as
+        // the fixed task-grant purpose.
+        let fixed = registry_platform_oidc::ClaimNames::default();
         let contextual_claims = [
-            &self.claims.actor_kind,
-            &self.claims.purpose,
-            &self.claims.grant_id,
-            &self.claims.grant_source_issuer,
-            &self.claims.grant_client,
-            &self.claims.grant_resource,
-            &self.claims.grant_exp,
-            &self.claims.grant_bounds,
-            &self.claims.approver,
+            &fixed.actor_kind,
+            &fixed.purpose,
+            &fixed.grant_id,
+            &fixed.grant_source_issuer,
+            &fixed.grant_client,
+            &fixed.grant_resource,
+            &fixed.grant_exp,
+            &fixed.grant_bounds,
+            &fixed.approver,
         ];
         if product_claims
             .iter()
@@ -9487,13 +9489,14 @@ mod tests {
         );
     }
 
-    /// Two contextual claims naming one JWT member, or naming a member the token
+    /// Two authority claims naming one JWT member, or naming a member the token
     /// already defines, is a configuration the verifier must refuse.
     ///
     /// Evidence accepts any configured OIDC issuer, so it enforces this rule at
     /// its own resource-server boundary without assuming an issuer-side check.
-    /// A grant source issuer claim named `aud` would read Evidence's own audience
-    /// as the source that issued the grant.
+    /// The task-grant and contextual claims keep their fixed `registry_*`
+    /// names, so a product claim that names one reads a grant member as
+    /// something it is not.
     #[test]
     fn authority_claim_names_must_be_distinct_and_must_not_shadow_registered_claims() {
         let config = EvidenceConfig::parse_yaml(include_bytes!(
@@ -9504,19 +9507,6 @@ mod tests {
             .validate()
             .expect("the fixture claim names are sound");
 
-        let mut duplicate = config.clone();
-        duplicate
-            .authentication
-            .oidc
-            .claims
-            .grant_id
-            .clone_from(&config.authentication.oidc.claims.grant_source_issuer);
-        assert_eq!(
-            duplicate.validate(),
-            invalid("contextual authorization claim names are invalid"),
-            "one member read as both the grant id and the grant source issuer"
-        );
-
         let mut duplicate_actor = config.clone();
         duplicate_actor.authentication.oidc.actor_claim =
             Some(config.authentication.oidc.requester_tags_claim.clone());
@@ -9526,14 +9516,18 @@ mod tests {
             "one member read as both the actor and the requester tags"
         );
 
-        let mut shared_shadows_product = config.clone();
-        shared_shadows_product.authentication.oidc.claims.purpose =
-            config.authentication.oidc.requester_tags_claim.clone();
-        assert_eq!(
-            shared_shadows_product.validate(),
-            invalid("authority claim names must be distinct"),
-            "a shared claim cannot reuse an Evidence product claim"
-        );
+        for fixed in ["registry_purpose", "registry_grant_id", "registry_approver"] {
+            let mut product_shadows_fixed = config.clone();
+            product_shadows_fixed
+                .authentication
+                .oidc
+                .requester_tags_claim = fixed.to_owned();
+            assert_eq!(
+                product_shadows_fixed.validate(),
+                invalid("authority claim names must be distinct"),
+                "the requester tags read from the fixed claim {fixed}"
+            );
+        }
 
         // `cnf` is here for a different reason than the rest. The others would
         // read a member the issuer owns; `cnf` would name one the authenticator
@@ -9544,11 +9538,11 @@ mod tests {
         // to explain why.
         for reserved in ["iss", "aud", "exp", "iat", "nbf", "jti", "client_id", "cnf"] {
             let mut candidate = config.clone();
-            candidate.authentication.oidc.claims.grant_source_issuer = reserved.to_owned();
+            candidate.authentication.oidc.actor_claim = Some(reserved.to_owned());
             assert_eq!(
                 candidate.validate(),
-                invalid("contextual authorization claim names are invalid"),
-                "grant source issuer read from the registered claim {reserved}"
+                invalid("authority claim names must not shadow registered JWT claims"),
+                "actor read from the registered claim {reserved}"
             );
         }
 
@@ -9561,18 +9555,13 @@ mod tests {
             .expect("the principal may be read from sub");
         // Moved off `sub` first, so this proves the shadowing rule rather than
         // colliding with the principal and tripping distinctness instead.
-        let mut source_issuer_is_subject = config.clone();
-        source_issuer_is_subject.authentication.oidc.principal_claim =
-            "evidence_principal".to_owned();
-        source_issuer_is_subject
-            .authentication
-            .oidc
-            .claims
-            .grant_source_issuer = "sub".to_owned();
+        let mut actor_is_subject = config.clone();
+        actor_is_subject.authentication.oidc.principal_claim = "evidence_principal".to_owned();
+        actor_is_subject.authentication.oidc.actor_claim = Some("sub".to_owned());
         assert_eq!(
-            source_issuer_is_subject.validate(),
-            invalid("contextual authorization claim names are invalid"),
-            "the grant source issuer read from the principal member"
+            actor_is_subject.validate(),
+            invalid("authority claim names must not shadow registered JWT claims"),
+            "the actor read from the principal member"
         );
 
         let mut distinct = config.clone();

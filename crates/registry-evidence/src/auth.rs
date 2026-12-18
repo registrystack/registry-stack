@@ -63,7 +63,6 @@ pub struct AuthenticationClaimsConfig {
     pub principal_claim: String,
     pub requester_tags_claim: String,
     pub evidence_audience_claim: String,
-    pub contextual_claims: ClaimNames,
     pub actor_claim: Option<String>,
 }
 
@@ -72,6 +71,9 @@ pub struct Authenticator {
     peer_policy: PeerPolicy,
     verification: Verification,
     claims: AuthenticationClaimsConfig,
+    /// The task-grant and contextual claim names, always the fixed
+    /// `registry_*` names the Casework signer and the exchange issuer write.
+    contextual_claims: ClaimNames,
     /// Scopes every token must carry, checked after verification and before
     /// any authority claim is read. Empty keeps the no-scope-gate behavior.
     /// Client admission is not held here: it is configured on the platform
@@ -453,14 +455,13 @@ impl Authenticator {
                 )));
             }
         }
-        let issuers = IssuerSet::new(entries, config.claims.clone())
+        let issuers = IssuerSet::new(entries, ClaimNames::default())
             .map_err(|error| AuthenticationConfigurationError(error.to_string()))?
             .with_peer_policy(PeerPolicy::RefuseDevelopmentPeer);
         let claims = AuthenticationClaimsConfig {
             principal_claim: config.principal_claim.clone(),
             requester_tags_claim: config.requester_tags_claim.clone(),
             evidence_audience_claim: config.evidence_audience_claim.clone(),
-            contextual_claims: config.claims.clone(),
             actor_claim: config.actor_claim.clone(),
         };
         Ok(Self::with_verification(
@@ -484,6 +485,7 @@ impl Authenticator {
             peer_policy: PeerPolicy::RefuseDevelopmentPeer,
             verification,
             claims,
+            contextual_claims: ClaimNames::default(),
             required_scopes: Vec::new(),
             resources: Vec::new(),
             scope_claim: "scope".to_owned(),
@@ -607,7 +609,7 @@ impl Authenticator {
                         }
                         AuthenticationError::Verification(error.failed_check())
                     })?;
-                let kind = actor_kind(&token.claims, &self.claims.contextual_claims)
+                let kind = actor_kind(&token.claims, &self.contextual_claims)
                     .map_err(|error| AuthenticationError::Context(error.failed_check()))?;
                 (token, None, Some(kind))
             }
@@ -844,7 +846,7 @@ impl Authenticator {
         &self,
         verified: VerifiedToken,
     ) -> Result<AuthenticatedContext, AuthenticationError> {
-        let kind = actor_kind(&verified.claims, &self.claims.contextual_claims).ok();
+        let kind = actor_kind(&verified.claims, &self.contextual_claims).ok();
         self.extract_context_for_resource(verified, None, None, kind, false)
     }
 
@@ -860,16 +862,14 @@ impl Authenticator {
             .duration_since(UNIX_EPOCH)
             .map_err(|_| AuthenticationError::Context(FailedCheck::TokenTime))?
             .as_secs();
-        let mut task_grant =
-            grant_claims(&verified.claims, &self.claims.contextual_claims, now_unix).map_err(
-                |error| {
-                    if error.failed_check() == FailedCheck::TaskGrantExpired {
-                        TaskGrantError::Expired
-                    } else {
-                        TaskGrantError::Claims
-                    }
-                },
-            );
+        let mut task_grant = grant_claims(&verified.claims, &self.contextual_claims, now_unix)
+            .map_err(|error| {
+                if error.failed_check() == FailedCheck::TaskGrantExpired {
+                    TaskGrantError::Expired
+                } else {
+                    TaskGrantError::Claims
+                }
+            });
         let claims =
             serde_json::to_value(&verified.claims).map_err(|_| AuthenticationError::claims())?;
         let claims_object = claims.as_object().ok_or_else(AuthenticationError::claims)?;
@@ -878,7 +878,7 @@ impl Authenticator {
         // never an authorization input and is emitted only as a keyed pseudonym.
         let audit_grant_id = optional_direct_string(
             claims_object,
-            &self.claims.contextual_claims.grant_id,
+            &self.contextual_claims.grant_id,
             MAX_PRINCIPAL_BYTES,
         )
         .ok()
@@ -1507,7 +1507,6 @@ mod tests {
                 principal_claim: "sub".to_owned(),
                 requester_tags_claim: "evidence_tags".to_owned(),
                 evidence_audience_claim: "evidence_audience".to_owned(),
-                contextual_claims: ClaimNames::default(),
                 actor_claim: None,
             },
         );
@@ -1550,7 +1549,6 @@ mod tests {
                 principal_claim: "sub".to_owned(),
                 requester_tags_claim: "evidence_tags".to_owned(),
                 evidence_audience_claim: "evidence_audience".to_owned(),
-                contextual_claims: ClaimNames::default(),
                 actor_claim: None,
             },
         );
@@ -1617,7 +1615,6 @@ mod tests {
                 principal_claim: principal_claim.to_owned(),
                 requester_tags_claim: "evidence_tags".to_owned(),
                 evidence_audience_claim: "evidence_audience".to_owned(),
-                contextual_claims: ClaimNames::default(),
                 actor_claim: None,
             },
         )
@@ -2111,7 +2108,6 @@ mod tests {
                 principal_claim: "sub".to_owned(),
                 requester_tags_claim: "evidence_tags".to_owned(),
                 evidence_audience_claim: "evidence_audience".to_owned(),
-                contextual_claims: ClaimNames::default(),
                 actor_claim: None,
             },
         );

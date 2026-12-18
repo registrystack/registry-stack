@@ -1308,7 +1308,6 @@ fn authenticator() -> Authenticator {
             principal_claim: "sub".to_owned(),
             requester_tags_claim: "evidence_tags".to_owned(),
             evidence_audience_claim: "evidence_audience".to_owned(),
-            contextual_claims: registry_platform_oidc::ClaimNames::default(),
             actor_claim: None,
         },
     )

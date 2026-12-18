@@ -130,11 +130,6 @@ fn main() -> ExitCode {
                     ),
                 );
             }
-            if config.offers.claims != registry_platform_oidc::ClaimNames::default() {
-                return Err(FactsError::Unstatable(
-                    "offers.claims must use the default claim names",
-                ));
-            }
             write_facts(output, &facts)
         });
         return finish_facts(result);

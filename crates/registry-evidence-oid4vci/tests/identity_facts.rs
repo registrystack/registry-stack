@@ -96,8 +96,10 @@ fn unrestricted_offer_scopes_cannot_be_stated_as_facts() {
     }
 }
 
+/// The task-grant claim names are fixed, so a runtime file that still writes
+/// `offers.claims` is refused by the reader before any fact is derived.
 #[test]
-fn renamed_offer_claims_cannot_be_stated_as_facts() {
+fn an_offer_claim_name_block_is_refused_before_facts_are_stated() {
     let work = tempfile::tempdir().unwrap();
     let config = work.path().join("runtime.yaml");
     let output = work.path().join("facts.yaml");
@@ -120,7 +122,7 @@ fn renamed_offer_claims_cannot_be_stated_as_facts() {
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert_eq!(result.status.code(), Some(1), "{stderr}");
         assert!(
-            stderr.contains("identity.facts.unstatable") && stderr.contains("offers.claims"),
+            stderr.contains("config.removed-key") && stderr.contains("/offers/claims"),
             "{stderr}"
         );
         assert!(!stderr.contains("renamed_claim_canary"), "{stderr}");
