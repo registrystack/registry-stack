@@ -316,6 +316,7 @@ fn check_activation_posture(regression: Option<Regression>) {
                                 assert!(current.status.success(), "{current:?}");
                                 let state = json_stdout(&current);
                                 assert_eq!(state["maintenanceStatus"], expected_status, "{state}");
+                                assert_eq!(state["instanceClaim"]["matches"], true, "{state}");
                                 for key in ["maintenanceStatus", "activePackageDigest", "maintenanceTargetPackageDigest"] {
                                     assert_eq!(report.get(key), state.get(key), "{key}: {report}");
                                 }

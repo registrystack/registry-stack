@@ -3825,6 +3825,18 @@ async fn real_postgres_an_activation_records_the_claim_a_database_has_never_reco
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_postgres_an_activation_keeps_a_claim_that_names_another_database() {
     let (database, active, _, package) = successor_over_an_open_import_authority().await;
+    let claimed = read_activation_status(
+        &database.migration_config,
+        &database.migration_role,
+        timeouts(),
+    )
+    .await
+    .expect("status answers")
+    .expect("the database records an activation");
+    assert!(
+        claimed.instance_claim_matches,
+        "the claim names the database status reached"
+    );
     database
         .admin
         .execute(
@@ -3848,7 +3860,8 @@ async fn real_postgres_an_activation_keeps_a_claim_that_names_another_database()
         "the activation leaves the recorded claim in place"
     );
     // The deployment operator reads this status from a restored copy before
-    // it adopts the copy, so the report must not depend on the claim.
+    // it adopts the copy, so the report answers whatever the claim names and
+    // says that the copy must be adopted before it serves.
     let status = read_activation_status(
         &database.migration_config,
         &database.migration_role,
@@ -3859,6 +3872,10 @@ async fn real_postgres_an_activation_keeps_a_claim_that_names_another_database()
     .expect("the database records an activation");
     assert_eq!(status.identity, successor);
     assert_eq!(status.maintenance_status, "ready");
+    assert!(
+        !status.instance_claim_matches,
+        "status reports that the claim names another database"
+    );
 }
 
 /// Threat: a database whose registry state this release does not recognise,

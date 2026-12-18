@@ -733,6 +733,10 @@ pub struct ActivationStatus {
     pub maintenance_target_package_digest: Option<String>,
     /// Every recorded activation, in apply order.
     pub ledger: Vec<ActivationLedgerEntry>,
+    /// Whether the instance claim names the database this status read. A
+    /// restored logical copy keeps the claim of its original and refuses to
+    /// serve until `bregctl instance-claim adopt` moves the claim.
+    pub instance_claim_matches: bool,
 }
 
 impl ActivationStatus {
@@ -771,7 +775,9 @@ pub struct ActivationLedgerEntry {
 /// in one read-only transaction, and writes nothing. It takes no apply lock,
 /// so it answers while an apply runs. `None` means the database has never
 /// been activated; a database holding registry state this release does not
-/// recognise is refused as [`MigrationError::UnrecognizedDatabase`].
+/// recognise is refused as [`MigrationError::UnrecognizedDatabase`]. The
+/// instance claim is compared afterwards in a second read-only transaction,
+/// so the activation state answers whatever the claim names.
 pub async fn read_activation_status(
     config: &ConnectionConfig,
     migration_role: &SqlIdentifier,
@@ -787,6 +793,9 @@ pub async fn read_activation_status(
         }
         crate::postgres::ActivationStatusRead::Recorded(recorded) => recorded,
     };
+    let instance_claim_matches = read_instance_claim_matches(config, timeouts.statement)
+        .await
+        .ok_or(MigrationError::DatabaseUnavailable)?;
     Ok(Some(ActivationStatus {
         identity: recorded.snapshot.identity,
         posture: recorded.snapshot.posture,
@@ -811,7 +820,39 @@ pub async fn read_activation_status(
                 applied_at: entry.applied_at,
             })
             .collect(),
+        instance_claim_matches,
     }))
+}
+
+/// Compares the instance claim with the database the connection reaches, in
+/// a read-only transaction. `None` means the comparison could not be read.
+async fn read_instance_claim_matches(
+    config: &ConnectionConfig,
+    statement_timeout: Duration,
+) -> Option<bool> {
+    let pool = config.build_pool().ok()?;
+    let mut client = pool.get().await.ok()?;
+    let client: &mut tokio_postgres::Client = &mut client;
+    let transaction = client
+        .build_transaction()
+        .read_only(true)
+        .start()
+        .await
+        .ok()?;
+    transaction
+        .batch_execute(&format!(
+            "SET LOCAL statement_timeout = {}",
+            statement_timeout.as_millis()
+        ))
+        .await
+        .ok()?;
+    let matches = match crate::instance_claim::check(&transaction).await {
+        crate::instance_claim::ClaimCheck::Current => true,
+        crate::instance_claim::ClaimCheck::Mismatch => false,
+        crate::instance_claim::ClaimCheck::Unavailable => return None,
+    };
+    transaction.commit().await.ok()?;
+    Some(matches)
 }
 
 /// Binds one package and the runtime deployment to the identity the database

@@ -1806,8 +1806,8 @@ class Installation:
             not claim["matches"] or live_values["breg"]["package"]["expectedDigest"] != digest
         ):
             raise OperationError("Use a clean target Helm release for a logical restore.")
-        # The status report reads the activation record without the instance claim, so it answers for a copy
-        # that has not been adopted. Nothing changes until it matches the receipt.
+        # The status report answers for a copy that has not been adopted, with instanceClaim.matches false.
+        # Nothing changes until it matches the receipt.
         restored, _ = self.job("status", digest)
         verify_restored_database(restored, receipt, self.args.database_id, digest)
         if not claim["matches"]:
