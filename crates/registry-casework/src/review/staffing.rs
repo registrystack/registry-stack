@@ -157,6 +157,7 @@ impl CaseworkService {
                 Ok(Err(
                     ReviewRuntimeError::Forbidden(_)
                     | ReviewRuntimeError::NotFound
+                    | ReviewRuntimeError::SourceConcealed
                     | ReviewRuntimeError::SourceAuthorizationRequired
                     | ReviewRuntimeError::SourceProfileRequired
                     | ReviewRuntimeError::SourceProfileNotApplicable,
@@ -253,9 +254,11 @@ impl CaseworkService {
                         skipped_without_source_profile = true;
                         continue;
                     }
-                    Err(ReviewRuntimeError::Forbidden(_) | ReviewRuntimeError::NotFound) => {
-                        continue
-                    }
+                    Err(
+                        ReviewRuntimeError::Forbidden(_)
+                        | ReviewRuntimeError::NotFound
+                        | ReviewRuntimeError::SourceConcealed,
+                    ) => continue,
                     Err(error) => return Err(error),
                 };
                 let Some(mut row) = current.remove(&task.task_id) else {

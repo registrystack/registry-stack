@@ -650,6 +650,7 @@ async fn directory_revocation_during_source_io_is_rechecked_in_both_paths() {
                 error,
                 ReviewRuntimeError::Forbidden(_)
                     | ReviewRuntimeError::NotFound
+                    | ReviewRuntimeError::SourceConcealed
                     | ReviewRuntimeError::ResultExpired
             )),
         }
@@ -748,7 +749,9 @@ async fn task_claimed_during_source_io_leaves_the_unclaimed_page_in_both_paths()
             Ok(page) => assert!(page.items.is_empty()),
             Err(error) => assert!(matches!(
                 error,
-                ReviewRuntimeError::ResultExpired | ReviewRuntimeError::NotFound
+                ReviewRuntimeError::ResultExpired
+                    | ReviewRuntimeError::NotFound
+                    | ReviewRuntimeError::SourceConcealed
             )),
         }
     }

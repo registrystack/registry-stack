@@ -153,6 +153,7 @@ fn delegated_audit_outcome<T>(
         Err(
             crate::ReviewRuntimeError::Forbidden(_)
             | crate::ReviewRuntimeError::NotFound
+            | crate::ReviewRuntimeError::SourceConcealed
             | crate::ReviewRuntimeError::NotHeldByReader
             | crate::ReviewRuntimeError::SourceProfileRequired
             | crate::ReviewRuntimeError::ResultExpired
