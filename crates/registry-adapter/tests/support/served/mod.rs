@@ -299,14 +299,25 @@ pub(super) async fn schema_url() -> String {
     url
 }
 
-/// Every line of the audit journal at `path`, parsed; none before the file
-/// exists.
+/// Every line of the audit journal at `path`, parsed. A missing or
+/// unreadable file fails the test, so an assertion that some entry is absent
+/// never passes on a journal that is not there.
 pub fn audit_entries(path: &Path) -> Vec<Value> {
-    std::fs::read_to_string(path)
-        .unwrap_or_default()
+    read_audit_file(path)
         .lines()
         .map(|line| serde_json::from_str(line).expect("an audit line is JSON"))
         .collect()
+}
+
+/// The audit journal at `path`, which a started facade with the file
+/// destination has created.
+fn read_audit_file(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|error| {
+        panic!(
+            "the audit journal at {} could not be read: {error}",
+            path.display()
+        )
+    })
 }
 
 fn private_directory() -> tempfile::TempDir {
@@ -1244,7 +1255,7 @@ audit:
                 entry["record"]["events"]
                     .as_array()
                     .cloned()
-                    .unwrap_or_default()
+                    .expect("every audit entry holds its events")
             })
             .collect()
     }
@@ -1262,7 +1273,7 @@ audit:
 
     /// The whole audit journal, as one text.
     pub async fn journal_text(&self) -> String {
-        std::fs::read_to_string(&self.audit_path).unwrap_or_default()
+        read_audit_file(&self.audit_path)
     }
 
     /// The `detail` of every audit journal event of `kind`, oldest first; an

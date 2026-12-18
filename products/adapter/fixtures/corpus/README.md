@@ -73,7 +73,7 @@ digest pins and the GraphQL query-file checks). Route findings report
 once at the authored position: `/routeTemplates/N` when the defect sits
 in a template body,
 `/routes/{id}` otherwise, so every member refuses with exactly one
-finding per code. The corpus holds 193 members.
+finding per code. The corpus holds 194 members.
 
 `base-job/` is the clean governed-ingestion control:
 a pack whose source route polls a bounded `file` endpoint through

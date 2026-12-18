@@ -2,7 +2,9 @@
 
 //! The one rule that decides whether a deployment needs its `database`
 //! block. `adapter serve`, `adapterctl check` and `adapterctl provision`
-//! all ask it, so they cannot disagree about a deployment.
+//! all ask it. `serve` counts the writes it serves, while `check` and
+//! `provision` count every write the project binds, so they are never less
+//! strict than `serve` and never call a stateful deployment read-only.
 //!
 //! A deployment keeps state in PostgreSQL when it serves a write (exact
 //! response custody, asynchronous and resumable progress) or hosts the
