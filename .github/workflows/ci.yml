@@ -1222,10 +1222,10 @@ jobs:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Verify the credential status ledger against PostgreSQL
+      - name: Verify credential status against PostgreSQL
         env:
           EVIDENCE_STATUS_TEST_DATABASE_URL: postgresql://evidence:evidence_test@localhost:${{ job.services.postgres.ports['5432'] }}/evidence
-        run: cargo test --locked -p registry-evidence --features postgres-test --test status_ledger --test status_transitions --test status_privacy
+        run: cargo test --locked -p registry-evidence --features postgres-test --lib --test cli --test status_ledger --test status_transitions --test status_privacy --test status_publication --test status_operator --test status_reconciliation
       - name: Verify the OID4VCI store contract on both backends
         env:
           EVIDENCE_OID4VCI_TEST_DATABASE_URL: postgresql://evidence:evidence_test@localhost:${{ job.services.postgres.ports['5432'] }}/evidence
