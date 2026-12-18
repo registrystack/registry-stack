@@ -344,7 +344,7 @@
   ],
   "registryId": "labelled-directory",
   "reviewAuthorities": [],
-  "revision": "sha256:c467621fa3d97647a8095d170b506c062ed4bfe4001200fda85325a12636f8a8",
+  "revision": "sha256:76661d2ef4ba8f0dda6ae9c23559d2d69934a22396495816e5177b383723cb5f",
   "statisticalDatasets": [
     {
       "accessProfiles": {
@@ -368,7 +368,7 @@
           "writableFields": []
         }
       },
-      "definitionDigest": "sha256:6f44e07301116f7842bb0cb6097008157634598978baf3635c947b945d9f1b68",
+      "definitionDigest": "sha256:4bce92b15075b6ef40113059abaf193e1a87e7919ca4356a82559507648d07df",
       "dependencyEntities": [
         "entry"
       ],

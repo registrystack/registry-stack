@@ -2655,3 +2655,85 @@ fn a_cell_selection_names_the_parameter_it_refuses() {
     )
     .is_ok());
 }
+
+#[test]
+fn code_lists_for_dataset_records_vocabulary_dimensions_in_declaration_order_and_skips_booleans() {
+    let source = serde_json::json!({
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+        "kind": "BRegProject",
+        "project": {
+            "id": "code-lists-test",
+            "version": "1",
+            "defaultLanguage": "en",
+            "canonicalBaseIri": "https://statistics.example.test",
+            "timezone": "UTC"
+        },
+        "datasets": {"d": {}},
+        "vocabularies": {"districts": {"values": ["south", "north"]}},
+        "recordTypes": {"unit": {
+            "primaryDataset": "d",
+            "route": "units",
+            "mutationMode": "mutable",
+            "fields": [
+                {"id": "active", "type": "boolean", "required": true, "classification": "internal"},
+                {"id": "district", "type": "vocabulary-code", "vocabulary": "districts", "required": true, "classification": "internal"},
+                {"id": "reported-on", "type": "date", "required": true, "classification": "internal"}
+            ]
+        }},
+        "accessProfiles": {"publisher": {
+            "principalClaim": "principal",
+            "requiredScopes": "unrestricted",
+            "permissions": {
+                "records": [{
+                    "recordType": "unit",
+                    "operations": ["list"],
+                    "readableFields": ["active", "district", "reported-on"],
+                    "filterableFields": ["active", "district", "reported-on"],
+                    "allowCount": true,
+                    "rowBoundaries": "unrestricted"
+                }],
+                "datasets": [{"dataset": "counts", "operations": ["publish", "read-releases"]}]
+            }
+        }},
+        "statisticalDatasets": {"counts": {
+            "recordType": "unit",
+            "population": "active eq true",
+            "period": {"type": "flow", "field": "reported-on", "granularity": "month", "firstPeriod": "2025-01"},
+            "dimensions": ["district", "active"],
+            "disclosure": {
+                "type": "minimum-count-and-rounding",
+                "minimumCount": 5,
+                "roundingBase": 5,
+                "contributor": {"type": "each-record"}
+            }
+        }}
+    });
+    let project =
+        registry_breg::contract::parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+    let compiled = registry_breg::compiler::compile_project(
+        &project,
+        &[],
+        registry_breg::compiler::CompileProfile::Authoring,
+    )
+    .unwrap();
+    let dataset = &compiled.statistical_datasets()["counts"];
+    let lists = registry_breg::statistics::code_lists_for_dataset(dataset).unwrap();
+    let expected_digest = format!(
+        "sha256:{}",
+        registry_breg::statistics::sha256_hex(br#"["south","north"]"#)
+    );
+    assert_eq!(
+        serde_json::to_value(&lists).unwrap(),
+        serde_json::json!({
+            "district": {
+                "vocabulary": "districts",
+                "codes": ["south", "north"],
+                "digest": expected_digest,
+            }
+        })
+    );
+    assert!(
+        !lists.contains_key("active"),
+        "boolean dimensions carry no code list"
+    );
+}

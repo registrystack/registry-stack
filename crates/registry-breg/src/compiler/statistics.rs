@@ -1870,13 +1870,23 @@ fn definition_digest(
             ..
         } => json!({"kind": "stock", "granularity": granularity, "validity": validity}),
     };
+    let dimension_schemes = dimensions
+        .iter()
+        .map(|dimension| {
+            json!({
+                "field": dimension.field,
+                "domain": dimension.domain,
+                "includeUnknown": dimension.include_unknown,
+            })
+        })
+        .collect::<Vec<_>>();
     let value = json!({
         "unit": source.record_type,
         "population": source.population,
         "populationFieldBindings": dependencies.population_field_bindings,
         "referencedFieldDefinitions": referenced_field_definitions,
         "period": period_definition,
-        "dimensions": dimensions,
+        "dimensions": dimension_schemes,
         "measures": measures,
         // Carries the contributor of a minimum-count-and-rounding dataset, so
         // `each-record` and a contributor field key different releases.
@@ -1890,7 +1900,8 @@ fn definition_digest(
 
 /// One referenced field as the definition digest hashes it. A published
 /// release is stored under that digest and read back by it, so the field type
-/// is hashed with each bound under the name it was first hashed with.
+/// is hashed with each bound under the name it was first hashed with, omitting
+/// vocabulary member codes so adding a code keeps the series.
 fn compiled_field_definition(entity: &CompiledEntity, field_id: &str) -> Option<serde_json::Value> {
     entity
         .stored_fields
@@ -1900,7 +1911,7 @@ fn compiled_field_definition(entity: &CompiledEntity, field_id: &str) -> Option<
             json!({
                 "kind": "stored",
                 "sqlName": field.logical.sql_name,
-                "type": field.logical.field_type,
+                "type": digest_field_type(&field.logical.field_type),
                 "required": field.required,
                 "pattern": entity.fields[&field.logical.id].pattern.as_ref(),
             })
@@ -1910,7 +1921,7 @@ fn compiled_field_definition(entity: &CompiledEntity, field_id: &str) -> Option<
                 json!({
                     "kind": "derived",
                     "sqlName": field.logical.sql_name,
-                    "type": field.logical.field_type,
+                    "type": digest_field_type(&field.logical.field_type),
                     "derivation": field.derivation_id,
                 })
             })
@@ -1927,7 +1938,7 @@ fn source_field_definition<'a>(
             json!({
                 "kind": "canonicalId",
                 "sqlName": entity.canonical_id.sql_name,
-                "type": entity.canonical_id.field_type,
+                "type": digest_field_type(&entity.canonical_id.field_type),
             }),
         ));
     }
@@ -1941,12 +1952,25 @@ fn source_field_definition<'a>(
                 json!({
                     "kind": "stored",
                     "sqlName": field.logical.sql_name,
-                    "type": field.logical.field_type,
+                    "type": digest_field_type(&field.logical.field_type),
                     "required": field.required,
                     "pattern": entity.fields[&field.logical.id].pattern.as_ref(),
                 }),
             )
         })
+}
+
+/// The field type as hashed into the definition digest: vocabulary member codes
+/// stay out so growing a vocabulary continues the series, while the vocabulary
+/// identity stays in.
+fn digest_field_type(field_type: &FieldTypeSource) -> serde_json::Value {
+    match field_type {
+        FieldTypeSource::VocabularyCode { vocabulary, .. } => json!({
+            "type": "vocabulary-code",
+            "vocabulary": vocabulary,
+        }),
+        other => json!(other),
+    }
 }
 
 /// The role a profile plays when the compiler checks its access to a

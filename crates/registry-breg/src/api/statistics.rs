@@ -7,7 +7,7 @@ use crate::audit::{
     HttpRefusalAudit, PreIoAudit, PreIoAuditKind, ReadTerminalAudit, RefusalHttpMethod,
     StatisticsTerminalAudit, TerminalAudit, TerminalAuditOutcome,
 };
-use crate::correlation::{statistics_problem, RequestDeadline};
+use crate::correlation::{statistics_problem, statistics_problem_with_detail, RequestDeadline};
 use crate::cursor::{
     CursorBinding, CursorContinuation, CursorError, CursorQuery, CursorQueryScope,
 };
@@ -1608,19 +1608,49 @@ fn service_problem(error: StatisticsServiceError) -> Response {
         StatisticsServiceError::QueryInvalid { field_path } => {
             statistics_invalid_query_at(field_path)
         }
-        StatisticsServiceError::ReleaseRefused(reason) => statistics_problem(
-            ProblemCode::StatisticalDatasetReleaseRefused,
-            Some((
-                "refusalCode",
-                match reason {
-                    StatisticsReleaseRefusal::NegativeValue => "negative-value",
-                    StatisticsReleaseRefusal::PeriodNotEnded => "period-not-ended",
-                    StatisticsReleaseRefusal::BeforeFirstPeriod => "before-first-period",
-                    StatisticsReleaseRefusal::ProvisionalAfterFinal => "provisional-after-final",
-                    StatisticsReleaseRefusal::AlreadyWithdrawn => "already-withdrawn",
-                },
-            )),
-        ),
+        StatisticsServiceError::ReleaseRefused(reason) => match reason {
+            StatisticsReleaseRefusal::NegativeValue => statistics_problem(
+                ProblemCode::StatisticalDatasetReleaseRefused,
+                Some(("refusalCode", "negative-value")),
+            ),
+            StatisticsReleaseRefusal::PeriodNotEnded => statistics_problem(
+                ProblemCode::StatisticalDatasetReleaseRefused,
+                Some(("refusalCode", "period-not-ended")),
+            ),
+            StatisticsReleaseRefusal::BeforeFirstPeriod => statistics_problem(
+                ProblemCode::StatisticalDatasetReleaseRefused,
+                Some(("refusalCode", "before-first-period")),
+            ),
+            StatisticsReleaseRefusal::ProvisionalAfterFinal => statistics_problem(
+                ProblemCode::StatisticalDatasetReleaseRefused,
+                Some(("refusalCode", "provisional-after-final")),
+            ),
+            StatisticsReleaseRefusal::AlreadyWithdrawn => statistics_problem(
+                ProblemCode::StatisticalDatasetReleaseRefused,
+                Some(("refusalCode", "already-withdrawn")),
+            ),
+            StatisticsReleaseRefusal::CodeRemovedFromList {
+                dimension,
+                missing_codes,
+            } => statistics_problem_with_detail(
+                ProblemCode::StatisticalDatasetReleaseRefused,
+                Some(("refusalCode", "code-removed-from-list")),
+                code_removed_from_list_detail(&dimension, &missing_codes),
+            ),
+            StatisticsReleaseRefusal::PeriodServedByEarlierSeries => statistics_problem_with_detail(
+                ProblemCode::StatisticalDatasetReleaseRefused,
+                Some(("refusalCode", "period-served-by-earlier-series")),
+                "Withdraw the earlier releases of this period under another series before publishing it."
+                    .to_owned(),
+            ),
+            StatisticsReleaseRefusal::CodeOutsidePeriodList { dimension } => {
+                statistics_problem_with_detail(
+                    ProblemCode::StatisticalDatasetReleaseRefused,
+                    Some(("refusalCode", "code-outside-period-list")),
+                    code_outside_period_list_detail(&dimension),
+                )
+            }
+        },
         StatisticsServiceError::VersionConflict => {
             statistics_problem(ProblemCode::StatisticalDatasetVersionConflict, None)
         }
@@ -1660,6 +1690,37 @@ fn service_problem(error: StatisticsServiceError) -> Response {
             unavailable()
         }
     }
+}
+
+fn code_outside_period_list_detail(dimension: &str) -> String {
+    format!(
+        "Dimension `{dimension}` has a Record in this period carrying a code added after the period's first release. A period keeps the code list of its first release."
+    )
+}
+
+fn code_removed_from_list_detail(dimension: &str, missing_codes: &[String]) -> String {
+    const MAX_DETAIL_CHARS: usize = 256;
+    let prefix = format!("Dimension `{dimension}` lacks codes carried by stored releases: ");
+    let mut detail = prefix;
+    let mut added = 0_usize;
+    for code in missing_codes.iter().take(5) {
+        let separator = if added == 0 { "" } else { ", " };
+        let candidate_chars =
+            detail.chars().count() + separator.chars().count() + code.chars().count() + 1;
+        if candidate_chars <= MAX_DETAIL_CHARS {
+            detail.push_str(separator);
+            detail.push_str(code);
+            added += 1;
+        } else if added == 0 {
+            let budget = MAX_DETAIL_CHARS.saturating_sub(detail.chars().count() + 1);
+            detail.extend(code.chars().take(budget));
+            break;
+        } else {
+            break;
+        }
+    }
+    detail.push('.');
+    detail
 }
 
 fn listing_binding(
@@ -1941,5 +2002,26 @@ mod tests {
         assert!(negotiate(&repeated));
         assert!(!negotiate(&headers("application/xml")));
         assert!(!negotiate(&HeaderMap::new()));
+    }
+
+    #[test]
+    fn code_removed_from_list_detail_names_dimension_caps_at_five_codes_and_fits_problem_limit() {
+        let codes: Vec<String> = (1..=7).map(|n| format!("code-{n}")).collect();
+        let detail = code_removed_from_list_detail("district", &codes);
+        assert!(detail.contains("district"));
+        for n in 1..=5 {
+            assert!(detail.contains(&format!("code-{n}")));
+        }
+        assert!(!detail.contains("code-6"));
+        assert!(detail.chars().count() <= 256);
+
+        let long_codes: Vec<String> = (1..=5).map(|n| format!("{n}{}", "x".repeat(60))).collect();
+        let long_detail = code_removed_from_list_detail(&"d".repeat(64), &long_codes);
+        assert!(long_detail.contains(&"d".repeat(64)));
+        assert!(long_detail.chars().count() <= 256);
+
+        let outside = code_outside_period_list_detail(&"d".repeat(64));
+        assert!(outside.contains(&"d".repeat(64)));
+        assert!(outside.chars().count() <= 256);
     }
 }

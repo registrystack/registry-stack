@@ -4950,3 +4950,105 @@ fn mutable_stored_dimension_finding_skips_unreleased_non_overwritable_and_derive
         compiled.findings()
     );
 }
+
+#[test]
+fn definition_digest_keeps_series_when_vocabulary_grows_and_changes_on_scheme_or_rounding() {
+    let baseline = compile(&source()).expect("baseline compiles");
+    let baseline_digest = &baseline.statistical_datasets()["records-by-category"].definition_digest;
+
+    // Adding a value to the dimension's vocabulary keeps the definition digest.
+    let mut added_code = source();
+    added_code["vocabularies"]["category"]["values"] = json!(["a", "b", "c"]);
+    let added = compile(&added_code).expect("added vocabulary value compiles");
+    assert_eq!(
+        baseline_digest,
+        &added.statistical_datasets()["records-by-category"].definition_digest,
+        "adding a code to a dimension vocabulary must keep the series digest"
+    );
+
+    // Renaming the vocabulary changes the digest even when the codes match.
+    let mut renamed_vocab = source();
+    renamed_vocab["vocabularies"] = json!({"sector": {"values": ["a", "b"]}});
+    renamed_vocab["recordTypes"]["record"]["fields"][1]["vocabulary"] = json!("sector");
+    let renamed = compile(&renamed_vocab).expect("renamed vocabulary compiles");
+    assert_ne!(
+        baseline_digest,
+        &renamed.statistical_datasets()["records-by-category"].definition_digest,
+        "renaming a dimension vocabulary must change the definition digest"
+    );
+
+    // Swapping the dimension's field changes the digest.
+    let mut swapped_field = source();
+    swapped_field["recordTypes"]["record"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "other-category",
+            "type": "vocabulary-code",
+            "vocabulary": "category",
+            "required": true,
+            "classification": "internal"
+        }));
+    for profile in [ANALYST, PUBLISHER] {
+        for member in ["readableFields", "filterableFields"] {
+            swapped_field["accessProfiles"][profile]["permissions"]["records"][0][member]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("other-category"));
+        }
+    }
+    swapped_field["statisticalDatasets"]["records-by-category"]["dimensions"] =
+        json!(["other-category"]);
+    let swapped = compile(&swapped_field).expect("swapped dimension field compiles");
+    assert_ne!(
+        baseline_digest,
+        &swapped.statistical_datasets()["records-by-category"].definition_digest,
+        "swapping the dimension field must change the definition digest"
+    );
+
+    // Changing roundingBase changes the digest.
+    let mut changed_rounding = source();
+    changed_rounding["statisticalDatasets"]["records-by-category"]["disclosure"]["roundingBase"] =
+        json!(10);
+    let rounded = compile(&changed_rounding).expect("changed roundingBase compiles");
+    assert_ne!(
+        baseline_digest,
+        &rounded.statistical_datasets()["records-by-category"].definition_digest,
+        "changing roundingBase must change the definition digest"
+    );
+
+    // Adding a value to a vocabulary used by a derived dimension and its source
+    // column also keeps the digest.
+    let mut derived_base = source();
+    derived_base["recordTypes"]["record"]["derived"] = json!([{
+        "id": "derived-category",
+        "sql": "sql/statistics.sql",
+        "key": "id",
+        "fields": [{
+            "id": "as-of-category",
+            "type": "vocabulary-code",
+            "vocabulary": "category",
+            "classification": "internal"
+        }]
+    }]);
+    for profile in [ANALYST, PUBLISHER] {
+        for member in ["readableFields", "filterableFields"] {
+            derived_base["accessProfiles"][profile]["permissions"]["records"][0][member]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("as-of-category"));
+        }
+    }
+    derived_base["statisticalDatasets"]["records-by-category"]["dimensions"] =
+        json!(["as-of-category"]);
+    let sql = "SELECT r.id AS id, r.category AS as_of_category FROM registry_source.record AS r";
+    let derived_before = compile_with_sql(&derived_base, sql).expect("derived baseline compiles");
+    let mut derived_grown = derived_base.clone();
+    derived_grown["vocabularies"]["category"]["values"] = json!(["a", "b", "c"]);
+    let derived_after = compile_with_sql(&derived_grown, sql).expect("derived grown compiles");
+    assert_eq!(
+        derived_before.statistical_datasets()["records-by-category"].definition_digest,
+        derived_after.statistical_datasets()["records-by-category"].definition_digest,
+        "adding a vocabulary code must keep the digest for a derived dimension reading a vocabulary column"
+    );
+}

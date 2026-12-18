@@ -97,17 +97,28 @@ A release is an immutable, monotonically numbered version of one ended period co
 PostgreSQL snapshot (recording an opaque `snapshot` bookmark, or `null` after history erasure until
 rebaselined). A later `final` release can supersede an earlier `final`, while `provisional` is
 refused once a `final` exists. Each release carries a definition digest covering the unit,
-population, period, dimensions, measures (IDs, order, parameters), referenced field/derived SQL
-inputs, publisher visibility, and disclosure settings except `dominancePercent` (other profiles'
-grants, `exactReads`, `firstPeriod`, and labels do not change it). Changing what a dataset computes starts
-a new release series and hides versions from prior definitions until that definition is active
-again. A publisher can still withdraw a hidden version. When upgrading legacy projects (`unit` ->
-`recordType`, list measures -> map), `bregctl plan` previews any series-hiding digest change under
-`statisticalReleaseImpacts`.
+population, period, each dimension's field and code list (its identity, not its member codes),
+measures (IDs, order, parameters), referenced field/derived SQL inputs, publisher visibility, and
+disclosure settings except `dominancePercent` (other profiles' grants, `exactReads`, `firstPeriod`,
+and labels do not change it). Changing what a dataset computes starts a new release series and hides
+versions from prior definitions until that definition is active again. A publisher can still
+withdraw a hidden version. When upgrading legacy projects (`unit` -> `recordType`, list measures ->
+map), `bregctl plan` previews any series-hiding digest change under `statisticalReleaseImpacts`.
+
+Adding a code to a dimension's list keeps the series. Each release records the lists it used, and a
+withdrawal keeps them. A period keeps the list of its first release: a correction is computed on
+that list, so a code approved later cannot enter a period already released, and a retired code stays
+in the list and shows as zero. Publication is refused (`code-removed-from-list`) when the list lacks
+a code that a stored release of the series carries. A code keeps its meaning: a facility that
+reopens keeps its code, and a different entity takes a new one. The product cannot check that.
+History recomputed on a new geography is a separate, labelled dataset and a disclosure decision of
+the owner, because old areas can be compared with new ones unless every new area is a union of whole
+old areas.
 
 {/* Evidence: crates/registry-breg/src/postgres/statistics.rs;
     crates/registry-breg/tests/postgres_statistics_http.rs;
     crates/registry-breg/tests/postgres_statistics_history.rs;
+    crates/registry-breg/tests/postgres_statistics_series.rs;
     crates/registry-breg/tests/compiler_statistics.rs. */}
 
 ## Release sums
@@ -250,11 +261,13 @@ visible cell sums. Stored releases hold only transformed documents, never raw co
 
 Author-owned limits:
 
-- `minimumCount` counts rows, not distinct people or organisations.
+- `minimumCount` counts Records under `contributor: each-record` and distinct contributors under a
+  contributor field.
 - A suppressed cell holds `1 .. minimumCount - 1`. The compiler refuses a `minimumCount` below 3
   (`breg.statistical-dataset.disclosure-minimum-count`): at 2, a suppressed cell would always be 1.
   Changing `minimumCount` or `roundingBase` starts a new release series and stops serving releases
-  under the old definition, so publish again the periods you still serve.
+  under the old definition. To publish a period again, first withdraw its releases under the old
+  definition (`period-served-by-earlier-series`), so one period is never served under two settings.
 - Counts between `minimumCount` and `roundingBase / 2` publish as `0` with status `rounded`. The
   compiler reports `breg.statistical-dataset.disclosure-rounding-hides-counts` when `roundingBase`
   exceeds `2 * minimumCount`; keep `roundingBase <= 2 * minimumCount` to avoid rounded zeros.
@@ -459,9 +472,9 @@ and `.../versions/1` returns version 1 at any later time (synthetic values, shor
   an average over the month.
 - `dataset.population` is the filter every value counts within. The metadata entry omits it, so
   read it from a release.
-- `definitionDigest` identifies what the dataset computes. Adding a district code, changing the
-  population, or changing `minimumCount` starts a new series. Releases under the old digest are
-  then no longer served. Labels do not change it.
+- `definitionDigest` identifies what the dataset computes. Changing the population or `minimumCount`
+  starts a new series, and releases under the old digest are then no longer served. Adding a district
+  code keeps the series, so read each period's codes from its own release. Labels do not change it.
 - `contentDigest` identifies the exact bytes. It appears in the release listing and in a series
   period's `version`, never inside the document, and a direct read carries `Repr-Digest` over the
   same bytes. To pin a release, keep the dataset id, period, version, `definitionDigest`, and
@@ -542,7 +555,8 @@ maintained: ask the registry owner.
 Then combine only as follows:
 
 - **Flows through time.** Add flow counts of consecutive periods only when every period has a
-  release under the same `definitionDigest` and no added cell is suppressed. Each rounded cell
+  release under the same `definitionDigest` and no added cell is suppressed. A list can grow
+  between periods, so compare each period's codes. Each rounded cell
   can be off by up to half of `roundingBase`, and the error grows with each period you add.
 - **Geographic totals.** Use the released `_T` at its own grain. Add district cells into a region
   only when no added cell is suppressed and a local binding confirms the codes are exactly that
