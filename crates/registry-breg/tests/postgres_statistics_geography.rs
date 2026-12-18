@@ -98,7 +98,6 @@ fn registry_source() -> Value {
                         "id": "district",
                         "type": "vocabulary-code",
                         "vocabulary": "district",
-                        "values": ["district-a", "district-b"],
                         "classification": "public"
                     }]
                 }]

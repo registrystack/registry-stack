@@ -4586,6 +4586,31 @@ fn resolve_vocabularies(
                     .replacen("fields[]", &format!("fields[id={}]", field.id), 1);
             }
         }
+        // A derived field names a project vocabulary the same way, so a code
+        // list read by a stored field and resolved by SQL is declared once.
+        for relation in &mut entity.derived {
+            for field in &mut relation.fields {
+                let FieldTypeSource::VocabularyCode { vocabulary, values } = &mut field.field_type
+                else {
+                    continue;
+                };
+                if !values.is_empty() {
+                    continue;
+                }
+                if let Some(resolved) = vocabularies.get(vocabulary) {
+                    *values = resolved.clone();
+                } else {
+                    errors.push(Diagnostic::error(
+                        "breg.field.vocabulary-unknown",
+                        format!(
+                            "recordTypes[id={}].derived[id={}].fields[id={}].vocabulary",
+                            entity.id, relation.id, field.id
+                        ),
+                        "a derived field refers to an unknown vocabulary",
+                    ));
+                }
+            }
+        }
     }
     for action in actions.values_mut() {
         for input in &mut action.source.inputs {

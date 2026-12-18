@@ -2270,6 +2270,33 @@ fn derived_dimension_records_entity_and_evaluation_date_dependencies() {
         BTreeSet::from(["lookup".to_owned(), "record".to_owned()])
     );
     assert!(dataset.evaluation_date_dependent);
+
+    // A governed list is declared once: the derived field names the project
+    // vocabulary and repeats no values.
+    let mut governed = value.clone();
+    governed["vocabularies"]["evaluated"] = json!({"values":["a","b"]});
+    governed["recordTypes"]["record"]["derived"][0]["fields"][0] = json!({
+        "id":"evaluated-category","type":"vocabulary-code","vocabulary":"evaluated",
+        "classification":"internal"
+    });
+    let compiled = compile_with_sql(&governed, sql)
+        .expect("a derived dimension takes its codes from a project vocabulary");
+    assert_eq!(
+        compiled.statistical_datasets()["records-by-category"].dimensions[0].codes,
+        ["a", "b"]
+    );
+    governed["recordTypes"]["record"]["derived"][0]["fields"][0]["vocabulary"] = json!("missing");
+    let failure = compile_with_sql(&governed, sql)
+        .expect_err("a derived field naming an unknown vocabulary is refused");
+    assert!(
+        failure.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code == "breg.field.vocabulary-unknown"
+                && diagnostic.path
+                    == "recordTypes[id=record].derived[id=statistics].fields[id=evaluated-category].vocabulary"
+        }),
+        "{:?}",
+        failure.diagnostics()
+    );
     let relation = &compiled.entities()["record"].derived_relations["statistics"];
     assert_eq!(
         relation.source_entities,
