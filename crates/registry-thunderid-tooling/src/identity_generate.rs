@@ -431,6 +431,7 @@ fn check_role_claims<'a>(
     if let Some(assignment) = assignment {
         let scope_claims = scope_claims(facts);
         for (claim, kind) in claims {
+            let at = format!("{pointer}/claims/{}", escape_pointer_segment(claim));
             // Unit placement is an issuer input. Actor kind and purpose are
             // settled separately, including existing explicit purpose choices.
             if !matches!(claim.as_str(), UNIT_CLAIM | ACTOR_KIND | PURPOSE)
@@ -438,7 +439,7 @@ fn check_role_claims<'a>(
                 && !scope_claims.contains_key(claim.as_str())
             {
                 findings.error(
-                    &format!("{pointer}/claims"),
+                    &at,
                     "identity.deployment.claim-not-in-role",
                     "a holder claim is missing from its assigned roles",
                     "List this claim name in the holder's role in service.yaml, or remove the holder value.",
@@ -451,7 +452,7 @@ fn check_role_claims<'a>(
                     .any(|(product, _)| facts.products[*product].claims.contains_key(claim))
             {
                 findings.error(
-                    &format!("{pointer}/claims"),
+                    &at,
                     "identity.deployment.claim-outside-role-products",
                     "no product reached by the holder's assigned profiles declares this token claim",
                     "Remove the holder claim, or assign a profile of the product that declares it.",

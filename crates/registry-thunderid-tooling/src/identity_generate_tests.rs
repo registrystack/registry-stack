@@ -3581,6 +3581,18 @@ fn claims_that_select_an_ungranted_profile_are_refused() {
         "    claims:\n      registry_actor_kind: service\n      evidence_tags: [field]\n  - id: field-agent",
         1,
     );
+    let report = refusal_report(case.run());
+    let found: Vec<_> = placed(&report)
+        .into_iter()
+        .map(|(code, path, _)| (code, path))
+        .collect();
+    assert_eq!(
+        found[0],
+        (
+            "identity.deployment.claim-outside-role-products".to_owned(),
+            "/clients/0/claims/evidence_tags".to_owned()
+        )
+    );
     assert_eq!(
         case.refusal(),
         [
@@ -3588,6 +3600,25 @@ fn claims_that_select_an_ungranted_profile_are_refused() {
             "identity.deployment.claims-select-ungranted-profile"
         ]
     );
+}
+
+/// A holder claim none of the principal's roles lists is refused at the
+/// claim, when checked and when generated.
+#[test]
+fn a_holder_claim_missing_from_its_roles_is_refused_at_the_claim() {
+    let mut staff = staff().officer_claims("      review_districts: [north]\n");
+    staff.service = fixture("service.yaml");
+    let expected = refused_at(
+        "identity.deployment.claim-not-in-role",
+        "/users/0/claims/review_districts",
+    );
+    assert_eq!(staff.check(), expected);
+    let report = refusal_report(staff.generate());
+    let found: Vec<_> = placed(&report)
+        .into_iter()
+        .map(|(code, path, _)| (code, path))
+        .collect();
+    assert_eq!(found, expected);
 }
 
 #[test]
