@@ -1114,29 +1114,34 @@ pub async fn sweep_bindings(store: &PostgresStore, binding: &str) -> Result<u64,
         .iter()
         .map(|row| row.try_get(0))
         .collect::<Result<_, _>>()?;
+    if candidates.is_empty() {
+        transaction.commit().await?;
+        return Ok(0);
+    }
     // The NOT EXISTS reads the version's part before this update, so it
     // finds a job discarded under the binding the version is leaving.
-    let update = format!(
-        "UPDATE documents_versions AS v
-            SET eligibility = 'suspended', verification_binding_digest = $1,
-                current_verification_part = {part},
-                revision = v.revision + 1
-          WHERE v.version_id = ANY($3) AND {SWEPT_VERSION}
-            AND NOT EXISTS (
-                SELECT 1 FROM documents_verification_jobs AS j
-                 WHERE j.version_id = v.version_id AND j.state = 'expired'
-                   AND {CURRENT_PART_CONDITION})
-          RETURNING v.version_id",
-        part = job_part_sql("v.version_id", "$1", "$2"),
-    );
-    let mut suspended = 0;
-    for chunk in candidates.chunks(SWEEP_BATCH) {
-        let swept: Vec<Uuid> = transaction
-            .query(&update, &[&binding, &JOB_DOMAIN, &chunk])
-            .await?
-            .iter()
-            .map(|row| row.try_get(0))
-            .collect::<Result<_, _>>()?;
+    let swept: Vec<Uuid> = transaction
+        .query(
+            &format!(
+                "UPDATE documents_versions AS v
+                    SET eligibility = 'suspended', verification_binding_digest = $1,
+                        current_verification_part = {part},
+                        revision = v.revision + 1
+                  WHERE v.version_id = ANY($3) AND {SWEPT_VERSION}
+                    AND NOT EXISTS (
+                        SELECT 1 FROM documents_verification_jobs AS j
+                         WHERE j.version_id = v.version_id AND j.state = 'expired'
+                           AND {CURRENT_PART_CONDITION})
+                  RETURNING v.version_id",
+                part = job_part_sql("v.version_id", "$1", "$2"),
+            ),
+            &[&binding, &JOB_DOMAIN, &candidates],
+        )
+        .await?
+        .iter()
+        .map(|row| row.try_get(0))
+        .collect::<Result<_, _>>()?;
+    if !swept.is_empty() {
         let parts: Vec<String> = swept
             .iter()
             .map(|version_id| job_part(*version_id, binding))
@@ -1159,15 +1164,10 @@ pub async fn sweep_bindings(store: &PostgresStore, binding: &str) -> Result<u64,
                 &[&swept, &parts],
             )
             .await?;
-        suspended += swept.len() as u64;
     }
     transaction.commit().await?;
-    Ok(suspended)
+    Ok(swept.len() as u64)
 }
-
-/// The versions one binding sweep statement moves, so no statement carries
-/// an unbounded array however many versions a binding change touches.
-const SWEEP_BATCH: usize = 500;
 
 /// Make the job of each version in `version_ids` under the part at the same
 /// position in `parts` pending now: insert it, or re-arm it as a new

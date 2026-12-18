@@ -10,7 +10,6 @@
 -- The index is built inside the activation transaction, which blocks writes
 -- to the payload table while it builds. The rows it holds are the payloads
 -- of messages not yet past `retention.payloadDays`.
-SET LOCAL lock_timeout = '5s';
 
 CREATE INDEX messaging_message_payloads_unerased_idx
     ON messaging_message_payloads (message_id)

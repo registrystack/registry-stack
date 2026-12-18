@@ -2,42 +2,35 @@
 
 ## Unreleased
 
-- Additive schema migration `0104_verification_and_quota_indexes.sql` records
-  each finalized version's current verification job part on
-  `documents_versions.current_verification_part` (backfilled from the
-  existing binding), so `/metrics` scrapes, operator verification job pages,
-  and the dead-letter listing match jobs by equality instead of hashing every
-  version row. It also adds a partial `(reserved_at, version_id)` index for
-  operator verification job pages and a partial covering index on
-  `documents_versions (document_id)` for the custodian quota sum at
-  reservation. The migration runs under a 5-second transaction
-  `lock_timeout` and updates every finalized `documents_versions` row inside
-  the `documentsctl apply` transaction. The 5 second `lock_timeout` bounds the
-  wait for each lock, not the upgrade; writes to these tables wait while the
-  indexes build, so apply in a quiet window. On upgrade, run `documentsctl apply` even if
-  the package digest is unchanged and confirm schema version `104` with
+- Additive schema migration `0104_verification_job_part.sql` records each
+  finalized version's current verification job part on
+  `documents_versions.current_verification_part` (backfilled from the existing
+  binding), so `/metrics` scrapes, operator verification job pages, and the
+  dead-letter listing match jobs by equality instead of hashing every version
+  row. The migration runs under a 5-second transaction `lock_timeout` and
+  updates every finalized `documents_versions` row inside the
+  `documentsctl apply` transaction. While this apply runs, the runtime refuses
+  writes and every read of a document waits until apply commits. Stop or drain
+  the runtime first. On upgrade, run `documentsctl apply` even if the package
+  digest is unchanged and confirm schema version `104` with
   `documentsctl status` before restarting.
-- The startup verifier binding sweep re-arms and cancels verification jobs in
-  batches of 500 versions instead of two statements per version.
+- The startup verifier binding sweep re-arms and cancels verification jobs in a
+  single batched statement each instead of two statements per version.
 - The runtime PostgreSQL pool opens at most 10 connections by default, down
   from 32, sized by `database.pool.maximumConnections` (1 to 128). The
-  migration pool `documentsctl apply` uses opens at most 2. Pools keep socket
-  bounds only and set no session `statement_timeout` or
-  `idle_in_transaction_session_timeout`, because S3 uploads and worker
+  verification and erasure workers can hold 8 connections across verifier and
+  object storage calls, so set `database.pool.maximumConnections: 32` to keep
+  the earlier headroom. The migration pool `documentsctl apply` uses opens at
+  most 2. Pools keep socket bounds only and set no session `statement_timeout`
+  or `idle_in_transaction_session_timeout`, because S3 uploads and worker
   attempts hold a fenced transaction across object storage I/O.
-- Erased database-mode document bytes stay on disk as dead TOAST tuples of
-  `documents_contents` until PostgreSQL `VACUUM` (or autovacuum) reclaims
-  them, and in the freed pages until they are overwritten. Erasure does not
-  reach backups, WAL archives, or replicas.
 - Additive schema migration `0103_performance_indexes.sql` adds an index on
   `documents_documents (party_register, party, created_at, document_id)` for
   representative document listings and partial dead-letter indexes on the
   verification and erasure job tables for operator listings. The apply
   transaction's 5-second `lock_timeout` bounds the wait for each lock, not the
   upgrade. Writes to these tables wait while the indexes build, so apply in a
-  quiet window. On upgrade, run `documentsctl apply` even if the package
-  digest is unchanged and confirm schema version `103` with `documentsctl
-  status` before restarting.
+  quiet window.
 - Content verification and erasure workers reuse their open fenced PostgreSQL
   transaction for `under_removal`, content reads, and `committed_objects`
   instead of checking out a nested connection from the same pool, eliminating

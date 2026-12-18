@@ -26,8 +26,8 @@ const ACTIVATION_POSTURE_MIGRATION: &str =
 const DOCUMENT_PARTY_MIGRATION: &str = include_str!("../migrations/0102_document_party.sql");
 const PERFORMANCE_INDEXES_MIGRATION: &str =
     include_str!("../migrations/0103_performance_indexes.sql");
-const VERIFICATION_AND_QUOTA_INDEXES_MIGRATION: &str =
-    include_str!("../migrations/0104_verification_and_quota_indexes.sql");
+const VERIFICATION_JOB_PART_MIGRATION: &str =
+    include_str!("../migrations/0104_verification_job_part.sql");
 
 /// Every schema version, in the order it is applied. Readiness requires the
 /// applied set to be exactly this list. The 1.0 baseline is version
@@ -37,7 +37,7 @@ pub(crate) const MIGRATIONS: [(i64, &str); 5] = [
     (101, ACTIVATION_POSTURE_MIGRATION),
     (102, DOCUMENT_PARTY_MIGRATION),
     (103, PERFORMANCE_INDEXES_MIGRATION),
-    (104, VERIFICATION_AND_QUOTA_INDEXES_MIGRATION),
+    (104, VERIFICATION_JOB_PART_MIGRATION),
 ];
 
 const ACTIVE_PACKAGE_QUERY: &str = "SELECT database_id = $1 AND package_digest = $2 AND posture = $3
@@ -540,7 +540,7 @@ mod tests {
             "'documents-content-verification-v1'",
         );
         assert!(
-            normalized(VERIFICATION_AND_QUOTA_INDEXES_MIGRATION).contains(&format!(
+            normalized(VERIFICATION_JOB_PART_MIGRATION).contains(&format!(
                 "SET current_verification_part = {}",
                 normalized(&derived)
             )),

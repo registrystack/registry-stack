@@ -290,17 +290,13 @@ async fn erase_batch(
     let before: SystemTime = row.get(0);
     let payload_days = i32::from(retention.payload_retention_days);
     let record_days = i32::from(retention.record_retention_days);
-    // A preview reports exactly what is due. An applied batch only needs to
-    // know whether anything is due, to decide whether to journal it, so it
-    // stops at the first row of each kind.
-    let probe = if apply { 1 } else { limit };
     let candidates = (
         count(
             &transaction,
             &payloads_due(""),
             before,
             Some(payload_days),
-            probe,
+            limit,
         )
         .await?,
         count(
@@ -308,7 +304,7 @@ async fn erase_batch(
             &submission_receipts_due(""),
             before,
             None,
-            probe,
+            limit,
         )
         .await?,
         count(
@@ -316,7 +312,7 @@ async fn erase_batch(
             &records_due(""),
             before,
             Some(record_days),
-            probe,
+            limit,
         )
         .await?,
     );

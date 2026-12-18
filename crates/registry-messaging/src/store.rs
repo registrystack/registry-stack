@@ -176,8 +176,9 @@ impl PostgresStore {
     /// The runtime's bounded request pool, reached with the runtime
     /// credential: at most `pool.maximumConnections` connections (ten when
     /// `pool` is absent), each with the runtime statement and
-    /// idle-in-transaction timeouts. Serve this pool's requests only: a
-    /// retention sweep or an operator tool uses
+    /// idle-in-transaction timeouts. The serving runtime's retention sweep
+    /// also uses this pool and sets its own per-transaction timeout; operator
+    /// tool reads and activation checks use
     /// [`PostgresStore::connect_runtime_maintenance`].
     pub fn connect_runtime(
         config: &DatabaseConfig,
@@ -198,8 +199,8 @@ impl PostgresStore {
     }
 
     /// A small pool reached with the runtime credential, without the
-    /// request pool's session timeouts: for the retention sweep, which
-    /// bounds its own statements, and for operator-tool reads and actions.
+    /// request pool's session timeouts: for operator-tool reads, actions, and
+    /// activation checks.
     pub fn connect_runtime_maintenance(
         config: &DatabaseConfig,
         secrets: &SecretResolver,
@@ -720,8 +721,8 @@ mod driver_config_tests {
     }
 
     /// The request pool's sessions carry the runtime statement and
-    /// idle-in-transaction timeouts, server keepalives, and UTC, after any
-    /// option the URL already names, which is kept and never overridden.
+    /// idle-in-transaction timeouts before any option the URL names, so later
+    /// URL options take precedence and are preserved verbatim.
     #[test]
     fn the_request_pool_carries_the_runtime_session_options_and_keeps_the_urls_own() {
         let (requests, _) = driver_config(
@@ -736,23 +737,27 @@ mod driver_config_tests {
         )
         .unwrap();
         let options = requests.get_options().expect("session options");
-        assert!(options.starts_with("-csearch_path=tenant"), "{options}");
-        assert!(options.contains("-cstatement_timeout=7s"), "{options}");
-        assert!(!options.contains("-c statement_timeout="), "{options}");
-        for expected in [
-            "-c idle_in_transaction_session_timeout=",
-            "-c tcp_keepalives_idle=",
-            "-c tcp_keepalives_interval=",
-            "-c tcp_keepalives_count=",
-            "-c TimeZone=UTC",
-        ] {
-            assert!(options.contains(expected), "{expected} missing: {options}");
-        }
+        let url_options = "-csearch_path=tenant -cstatement_timeout=7s";
+        let statement_pos = options
+            .find("-c statement_timeout=")
+            .unwrap_or_else(|| panic!("default statement_timeout missing: {options}"));
+        let idle_pos = options
+            .find("-c idle_in_transaction_session_timeout=")
+            .unwrap_or_else(|| {
+                panic!("default idle_in_transaction_session_timeout missing: {options}")
+            });
+        let url_pos = options
+            .find(url_options)
+            .unwrap_or_else(|| panic!("URL options missing: {options}"));
+        assert!(statement_pos < url_pos, "{options}");
+        assert!(idle_pos < url_pos, "{options}");
+        assert!(options.ends_with(url_options), "{options}");
+        assert!(!options.contains("TimeZone"), "{options}");
+        assert!(!options.contains("tcp_keepalives"), "{options}");
     }
 
-    /// A migration, activation, operator-tool, or retention pool carries no
-    /// session timeout: activation builds indexes, and retention bounds its
-    /// own statements.
+    /// A migration, activation, or operator-tool pool carries no session
+    /// timeout: activation builds indexes that can outlast a request bound.
     #[test]
     fn a_small_pool_carries_no_session_timeout() {
         let (small, _) = driver_config(

@@ -489,14 +489,6 @@ pub async fn assemble(
         config.database.pool.as_ref(),
     )
     .map_err(database_step("runtime database configuration"))?;
-    // The sweep bounds its own statements, so it keeps off the request
-    // pool and its session timeouts.
-    let retention_store = PostgresStore::connect_runtime_maintenance(
-        &config.database.as_database_config(),
-        &secrets,
-        config.development_witness(),
-    )
-    .map_err(database_step("runtime database configuration"))?;
     activation::check_runtime(
         &store,
         config.database_id(),
@@ -602,7 +594,7 @@ pub async fn assemble(
             config.posture_report().posture(),
         ),
         worker,
-        retention: RetentionSweep::new(retention_store, audit, config.retention, metrics),
+        retention: RetentionSweep::new(store, audit, config.retention, metrics),
     })
 }
 
