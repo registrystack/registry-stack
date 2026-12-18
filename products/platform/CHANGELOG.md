@@ -5,12 +5,20 @@
 - `registry-platform-dispatch` (`DispatchWorker`) and `registry-platform-hooks`
   (`DeliveryWorker`) now run lapsed-lease recovery and undispatched-job expiry
   sweeps on a periodic maintenance cadence (immediately on the first tick, then
-  at most once every 2 seconds across all worker lanes, configurable via
+  at most once every 2 seconds across all worker lanes, draining up to 64
+  lapsed leases and 64 expired jobs per maintenance run, configurable via
   `with_maintenance_interval`) instead of on every claim transaction. Direct
   `Dispatcher::claim`, `Dispatcher::dispatch_once`, and
   `DeliveryService::deliver_once` calls continue to run maintenance by default,
   and due jobs whose own captured policy has expired are still expired inline
   without being leased.
+- Reference PostgreSQL deployment (`deploy/postgres/postgres.yaml`) sets a
+  memory request of `1 GiB` and a memory limit of `4 GiB` (with `256 MiB`
+  `/dev/shm` and `/tmp`, `max_connections=200`, `shared_buffers=512MB`,
+  `effective_cache_size=2GB`, `random_page_cost=1.1`, and `jit=off`); applying
+  this manifest restarts the single PostgreSQL pod. The business-registration
+  Compose example adds matching `256m` `shm_size` and PostgreSQL defaults
+  (`shared_buffers=256MB`, `effective_cache_size=1GB`).
 - The webhook `DeliveryWorker` now drains back-to-back deliverable hooks
   without sleeping `WORKER_POLL_INTERVAL` between deliveries, keeping the
   100 ms sleep on idle polls and errors.
