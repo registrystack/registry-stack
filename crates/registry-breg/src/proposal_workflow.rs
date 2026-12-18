@@ -688,7 +688,7 @@ impl FrozenApplicationPreconditions {
             .evidence_timestamp_inputs
             .as_ref()
             .is_some_and(|timestamps| {
-                let read = crate::commit_evidence::requirement_inputs(&self.evidence);
+                let read = crate::model::CompiledCommitEvidence::requirement_inputs(&self.evidence);
                 timestamps
                     .iter()
                     .any(|input| !read.contains(input.as_str()))

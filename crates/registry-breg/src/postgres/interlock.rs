@@ -2895,6 +2895,7 @@ async fn reviewed_migration_progress_in(
 /// The activation transaction's work: closed catalog verification, the
 /// applied ledger outcome, and the registry state transition. Answers the
 /// supersession record of every import authority the activation retired.
+#[allow(clippy::too_many_arguments)] // Proposal carry needs the verified predecessor and statements beside the ledger inputs.
 async fn finish_proposal_activation_in(
     transaction: &tokio_postgres::Transaction<'_>,
     registry: &CompiledRegistry,

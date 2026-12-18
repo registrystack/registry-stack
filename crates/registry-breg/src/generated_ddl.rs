@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 
 #[path = "proposal_ddl.rs"]
 mod proposal;
+#[cfg(feature = "runtime")]
 pub(crate) use proposal::caller_write_fields;
 
 use crate::contract::{

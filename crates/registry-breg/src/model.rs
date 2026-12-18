@@ -400,6 +400,20 @@ pub struct CompiledCommitEvidence {
     pub requires: Vec<CompiledCommitEvidenceRequirement>,
 }
 
+impl CompiledCommitEvidence {
+    /// The inputs the requirements of `guards` compare an output with.
+    pub(crate) fn requirement_inputs(guards: &[Self]) -> BTreeSet<&str> {
+        guards
+            .iter()
+            .flat_map(|guard| &guard.requires)
+            .filter_map(|requirement| match &requirement.expected {
+                CompiledCommitEvidenceExpected::FromInput { input } => Some(input.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledCommitEvidenceSubject {
