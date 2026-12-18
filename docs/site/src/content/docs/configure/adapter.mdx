@@ -333,12 +333,16 @@ The optional payment module in `registry-adapter` mounts collection, disbursemen
 - Collection: development-only against the synthetic `simulator` provider (`simulation: true`, non-simulator providers are refused with `adapter.payment.collection-simulation-only`). Reserves one attempt per institution, service, bill, and bill version, binds BReg before dispatch, and derives receipts only from confirmed observations matching the full bill tuple.
 - Disbursement: binds the approved BReg instruction before dispatch. Uncertain submissions stay held for read-only `reconcile` lookup (no `retry-same`). Pass every pinned provider pack via `--payment-provider-pack` on `adapter serve` (and `--provider-pack` on `adapterctl payments check`).
 - Mifos Payment Hub EE (`mifos-legacy-signature`): create the request-signing key non-exportable inside Transit and import only the provider's public key for response verification (both SPKI-pinned). Enable bearer authorisation on Payment Hub EE channel and operations apps (shipped disabled by default) before relying on the Operations credential, and drain all `Bound` attempts before raising Transit's `min_encryption_version`. Run a sandbox disbursement before enabling live transfers.
+- Registry identities: `registry.credentialRef` and `credentialIdentity` read bills, and act for the binding and receipt Actions unless `bindCredential` or `receiptCredential` gives that Action its own pair. Once both have their own pairs, narrow the shared credential to bill reads.
+- Simulator return URL: an optional `returnUrl` in the simulator connection is sent as `X-Return-URL`, so the simulator holds the collection pending until the payer decides at its hosted page. It has no query, and a retry sends the URL the attempt started with. Opening checkout from the typed payment API is not available yet.
 - Custody: retained attempts keep their original provider bindings and pinned pack (keep older packs loaded until retained work settles). Payment attempts never expire automatically and are untouched by facade response-retention sweeps: protect their PostgreSQL storage and backups accordingly.
 
 {/* Evidence: crates/registry-adapter/src/payments/config.rs COLLECTION_SIMULATION_ONLY;
     crates/registry-adapter/tests/payment_config.rs live_mifos_collections_are_refused_as_simulation_only;
     crates/registry-adapter/src/payments/g2p_model.rs mifos-legacy-signature;
     crates/registry-adapter/tests/g2p_provider.rs real_openbao_transit_signs_requests_and_refuses_a_changed_response;
+    crates/registry-adapter/src/payments/config.rs RegistryBinding::credential;
+    crates/registry-payment-simulator-connector/tests/profile.rs the_configured_return_url_is_sent_as_x_return_url_and_omitted_otherwise;
     products/adapter/scripts/check_dependency_direction.py. */}
 
 ### Trace a payment request

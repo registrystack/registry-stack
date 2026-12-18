@@ -581,6 +581,10 @@
         "bindAction": {
           "type": "string"
         },
+        "bindCredential": {
+          "$ref": "#/$defs/RegistryCredential",
+          "description": "Credential for the binding Action. Omitted means `credentialRef`."
+        },
         "bindProfile": {
           "type": "string"
         },
@@ -588,13 +592,18 @@
           "type": "string"
         },
         "credentialRef": {
-          "$ref": "#/$defs/SecretReference"
+          "$ref": "#/$defs/SecretReference",
+          "description": "The BReg credential for bill reads, and for an Action that names no\ncredential of its own."
         },
         "readProfile": {
           "type": "string"
         },
         "receiptAction": {
           "type": "string"
+        },
+        "receiptCredential": {
+          "$ref": "#/$defs/RegistryCredential",
+          "description": "Credential for the receipt Action. Omitted means `credentialRef`."
         },
         "receiptProfile": {
           "type": "string"
@@ -615,6 +624,23 @@
         "receiptProfile",
         "bindAction",
         "receiptAction",
+        "credentialRef",
+        "credentialIdentity"
+      ],
+      "type": "object"
+    },
+    "RegistryCredential": {
+      "additionalProperties": false,
+      "description": "One BReg credential reference and the logical identity it acts as. Both\nmembers are required, so a half-written block is refused at load.",
+      "properties": {
+        "credentialIdentity": {
+          "type": "string"
+        },
+        "credentialRef": {
+          "$ref": "#/$defs/SecretReference"
+        }
+      },
+      "required": [
         "credentialRef",
         "credentialIdentity"
       ],
@@ -652,6 +678,10 @@
           "minLength": 1,
           "pattern": "^[\\x21-\\x7e]+$",
           "type": "string"
+        },
+        "returnUrl": {
+          "$ref": "#/$defs/Url",
+          "description": "Where the simulator's hosted payment page returns the payer's browser\nafter Pay, Decline or Cancel. A collection sent with it waits for the\npayer instead of advancing on its own. Omitted means no return\naddress is sent and the simulator advances the collection itself.\nOnly the operator sets it; it carries no query, because the simulator\nappends its own."
         },
         "tenant": {
           "maxLength": 20,

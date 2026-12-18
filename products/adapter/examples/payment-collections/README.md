@@ -42,7 +42,12 @@ the authoritative bill or disbursement instruction.
 The provider token identifies the synthetic producer. The BReg token belongs
 to `payment-adapter`, with `registry:payment-attempt:bind` and
 `registry:payment-receipt:report` scopes and `payment-processing` purpose.
-Keep that credential separate from Coordinator and citizens. The example
+Keep that credential separate from Coordinator and citizens. To bind and
+report as two BReg clients, uncomment `bindCredential` and `receiptCredential`
+and issue `payment-binder` a token with only the bind scope and
+`payment-reporter` a token with only the receipt scope. Then narrow the shared
+credential to bill reads. `adapterctl payments check` lists the identity each operation
+uses. The example
 names secret references, never token values. The runtime supervisor must
 renew externally supplied bearer tokens at those references; the host
 resolves them on each exchange. Rotation must preserve the original logical
@@ -196,6 +201,9 @@ Coordinator, and uses loopback relays to lose selected responses after the
 upstream effect has happened. It checks original-binding recovery after
 configuration changes, exact amount correlation, caller isolation, unpaid
 issuance refusal, one receipt and one issuance, and the failed-attempt hold.
+Bind and receipt run with the fixture's `payment-binder` and
+`payment-reporter` credentials, and the runner asserts from the BReg relay
+that every bind carried the binder's token and every receipt the reporter's.
 It also exercises Coordinator's native `reconcile`, named completion, and
 `retry-same` against those processes, and verifies that extending configuration
 cannot reopen an expired attempt's original replay window.

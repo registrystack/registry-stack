@@ -22,6 +22,7 @@ fn collection_intent_names_only_the_authoritative_bill() {
         "tenant",
         "biller",
         "receiptAction",
+        "returnUrl",
     ] {
         let mut value = serde_json::to_value(&intent).unwrap();
         value[extra] = json!("caller-owned");

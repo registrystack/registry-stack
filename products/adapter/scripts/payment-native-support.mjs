@@ -208,7 +208,9 @@ export async function relay(origin) {
       let raw = Buffer.from(await upstream.arrayBuffer()); assert(raw.length <= 1048576);
       if (request.method === 'POST') records.push({ path: request.url.split('?')[0], key: request.headers['idempotency-key'] ?? null,
         bodyHash: hash(body), tenant: request.headers['x-platform-tenantid'] ?? null,
-        biller: request.headers['x-billerid'] ?? null, status: upstream.status });
+        biller: request.headers['x-billerid'] ?? null, status: upstream.status,
+        // The bearer's digest, never the token, says which client called.
+        bearer: request.headers.authorization ? hash(request.headers.authorization) : null });
       const path = request.url.split('?')[0];
       if (request.method === 'POST' && upstream.ok && drops.delete(path)) {
         if (path.startsWith('/v1/actions/')) failRead = true;

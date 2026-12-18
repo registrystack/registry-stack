@@ -175,9 +175,10 @@ write_jwt() {
 	local purpose=$3
 	local scopes=$4
 	local output=$5
+	local institution=${6:-}
 	local signing_input="$output.signing-input"
 	local signature="$output.signature"
-	python3 - "$issuer" "$audience" "$client_id" "$principal" "$purpose" "$scopes" "$signing_input" <<'PY'
+	python3 - "$issuer" "$audience" "$client_id" "$principal" "$purpose" "$scopes" "$institution" "$signing_input" <<'PY'
 import base64
 import json
 import secrets
@@ -189,7 +190,7 @@ def b64(value):
     encoded = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
     return base64.urlsafe_b64encode(encoded).rstrip(b"=").decode("ascii")
 
-issuer, audience, client_id, principal, purpose, scopes, output = sys.argv[1:]
+issuer, audience, client_id, principal, purpose, scopes, institution, output = sys.argv[1:]
 now = int(time.time())
 claims = {
     "aud": audience,
@@ -204,6 +205,8 @@ claims = {
     "scope": scopes,
     "sub": principal,
 }
+if institution:
+    claims["registry_institution"] = institution
 header = {"alg": "EdDSA", "kid": "payment-fee-issuer", "typ": "JWT"}
 Path(output).write_text(f"{b64(header)}.{b64(claims)}", encoding="ascii")
 PY
@@ -227,13 +230,13 @@ write_jwt issuance-service synthetic-issuance-service service-issuance \
 write_jwt issuance-service synthetic-issuance-service service-issuance \
 	'registry:paid-service:issue' "$secrets/issuance-service-issue-token"
 write_jwt payment-adapter synthetic-payment-adapter payment-processing \
-	'registry:payment-attempt:bind registry:payment-receipt:report' "$secrets/payment-adapter-token"
-write_jwt payment-adapter synthetic-payment-adapter payment-processing \
-	'registry:payment-attempt:bind' "$secrets/payment-adapter-bind-token"
-write_jwt payment-adapter synthetic-payment-adapter payment-processing \
-	'registry:payment-receipt:report' "$secrets/payment-adapter-report-token"
+	'registry:payment-attempt:bind registry:payment-receipt:report' "$secrets/payment-adapter-token" institution-a
+write_jwt payment-binder synthetic-payment-binder payment-processing \
+	'registry:payment-attempt:bind' "$secrets/payment-binder-token" institution-a
+write_jwt payment-reporter synthetic-payment-reporter payment-processing \
+	'registry:payment-receipt:report' "$secrets/payment-reporter-token" institution-a
 write_jwt payment-adapter synthetic-unauthorized-adapter payment-processing \
-	'' "$secrets/payment-adapter-unauthorized-token"
+	'' "$secrets/payment-adapter-unauthorized-token" institution-a
 write_jwt service-coordinator synthetic-coordinator service-orchestration \
 	'registry:fee-bill:read' "$secrets/service-coordinator-token"
 
@@ -286,7 +289,8 @@ authentication:
         accessTokenType: JWT
         scopeClaim: scope
         scopeSeparator: " "
-        allowedClients: [issuance-service, payment-adapter, service-coordinator]
+        allowedClients: [issuance-service, payment-adapter, payment-binder, payment-reporter, service-coordinator]
+        actorKind: service
         maximumTokenLifetimeSeconds: 7200
         leewayMilliseconds: 60000
         jwksCache: {cacheTtlSeconds: 600, negativeCacheTtlSeconds: 60, refreshCooldownSeconds: 30, maximumDocumentBytes: 65536, attemptTimeoutMilliseconds: 5000, outageToleranceSeconds: 0}
@@ -308,35 +312,40 @@ apiVersion: id.registrystack.org/formats/breg/schema-test-credentials/v1
 kind: BRegSchemaTestCredentials
 bindings:
   - {journeyId: exact-fee-before-issuance, stepId: create-authoritative-bill, credential: {type: bearer, tokenRef: secret:file/issuance-service-create-token}}
-  - {journeyId: exact-fee-before-issuance, stepId: capture-bill-condition-after-create, credential: {type: bearer, tokenRef: secret:file/payment-adapter-bind-token}}
+  - {journeyId: exact-fee-before-issuance, stepId: capture-bill-condition-after-create, credential: {type: bearer, tokenRef: secret:file/payment-binder-token}}
   - {journeyId: exact-fee-before-issuance, stepId: capture-issue-condition-after-create, credential: {type: bearer, tokenRef: secret:file/issuance-service-issue-token}}
   - {journeyId: exact-fee-before-issuance, stepId: fresh-workflow-cannot-create-another-bill, credential: {type: bearer, tokenRef: secret:file/issuance-service-create-token}}
   - {journeyId: exact-fee-before-issuance, stepId: issue-before-payment-is-refused, credential: {type: bearer, tokenRef: secret:file/issuance-service-issue-token}}
   - {journeyId: exact-fee-before-issuance, stepId: missing-scope-cannot-bind-attempt, credential: {type: bearer, tokenRef: secret:file/payment-adapter-unauthorized-token}}
-  - {journeyId: exact-fee-before-issuance, stepId: changed-version-cannot-bind, credential: {type: bearer, tokenRef: secret:file/payment-adapter-bind-token}}
-  - {journeyId: exact-fee-before-issuance, stepId: changed-digest-cannot-bind, credential: {type: bearer, tokenRef: secret:file/payment-adapter-bind-token}}
-  - {journeyId: exact-fee-before-issuance, stepId: bind-exact-payment-attempt, credential: {type: bearer, tokenRef: secret:file/payment-adapter-bind-token}}
-  - {journeyId: exact-fee-before-issuance, stepId: capture-bill-condition-after-bind, credential: {type: bearer, tokenRef: secret:file/payment-adapter-report-token}}
-  - {journeyId: exact-fee-before-issuance, stepId: recover-exact-binding, credential: {type: bearer, tokenRef: secret:file/payment-adapter-bind-token}}
-  - {journeyId: exact-fee-before-issuance, stepId: capture-bind-condition-after-bind, credential: {type: bearer, tokenRef: secret:file/payment-adapter-bind-token}}
+  - {journeyId: exact-fee-before-issuance, stepId: missing-scope-refusal-is-the-same-for-a-missing-bill, credential: {type: bearer, tokenRef: secret:file/payment-adapter-unauthorized-token}}
+  - {journeyId: exact-fee-before-issuance, stepId: changed-version-cannot-bind, credential: {type: bearer, tokenRef: secret:file/payment-binder-token}}
+  - {journeyId: exact-fee-before-issuance, stepId: changed-digest-cannot-bind, credential: {type: bearer, tokenRef: secret:file/payment-binder-token}}
+  - {journeyId: exact-fee-before-issuance, stepId: bind-exact-payment-attempt, credential: {type: bearer, tokenRef: secret:file/payment-binder-token}}
+  - {journeyId: exact-fee-before-issuance, stepId: capture-bill-condition-after-bind, credential: {type: bearer, tokenRef: secret:file/payment-reporter-token}}
+  - {journeyId: exact-fee-before-issuance, stepId: recover-exact-binding, credential: {type: bearer, tokenRef: secret:file/payment-binder-token}}
+  - {journeyId: exact-fee-before-issuance, stepId: capture-bind-condition-after-bind, credential: {type: bearer, tokenRef: secret:file/payment-binder-token}}
   - {journeyId: exact-fee-before-issuance, stepId: capture-issue-condition-after-bind, credential: {type: bearer, tokenRef: secret:file/issuance-service-issue-token}}
-  - {journeyId: exact-fee-before-issuance, stepId: pending-or-unknown-cannot-bind-second-attempt, credential: {type: bearer, tokenRef: secret:file/payment-adapter-bind-token}}
+  - {journeyId: exact-fee-before-issuance, stepId: pending-or-unknown-cannot-bind-second-attempt, credential: {type: bearer, tokenRef: secret:file/payment-binder-token}}
   - {journeyId: exact-fee-before-issuance, stepId: pending-or-unknown-cannot-issue, credential: {type: bearer, tokenRef: secret:file/issuance-service-issue-token}}
   - {journeyId: exact-fee-before-issuance, stepId: missing-scope-cannot-report-receipt, credential: {type: bearer, tokenRef: secret:file/payment-adapter-unauthorized-token}}
-  - {journeyId: exact-fee-before-issuance, stepId: changed-bill-fact-cannot-report-receipt, credential: {type: bearer, tokenRef: secret:file/payment-adapter-report-token}}
-  - {journeyId: exact-fee-before-issuance, stepId: changed-amount-cannot-report-receipt, credential: {type: bearer, tokenRef: secret:file/payment-adapter-report-token}}
-  - {journeyId: exact-fee-before-issuance, stepId: changed-attempt-cannot-report-receipt, credential: {type: bearer, tokenRef: secret:file/payment-adapter-report-token}}
-  - {journeyId: exact-fee-before-issuance, stepId: changed-provider-binding-cannot-report-receipt, credential: {type: bearer, tokenRef: secret:file/payment-adapter-report-token}}
-  - {journeyId: exact-fee-before-issuance, stepId: simulation-mode-cannot-change-at-receipt, credential: {type: bearer, tokenRef: secret:file/payment-adapter-report-token}}
-  - {journeyId: exact-fee-before-issuance, stepId: record-exact-synthetic-receipt, credential: {type: bearer, tokenRef: secret:file/payment-adapter-report-token}}
-  - {journeyId: exact-fee-before-issuance, stepId: recover-exact-receipt, credential: {type: bearer, tokenRef: secret:file/payment-adapter-report-token}}
-  - {journeyId: exact-fee-before-issuance, stepId: read-exact-receipt-after-lost-acknowledgement, credential: {type: bearer, tokenRef: secret:file/payment-adapter-report-token}}
+  - {journeyId: exact-fee-before-issuance, stepId: changed-bill-fact-cannot-report-receipt, credential: {type: bearer, tokenRef: secret:file/payment-reporter-token}}
+  - {journeyId: exact-fee-before-issuance, stepId: changed-amount-cannot-report-receipt, credential: {type: bearer, tokenRef: secret:file/payment-reporter-token}}
+  - {journeyId: exact-fee-before-issuance, stepId: changed-attempt-cannot-report-receipt, credential: {type: bearer, tokenRef: secret:file/payment-reporter-token}}
+  - {journeyId: exact-fee-before-issuance, stepId: changed-provider-binding-cannot-report-receipt, credential: {type: bearer, tokenRef: secret:file/payment-reporter-token}}
+  - {journeyId: exact-fee-before-issuance, stepId: simulation-mode-cannot-change-at-receipt, credential: {type: bearer, tokenRef: secret:file/payment-reporter-token}}
+  - {journeyId: exact-fee-before-issuance, stepId: record-exact-synthetic-receipt, credential: {type: bearer, tokenRef: secret:file/payment-reporter-token}}
+  - {journeyId: exact-fee-before-issuance, stepId: recover-exact-receipt, credential: {type: bearer, tokenRef: secret:file/payment-reporter-token}}
+  - {journeyId: exact-fee-before-issuance, stepId: read-exact-receipt-after-lost-acknowledgement, credential: {type: bearer, tokenRef: secret:file/payment-reporter-token}}
   - {journeyId: exact-fee-before-issuance, stepId: capture-bill-condition-after-receipt, credential: {type: bearer, tokenRef: secret:file/issuance-service-issue-token}}
-  - {journeyId: exact-fee-before-issuance, stepId: capture-receipt-condition-after-receipt, credential: {type: bearer, tokenRef: secret:file/payment-adapter-report-token}}
-  - {journeyId: exact-fee-before-issuance, stepId: new-request-identity-cannot-replace-receipt, credential: {type: bearer, tokenRef: secret:file/payment-adapter-report-token}}
+  - {journeyId: exact-fee-before-issuance, stepId: capture-receipt-condition-after-receipt, credential: {type: bearer, tokenRef: secret:file/payment-reporter-token}}
+  - {journeyId: exact-fee-before-issuance, stepId: new-request-identity-cannot-replace-receipt, credential: {type: bearer, tokenRef: secret:file/payment-reporter-token}}
   - {journeyId: exact-fee-before-issuance, stepId: issue-after-exact-receipt, credential: {type: bearer, tokenRef: secret:file/issuance-service-issue-token}}
   - {journeyId: exact-fee-before-issuance, stepId: capture-bill-condition-after-issuance, credential: {type: bearer, tokenRef: secret:file/issuance-service-issue-token}}
   - {journeyId: exact-fee-before-issuance, stepId: issuance-is-single-use, credential: {type: bearer, tokenRef: secret:file/issuance-service-issue-token}}
+  - {journeyId: adapter-clients-stay-inside-their-institution, stepId: create-bill-for-another-institution, credential: {type: bearer, tokenRef: secret:file/issuance-service-create-token}}
+  - {journeyId: adapter-clients-stay-inside-their-institution, stepId: binder-cannot-read-another-institution-bill, credential: {type: bearer, tokenRef: secret:file/payment-binder-token}}
+  - {journeyId: adapter-clients-stay-inside-their-institution, stepId: binder-cannot-bind-another-institution-bill, credential: {type: bearer, tokenRef: secret:file/payment-binder-token}}
+  - {journeyId: adapter-clients-stay-inside-their-institution, stepId: reporter-cannot-read-another-institution-bill, credential: {type: bearer, tokenRef: secret:file/payment-reporter-token}}
 EOF
 
 run_json() {
@@ -447,32 +456,40 @@ while time.time() < deadline:
 raise SystemExit(f"readiness did not reach 200; last status was {last}")
 PY
 
-python3 - "$base_url" "$secrets/service-coordinator-token" "$reports/authorization-probes.json" <<'PY'
+python3 - "$base_url" "$secrets/service-coordinator-token" "$secrets/payment-binder-token" "$secrets/payment-reporter-token" "$reports/authorization-probes.json" <<'PY'
 import json
 import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
 
-base_url, coordinator_token_file, output = sys.argv[1:]
-coordinator_token = Path(coordinator_token_file).read_text(encoding="ascii").strip()
-paths = [
-    "/v1/actions/bind-payment-attempt?accessProfile=payment-adapter-binder",
-    "/v1/actions/record-payment-receipt?accessProfile=payment-adapter-reporter",
-]
+base_url, coordinator_token_file, binder_token_file, reporter_token_file, output = sys.argv[1:]
+
+def token(path):
+    return Path(path).read_text(encoding="ascii").strip()
+
+bind_path = "/v1/actions/bind-payment-attempt?accessProfile=payment-adapter-binder"
+receipt_path = "/v1/actions/record-payment-receipt?accessProfile=payment-adapter-reporter"
+paths = [bind_path, receipt_path]
 results = []
-for actor, token, expected in [
-    ("service-coordinator", coordinator_token, 404),
-    ("unauthenticated-citizen", None, 401),
+# The split Adapter clients each reach only their own Action: the binder
+# cannot report a receipt and the reporter cannot bind. Admission refuses
+# these callers before any target is read, so the answer is the same whether
+# or not a bill exists.
+for actor, bearer, expected, actor_paths in [
+    ("service-coordinator", token(coordinator_token_file), 403, paths),
+    ("unauthenticated-citizen", None, 401, paths),
+    ("payment-binder", token(binder_token_file), 403, [receipt_path]),
+    ("payment-reporter", token(reporter_token_file), 403, [bind_path]),
 ]:
-    for path in paths:
+    for path in actor_paths:
         headers = {
             "Accept": "application/json",
             "Content-Type": "application/json",
             "Idempotency-Key": f"probe-{actor}-{len(results)}",
         }
-        if token is not None:
-            headers["Authorization"] = f"Bearer {token}"
+        if bearer is not None:
+            headers["Authorization"] = f"Bearer {bearer}"
         request = urllib.request.Request(base_url + path, data=b"{}", method="POST", headers=headers)
         try:
             with urllib.request.urlopen(request, timeout=10) as response:
@@ -485,8 +502,8 @@ for actor, token, expected in [
             problem_code = json.loads(body).get("code")
         except (json.JSONDecodeError, UnicodeDecodeError, AttributeError):
             problem_code = None
-        if actor == "service-coordinator" and problem_code != "resource.not-found":
-            raise SystemExit("coordinator probe did not conceal the Adapter Action")
+        if bearer is not None and problem_code != "profile.not-authorized":
+            raise SystemExit(f"{actor} probe was not refused at admission")
         results.append({"actor": actor, "path": path, "status": status, "problemCode": problem_code})
 Path(output).write_text(json.dumps({"ok": True, "probes": results}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY
@@ -527,6 +544,8 @@ document = {
     "issue": {"action": "issue-paid-service", "profile": "service-issuer", "path": "/v1/actions/issue-paid-service?accessProfile=service-issuer"},
     "credentials": {
         "paymentAdapter": str(root / "secrets/payment-adapter-token"),
+        "paymentBinder": str(root / "secrets/payment-binder-token"),
+        "paymentReporter": str(root / "secrets/payment-reporter-token"),
         "issuanceService": str(root / "secrets/issuance-service-token"),
         "serviceCoordinator": str(root / "secrets/service-coordinator-token"),
     },

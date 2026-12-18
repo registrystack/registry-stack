@@ -6713,7 +6713,7 @@
       },
       "artifact": {
         "path": "products/adapter/schemas/payments.v1alpha1.schema.json",
-        "sha256": "7db3722a3c6498de2b045b972968e13e906a3a52b352db1aaf9812edcb27cbe4",
+        "sha256": "507f14c64e812d022852b4937e3141c1c17714bba882b87976a69a0041c3a402",
         "mediaType": "application/schema+json"
       }
     },

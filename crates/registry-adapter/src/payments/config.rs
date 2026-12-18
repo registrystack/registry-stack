@@ -240,8 +240,69 @@ pub struct RegistryBinding {
     pub receipt_profile: String,
     pub bind_action: String,
     pub receipt_action: String,
+    /// The BReg credential for bill reads, and for an Action that names no
+    /// credential of its own.
     pub credential_ref: SecretReference,
     pub credential_identity: String,
+    /// Credential for the binding Action. Omitted means `credentialRef`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind_credential: Option<RegistryCredential>,
+    /// Credential for the receipt Action. Omitted means `credentialRef`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_credential: Option<RegistryCredential>,
+}
+
+/// One BReg credential reference and the logical identity it acts as. Both
+/// members are required, so a half-written block is refused at load.
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RegistryCredential {
+    pub credential_ref: SecretReference,
+    pub credential_identity: String,
+}
+
+/// The BReg operations the payment host performs, each under its own
+/// configured credential.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegistryOperation {
+    Read,
+    Bind,
+    Receipt,
+}
+
+impl RegistryOperation {
+    pub const ALL: [Self; 3] = [Self::Read, Self::Bind, Self::Receipt];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Bind => "bind",
+            Self::Receipt => "receipt",
+        }
+    }
+}
+
+impl RegistryBinding {
+    /// The credential reference and logical identity that act for one
+    /// operation: its own block when configured, otherwise the shared pair,
+    /// which always reads.
+    pub fn credential(&self, operation: RegistryOperation) -> (&SecretReference, &str) {
+        let own = match operation {
+            RegistryOperation::Read => None,
+            RegistryOperation::Bind => self.bind_credential.as_ref(),
+            RegistryOperation::Receipt => self.receipt_credential.as_ref(),
+        };
+        own.map_or(
+            (&self.credential_ref, self.credential_identity.as_str()),
+            |credential| {
+                (
+                    &credential.credential_ref,
+                    credential.credential_identity.as_str(),
+                )
+            },
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -401,6 +462,9 @@ impl PaymentBinding {
             || !text(&registry.bind_profile, 128)
             || !text(&registry.receipt_profile, 128)
             || !text(&registry.credential_identity, 128)
+            || RegistryOperation::ALL
+                .iter()
+                .any(|operation| !text(registry.credential(*operation).1, 128))
             || !local_id(&registry.record_route)
             || !local_id(&registry.record_type)
             || !local_id(&registry.bind_action)

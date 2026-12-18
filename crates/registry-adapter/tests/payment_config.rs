@@ -653,3 +653,146 @@ fn disbursement_configuration_loads_in_both_postures() {
         assert!(loaded.posture.settings().is_empty());
     }
 }
+
+fn split_identities() -> Value {
+    let mut value = config();
+    let registry = &mut value["connections"][0]["binding"]["registry"];
+    registry["bindCredential"] = json!({
+        "credentialRef": "secret:env/PAYMENT_BINDER_TOKEN", "credentialIdentity": "payment-binder"
+    });
+    registry["receiptCredential"] = json!({
+        "credentialRef": "secret:env/PAYMENT_REPORTER_TOKEN", "credentialIdentity": "payment-reporter"
+    });
+    value
+}
+
+#[test]
+fn each_registry_operation_takes_its_own_identity_or_the_shared_pair() {
+    use registry_adapter::payments::config::RegistryOperation;
+    let single: PaymentsConfig = serde_json::from_value(config()).unwrap();
+    let registry = &single.connections[0].binding.registry;
+    for operation in RegistryOperation::ALL {
+        let (reference, identity) = registry.credential(operation);
+        assert_eq!(reference.as_str(), "secret:env/PAYMENT_REPORTER_TOKEN");
+        assert_eq!(identity, "payment-adapter");
+    }
+    let split: PaymentsConfig = serde_json::from_value(split_identities()).unwrap();
+    assert!(split.validate(development().as_ref()).is_ok());
+    let registry = &split.connections[0].binding.registry;
+    let selected = RegistryOperation::ALL.map(|operation| {
+        let (reference, identity) = registry.credential(operation);
+        (reference.as_str().to_owned(), identity.to_owned())
+    });
+    assert_eq!(
+        selected,
+        [
+            (
+                "secret:env/PAYMENT_REPORTER_TOKEN".to_owned(),
+                "payment-adapter".to_owned()
+            ),
+            (
+                "secret:env/PAYMENT_BINDER_TOKEN".to_owned(),
+                "payment-binder".to_owned()
+            ),
+            (
+                "secret:env/PAYMENT_REPORTER_TOKEN".to_owned(),
+                "payment-reporter".to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn an_unsplit_binding_keeps_its_retained_revision() {
+    let original: PaymentsConfig = serde_json::from_value(config()).unwrap();
+    let binding = &original.connections[0].binding;
+    let serialized = serde_json::to_value(binding).unwrap();
+    for member in ["bindCredential", "receiptCredential"] {
+        assert!(serialized["registry"].get(member).is_none(), "{member}");
+    }
+    let split: PaymentsConfig = serde_json::from_value(split_identities()).unwrap();
+    assert_ne!(
+        binding.revision(development().as_ref()).unwrap(),
+        split.connections[0]
+            .binding
+            .revision(development().as_ref())
+            .unwrap(),
+        "the identities an attempt acts as are part of its frozen binding"
+    );
+}
+
+#[test]
+fn an_incomplete_or_invalid_operation_identity_is_refused_before_dispatch() {
+    use registry_adapter::payments::config::{API_VERSION, KIND};
+    use registry_platform_config::{
+        DeclaredPosture, Posture, PostureSource, RuntimeConfigLoader, RuntimeEnvelope,
+    };
+    let loader = RuntimeConfigLoader::new(
+        RuntimeEnvelope {
+            api_version: API_VERSION,
+            kind: KIND,
+        },
+        DeclaredPosture {
+            posture: Posture::Development,
+            source: PostureSource::Flag,
+        },
+    );
+    for (block, missing) in [
+        ("bindCredential", "credentialIdentity"),
+        ("receiptCredential", "credentialRef"),
+    ] {
+        let mut document = split_identities();
+        document["apiVersion"] = json!(API_VERSION);
+        document["kind"] = json!(KIND);
+        document["connections"][0]["binding"]["registry"][block] =
+            json!({"credentialRef": "secret:env/ONE_TOKEN", "credentialIdentity": "one"});
+        document["connections"][0]["binding"]["registry"][block]
+            .as_object_mut()
+            .unwrap()
+            .remove(missing);
+        let Err(refusal) = loader.parse_str::<PaymentsConfig>(&document.to_string(), |_| None)
+        else {
+            panic!("a {block} block without {missing} must be refused");
+        };
+        assert!(
+            refusal.diagnostics().iter().any(|diagnostic| diagnostic
+                .path
+                .starts_with(&format!("/connections/0/binding/registry/{block}"))),
+            "{block}: {:?}",
+            refusal
+                .diagnostics()
+                .iter()
+                .map(|diagnostic| (&diagnostic.code, &diagnostic.path))
+                .collect::<Vec<_>>()
+        );
+    }
+    let mut blank = split_identities();
+    blank["connections"][0]["binding"]["registry"]["bindCredential"]["credentialIdentity"] =
+        json!("two words");
+    assert_eq!(refusal(blank).code(), "adapter.payment.configuration");
+    let mut inline = split_identities();
+    inline["connections"][0]["binding"]["registry"]["receiptCredential"]["credentialRef"] =
+        json!("plain-token-value");
+    assert!(serde_json::from_value::<PaymentsConfig>(inline).is_err());
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn the_schema_accepts_complete_operation_identities_and_refuses_partial_ones() {
+    let schema = serde_json::to_value(schemars::schema_for!(PaymentsConfig)).unwrap();
+    let compiled = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&schema)
+        .unwrap();
+    assert!(compiled.is_valid(&split_identities()));
+    let mut partial = split_identities();
+    partial["connections"][0]["binding"]["registry"]["bindCredential"]
+        .as_object_mut()
+        .unwrap()
+        .remove("credentialRef");
+    assert!(!compiled.is_valid(&partial));
+    let mut unknown = split_identities();
+    unknown["connections"][0]["binding"]["registry"]["binderCredential"] =
+        json!({"credentialRef": "secret:env/X", "credentialIdentity": "x"});
+    assert!(!compiled.is_valid(&unknown));
+}

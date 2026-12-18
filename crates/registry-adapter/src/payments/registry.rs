@@ -2,7 +2,7 @@
 //! Restricted BReg bill reads and exact prepared Actions through its public client.
 
 use super::{
-    config::{PaymentBinding, RegistryBinding},
+    config::{PaymentBinding, RegistryBinding, RegistryOperation},
     model::{Attempt, BillSnapshot, PreparedRegistryAction},
 };
 use async_trait::async_trait;
@@ -185,11 +185,22 @@ impl BregBridge {
             peer_policy,
         }
     }
-    fn client(&self, binding: &RegistryBinding) -> Result<BaseRegistryClient, Error> {
-        let secret = self
-            .resolver
-            .resolve(binding.credential_ref.as_str())
-            .map_err(|_| Error::Unavailable)?;
+    /// A client acting as the credential configured for this one operation.
+    fn client(
+        &self,
+        binding: &RegistryBinding,
+        operation: RegistryOperation,
+    ) -> Result<BaseRegistryClient, Error> {
+        let (reference, _) = binding.credential(operation);
+        let secret = self.resolver.resolve(reference.as_str()).map_err(|_| {
+            tracing::warn!(
+                code = "adapter.payment.registry-credential-unresolved",
+                operation = operation.as_str(),
+                credential_ref = reference.as_str(),
+                "the BReg credential reference for this payment operation does not resolve; restore it so retained attempts can continue"
+            );
+            Error::Unavailable
+        })?;
         let token = std::str::from_utf8(secret.expose_secret()).map_err(|_| Error::Unavailable)?;
         let provider = StaticToken::new(token.to_owned()).map_err(|_| Error::Unavailable)?;
         let url = url::Url::parse(&binding.base_url).map_err(|_| Error::Unavailable)?;
@@ -205,10 +216,18 @@ impl BregBridge {
     }
 }
 
+const fn operation(receipt: bool) -> RegistryOperation {
+    if receipt {
+        RegistryOperation::Receipt
+    } else {
+        RegistryOperation::Bind
+    }
+}
+
 #[async_trait]
 impl RegistryPort for BregBridge {
     async fn read_bill(&self, binding: &PaymentBinding, id: Uuid) -> Result<BillView, Error> {
-        let client = self.client(&binding.registry)?;
+        let client = self.client(&binding.registry, RegistryOperation::Read)?;
         let options = BRegRecordOptions::default()
             .access_profile(&binding.registry.read_profile)
             .map_err(|_| Error::Unavailable)?;
@@ -232,7 +251,7 @@ impl RegistryPort for BregBridge {
         key: &str,
         inputs: Map<String, Value>,
     ) -> Result<PreparedRegistryAction, Error> {
-        let client = self.client(&binding.registry)?;
+        let client = self.client(&binding.registry, operation(receipt))?;
         let (action, profile) = if receipt {
             (
                 &binding.registry.receipt_action,
@@ -295,7 +314,7 @@ impl RegistryPort for BregBridge {
         receipt: bool,
         prepared: &PreparedRegistryAction,
     ) -> Result<(), Error> {
-        let client = self.client(&binding.registry)?;
+        let client = self.client(&binding.registry, operation(receipt))?;
         let (action, profile) = if receipt {
             (
                 &binding.registry.receipt_action,
@@ -402,7 +421,7 @@ mod peer_policy_tests {
                 crate::payments::http::payment_peer_policy(loaded.posture.posture()),
             );
             let result = bridge
-                .client(&binding)
+                .client(&binding, RegistryOperation::Read)
                 .unwrap()
                 .get_record("bills", RECORD, &BRegRecordOptions::default())
                 .await;
@@ -415,5 +434,172 @@ mod peer_policy_tests {
             }
         }
         server.abort();
+    }
+}
+
+#[cfg(test)]
+mod credential_selection_tests {
+    use super::*;
+    use registry_platform_config::SecretProvider;
+    use std::sync::Mutex;
+
+    const RECORD: &str = "00000000-0000-4000-8000-000000000001";
+
+    /// Serve one record and keep the bearer token of every request.
+    async fn recording_registry() -> (String, Arc<Mutex<Vec<String>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let kept = seen.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new().fallback(move |headers: axum::http::HeaderMap| {
+            let kept = kept.clone();
+            async move {
+                kept.lock().unwrap().push(
+                    headers["authorization"]
+                        .to_str()
+                        .unwrap()
+                        .trim_start_matches("Bearer ")
+                        .to_owned(),
+                );
+                (
+                    [
+                        ("registry-posture", "development"),
+                        ("traceparent", "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"),
+                        ("etag", "\"breg-record-000000000001\""),
+                        ("link", "<https://id.registrystack.org/profiles/registry-record/v1>; rel=\"profile\", </v1/schemas/bill>; rel=\"describedby\""),
+                    ],
+                    axum::Json(json!({
+                        "data": {"recordId": RECORD, "revisionId": "1", "domainData": {}},
+                        "meta": {"registryId": "billing", "datasetId": "bills", "recordTypeId": "bill"}
+                    })),
+                )
+            }
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (endpoint, seen)
+    }
+
+    fn resolver_with(tokens: &[(&str, &str)]) -> (tempfile::TempDir, Arc<SecretResolver>) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        for (name, value) in tokens {
+            let path = root.path().join(name);
+            std::fs::write(&path, value).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let resolver = Arc::new(SecretResolver::new([SecretProvider::File], root.path()).unwrap());
+        (root, resolver)
+    }
+
+    fn binding(endpoint: &str, split: Value) -> RegistryBinding {
+        let mut value = json!({
+            "baseUrl": endpoint, "recordType": "bill", "recordRoute": "bills",
+            "readProfile": "reader", "bindProfile": "binder", "receiptProfile": "reporter",
+            "bindAction": "bind-payment", "receiptAction": "record-receipt",
+            "credentialRef": "secret:file/shared", "credentialIdentity": "payment-adapter"
+        });
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(split.as_object().unwrap().clone());
+        serde_json::from_value(value).unwrap()
+    }
+
+    /// A collection binding whose registry part is `registry`.
+    fn payment_binding(registry: &RegistryBinding) -> PaymentBinding {
+        serde_json::from_value(json!({
+            "simulation": true, "currency": "USD", "currencyScale": 2,
+            "providerCredentialRef": "secret:file/provider", "providerCredentialIdentity": "producer",
+            "replayWindowSeconds": 3600,
+            "provider": {"type": "simulator", "connection": {
+                "baseUrl": "http://127.0.0.1:9/", "tenant": "pilot", "biller": "ministry",
+                "billerName": "Ministry", "callbackUrl": "https://programme.example.test/callback",
+                "payerFiBic": "SIMBANK"}},
+            "registry": serde_json::to_value(registry).unwrap()
+        }))
+        .unwrap()
+    }
+
+    /// Drive each bridge operation once. The recording registry answers with
+    /// a record, so the Action calls stop after their first request: only the
+    /// bearer each one sent matters here.
+    async fn drive_every_operation(registry: &RegistryBinding, resolver: Arc<SecretResolver>) {
+        let bridge = BregBridge::new(
+            resolver,
+            registry_platform_httputil::PeerPolicy::AcceptDevelopmentPeer,
+        );
+        let binding = payment_binding(registry);
+        let id = Uuid::parse_str(RECORD).unwrap();
+        let _ = bridge.read_bill(&binding, id).await;
+        for receipt in [false, true] {
+            let _ = bridge
+                .prepare(&binding, receipt, "payment-key", Map::new())
+                .await;
+        }
+        for (receipt, action) in [(false, "bind-payment"), (true, "record-receipt")] {
+            let prepared = PreparedRegistryAction {
+                action: action.into(),
+                key: "payment-key".into(),
+                inputs: Map::new(),
+                evidence: String::new(),
+            };
+            let _ = bridge.invoke(&binding, receipt, &prepared).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn each_registry_operation_sends_its_own_configured_credential() {
+        let (endpoint, seen) = recording_registry().await;
+        let (_root, resolver) = resolver_with(&[
+            ("shared", "shared-token"),
+            ("binder", "binder-token"),
+            ("reporter", "reporter-token"),
+        ]);
+        let split = binding(
+            &endpoint,
+            json!({
+                "bindCredential": {"credentialRef": "secret:file/binder", "credentialIdentity": "payment-binder"},
+                "receiptCredential": {"credentialRef": "secret:file/reporter", "credentialIdentity": "payment-reporter"}
+            }),
+        );
+        drive_every_operation(&split, resolver.clone()).await;
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                "shared-token",
+                "binder-token",
+                "reporter-token",
+                "binder-token",
+                "reporter-token"
+            ],
+            "the bill read keeps the shared pair, bind and receipt prepare and invoke under their own"
+        );
+        seen.lock().unwrap().clear();
+        let single = binding(&endpoint, json!({}));
+        drive_every_operation(&single, resolver).await;
+        assert_eq!(
+            *seen.lock().unwrap(),
+            ["shared-token"; 5],
+            "a binding without blocks acts as one identity"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unresolvable_operation_credential_never_falls_back_to_the_shared_one() {
+        let (endpoint, seen) = recording_registry().await;
+        let (_root, resolver) = resolver_with(&[("shared", "shared-token")]);
+        let split = binding(
+            &endpoint,
+            json!({"receiptCredential": {"credentialRef": "secret:file/missing", "credentialIdentity": "payment-reporter"}}),
+        );
+        let bridge = BregBridge::new(
+            resolver,
+            registry_platform_httputil::PeerPolicy::AcceptDevelopmentPeer,
+        );
+        assert!(matches!(
+            bridge.client(&split, RegistryOperation::Receipt),
+            Err(Error::Unavailable)
+        ));
+        assert!(seen.lock().unwrap().is_empty());
     }
 }

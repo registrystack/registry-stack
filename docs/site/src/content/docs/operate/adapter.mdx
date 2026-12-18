@@ -497,6 +497,12 @@ adapterctl payments check "<payments-file>" --provider-pack "<pack-file>"
 - For both `adapterctl payments check` and `adapterctl payments contract`, repeat `--provider-pack`
   for each active pinned provider pack. Omit it only when every connection is a simulator
   collection with no pack pin.
+- `adapterctl payments check` reports `registryIdentities`: the logical BReg identity that reads,
+  binds and records receipts for each collection connection. It names identities only and
+  resolves no credential. A retained attempt keeps the credential it started with, so keep that
+  reference resolvable until the attempt completes. Otherwise its retry answers unavailable, and
+  the log line `adapter.payment.registry-credential-unresolved` names the operation and the
+  reference.
 
 To inspect what a deployment runs:
 
