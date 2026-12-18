@@ -12,7 +12,9 @@
 //! `messagingctl apply` owns migrations and activation in one transaction;
 //! the runtime only reads the resulting schema and activation state.
 
-use registry_platform_config::{DatabaseTransport, DatabaseTransportError, DevelopmentWitness};
+use registry_platform_config::{
+    DatabasePoolConfig, DatabaseTransport, DatabaseTransportError, DevelopmentWitness,
+};
 use std::time::Duration;
 
 use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
@@ -39,15 +41,18 @@ const DISPATCH_LEASE_EXPIRY_MIGRATION: &str =
     include_str!("../migrations/0101_dispatch_lease_expiry.sql");
 const ACTIVATION_POSTURE_MIGRATION: &str =
     include_str!("../migrations/0102_activation_posture.sql");
+const UNERASED_PAYLOAD_INDEX_MIGRATION: &str =
+    include_str!("../migrations/0103_unerased_payload_index.sql");
 
 /// Every schema version, in the order it is applied. Readiness requires the
 /// applied set to be exactly this list. The 1.0 baseline is version
 /// [`BASELINE_SCHEMA_VERSION`], above every version a pre-1.0 release
 /// applied; each later migration takes the next number.
-pub(crate) const MIGRATIONS: [(i64, &str); 3] = [
+pub(crate) const MIGRATIONS: [(i64, &str); 4] = [
     (100, MESSAGING_MIGRATION),
     (101, DISPATCH_LEASE_EXPIRY_MIGRATION),
     (102, ACTIVATION_POSTURE_MIGRATION),
+    (103, UNERASED_PAYLOAD_INDEX_MIGRATION),
 ];
 /// The 1.0 baseline schema version. A ledger holding any version below it
 /// was left by a pre-1.0 release, which this release refuses by name.
@@ -125,6 +130,35 @@ pub struct DispatchDepth {
     pub unknown: i64,
 }
 
+/// The most connections a migration, operator-tool, or retention pool
+/// opens. Each runs one transaction at a time; the margin covers a
+/// readiness check beside it.
+const SMALL_POOL_MAX_SIZE: usize = 4;
+
+/// What a pool serves, which decides its size and session settings.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PoolRole {
+    /// The runtime's bounded request pool: requests, the dispatch worker,
+    /// readiness, and metrics. Its sessions carry the runtime statement
+    /// and idle-in-transaction timeouts.
+    Requests { maximum_connections: usize },
+    /// A migration, activation, operator-tool, or retention pool. Its
+    /// sessions carry no statement timeout: each transaction sets what it
+    /// needs with `SET LOCAL`.
+    Small,
+}
+
+impl PoolRole {
+    fn max_size(self) -> usize {
+        match self {
+            Self::Requests {
+                maximum_connections,
+            } => maximum_connections,
+            Self::Small => SMALL_POOL_MAX_SIZE,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct PostgresStore {
     pool: Pool,
@@ -139,7 +173,34 @@ impl std::fmt::Debug for PostgresStore {
 }
 
 impl PostgresStore {
+    /// The runtime's bounded request pool, reached with the runtime
+    /// credential: at most `pool.maximumConnections` connections (ten when
+    /// `pool` is absent), each with the runtime statement and
+    /// idle-in-transaction timeouts. Serve this pool's requests only: a
+    /// retention sweep or an operator tool uses
+    /// [`PostgresStore::connect_runtime_maintenance`].
     pub fn connect_runtime(
+        config: &DatabaseConfig,
+        secrets: &SecretResolver,
+        witness: Option<&DevelopmentWitness>,
+        pool: Option<&DatabasePoolConfig>,
+    ) -> Result<Self, StoreError> {
+        Self::connect_reference(
+            config,
+            secrets,
+            witness,
+            registry_platform_config::DatabaseMember::RuntimeUrl,
+            &config.runtime_url_ref,
+            PoolRole::Requests {
+                maximum_connections: DatabasePoolConfig::effective_maximum_connections(pool),
+            },
+        )
+    }
+
+    /// A small pool reached with the runtime credential, without the
+    /// request pool's session timeouts: for the retention sweep, which
+    /// bounds its own statements, and for operator-tool reads and actions.
+    pub fn connect_runtime_maintenance(
         config: &DatabaseConfig,
         secrets: &SecretResolver,
         witness: Option<&DevelopmentWitness>,
@@ -150,9 +211,12 @@ impl PostgresStore {
             witness,
             registry_platform_config::DatabaseMember::RuntimeUrl,
             &config.runtime_url_ref,
+            PoolRole::Small,
         )
     }
 
+    /// A small pool reached with the migration credential, without the
+    /// request pool's session timeouts.
     pub fn connect_migration(
         config: &DatabaseConfig,
         secrets: &SecretResolver,
@@ -164,6 +228,7 @@ impl PostgresStore {
             witness,
             registry_platform_config::DatabaseMember::MigrationUrl,
             &config.migration_url_ref,
+            PoolRole::Small,
         )
     }
 
@@ -173,6 +238,7 @@ impl PostgresStore {
         witness: Option<&DevelopmentWitness>,
         member: registry_platform_config::DatabaseMember,
         reference: &str,
+        role: PoolRole,
     ) -> Result<Self, StoreError> {
         let protected = secrets.resolve(reference).map_err(|error| {
             StoreError::SecretConfiguration(describe_secret_failure(
@@ -189,6 +255,7 @@ impl PostgresStore {
             witness,
             member,
             &registry_platform_config::resolve_database_host,
+            role,
         )?;
         let manager_config = ManagerConfig {
             recycling_method: RecyclingMethod::Verified,
@@ -200,7 +267,7 @@ impl PostgresStore {
             Manager::from_config(postgres, tokio_postgres::NoTls, manager_config)
         };
         let pool = Pool::builder(manager)
-            .max_size(32)
+            .max_size(role.max_size())
             .wait_timeout(Some(Duration::from_secs(5)))
             .create_timeout(Some(Duration::from_secs(5)))
             .recycle_timeout(Some(Duration::from_secs(5)))
@@ -385,6 +452,9 @@ async fn apply_migrations(client: &mut deadpool_postgres::Client) -> Result<(), 
             .await?
             .get(0);
         if !applied {
+            transaction
+                .batch_execute(registry_platform_postgres::migration_lock_timeout_sql())
+                .await?;
             transaction.batch_execute(migration).await?;
             transaction
                 .execute(
@@ -432,6 +502,13 @@ pub(crate) async fn migrate_in(
     for (version, migration) in MIGRATIONS {
         if applied.contains(&version) {
             continue;
+        }
+        if added.is_empty() {
+            // The caller holds the migration lock, so the timeout bounds
+            // only the waits for table locks a running runtime holds.
+            transaction
+                .batch_execute(registry_platform_postgres::migration_lock_timeout_sql())
+                .await?;
         }
         transaction.batch_execute(migration).await?;
         transaction
@@ -496,6 +573,7 @@ fn driver_config(
     witness: Option<&DevelopmentWitness>,
     member: registry_platform_config::DatabaseMember,
     resolve: &registry_platform_config::HostResolver,
+    role: PoolRole,
 ) -> Result<(PgConfig, bool), StoreError> {
     let postgres = registry_platform_postgres::parse_runtime_url(url, config, witness)
         .map_err(|error| error.at_url(member))?;
@@ -510,7 +588,12 @@ fn driver_config(
     } else {
         tokio_postgres::config::SslMode::Disable
     });
-    registry_platform_postgres::set_socket_defaults(&mut postgres);
+    match role {
+        PoolRole::Requests { .. } => {
+            registry_platform_postgres::set_runtime_session_defaults(&mut postgres);
+        }
+        PoolRole::Small => registry_platform_postgres::set_socket_defaults(&mut postgres),
+    }
     Ok((postgres, verified_tls))
 }
 
@@ -534,6 +617,7 @@ mod driver_config_tests {
             None,
             registry_platform_config::DatabaseMember::RuntimeUrl,
             &|_| panic!("TLS retains the name for certificate verification"),
+            PoolRole::Small,
         )
         .unwrap();
         assert!(tls);
@@ -566,6 +650,7 @@ mod driver_config_tests {
             None,
             registry_platform_config::DatabaseMember::RuntimeUrl,
             &fixed,
+            PoolRole::Small,
         )
         .unwrap();
         assert!(!verified_tls);
@@ -594,6 +679,7 @@ mod driver_config_tests {
             None,
             registry_platform_config::DatabaseMember::RuntimeUrl,
             &|_| panic!("TLS retains the name"),
+            PoolRole::Small,
         )
         .unwrap();
         assert_eq!(defaulted.get_keepalives_idle(), Duration::from_secs(15));
@@ -613,6 +699,7 @@ mod driver_config_tests {
             None,
             registry_platform_config::DatabaseMember::RuntimeUrl,
             &|_| panic!("TLS retains the name"),
+            PoolRole::Small,
         )
         .unwrap();
         assert_eq!(explicit.get_keepalives_idle(), Duration::from_secs(45));
@@ -625,6 +712,80 @@ mod driver_config_tests {
             explicit.get_tcp_user_timeout(),
             Some(&Duration::from_secs(30))
         );
+    }
+
+    fn verified_config() -> DatabaseConfig {
+        DatabaseConfig {
+            runtime_url_ref: "secret:env/DB_RUNTIME".to_owned(),
+            migration_url_ref: "secret:env/DB_MIGRATION".to_owned(),
+            ca_bundle_ref: None,
+            transport: None,
+        }
+    }
+
+    /// The request pool's sessions carry the runtime statement and
+    /// idle-in-transaction timeouts, server keepalives, and UTC, after any
+    /// option the URL already names, which is kept and never overridden.
+    #[test]
+    fn the_request_pool_carries_the_runtime_session_options_and_keeps_the_urls_own() {
+        let (requests, _) = driver_config(
+            &verified_config(),
+            "postgresql://app@db.example/messaging?sslmode=verify-full&options=-csearch_path%3Dtenant%20-cstatement_timeout%3D7s",
+            None,
+            registry_platform_config::DatabaseMember::RuntimeUrl,
+            &|_| panic!("TLS retains the name"),
+            PoolRole::Requests {
+                maximum_connections: 10,
+            },
+        )
+        .unwrap();
+        let options = requests.get_options().expect("session options");
+        assert!(options.starts_with("-csearch_path=tenant"), "{options}");
+        assert!(options.contains("-cstatement_timeout=7s"), "{options}");
+        assert!(!options.contains("-c statement_timeout="), "{options}");
+        for expected in [
+            "-c idle_in_transaction_session_timeout=",
+            "-c tcp_keepalives_idle=",
+            "-c tcp_keepalives_interval=",
+            "-c tcp_keepalives_count=",
+            "-c TimeZone=UTC",
+        ] {
+            assert!(options.contains(expected), "{expected} missing: {options}");
+        }
+    }
+
+    /// A migration, activation, operator-tool, or retention pool carries no
+    /// session timeout: activation builds indexes, and retention bounds its
+    /// own statements.
+    #[test]
+    fn a_small_pool_carries_no_session_timeout() {
+        let (small, _) = driver_config(
+            &verified_config(),
+            "postgresql://app@db.example/messaging?sslmode=verify-full",
+            None,
+            registry_platform_config::DatabaseMember::MigrationUrl,
+            &|_| panic!("TLS retains the name"),
+            PoolRole::Small,
+        )
+        .unwrap();
+        assert_eq!(small.get_options(), None);
+    }
+
+    #[test]
+    fn the_request_pool_is_sized_by_the_pool_block_and_other_pools_stay_small() {
+        let requests = |pool: Option<&DatabasePoolConfig>| PoolRole::Requests {
+            maximum_connections: DatabasePoolConfig::effective_maximum_connections(pool),
+        };
+        assert_eq!(requests(None).max_size(), 10);
+        assert_eq!(
+            requests(Some(&DatabasePoolConfig {
+                maximum_connections: 24
+            }))
+            .max_size(),
+            24
+        );
+        assert_eq!(PoolRole::Small.max_size(), SMALL_POOL_MAX_SIZE);
+        assert!(SMALL_POOL_MAX_SIZE < requests(None).max_size());
     }
 }
 
@@ -673,6 +834,7 @@ mod tests {
         assert_eq!(MIGRATIONS[0].0, 100);
         assert_eq!(MIGRATIONS[1].0, 101);
         assert_eq!(MIGRATIONS[2].0, 102);
+        assert_eq!(MIGRATIONS[3].0, 103);
         assert!(versions_start_at_baseline_and_increase(&MIGRATIONS));
         assert!(versions_start_at_baseline_and_increase(&[
             (100, ""),

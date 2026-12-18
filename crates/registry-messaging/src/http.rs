@@ -2064,6 +2064,7 @@ mod tests {
                 &config.database,
                 &config.secret_resolver().unwrap(),
                 config.development_witness(),
+                None,
             )
             .unwrap();
             let dispatch = dispatcher(

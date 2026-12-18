@@ -1024,3 +1024,118 @@ async fn a_stop_request_ends_the_run_after_the_batch_in_progress_and_the_next_ru
         assert!(payload_erased(&harness, *id).await);
     }
 }
+
+async fn payload_erased_at(harness: &Harness, message_id: Uuid) -> Option<SystemTime> {
+    harness
+        .isolated
+        .admin
+        .query_one(
+            "SELECT erased_at FROM messaging_message_payloads WHERE message_id = $1",
+            &[&message_id],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// An erased payload keeps its row until its record is deleted. A preview
+/// still counts exactly the payloads due, and an applied run erases only
+/// those, reading them from the payloads not yet erased: the erased rows
+/// keep their first erasure time and count in no batch.
+#[tokio::test]
+async fn payloads_already_erased_are_skipped_by_preview_counts_and_applied_batches() {
+    let harness = Harness::start().await;
+    let index: String = harness
+        .isolated
+        .admin
+        .query_one(
+            "SELECT indexdef FROM pg_indexes \
+              WHERE schemaname = current_schema() \
+                AND indexname = 'messaging_message_payloads_unerased_idx'",
+            &[],
+        )
+        .await
+        .expect("the partial index on unerased payloads")
+        .get(0);
+    assert!(index.ends_with("WHERE (erased_at IS NULL)"), "{index}");
+
+    let mut erased = Vec::new();
+    for _ in 0..4 {
+        let id = harness.accepted(&email_submission()).await;
+        settle_as(&harness, id, "delivered", 20).await;
+        erased.push(id);
+    }
+    let first = erase_expired(
+        &harness.store,
+        Some(&harness.audit),
+        harness.config.retention,
+        None,
+        true,
+        RetentionActor::Runtime,
+    )
+    .await
+    .unwrap();
+    assert_eq!((first.payloads, first.records), (4, 0));
+    let mut stamps = Vec::new();
+    for id in &erased {
+        stamps.push(payload_erased_at(&harness, *id).await.expect("erased"));
+    }
+
+    let mut due = Vec::new();
+    for _ in 0..3 {
+        let id = harness.accepted(&email_submission()).await;
+        settle_as(&harness, id, "dead-lettered", 9).await;
+        due.push(id);
+    }
+    let recent = harness.accepted(&email_submission()).await;
+    settle_as(&harness, recent, "delivered", 2).await;
+
+    let preview = erase_expired_in_batches(
+        &harness.store,
+        None,
+        harness.config.retention,
+        None,
+        false,
+        RetentionActor::OperatorTool,
+        2,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (preview.payloads, preview.records),
+        (3, 0),
+        "a preview counts exactly the payloads not yet erased"
+    );
+
+    let report = erase_expired_in_batches(
+        &harness.store,
+        Some(&harness.audit),
+        harness.config.retention,
+        None,
+        true,
+        RetentionActor::Runtime,
+        2,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!((report.payloads, report.records), (3, 0));
+    for id in &due {
+        assert!(payload_erased(&harness, *id).await);
+    }
+    assert!(!payload_erased(&harness, recent).await);
+    for (id, stamp) in erased.iter().zip(stamps) {
+        assert_eq!(
+            payload_erased_at(&harness, *id).await,
+            Some(stamp),
+            "an erased payload is never erased again"
+        );
+    }
+    let payloads: Vec<i64> = retention_records(&harness)
+        .await
+        .iter()
+        .map(|record| record["payloads"].as_i64().unwrap())
+        .collect();
+    assert_eq!(payloads, [4, 2, 1]);
+}

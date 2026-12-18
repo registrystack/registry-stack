@@ -21,6 +21,10 @@ const PINS: &[(&str, &str)] = &[
         "0102_activation_posture.sql",
         "a18f643199189538139927ea61749ca829ba3868ff37cb054877deee8df1e475",
     ),
+    (
+        "0103_unerased_payload_index.sql",
+        "383b43b807886a9ef5bbbf96830e5b5ea3591be0a73dba075eaa971a27230a14",
+    ),
 ];
 
 #[test]

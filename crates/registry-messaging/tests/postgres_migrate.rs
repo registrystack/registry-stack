@@ -247,15 +247,16 @@ async fn concurrent_migrators_apply_each_version_once_and_both_succeed() {
     a.expect("the first concurrent migration");
     b.expect("the second concurrent migration");
     c.expect("the third concurrent migration");
-    assert_eq!(applied_versions(&isolated).await, [100, 101, 102]);
+    assert_eq!(applied_versions(&isolated).await, [100, 101, 102, 103]);
 
     first
         .migrate()
         .await
         .expect("a repeated migration applies nothing");
-    assert_eq!(applied_versions(&isolated).await, [100, 101, 102]);
+    assert_eq!(applied_versions(&isolated).await, [100, 101, 102, 103]);
 
-    let runtime = PostgresStore::connect_runtime(&config, &secrets, None).expect("a runtime store");
+    let runtime =
+        PostgresStore::connect_runtime(&config, &secrets, None, None).expect("a runtime store");
     runtime.ready().await.expect("a migrated store is ready");
 }
 
@@ -366,7 +367,7 @@ async fn a_version_100_database_migrates_forward_keeps_its_queue_and_refuses_a_l
     );
 
     store.migrate().await.expect("version 100 migrates forward");
-    assert_eq!(applied_versions(&isolated).await, [100, 101, 102]);
+    assert_eq!(applied_versions(&isolated).await, [100, 101, 102, 103]);
     let queued = isolated
         .admin
         .query_one(
@@ -392,7 +393,7 @@ async fn a_version_100_database_migrates_forward_keeps_its_queue_and_refuses_a_l
     );
     assert_eq!(refused.constraint(), Some("messaging_dispatch_jobs_shape"));
 
-    PostgresStore::connect_runtime(&config, &secrets(), None)
+    PostgresStore::connect_runtime(&config, &secrets(), None, None)
         .expect("a runtime store")
         .ready()
         .await
@@ -440,9 +441,9 @@ async fn apply_migrates_a_version_100_database_forward_and_keeps_its_queue() {
     let applied = apply_activation(&config, &ApplyRequest::default())
         .await
         .expect("messagingctl apply migrates version 100 forward");
-    assert_eq!(applied.schema_versions_applied, [101, 102]);
+    assert_eq!(applied.schema_versions_applied, [101, 102, 103]);
     assert!(applied.recorded);
-    assert_eq!(applied_versions(&isolated).await, [100, 101, 102]);
+    assert_eq!(applied_versions(&isolated).await, [100, 101, 102, 103]);
     let queued = isolated
         .admin
         .query_one(
@@ -478,11 +479,16 @@ async fn apply_migrates_a_version_100_database_forward_and_keeps_its_queue() {
         .expect("a repeated apply");
     assert!(again.schema_versions_applied.is_empty());
     assert!(!again.recorded);
-    PostgresStore::connect_runtime(&config.database, &secrets(), config.development_witness())
-        .expect("a runtime store")
-        .ready()
-        .await
-        .expect("the migrated store is ready");
+    PostgresStore::connect_runtime(
+        &config.database,
+        &secrets(),
+        config.development_witness(),
+        None,
+    )
+    .expect("a runtime store")
+    .ready()
+    .await
+    .expect("the migrated store is ready");
 }
 
 /// The migrated dispatch job table is exactly the shape the dispatch core
@@ -612,8 +618,9 @@ async fn a_fresh_schema_uses_only_the_shared_package_activation_ledger() {
 #[tokio::test]
 async fn a_store_nobody_migrated_is_not_ready() {
     let isolated = isolated_schema().await;
-    let runtime = PostgresStore::connect_runtime(&database(&isolated.reference), &secrets(), None)
-        .expect("a runtime store");
+    let runtime =
+        PostgresStore::connect_runtime(&database(&isolated.reference), &secrets(), None, None)
+            .expect("a runtime store");
     assert!(runtime.ready().await.is_err());
 }
 

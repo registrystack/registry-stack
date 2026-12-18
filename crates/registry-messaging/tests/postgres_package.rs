@@ -567,7 +567,7 @@ async fn apply_refuses_a_newer_schema_before_activation_and_audits_the_refusal()
         .iter()
         .map(|row| row.get(0))
         .collect();
-    assert_eq!(versions, [100, 101, 102, 199]);
+    assert_eq!(versions, [100, 101, 102, 103, 199]);
 
     let operator_audit = match config
         .audit
@@ -897,7 +897,7 @@ async fn split_role_activation_binds_identity_and_withholds_both_ledgers() {
     )
     .await
     .expect("one transactional split-role activation");
-    assert_eq!(applied.schema_versions_applied, [100, 101, 102]);
+    assert_eq!(applied.schema_versions_applied, [100, 101, 102, 103]);
     assert!(applied.recorded);
     assert_eq!(applied.activation.database_id, "messaging-test");
     assert_eq!(applied.activation.role_mode.as_str(), "split");
@@ -932,9 +932,13 @@ async fn split_role_activation_binds_identity_and_withholds_both_ledgers() {
     );
 
     let secrets = config.secret_resolver().expect("secrets");
-    let runtime =
-        PostgresStore::connect_runtime(&config.database, &secrets, config.development_witness())
-            .expect("runtime store");
+    let runtime = PostgresStore::connect_runtime(
+        &config.database,
+        &secrets,
+        config.development_witness(),
+        None,
+    )
+    .expect("runtime store");
     registry_messaging::activation::check_runtime(
         &runtime,
         config.database_id(),
@@ -1043,6 +1047,7 @@ async fn startup_names_unreadable_schema_before_reading_migrations() {
         &config.database,
         &config.secret_resolver().unwrap(),
         config.development_witness(),
+        None,
     )
     .expect("runtime store");
     for denial in [
@@ -1174,9 +1179,13 @@ async fn reapplying_the_active_package_over_stale_grants_records_the_repair() {
     );
 
     let secrets = config.secret_resolver().expect("secrets");
-    let runtime =
-        PostgresStore::connect_runtime(&config.database, &secrets, config.development_witness())
-            .expect("runtime store");
+    let runtime = PostgresStore::connect_runtime(
+        &config.database,
+        &secrets,
+        config.development_witness(),
+        None,
+    )
+    .expect("runtime store");
     registry_messaging::activation::check_runtime(
         &runtime,
         config.database_id(),

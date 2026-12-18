@@ -198,9 +198,12 @@ pub async fn apply_package(
     let loaded = config.load_package()?;
     let secrets = config.secret_resolver()?;
     let package_digest = loaded.package.digest().to_owned();
-    let runtime =
-        PostgresStore::connect_runtime(&config.database, &secrets, config.development_witness())
-            .map_err(database_step("runtime database configuration"))?;
+    let runtime = PostgresStore::connect_runtime_maintenance(
+        &config.database,
+        &secrets,
+        config.development_witness(),
+    )
+    .map_err(database_step("runtime database configuration"))?;
     let plan = activation::plan(
         &runtime,
         config.database_id(),
@@ -234,9 +237,12 @@ pub async fn activation_plan(
 ) -> Result<activation::ActivationPlan, RuntimeError> {
     let loaded = config.load_package()?;
     let secrets = config.secret_resolver()?;
-    let store =
-        PostgresStore::connect_runtime(&config.database, &secrets, config.development_witness())
-            .map_err(database_step("runtime database configuration"))?;
+    let store = PostgresStore::connect_runtime_maintenance(
+        &config.database,
+        &secrets,
+        config.development_witness(),
+    )
+    .map_err(database_step("runtime database configuration"))?;
     Ok(activation::plan(
         &store,
         config.database_id(),
@@ -250,9 +256,12 @@ pub async fn activation_status(
     config: &RuntimeConfig,
 ) -> Result<activation::ActivationStatus, RuntimeError> {
     let secrets = config.secret_resolver()?;
-    let store =
-        PostgresStore::connect_runtime(&config.database, &secrets, config.development_witness())
-            .map_err(database_step("runtime database configuration"))?;
+    let store = PostgresStore::connect_runtime_maintenance(
+        &config.database,
+        &secrets,
+        config.development_witness(),
+    )
+    .map_err(database_step("runtime database configuration"))?;
     Ok(activation::status(&store).await?)
 }
 
@@ -262,9 +271,12 @@ pub async fn apply_activation(
 ) -> Result<activation::ActivationApplied, RuntimeError> {
     let loaded = config.load_package()?;
     let secrets = config.secret_resolver()?;
-    let runtime =
-        PostgresStore::connect_runtime(&config.database, &secrets, config.development_witness())
-            .map_err(database_step("runtime database configuration"))?;
+    let runtime = PostgresStore::connect_runtime_maintenance(
+        &config.database,
+        &secrets,
+        config.development_witness(),
+    )
+    .map_err(database_step("runtime database configuration"))?;
     let runtime_role = runtime
         .current_user()
         .await
@@ -290,9 +302,12 @@ pub async fn apply_activation(
 /// and exposes no mutating operation.
 pub async fn message_reader(config: &RuntimeConfig) -> Result<MessageReader, RuntimeError> {
     let secrets = config.secret_resolver()?;
-    let store =
-        PostgresStore::connect_runtime(&config.database, &secrets, config.development_witness())
-            .map_err(database_step("runtime database configuration"))?;
+    let store = PostgresStore::connect_runtime_maintenance(
+        &config.database,
+        &secrets,
+        config.development_witness(),
+    )
+    .map_err(database_step("runtime database configuration"))?;
     store
         .ready()
         .await
@@ -307,9 +322,12 @@ pub async fn message_reader(config: &RuntimeConfig) -> Result<MessageReader, Run
 pub async fn message_store(config: &RuntimeConfig) -> Result<MessageStore, RuntimeError> {
     let secrets = config.secret_resolver()?;
     let audit = Arc::new(open_audit(config, &secrets, Some("messagingctl")).await?);
-    let store =
-        PostgresStore::connect_runtime(&config.database, &secrets, config.development_witness())
-            .map_err(database_step("runtime database configuration"))?;
+    let store = PostgresStore::connect_runtime_maintenance(
+        &config.database,
+        &secrets,
+        config.development_witness(),
+    )
+    .map_err(database_step("runtime database configuration"))?;
     store
         .ready()
         .await
@@ -455,9 +473,21 @@ pub async fn assemble(
 ) -> Result<Assembled, RuntimeError> {
     let loaded = config.load_package()?;
     let secrets = config.secret_resolver()?;
-    let store =
-        PostgresStore::connect_runtime(&config.database, &secrets, config.development_witness())
-            .map_err(database_step("runtime database configuration"))?;
+    let store = PostgresStore::connect_runtime(
+        &config.database,
+        &secrets,
+        config.development_witness(),
+        None,
+    )
+    .map_err(database_step("runtime database configuration"))?;
+    // The sweep bounds its own statements, so it keeps off the request
+    // pool and its session timeouts.
+    let retention_store = PostgresStore::connect_runtime_maintenance(
+        &config.database,
+        &secrets,
+        config.development_witness(),
+    )
+    .map_err(database_step("runtime database configuration"))?;
     activation::check_runtime(
         &store,
         config.database_id(),
@@ -563,7 +593,7 @@ pub async fn assemble(
             config.posture_report().posture(),
         ),
         worker,
-        retention: RetentionSweep::new(store, audit, config.retention, metrics),
+        retention: RetentionSweep::new(retention_store, audit, config.retention, metrics),
     })
 }
 
