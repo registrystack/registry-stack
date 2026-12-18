@@ -1051,7 +1051,8 @@ writes a fresh private P-256 JWK with `alg: ES256` and a unique `kid` for
 this run only. Compose mounts it read-only for Session at
 `/run/session-secrets/call-context.jwk`, matching `callContext.signingKeyRef`.
 For a separate deployment, provision a dedicated key there with mode `0600`
-owned by Session. Keep it separate from sign-in, token exchange, service
+owned by Session: `registry-session call-context generate-key --output <file>`,
+run as the Session account, writes one. Keep it separate from sign-in, token exchange, service
 identity and product signing keys.
 
 To export the public set, run this command with the Session runtime and

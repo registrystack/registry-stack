@@ -5166,6 +5166,114 @@ async fn call_context_public_jwks_prints_only_verified_public_set_without_unrela
     }
 }
 
+/// `call-context generate-key` needs no runtime file, writes an owner-only
+/// private JWK that `call-context public-jwks` then reads, names the key only
+/// by its kid and path, and refuses to replace an existing file.
+#[test]
+fn call_context_generate_key_writes_a_key_public_jwks_reads_and_never_replaces_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use registry_platform_crypto::PrivateJwk;
+    use registry_platform_oidc::call_context::CallContextKeySet;
+
+    let session = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_registry-session"));
+        command.env_remove("REGISTRY_STACK_POSTURE");
+        command
+    };
+    for (choice, alg, private_member) in [
+        (None, "ES256", "d"),
+        (Some("es256"), "ES256", "d"),
+        (Some("ml-dsa-65"), "ML-DSA-65", "priv"),
+    ] {
+        let (_dir, root, secrets, audit_path) = call_context_fixture_root();
+        let output = secrets.join("call-context-key");
+        let mut generate = session();
+        generate
+            .args(["call-context", "generate-key", "--output"])
+            .arg(&output);
+        if let Some(choice) = choice {
+            generate.args(["--algorithm", choice]);
+        }
+        let (code, stdout, stderr) = run_command(&mut generate);
+        assert_eq!(code, 0, "{alg}: stderr: {stderr}");
+        assert!(stderr.is_empty(), "{alg}: {stderr}");
+
+        let mode = std::fs::metadata(&output)
+            .expect("key file")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "{alg}: owner-only key file");
+        let text = std::fs::read_to_string(&output).expect("key text");
+        let key = PrivateJwk::parse(&text).expect("a private JWK");
+        assert_eq!(key.alg.as_deref(), Some(alg));
+        let kid = key.kid.clone().expect("kid");
+        let document: serde_json::Value = serde_json::from_str(&text).expect("JSON key");
+        let secret = document[private_member]
+            .as_str()
+            .expect("private member")
+            .to_owned();
+        assert!(stdout.contains(&kid) && stdout.contains(alg), "{stdout}");
+        assert!(!stdout.contains(&secret) && !stderr.contains(&secret));
+
+        let runtime = root.join("runtime.yaml");
+        let text_runtime = format!(
+            "{}{}",
+            call_context_runtime_text(GATEWAY_FIXTURE, &secrets, &audit_path),
+            support::CALL_CONTEXT_BLOCK
+        );
+        std::fs::write(&runtime, text_runtime).expect("write runtime");
+        let (code, jwks, stderr) =
+            run_command(runtime_command(&runtime).args(["call-context", "public-jwks"]));
+        assert_eq!(code, 0, "{alg}: stderr: {stderr}");
+        let parsed: serde_json::Value = serde_json::from_str(&jwks).expect("JWKS");
+        assert_eq!(
+            parsed["keys"][0],
+            serde_json::to_value(key.public()).expect("public key")
+        );
+        assert!(!jwks.contains(&secret));
+        CallContextKeySet::from_jwks_bytes(jwks.as_bytes()).expect("verifiers accept the set");
+
+        let mut again = session();
+        again
+            .args(["call-context", "generate-key", "--output"])
+            .arg(&output);
+        if let Some(choice) = choice {
+            again.args(["--algorithm", choice]);
+        }
+        let (code, stdout, stderr) = run_command(&mut again);
+        assert_eq!(code, 1, "{alg}: an existing file is refused");
+        assert!(stdout.is_empty());
+        assert!(stderr.contains("already exists"), "{stderr}");
+        assert!(!stderr.contains(&secret));
+        assert_eq!(std::fs::read_to_string(&output).expect("key text"), text);
+    }
+
+    for refused in [
+        vec!["call-context", "generate-key"],
+        vec![
+            "call-context",
+            "generate-key",
+            "--output",
+            "/tmp/k",
+            "--algorithm",
+            "es384",
+        ],
+        vec![
+            "call-context",
+            "generate-key",
+            "--output",
+            "/tmp/k",
+            "--algorithm",
+            "ml-dsa-87",
+        ],
+    ] {
+        let (code, stdout, _) = run_command(session().args(&refused));
+        assert_eq!(code, 2, "{refused:?}");
+        assert!(stdout.is_empty());
+    }
+}
+
 #[test]
 fn call_context_public_jwks_refuses_missing_or_invalid_config_with_empty_stdout() {
     use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};

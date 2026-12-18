@@ -223,11 +223,39 @@ pub fn command() -> Command {
         )
         .subcommand(
             Command::new("call-context")
-                .about("Inspect call-context signing material from the runtime file")
+                .about("Create or inspect call-context signing material")
                 .subcommand_required(true)
                 .subcommand(Command::new("public-jwks").about(
                     "Write the public JWKS for callContext.signingKeyRef to standard output",
-                )),
+                ))
+                .subcommand(
+                    Command::new("generate-key")
+                        .about("Write a new private call-context signing JWK to a file")
+                        .long_about(
+                            "Write a new private call-context signing JWK to a file.\n\n\
+                             The file is created owner-only (0600) and an existing path is \
+                             refused, so a key is never replaced. The key's kid is its RFC 7638 \
+                             thumbprint. Standard output names the algorithm, kid and path, never \
+                             the private key. Point callContext.signingKeyRef at the file. No \
+                             runtime file is needed.",
+                        )
+                        .arg(
+                            Arg::new("output")
+                                .long("output")
+                                .value_name("FILE")
+                                .help("New file for the private JWK, created 0600")
+                                .required(true)
+                                .value_parser(value_parser!(PathBuf)),
+                        )
+                        .arg(
+                            Arg::new("algorithm")
+                                .long("algorithm")
+                                .value_name("ALGORITHM")
+                                .help("es256 (the default), or ml-dsa-65 to opt into ML-DSA")
+                                .default_value(runtime::CallContextKeyAlgorithm::NAMES[0])
+                                .value_parser(runtime::CallContextKeyAlgorithm::NAMES),
+                        ),
+                ),
         )
 }
 
@@ -306,6 +334,24 @@ mod tests {
             "development"
         ]));
         assert!(!parses(&["--runtime-config", "/r.yaml", "call-context"]));
+        assert!(parses(&["call-context", "generate-key", "--output", "/k"]));
+        assert!(parses(&[
+            "call-context",
+            "generate-key",
+            "--output",
+            "/k",
+            "--algorithm",
+            "ml-dsa-65"
+        ]));
+        assert!(!parses(&["call-context", "generate-key"]));
+        assert!(!parses(&[
+            "call-context",
+            "generate-key",
+            "--output",
+            "/k",
+            "--algorithm",
+            "ml-dsa-87"
+        ]));
         assert!(!parses(&[
             "--runtime-config",
             "/r.yaml",

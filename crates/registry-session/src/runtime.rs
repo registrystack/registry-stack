@@ -11,7 +11,9 @@ use axum::middleware::map_response;
 use axum::Router;
 use registry_platform_audit::{AuditDestination, AuditProfile, AuditWriter};
 use registry_platform_config::{LoadedRuntimeConfig, SecretResolver};
-use registry_platform_crypto::PublicJwk;
+use registry_platform_crypto::{
+    generate_private_jwk, GeneratedKeyAlgorithm, PrivateJwk, PublicJwk,
+};
 use registry_platform_httpsec::posture_mark;
 use registry_platform_httputil::PeerPolicy;
 use registry_platform_oidc::call_context::CallContextSigner;
@@ -40,6 +42,10 @@ use crate::store_postgres::Postgres;
 pub enum RuntimeError {
     #[error("{0}")]
     Secret(String),
+    /// A call-context key file could not be created or written: its path
+    /// and the reason, never key material.
+    #[error("{0}")]
+    KeyFile(String),
     #[error("a signIns.clientSecretRef does not hold UTF-8 text")]
     ClientSecret,
     #[error("the issuer client could not be configured: {0}")]
@@ -162,6 +168,105 @@ pub fn call_context_public_jwks(
     })?;
     document.push('\n');
     Ok(document)
+}
+
+/// The algorithm of a key `call-context generate-key` writes: ES256, the
+/// default, or ML-DSA-65 as an opt-in. These are the two a call-context
+/// signer accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallContextKeyAlgorithm {
+    Es256,
+    MlDsa65,
+}
+
+impl CallContextKeyAlgorithm {
+    /// The command-line names, default first.
+    pub const NAMES: [&'static str; 2] = ["es256", "ml-dsa-65"];
+
+    /// The algorithm a command-line name selects.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "es256" => Some(Self::Es256),
+            "ml-dsa-65" => Some(Self::MlDsa65),
+            _ => None,
+        }
+    }
+
+    /// The JOSE `alg` name.
+    #[must_use]
+    pub const fn jwa_name(self) -> &'static str {
+        match self {
+            Self::Es256 => "ES256",
+            Self::MlDsa65 => "ML-DSA-65",
+        }
+    }
+
+    const fn generated(self) -> GeneratedKeyAlgorithm {
+        match self {
+            Self::Es256 => GeneratedKeyAlgorithm::Es256,
+            Self::MlDsa65 => GeneratedKeyAlgorithm::MlDsa65,
+        }
+    }
+}
+
+/// Generate a fresh call-context signing key and write its private JWK to
+/// `output`, created owner-only (0600). Returns the key's `kid`, its RFC 7638
+/// thumbprint.
+///
+/// Refuses a path that already exists, including a symbolic link, so a key is
+/// never replaced. The private members appear only in the file, never in the
+/// result or an error.
+pub fn write_call_context_key(
+    algorithm: CallContextKeyAlgorithm,
+    output: &std::path::Path,
+) -> Result<String, RuntimeError> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let refuse = |reason: &str| RuntimeError::KeyFile(format!("{}: {reason}", output.display()));
+    let key = generate_private_jwk(algorithm.generated())
+        .map_err(|_| refuse("the key could not be generated"))?;
+    let kid = key
+        .kid
+        .clone()
+        .ok_or_else(|| refuse("the key has no kid"))?;
+    let document =
+        private_jwk_document(&key).ok_or_else(|| refuse("the key could not be serialized"))?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(output)
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                refuse("already exists; choose a new path, a key is never replaced")
+            }
+            _ => refuse(&format!("could not be created: {error}")),
+        })?;
+    file.write_all(document.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|error| refuse(&format!("could not be written: {error}")))?;
+    Ok(kid)
+}
+
+/// The private JWK as JSON ending with a newline: its public members, then the
+/// private member of its type. Built as text so the secret is held only in a
+/// buffer that is wiped on drop.
+fn private_jwk_document(key: &PrivateJwk) -> Option<Zeroizing<String>> {
+    let public = serde_json::to_string(&key.public()).ok()?;
+    let (member, value) = match (key.d.as_deref(), key.priv_key.as_deref()) {
+        (Some(d), None) => ("d", d),
+        (None, Some(seed)) => ("priv", seed),
+        _ => return None,
+    };
+    let body = public.strip_suffix('}')?;
+    let mut document = Zeroizing::new(String::with_capacity(public.len() + value.len() + 16));
+    document.push_str(body);
+    document.push_str(&format!(",\"{member}\":\""));
+    document.push_str(value);
+    document.push_str("\"}\n");
+    Some(document)
 }
 
 fn limiter(rate: RateLimitConfig) -> Result<TokenBucketLimiter, RuntimeError> {
@@ -1057,6 +1162,87 @@ mod tests {
             .to_string();
         assert!(error.contains(CALL_CONTEXT_SIGNING_KEY_FIELD));
         assert!(!error.contains(&seed));
+    }
+
+    /// `call-context generate-key` writes a fresh owner-only private JWK with
+    /// a thumbprint kid that Session loads as its call-context signer, for
+    /// ES256 and the ML-DSA-65 opt-in, and it never replaces a file.
+    #[test]
+    fn a_generated_call_context_key_loads_as_the_signer_and_is_never_replaced() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (_dir, root, _secrets) = fixture_secrets();
+        let text = startup_document(&format!("{}{CALL_CONTEXT_BLOCK}", document()), &root);
+        let (_config_dir, config_path) = written(&text);
+        let loaded = RuntimeConfig::load(&config_path, TEST_PRODUCTION)
+            .expect("startup fixture configuration loads");
+        let resolver = loaded
+            .config
+            .secret_providers
+            .resolver(loaded.development.as_ref())
+            .expect("secret resolver");
+        let output = root.join("call-context-key");
+
+        for (algorithm, alg, private_member) in [
+            (CallContextKeyAlgorithm::Es256, "ES256", "d"),
+            (CallContextKeyAlgorithm::MlDsa65, "ML-DSA-65", "priv"),
+        ] {
+            let _ = std::fs::remove_file(&output);
+            let kid = write_call_context_key(algorithm, &output).expect("key written");
+            let mode = std::fs::metadata(&output)
+                .expect("key file")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "{alg}: owner-only key file");
+            let written_text = std::fs::read_to_string(&output).expect("key text");
+            let key = PrivateJwk::parse(&written_text).expect("a private JWK");
+            assert_eq!(key.alg.as_deref(), Some(alg));
+            assert_eq!(key.kid.as_deref(), Some(kid.as_str()));
+            assert_eq!(key.public().jkt().expect("thumbprint"), kid);
+            let secret: serde_json::Value = serde_json::from_str(&written_text).expect("JSON key");
+            let secret = secret[private_member]
+                .as_str()
+                .expect("private member")
+                .to_owned();
+            assert!(!kid.contains(&secret));
+
+            let mut owners = HashMap::new();
+            let signer = load_call_context_signer(
+                &loaded.config,
+                &resolver,
+                "secret:file/call-context-key",
+                &mut owners,
+            )
+            .expect("the generated key loads as the call-context signer");
+            assert_eq!(signer.key_id(), kid);
+            assert_eq!(signer.public_jwk(), &key.public());
+
+            let error = write_call_context_key(algorithm, &output)
+                .expect_err("an existing file is never replaced")
+                .to_string();
+            assert!(error.contains("already exists"), "{error}");
+            assert!(!error.contains(&secret));
+            assert_eq!(
+                std::fs::read_to_string(&output).expect("key text"),
+                written_text,
+                "{alg}: the existing key is unchanged"
+            );
+        }
+    }
+
+    #[test]
+    fn call_context_key_algorithms_parse_by_their_cli_names_only() {
+        assert_eq!(
+            CallContextKeyAlgorithm::from_name("es256"),
+            Some(CallContextKeyAlgorithm::Es256)
+        );
+        assert_eq!(
+            CallContextKeyAlgorithm::from_name("ml-dsa-65"),
+            Some(CallContextKeyAlgorithm::MlDsa65)
+        );
+        for other in ["ES256", "es384", "ml-dsa-44", "ml-dsa-87", ""] {
+            assert_eq!(CallContextKeyAlgorithm::from_name(other), None, "{other}");
+        }
     }
 
     #[test]

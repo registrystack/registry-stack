@@ -120,6 +120,11 @@ exchange, service identity and development product signing keys. The runtime
 check rejects shared references. Startup also compares public key thumbprints
 and refuses the same key under different references.
 
+`registry-session call-context generate-key --output /absolute/path/call-context-key`
+writes a new private key, created `0600`, and refuses an existing path. Add
+`--algorithm ml-dsa-65` for the ML-DSA-65 opt-in. ES256 is the default. It
+needs no runtime file and prints only the algorithm, `kid` and path.
+
 `registry-session --runtime-config /absolute/path/session-runtime.yaml call-context public-jwks`
 validates the runtime file under the declared posture and resolves only the
 context key. It opens no listener or audit journal and makes no network call.
