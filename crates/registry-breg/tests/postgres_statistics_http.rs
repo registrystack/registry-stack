@@ -6437,6 +6437,34 @@ fn answered_operations(database: &TestDatabase) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Every refusal counted under `breg_request_refusals_total`, read through the
+/// metrics router the way an operator scrape does. The recorder is
+/// process-wide, so a test asserts a rise of at least what it caused.
+async fn refusals_total() -> u64 {
+    use tower::util::ServiceExt;
+    let response = registry_breg::metrics::metrics_app(
+        Arc::new(registry_breg::metrics::Metrics::without_pool_for_test()),
+        registry_platform_config::Posture::Production,
+    )
+    .oneshot(
+        Request::builder()
+            .uri("/metrics")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap();
+    std::str::from_utf8(&bytes)
+        .unwrap()
+        .lines()
+        .filter(|line| line.starts_with("breg_request_refusals_total{"))
+        .filter_map(|line| line.rsplit(' ').next()?.parse::<u64>().ok())
+        .sum()
+}
+
 /// A batch item is admitted, audited and answered exactly as its own read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_batch_read_answers_each_item_as_its_own_read() {
@@ -6517,6 +6545,7 @@ async fn a_batch_read_answers_each_item_as_its_own_read() {
     );
     let release_get = get_json(&app, &release_uri, claims("analyst-wide", false)).await;
     let before = answered_operations(&database).len();
+    let refusals_before = refusals_total().await;
     let response = batch_read(
         &app,
         claims("analyst-wide", false),
@@ -6539,8 +6568,10 @@ async fn a_batch_read_answers_each_item_as_its_own_read() {
         results[0]["release"],
         json!({"version":1,"status":"final","contentDigest":header["contentDigest"]})
     );
-    // As its GET answers: a profile that cannot read the dataset is refused.
+    // As its GET answers: a profile that cannot read the dataset is refused,
+    // and counted as a refusal although the batch answers 200.
     assert_eq!(results[1]["status"], 403, "{}", results[1]);
+    assert!(refusals_total().await > refusals_before);
     assert_eq!(results[1]["problem"]["code"], "profile.not-authorized");
     assert!(results[1].get("document").is_none());
     assert_eq!(results[2]["status"], 400);
@@ -6569,10 +6600,14 @@ async fn a_batch_read_answers_each_item_as_its_own_read() {
             "accessProfile":"analyst-wide","from":prior,"to":current}
     ]}))
     .expect("batch body serializes");
-    for (headers, expected_code) in [
+    // A malformed header is refused by the shared acting-for middleware
+    // before the batch handler, so it writes no entry; the others write one
+    // batch refusal.
+    for (headers, expected_code, entries) in [
         (
             vec![("registry-acting-for", "not-a-uuid")],
             "request.acting-for-invalid",
+            0,
         ),
         (
             vec![(
@@ -6580,6 +6615,7 @@ async fn a_batch_read_answers_each_item_as_its_own_read() {
                 "00000000-0000-4000-8000-0000000000aa",
             )],
             "request.acting-for-not-applicable",
+            1,
         ),
         (
             vec![
@@ -6590,6 +6626,7 @@ async fn a_batch_read_answers_each_item_as_its_own_read() {
                 ("registry-acting-for-actor", "household-member-1"),
             ],
             "request.acting-for-statement-not-accepted",
+            1,
         ),
     ] {
         let before = answered_operations(&database).len();
@@ -6610,6 +6647,7 @@ async fn a_batch_read_answers_each_item_as_its_own_read() {
         assert_eq!(body["code"], expected_code, "{body}");
         assert!(body.get("results").is_none());
         let after = answered_operations(&database)[before..].to_vec();
+        assert_eq!(after.len(), entries, "{headers:?}: {after:?}");
         assert!(
             after
                 .iter()
@@ -6943,7 +6981,14 @@ async fn release_hooks_capture_one_identifier_only_event_per_committed_release_c
     let replayed_withdrawal =
         withdraw(&app, &prior_period, 1, "hook-withdraw", publisher.clone()).await;
     assert_eq!(replayed_withdrawal.status(), StatusCode::OK);
-    let again = withdraw(&app, &prior_period, 1, "hook-withdraw-again", publisher).await;
+    let again = withdraw(
+        &app,
+        &prior_period,
+        1,
+        "hook-withdraw-again",
+        publisher.clone(),
+    )
+    .await;
     assert_eq!(again.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(release_row_count(&database, "registry_outbox").await, 2);
     assert_eq!(
@@ -6951,7 +6996,73 @@ async fn release_hooks_capture_one_identifier_only_event_per_committed_release_c
         2
     );
 
+    // A publication whose commit fails captures nothing: the event is part of
+    // the release transaction.
+    install_commit_fault(
+        &database,
+        "registry_statistical_release_versions",
+        "RAISE EXCEPTION 'test refuses this release commit';",
+    )
+    .await;
+    let failed = publish(
+        &app,
+        &prior_period,
+        "hook-commit-refused",
+        "final",
+        publisher.clone(),
+    )
+    .await;
+    assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE);
+    remove_commit_fault(&database, "registry_statistical_release_versions").await;
+    assert_eq!(release_row_count(&database, "registry_outbox").await, 2);
+    assert_eq!(
+        release_row_count(&database, "registry_webhook_deliveries").await,
+        2
+    );
+
+    // The corrected final is a second version, and its own published event.
+    let corrected = publish(&app, &prior_period, "hook-corrected", "final", publisher).await;
+    assert_eq!(corrected.status(), StatusCode::CREATED);
+    assert_eq!(release_row_count(&database, "registry_outbox").await, 3);
+    assert_eq!(
+        release_row_count(&database, "registry_webhook_deliveries").await,
+        3
+    );
+
     let rows = release_outbox_rows(&database).await;
+    let corrected_row = &rows[2];
+    let corrected_id = corrected_row.get::<_, uuid::Uuid>(0);
+    assert_eq!(
+        corrected_id,
+        registry_breg::release_hooks::release_event_id(
+            "release-notice",
+            &reference,
+            2,
+            registry_breg::contract::ReleaseEventTransition::Published,
+        )
+        .expect("release event id derives")
+    );
+    assert_eq!(corrected_row.get::<_, i64>(5), 2);
+    let corrected_envelope = registry_platform_hooks::HookEnvelope::from_canonical_bytes(
+        &corrected_row.get::<_, Vec<u8>>(6),
+        &registry_platform_hooks::EnvelopeLimits::default(),
+    )
+    .expect("the stored payload is one canonical envelope");
+    assert_eq!(
+        corrected_envelope.subject,
+        registry_platform_hooks::EventSubject::release(reference.clone(), 2)
+    );
+    assert_eq!(
+        corrected_envelope.data,
+        json!({
+            "datasetId": "records-by-category",
+            "periodCode": prior_period,
+            "version": 2,
+            "status": "final",
+            "transition": "published",
+            "definitionDigest": dataset.definition_digest,
+        })
+    );
     for (row, transition) in rows.iter().zip([
         registry_breg::contract::ReleaseEventTransition::Published,
         registry_breg::contract::ReleaseEventTransition::Withdrawn,
