@@ -114,6 +114,10 @@ test('the store waits no longer than the shortest deadline of a function that us
   assert.deepEqual(storePoolOptions(5000), {
     connectionTimeoutMillis: 5000, query_timeout: 5000, statement_timeout: 5000,
   })
+  // A connection opens within the host's 30 s connect bound however long the deadline.
+  assert.deepEqual(storePoolOptions(300_000), {
+    connectionTimeoutMillis: 30_000, query_timeout: 300_000, statement_timeout: 300_000,
+  })
 })
 
 // Without the store's bounds these calls never end, so each live case below has a timeout.

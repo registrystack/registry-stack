@@ -4501,10 +4501,12 @@ test('the host opens the store before serving and gives ctx.store only to the fu
     },
   })
   assert.deepEqual(logged, ['Connection service-store: no migrations declared.'])
-  assert.deepEqual(targets, [{
+  // One pool opens the store under the startup bound, the next serves the functions.
+  const storeTarget = {
     host: 'service-store', port: 15432, database: 'store_db', user: 'store_user', password: storePassword,
     serverName: upstreamDnsHost,
-  }])
+  }
+  assert.deepEqual(targets, [storeTarget, storeTarget])
   // The layout, then a first sweep of expired entries, before the host serves.
   const opened = storeStatements(pool)
   assert.equal(opened[0], 'BEGIN')
@@ -4588,7 +4590,8 @@ test('a store that cannot open stops the host before it serves, with a named val
   const broken = await fixture(t, { module: functionModule('async () => new Response(null)', "throw new Error('module canary')"), manifest: storeManifest() })
   const pool = new StorePool()
   await assert.rejects(start(t, broken, { connectionsDir, secretsDir, connectStore: () => pool }), /Cannot initialize function/)
-  assert.equal(pool.ended, 1)
+  // The opening pool and the serving pool are both ended.
+  assert.equal(pool.ended, 2)
 })
 
 test('the host removes expired store entries in batches at start and every ten minutes, and stops on close', async t => {
@@ -4625,7 +4628,8 @@ test('the host removes expired store entries in batches at start and every ten m
   assert.equal(response.status, 200)
 
   await host.close()
-  assert.equal(pool.ended, 1)
+  // The opening pool ended at start, the serving pool on close.
+  assert.equal(pool.ended, 2)
   const queries = pool.queries.length
   t.mock.timers.tick(600_000)
   await settle()
@@ -4656,9 +4660,11 @@ test('the store reaches its database through the relay with verified TLS and nam
     { message: storeUnreachableMessage })
 })
 
-test('without an injected connection the store waits for the shortest store function deadline', async t => {
+// Startup reaches the store under the host's 30 s connect bound whatever a function's deadline:
+// a long deadline does not hold startup longer, a short one does not fail it.
+test('without an injected connection a store that never answers stops startup at the 30 s bound, not a longer function deadline', { timeout: 60_000 }, async t => {
   const manifest = storeManifest()
-  manifest.functions[0].timeoutSeconds = 1
+  manifest.functions[0].timeoutSeconds = 300
   const root = await fixture(t, { manifest })
   const mounted = await mountedStore(t)
   // A relay that accepts TCP and never answers, at the mapped store host.
@@ -4683,22 +4689,44 @@ test('without an injected connection the store waits for the shortest store func
   const started = performance.now()
   await assert.rejects(start(t, root, mounted), { message: storeUnreachableMessage })
   const waited = performance.now() - started
-  assert.ok(waited >= 900, `the store gave up after ${Math.round(waited)} ms, before its 1000 ms wait`)
+  assert.ok(waited >= 29_000, `the store gave up after ${Math.round(waited)} ms, before its 30 s bound`)
+  assert.ok(waited < 40_000, `the store gave up after ${Math.round(waited)} ms, past its 30 s bound`)
   await delay(0)
   assert.deepEqual(warnings.filter(name => name === 'TimeoutNaNWarning'), [])
+})
 
-  // The pool the host's own factory builds carries the same numeric wait on every bound.
-  const options = []
-  await assert.rejects(start(t, root, {
-    ...mounted,
-    connectStore(target, defaultPool) {
-      const pool = defaultPool(target)
-      options.push(pool.options)
-      return pool
+test('the store opens under the 30 s startup bound and serves under the function deadline, with its connect wait capped at 30 s', async t => {
+  const { caPem, pairs } = generateTestPki(t, { dns: `DNS:${upstreamDnsHost}` })
+  const dnsCert = { key: await readFile(pairs.dns.key), cert: await readFile(pairs.dns.crt) }
+  const mounted = await mountedStore(t, { caBundle: await readFile(caPem, 'utf8') })
+  // The layout answers after 1.5 s: past a 1 s function deadline, within the startup bound.
+  const { port, observed } = await startSyntheticPgTlsServer(t, {
+    ...dnsCert,
+    onQuery(sql, tlsSocket) {
+      if (!sql.startsWith('CREATE TABLE IF NOT EXISTS public.registry_store (')) return false
+      setTimeout(() => tlsSocket.write(Buffer.concat([pgCommandComplete('CREATE TABLE'), pgFrame(0x5a, Buffer.from('I'))])), 1500)
+      return true
     },
-  }), { message: storeUnreachableMessage })
-  assert.equal(options.length, 1)
-  assert.equal(options[0].connectionTimeoutMillis, 1000)
-  assert.equal(options[0].query_timeout, 1000)
-  assert.equal(options[0].statement_timeout, 1000)
+  })
+  const boundsFor = async timeoutSeconds => {
+    const manifest = storeManifest()
+    manifest.functions[0].timeoutSeconds = timeoutSeconds
+    const root = await fixture(t, { manifest })
+    const options = []
+    const { host } = await start(t, root, {
+      ...mounted,
+      connectStore(target, defaultPool) {
+        const pool = defaultPool({ ...target, host: loopbackHost, port })
+        options.push(pool.options)
+        return pool
+      },
+    })
+    await host.close()
+    return options.map(({ connectionTimeoutMillis, query_timeout, statement_timeout }) =>
+      ({ connectionTimeoutMillis, query_timeout, statement_timeout }))
+  }
+  const startup = { connectionTimeoutMillis: 30_000, query_timeout: 30_000, statement_timeout: 30_000 }
+  assert.deepEqual(await boundsFor(1), [startup, { connectionTimeoutMillis: 1000, query_timeout: 1000, statement_timeout: 1000 }])
+  assert.ok(observed.sql.some(isSweep))
+  assert.deepEqual(await boundsFor(300), [startup, { connectionTimeoutMillis: 30_000, query_timeout: 300_000, statement_timeout: 300_000 }])
 })
