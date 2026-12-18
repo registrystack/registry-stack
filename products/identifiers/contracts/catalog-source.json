@@ -716,12 +716,28 @@
       "description": "Base Registry Engine portable Action contract export schema, reproduced from the canonical compiled project."
     },
     {
-      "glob": "products/breg/generated/event-schemas/*.schema.json",
+      "glob": "products/breg/generated/event-schemas/hook-envelope.schema.json",
       "sourcePath": "crates/registry-breg/src/proposal_hooks.rs",
       "owner": "breg",
       "status": "active",
       "compatibilityLine": "v1",
       "description": "Base Registry Engine fixed Proposal lifecycle event schema, reproduced byte-for-byte from its packaged artifact."
+    },
+    {
+      "glob": "products/breg/generated/event-schemas/proposal-lifecycle.schema.json",
+      "sourcePath": "crates/registry-breg/src/proposal_hooks.rs",
+      "owner": "breg",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "description": "Base Registry Engine fixed Proposal lifecycle event schema, reproduced byte-for-byte from its packaged artifact."
+    },
+    {
+      "glob": "products/breg/generated/event-schemas/statistical-release.schema.json",
+      "sourcePath": "crates/registry-breg/src/release_hooks.rs",
+      "owner": "breg",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "description": "Base Registry Engine fixed statistical release event schema, reproduced byte-for-byte from its packaged artifact."
     },
     {
       "glob": "products/casework/generated/runtime/*.schema.json",

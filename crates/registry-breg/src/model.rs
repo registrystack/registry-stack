@@ -248,6 +248,26 @@ pub struct CompiledStatisticalDataset {
     pub referenced_fields: BTreeSet<String>,
     pub evaluation_date_dependent: bool,
     pub definition_digest: String,
+    /// Observers of the dataset's release lifecycle event. They are outside
+    /// the definition digest: a hook changes who is told, never what a
+    /// release means.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hooks: Vec<CompiledReleaseHook>,
+}
+
+/// One compiled observer of a statistical release lifecycle event. It always
+/// delivers to a bound destination.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CompiledReleaseHook {
+    pub id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::contract::PresentationSource::is_empty"
+    )]
+    pub display: crate::contract::PresentationSource,
+    pub transitions: BTreeSet<crate::contract::ReleaseEventTransition>,
+    pub destination_id: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1969,6 +1989,9 @@ pub enum CompiledEventOwner {
     },
     ProposalAction {
         action: String,
+    },
+    StatisticalDataset {
+        dataset: String,
     },
 }
 

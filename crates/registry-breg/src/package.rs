@@ -1487,6 +1487,9 @@ pub(crate) fn statistical_dataset_behavior_eq(
         for profile in dataset.access_profiles.values_mut() {
             profile.display = Default::default();
         }
+        for hook in &mut dataset.hooks {
+            hook.display = Default::default();
+        }
     }
     before == after
 }

@@ -220,14 +220,24 @@ pub(crate) fn generate_artifacts(
         schemas.insert(entity.id.clone(), schema);
     }
     for delivery in &event_deliveries.deliveries {
-        let crate::model::CompiledEventOwner::RecordType { record_type, .. } = &delivery.owner
-        else {
-            insert_json_value(
-                &mut artifacts,
-                crate::proposal_hooks::PROPOSAL_EVENT_SCHEMA_PATH,
-                &crate::proposal_hooks::proposal_event_schema(),
-            )?;
-            continue;
+        let record_type = match &delivery.owner {
+            crate::model::CompiledEventOwner::RecordType { record_type, .. } => record_type,
+            crate::model::CompiledEventOwner::ProposalAction { .. } => {
+                insert_json_value(
+                    &mut artifacts,
+                    crate::proposal_hooks::PROPOSAL_EVENT_SCHEMA_PATH,
+                    &crate::proposal_hooks::proposal_event_schema(),
+                )?;
+                continue;
+            }
+            crate::model::CompiledEventOwner::StatisticalDataset { .. } => {
+                insert_json_value(
+                    &mut artifacts,
+                    crate::release_hooks::RELEASE_EVENT_SCHEMA_PATH,
+                    &crate::release_hooks::release_event_schema(),
+                )?;
+                continue;
+            }
         };
         let entity = entities
             .get(record_type)
@@ -880,6 +890,25 @@ pub fn inspect_events(registry: &crate::model::CompiledRegistry) -> Value {
                     value["envelopeFields"] = json!(schema["properties"]
                         .as_object()
                         .expect("Proposal event schema defines its envelope properties")
+                        .keys()
+                        .collect::<Vec<_>>());
+                    value["includesRecordValues"] = json!(false);
+                }
+                crate::model::CompiledEventOwner::StatisticalDataset { dataset } => {
+                    let hook = registry.statistical_datasets()[dataset]
+                        .hooks
+                        .iter()
+                        .find(|hook| hook.id == delivery.event_id)
+                        .expect("compiled release delivery owns a hook");
+                    value["transitions"] = json!(crate::release_hooks::matching_transitions(
+                        &hook.transitions
+                    )
+                    .collect::<Vec<_>>());
+                    value["phase"] = json!(crate::contract::HookPhase::After);
+                    let schema = crate::release_hooks::release_event_schema();
+                    value["envelopeFields"] = json!(schema["properties"]
+                        .as_object()
+                        .expect("release event schema defines its envelope properties")
                         .keys()
                         .collect::<Vec<_>>());
                     value["includesRecordValues"] = json!(false);

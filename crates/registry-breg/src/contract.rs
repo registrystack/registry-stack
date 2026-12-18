@@ -416,6 +416,7 @@ compiled_presentation!(
     HookSource,
     ProposalHookSource,
     StatisticalDatasetSource,
+    StatisticalReleaseHookSource,
     ProjectAccessProfileSource
 );
 
@@ -1489,6 +1490,76 @@ pub struct StatisticalDatasetSource {
     /// How `read-exact` reads compute. Required when a profile holds `read-exact` on the dataset, and refused otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exact_reads: Option<StatisticalExactReadsSource>,
+    /// Post-commit observers of the fixed, identifier-only release event.
+    /// Hooks never change the definition digest.
+    #[serde(
+        default,
+        deserialize_with = "unique_ids",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub hooks: Vec<StatisticalReleaseHookSource>,
+}
+
+/// One observer of a statistical release lifecycle event, shaped like a
+/// Proposal hook.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StatisticalReleaseHookSource {
+    #[serde(deserialize_with = "local_id")]
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
+    pub id: String,
+    /// Authored presentation only; labels never establish identity or authority.
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    pub label: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    pub description: Option<String>,
+    /// Omit to observe both publication and withdrawal.
+    #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
+    pub transitions: UniqueSet<ReleaseEventTransition>,
+    /// A `url` handler. A release observer answers nothing, so local
+    /// handlers are refused.
+    pub handler: HookHandlerSource,
+}
+
+impl registry_platform_yaml::Identified for StatisticalReleaseHookSource {
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+/// The committed release changes a release hook observes.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReleaseEventTransition {
+    Published,
+    Withdrawn,
+}
+
+impl ReleaseEventTransition {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Published => "published",
+            Self::Withdrawn => "withdrawn",
+        }
+    }
 }
 
 /// The profile whose visibility `read-exact` reads of a statistical dataset compute under.

@@ -631,7 +631,14 @@ fn events(value: &Value, lines: &mut Lines) {
             lines.pairs_at(2, &[("transitions", names(&delivery["transitions"], "id"))]);
         }
         if delivery["includesRecordValues"] == false {
-            lines.prose(2, "Proposal metadata only; no Record values.");
+            if delivery["owner"]["type"] == "statistical-dataset" {
+                lines.prose(
+                    2,
+                    "Statistical release identifiers only; no cells, measures or Record values.",
+                );
+            } else {
+                lines.prose(2, "Proposal metadata only; no Record values.");
+            }
             lines.pairs_at(
                 2,
                 &[("envelope fields", names(&delivery["envelopeFields"], "id"))],
@@ -900,6 +907,33 @@ mod tests {
                 "missing {expected}: {rendered}"
             );
         }
+        for field in fields {
+            assert!(rendered.contains(field), "missing envelope field {field}");
+        }
+    }
+
+    #[test]
+    fn event_summary_names_release_identifiers_without_proposal_wording() {
+        let schema = registry_breg::release_hooks::release_event_schema();
+        let fields = schema["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>();
+        let value = json!({"deliveries":[
+            {"id":"release-delivery", "owner":{"type":"statistical-dataset","dataset":"births"},
+                "phase":"after", "handlerType":"url", "destinationId":"release-observer",
+                "transitions":["published","withdrawn"],
+                "envelopeFields":fields, "includesRecordValues":false}
+        ]});
+        let mut lines = Lines::new();
+        events(&value, &mut lines);
+        let rendered = lines.finish();
+        assert!(
+            rendered.contains("Statistical release identifiers only"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("Proposal metadata"), "{rendered}");
         for field in fields {
             assert!(rendered.contains(field), "missing envelope field {field}");
         }

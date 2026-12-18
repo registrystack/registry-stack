@@ -495,6 +495,8 @@ pub(super) fn compile(
                 &mut errors,
             );
         }
+        let hooks =
+            crate::release_hooks::compile_hooks(source, &root, releases.is_some(), &mut errors);
         'compile: {
             let Some(period) = period else {
                 break 'compile;
@@ -619,6 +621,7 @@ pub(super) fn compile(
                     referenced_fields,
                     evaluation_date_dependent,
                     definition_digest,
+                    hooks,
                 },
             );
         }

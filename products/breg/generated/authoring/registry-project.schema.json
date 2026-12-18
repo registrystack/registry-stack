@@ -5032,6 +5032,14 @@
       ],
       "type": "object"
     },
+    "ReleaseEventTransition": {
+      "description": "The committed release changes a release hook observes.",
+      "enum": [
+        "published",
+        "withdrawn"
+      ],
+      "type": "string"
+    },
     "RequiredFilterSource": {
       "additionalProperties": false,
       "description": "One alternative set of search criteria a caller must supply to `list`.\nThe `$filter` must carry a top-level `eq` predicate with a non-null\nliteral for every named field.",
@@ -5659,6 +5667,39 @@
           "type": "object"
         }
       ]
+    },
+    "StatisticalReleaseHookSource": {
+      "additionalProperties": false,
+      "description": "One observer of a statistical release lifecycle event, shaped like a\nProposal hook.",
+      "properties": {
+        "description": {
+          "$ref": "#/$defs/DisplayText"
+        },
+        "handler": {
+          "$ref": "#/$defs/HookHandlerSource",
+          "description": "A `url` handler. A release observer answers nothing, so local\nhandlers are refused."
+        },
+        "id": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "label": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "Authored presentation only; labels never establish identity or authority."
+        },
+        "transitions": {
+          "description": "Omit to observe both publication and withdrawal.",
+          "items": {
+            "$ref": "#/$defs/ReleaseEventTransition"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "id",
+        "handler"
+      ],
+      "type": "object"
     },
     "StatisticalTemporalValiditySource": {
       "enum": [
@@ -7085,6 +7126,13 @@
           "exactReads": {
             "$ref": "#/$defs/StatisticalExactReadsSource",
             "description": "How `read-exact` reads compute. Required when a profile holds `read-exact` on the dataset, and refused otherwise."
+          },
+          "hooks": {
+            "description": "Post-commit observers of the fixed, identifier-only release event.\nHooks never change the definition digest.",
+            "items": {
+              "$ref": "#/$defs/StatisticalReleaseHookSource"
+            },
+            "type": "array"
           },
           "label": {
             "$ref": "#/$defs/DisplayText",
