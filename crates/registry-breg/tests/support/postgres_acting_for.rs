@@ -3985,7 +3985,8 @@ async fn real_postgres_acting_for_steward_apply_records_the_submitted_party_with
     assert_eq!(s, StatusCode::OK, "{revisions}");
     assert_eq!(revisions["items"][0]["changeContext"]["actingFor"], org);
 
-    // The committed Apply audit records no membership rows for it.
+    // The committed Apply audit names the recorded party, without a basis
+    // since the steward did not name it, and records no membership rows.
     let applies: Vec<_> = fixture
         .audit_capture
         .entries()
@@ -3999,6 +4000,16 @@ async fn real_postgres_acting_for_steward_apply_records_the_submitted_party_with
     assert_eq!(applies.len(), 1, "{applies:?}");
     assert!(
         applies[0]["record"].get("memberships").is_none(),
+        "{}",
+        applies[0]
+    );
+    assert!(
+        applies[0]["record"]["actingForReference"] == fixture.party_reference(&org),
+        "{}",
+        applies[0]
+    );
+    assert!(
+        applies[0]["record"].get("basis").is_none(),
         "{}",
         applies[0]
     );
@@ -9284,6 +9295,16 @@ impl ActingForFixture {
         assert!(record.get("memberships").is_none(), "{record}");
     }
 
+    /// The keyed audit reference of a party, as an entry records it.
+    fn party_reference(&self, party: &str) -> Value {
+        json!(registry_breg::audit::acting_for_reference(
+            &Self::audit_profile().key_hasher(),
+            &self.expected.activation_id,
+            party.parse().unwrap(),
+        )
+        .unwrap())
+    }
+
     /// The committed terminal audit records for one operation.
     fn committed(&self, operation: &str) -> Vec<Value> {
         self.audit_capture
@@ -9487,7 +9508,7 @@ async fn real_postgres_acting_for_mixed_target_grant_refuses_action_and_proposal
             assert!(newest.get("changeContext").is_none(), "{newest}");
         }
     }
-    // Both Apply operations commit without a party reference.
+    // Neither Proposal recorded a party, so neither Apply names one.
     let [by_member, by_steward] = fixture
         .committed("proposals.propose-touch.apply")
         .try_into()
@@ -9507,7 +9528,7 @@ async fn real_postgres_acting_for_mixed_target_grant_refuses_action_and_proposal
 /// and Start checks the organization reference under the named party,
 /// so another party's organization never reaches the system. History of what the
 /// system applied names the recorded party. Audit of the system Apply
-/// carries no party reference and no memberships.
+/// names the recorded party too, and carries no memberships.
 #[tokio::test]
 async fn real_postgres_acting_for_system_apply_commits_only_a_submission_that_passed_submit() {
     let fixture = ActingForFixture::create_with(mixed_target_project()).await;
@@ -9599,9 +9620,10 @@ async fn real_postgres_acting_for_system_apply_commits_only_a_submission_that_pa
         .try_into()
         .unwrap();
     assert!(
-        system_apply.get("actingForReference").is_none(),
+        system_apply["actingForReference"] == fixture.party_reference(&org_a),
         "{system_apply}"
     );
+    assert!(system_apply.get("basis").is_none(), "{system_apply}");
     assert!(system_apply["memberships"].is_null(), "{system_apply}");
 
     fixture.database.cleanup().await;
@@ -9718,9 +9740,10 @@ async fn real_postgres_acting_for_system_apply_after_the_submitters_membership_e
         .try_into()
         .unwrap();
     assert!(
-        system_apply.get("actingForReference").is_none(),
+        system_apply["actingForReference"] == fixture.party_reference(&org_a),
         "{system_apply}"
     );
+    assert!(system_apply.get("basis").is_none(), "{system_apply}");
     assert!(system_apply["memberships"].is_null(), "{system_apply}");
 
     fixture.database.cleanup().await;

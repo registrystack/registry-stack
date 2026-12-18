@@ -264,6 +264,10 @@
   `guardian-principal` equals the `sub` claim, `readableFields: [valid-from,
   valid-until]`). The list also names a source, and a profile under it, only
   when a grant of that profile is bounded by the source.
+- Changed: the audit entry of a Proposal Apply in the actor's own right,
+  or by the system, now names the party the Proposal recorded as
+  `actingForReference`, keyed as on requests that name a party. It carries
+  no `basis` and no `memberships` rows; history already named the party.
 - BREAKING: a Proposal Start that names a party with `Registry-Acting-For`
   is refused when the owner could not reach the Proposal afterwards.
   `bregctl check` reports `breg.access.proposal-owner-party-unusable` when

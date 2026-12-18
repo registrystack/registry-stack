@@ -3122,6 +3122,24 @@ impl MutationTransaction {
         if let Some(party) = input.authority.party {
             record["partyRole"] = json!(party);
         }
+        // An Apply in the actor's own right, or by the system, names the
+        // party the Proposal recorded. It carries no basis: the caller did
+        // not name the party.
+        if let (
+            ProposalAuthorityOperation::Lifecycle(ProposalOperation::Apply),
+            None,
+            Some(party),
+        ) = (
+            input.operation,
+            input.authority.common.acting_for(),
+            document.header.acting_for_party,
+        ) {
+            record["actingForReference"] = json!(crate::audit::acting_for_reference(
+                &self.audit.profile().key_hasher(),
+                &self.expected.activation_id,
+                party,
+            )?);
+        }
         if let Some(pseudonym) = bound_subject {
             record["subjectPseudonym"] = json!(pseudonym);
         }
