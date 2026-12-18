@@ -1994,12 +1994,10 @@ impl Store {
         session: &Session,
     ) -> Result<Result<Replaced, Exhausted>, StoreError> {
         let read = postgres.read_time();
-        let (Some(payload), Ok(deadline)) = (
-            session_payload(session, &read),
-            read.absolute(session.deadline),
-        ) else {
+        let Some(payload) = session_payload(session, &read) else {
             return Err(self.unavailable(Vec::new()));
         };
+        let deadline = payload.deadline;
         let mut client = self.connection(postgres).await?;
         let maximum = u32::try_from(self.maximum_sessions).unwrap_or(u32::MAX);
         let inserted = postgres::insert_session(
@@ -2057,10 +2055,15 @@ impl Store {
         bearer: &str,
     ) -> Result<ReviewMatch, StoreError> {
         let mut client = self.connection(postgres).await?;
-        let read =
-            postgres::review_read(&mut client, postgres.keys(), &digest(bearer), self.idle())
-                .await
-                .map_err(|error| self.taken_unavailable(error.sessions))?;
+        let read = postgres::review_read(
+            &mut client,
+            postgres.keys(),
+            &digest(bearer),
+            self.review_audience.as_deref(),
+            self.idle(),
+        )
+        .await
+        .map_err(|error| self.taken_unavailable(error.sessions))?;
         drop(client);
         let ended = self.taken(read.ended, &postgres.read_time());
         self.finish_expired(&ended);
@@ -2098,7 +2101,7 @@ impl Store {
             })?;
         drop(client);
         let payload = match removed {
-            postgres::SessionRemoval::Removed(payload) => payload,
+            postgres::SessionRemoval::Removed(payload) => *payload,
             postgres::SessionRemoval::Missing => return Ok(None),
             postgres::SessionRemoval::Unreadable => {
                 self.end_passes([key]);
@@ -2295,8 +2298,13 @@ fn grant_of(grant: GrantPayload, read: &ReadTime) -> Option<AudienceGrant> {
     })
 }
 
-/// What the seal of `session`'s row holds.
+/// What the seal of `session`'s row holds. Its deadline is cut to the
+/// microsecond, as the row's `deadline` column holds it, so the two agree.
 fn session_payload(session: &Session, read: &ReadTime) -> Option<SessionPayload> {
+    let deadline = read.absolute(session.deadline).ok()?;
+    let deadline = deadline
+        .replace_nanosecond(deadline.nanosecond() / 1_000 * 1_000)
+        .ok()?;
     Some(SessionPayload {
         kind: session.kind.clone(),
         issuer: session.issuer.clone(),
@@ -2309,6 +2317,8 @@ fn session_payload(session: &Session, read: &ReadTime) -> Option<SessionPayload>
             .map(|grant| grant_payload(grant, read))
             .collect::<Option<_>>()?,
         acting_for: session.acting_for.as_ref().map(acting_for_payload),
+        deadline,
+        earlier_review_bearers: Vec::new(),
     })
 }
 

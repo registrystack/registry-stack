@@ -10,6 +10,9 @@
 //! `person_digest` and clear renewal backoff columns on the same `UPDATE`,
 //! remember the renewed bearer in `review_tokens` inside the same transaction
 //! when renewing the review audience, and commit without touching `last_seen`.
+//! A renewal of the review audience that brings a different token keeps the
+//! replaced one in the seal as an earlier review bearer until its expiry, so
+//! the review read still finds the session by it.
 //!
 //! When the row is over, it rolls back the rewrite lock and ends the session
 //! through `remove_over_sessions` with a rechecked over predicate, handing
@@ -109,6 +112,13 @@ pub(crate) async fn apply_renewed(
         idle_lifetime,
         effects,
         |payload, statement_time| {
+            if review_audience == Some(audience) {
+                payload.keep_replaced_review_bearer(
+                    audience,
+                    &renewed.access_token,
+                    statement_time,
+                );
+            }
             let Some(grant) = payload
                 .grants
                 .iter_mut()
@@ -176,7 +186,7 @@ mod tests {
 
     use super::super::tests::{
         add_sealed_session, backend_pid, change, lost_connection, payload, race_on_row, read,
-        refresh_token, rows, secret, sessions_schema, store_payload, swept_names,
+        refresh_token, reseal, rows, secret, sessions_schema, store_payload, swept_names,
         v1_v2_rotation_keys, wait_for_lock, Row, IDLE,
     };
     use super::super::{
@@ -184,11 +194,11 @@ mod tests {
         ApplyRenewed, ApplyRenewedError, ClearActingFor, ReadSession, RenewedGrant, SessionRemoval,
         SetActingFor, SweptSession,
     };
-    use crate::store_payload::{ActingForPayload, GrantPayload, SessionPayload};
+    use crate::store_payload::{ActingForPayload, EarlierBearer, GrantPayload, SessionPayload};
     use crate::store_postgres::review::{self, ReviewFound};
     use crate::store_postgres::tests::{
         assert_unreadable_read_log, capture_store_logs, guarded, hold_renewal_lock, is_free, keys,
-        ok, refuse_commits, Named, Scratch,
+        ok, refuse_commits, rotating_keys, Named, Scratch, V2_KEY_VERSION,
     };
     use crate::store_postgres::{absolute_time, wait_renewal_lock};
     use crate::store_seal::{SealingKeys, NONCE_BYTES};
@@ -686,19 +696,19 @@ mod tests {
         let keys = keys();
         let named = Named::new(&["target"]);
         let target = named.get("target");
+        let now = db_statement_time(&client).await;
+        let older_bearer = "synthetic-review-access-target";
+        let older_exp = now + time::Duration::seconds(300);
         store_payload(
             &client,
             &keys,
             &target,
-            &multi_grant_payload("target"),
+            &review_payload("target", older_bearer, older_exp),
             3_600,
             -120,
         )
         .await;
 
-        let now = db_statement_time(&client).await;
-        let older_bearer = "synthetic-review-access-target";
-        let older_exp = now + time::Duration::seconds(300);
         review::tests::remember(
             &mut client,
             &bearer_digest(older_bearer),
@@ -729,7 +739,13 @@ mod tests {
         for token in [older_bearer, newer_bearer] {
             let found = ok(
                 guarded(
-                    review::review_read(&mut client, &keys, &bearer_digest(token), IDLE),
+                    review::review_read(
+                        &mut client,
+                        &keys,
+                        &bearer_digest(token),
+                        Some(REVIEW_AUDIENCE),
+                        IDLE,
+                    ),
                     "review_read in time",
                 )
                 .await,
@@ -1814,6 +1830,259 @@ mod tests {
         );
 
         release_renewal_lock(waiting, &holder_store, &target).await;
+        schema.drop().await;
+    }
+
+    /// A session whose review grant holds `token` until `expires_at`.
+    fn review_payload(tag: &str, token: &str, expires_at: OffsetDateTime) -> SessionPayload {
+        let mut session = multi_grant_payload(tag);
+        let grant = ok(
+            session
+                .grants
+                .iter_mut()
+                .find(|grant| grant.audience == REVIEW_AUDIENCE)
+                .ok_or(()),
+            "a review grant",
+        );
+        grant.access_token = secret(token);
+        grant.expires_at = expires_at;
+        session
+    }
+
+    /// What a review read of `token` found: `missing`, `ambiguous`, or `one`.
+    async fn review_found(
+        client: &mut Client,
+        sealing_keys: &SealingKeys,
+        token: &str,
+    ) -> &'static str {
+        let read = ok(
+            guarded(
+                review::review_read(
+                    client,
+                    sealing_keys,
+                    &bearer_digest(token),
+                    Some(REVIEW_AUDIENCE),
+                    IDLE,
+                ),
+                "review read in time",
+            )
+            .await,
+            "review read",
+        );
+        match read.found {
+            ReviewFound::Missing => "missing",
+            ReviewFound::Ambiguous => "ambiguous",
+            ReviewFound::One(_) => "one",
+        }
+    }
+
+    /// The digests of the earlier review bearers `key`'s seal holds, in order.
+    async fn earlier_bearers(
+        client: &mut Client,
+        sealing_keys: &SealingKeys,
+        key: &[u8; 32],
+    ) -> Vec<[u8; 32]> {
+        read_live(client, sealing_keys, key)
+            .await
+            .payload
+            .earlier_review_bearers
+            .iter()
+            .map(|bearer| bearer.digest)
+            .collect()
+    }
+
+    async fn sealed_deadline(
+        client: &mut Client,
+        sealing_keys: &SealingKeys,
+        key: &[u8; 32],
+    ) -> OffsetDateTime {
+        read_live(client, sealing_keys, key).await.payload.deadline
+    }
+
+    async fn renew_review(
+        client: &mut Client,
+        sealing_keys: &SealingKeys,
+        key: &[u8; 32],
+        token: &str,
+        expires_at: OffsetDateTime,
+    ) {
+        apply_stored(
+            client,
+            sealing_keys,
+            key,
+            REVIEW_AUDIENCE,
+            Some(REVIEW_AUDIENCE),
+            renewed_grant(token, expires_at, None),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_earlier_review_bearer_lasts_until_its_sealed_expiry_whatever_its_entry_says() {
+        let schema = sessions_schema().await;
+        let mut client = schema.connect().await;
+        let keys = keys();
+        let target = Named::new(&["target"]).get("target");
+        let first_expiry = review::tests::from_database_now(&client, 5).await;
+        let initial = review_payload("target", "review-first", first_expiry);
+        store_payload(&client, &keys, &target, &initial, 3_600, -120).await;
+        review::tests::remember(
+            &mut client,
+            &bearer_digest("review-first"),
+            &target,
+            first_expiry,
+        )
+        .await;
+        let later = review::tests::from_database_now(&client, 600).await;
+        renew_review(&mut client, &keys, &target, "review-second", later).await;
+
+        for token in ["review-first", "review-second"] {
+            assert_eq!(
+                review_found(&mut client, &keys, token).await,
+                "one",
+                "{token}"
+            );
+        }
+
+        // Past the first bearer's expiry, with its entry moved an hour on.
+        tokio::time::sleep(Duration::from_millis(5_100)).await;
+        change_review_expiry(&client, "review-first").await;
+        assert_eq!(
+            review_found(&mut client, &keys, "review-first").await,
+            "missing"
+        );
+        assert_eq!(
+            review_found(&mut client, &keys, "review-second").await,
+            "one"
+        );
+        schema.drop().await;
+    }
+
+    async fn change_review_expiry(client: &Client, token: &str) {
+        let changed = ok(
+            guarded(
+                client.execute(
+                    "UPDATE review_tokens SET expires_at = now() + interval '1 hour' \
+                     WHERE bearer_digest = $1",
+                    &[&bearer_digest(token).as_slice()],
+                ),
+                "move the entry's expiry in time",
+            )
+            .await,
+            "move the entry's expiry",
+        );
+        assert_eq!(changed, 1);
+    }
+
+    #[tokio::test]
+    async fn earlier_review_bearers_follow_every_rewrite_and_stay_bounded() {
+        let schema = sessions_schema().await;
+        let mut client = schema.connect().await;
+        let (v1_only, rotated) = (keys(), rotating_keys());
+        let target = Named::new(&["target"]).get("target");
+        let expiry = review::tests::from_database_now(&client, 600).await;
+        let initial = review_payload("target", "review-0", expiry);
+        store_payload(&client, &v1_only, &target, &initial, 3_600, -120).await;
+
+        // A renewal that returns the same token keeps nothing, nor does a
+        // renewal of another audience.
+        renew_review(&mut client, &v1_only, &target, "review-0", expiry).await;
+        apply_stored(
+            &mut client,
+            &v1_only,
+            &target,
+            PRIMARY_AUDIENCE,
+            Some(REVIEW_AUDIENCE),
+            renewed_grant("synthetic-access-next", expiry, None),
+        )
+        .await;
+        assert!(earlier_bearers(&mut client, &v1_only, &target)
+            .await
+            .is_empty());
+
+        // Each different token keeps the one it replaced, up to the bound.
+        for index in 1..=5 {
+            let token = format!("review-{index}");
+            renew_review(&mut client, &v1_only, &target, &token, expiry).await;
+        }
+        let kept: Vec<[u8; 32]> = (1..=4)
+            .map(|index| bearer_digest(&format!("review-{index}")))
+            .collect();
+        assert_eq!(earlier_bearers(&mut client, &v1_only, &target).await, kept);
+        assert_eq!(
+            sealed_deadline(&mut client, &v1_only, &target).await,
+            initial.deadline
+        );
+
+        // An expired one is dropped at the next rewrite: here a party choice,
+        // which also keeps the rest.
+        let gone = review::tests::from_database_now(&client, -1).await;
+        reseal(&client, &target, |payload| {
+            payload.earlier_review_bearers.remove(0);
+            payload.earlier_review_bearers.insert(
+                0,
+                EarlierBearer {
+                    digest: bearer_digest("review-expired"),
+                    expires_at: gone,
+                },
+            );
+        })
+        .await;
+        let chosen = ActingForPayload {
+            register: "synthetic-register-chosen".to_owned(),
+            party: "synthetic-party-chosen".to_owned(),
+        };
+        let current = initial.acting_for.as_ref().map(|pair| ActingForPayload {
+            register: pair.register.clone(),
+            party: pair.party.clone(),
+        });
+        let chose = ok(
+            guarded(
+                set_acting_for(
+                    &mut client,
+                    &v1_only,
+                    &target,
+                    IDLE,
+                    current.as_ref(),
+                    chosen,
+                ),
+                "choose a party in time",
+            )
+            .await,
+            "choose a party",
+        );
+        assert_eq!(chose, SetActingFor::Stored);
+        assert_eq!(
+            earlier_bearers(&mut client, &v1_only, &target).await,
+            &kept[1..]
+        );
+        assert_eq!(
+            sealed_deadline(&mut client, &v1_only, &target).await,
+            initial.deadline
+        );
+
+        // A rewrite under a rotated key keeps them too.
+        let cleared = ok(
+            guarded(
+                clear_acting_for(&mut client, &rotated, &target, IDLE),
+                "clear the party in time",
+            )
+            .await,
+            "clear the party",
+        );
+        assert!(matches!(cleared, ClearActingFor::Cleared(_)));
+        assert_eq!(
+            stored_seal(&client, &target).await.key_version,
+            i64::from(V2_KEY_VERSION)
+        );
+        assert_eq!(
+            earlier_bearers(&mut client, &rotated, &target).await,
+            &kept[1..]
+        );
+        assert_eq!(
+            sealed_deadline(&mut client, &rotated, &target).await,
+            initial.deadline
+        );
         schema.drop().await;
     }
 }

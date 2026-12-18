@@ -31,8 +31,9 @@ pub(crate) const NONCE_BYTES: usize = xchacha_seal::NONCE_BYTES;
 pub(crate) const PERSON_DIGEST_BYTES: usize = mac::HMAC_SHA256_TAG_BYTES;
 
 /// Labels the layout of the sealed payloads, so a later layout can be told
-/// apart from this one.
-const LAYOUT_VERSION: u32 = 1;
+/// apart from this one. A row sealed under layout 1, which held no deadline
+/// and no earlier review bearers, does not open: migration 2 removes them.
+const LAYOUT_VERSION: u32 = 2;
 
 /// Names the purpose of the associated data, so it cannot be confused with
 /// another product's.
@@ -366,19 +367,22 @@ mod tests {
     #[test]
     fn a_value_sealed_under_another_layout_does_not_open() {
         let keys = keys((1, 7), None);
-        let aad = associated_data(Table::Sessions, &ROW, 1, LAYOUT_VERSION + 1);
-        let mut joined = xchacha_seal::seal(&keys.current.secret, &aad, &plaintext())
-            .expect("seals under another layout");
-        let ciphertext = joined.split_off(NONCE_BYTES);
-        let sealed = Sealed {
-            key_version: 1,
-            nonce: joined,
-            sealed: ciphertext,
-        };
-        assert_eq!(
-            open(&keys, Table::Sessions, &ROW, &sealed).err(),
-            Some(SealError::DoesNotOpen)
-        );
+        for layout in [LAYOUT_VERSION - 1, LAYOUT_VERSION + 1] {
+            let aad = associated_data(Table::Sessions, &ROW, 1, layout);
+            let mut joined = xchacha_seal::seal(&keys.current.secret, &aad, &plaintext())
+                .expect("seals under another layout");
+            let ciphertext = joined.split_off(NONCE_BYTES);
+            let sealed = Sealed {
+                key_version: 1,
+                nonce: joined,
+                sealed: ciphertext,
+            };
+            assert_eq!(
+                open(&keys, Table::Sessions, &ROW, &sealed).err(),
+                Some(SealError::DoesNotOpen),
+                "layout {layout}"
+            );
+        }
     }
 
     #[test]

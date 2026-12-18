@@ -1306,6 +1306,8 @@ mod tests {
                 refresh_token: None,
             }],
             acting_for: None,
+            deadline: ok(read.absolute(expires_at), "the deadline is in range"),
+            earlier_review_bearers: Vec::new(),
         };
         let sealed = ok(payload.encode(), "the payload encodes");
         let opened = ok(

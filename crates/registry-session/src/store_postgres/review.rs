@@ -16,12 +16,15 @@
 //! prepare, and touches none of them. It answers from that first snapshot
 //! alone, counting live holders before opening any row, as the in-memory index
 //! does: missing, ambiguous, or the one session whose entry and session are
-//! both live. Only when that snapshot names sessions that are over, whether or
-//! not their entries have expired, it ends those exact keys in a separate
-//! `DELETE ... RETURNING` inside an explicit transaction that rechecks the over
-//! rule on the database's clock, reads and opens every removed row before
-//! committing, and on a commit that fails still hands back the sessions it
-//! ended, so their tokens are never dropped.
+//! both live and whose seal holds the bearer. The index proves nothing by
+//! itself: an entry whose session does not hold the bearer, as its review
+//! grant's token or an earlier review bearer before its expiry, answers
+//! missing and is logged. Only when that snapshot names sessions that are
+//! over, whether or not their entries have expired, it ends those exact keys
+//! in a separate `DELETE ... RETURNING` inside an explicit transaction that
+//! rechecks the over rule on the database's clock, reads and opens every
+//! removed row before committing, and on a commit that fails still hands back
+//! the sessions it ended, so their tokens are never dropped.
 
 use std::time::{Duration, SystemTime};
 
@@ -114,7 +117,7 @@ pub(crate) async fn sweep_review_bearers(
 #[derive(Debug)]
 pub(crate) enum ReviewFound {
     /// No live session holds it with a live entry, or the one that does
-    /// did not open.
+    /// did not open or its seal does not hold the bearer.
     Missing,
     /// Two or more live sessions hold it with live entries.
     Ambiguous,
@@ -157,12 +160,14 @@ pub(crate) async fn review_read(
     client: &mut Client,
     keys: &SealingKeys,
     bearer_digest: &[u8; 32],
+    review_audience: Option<&str>,
     idle_lifetime: Duration,
 ) -> Result<ReviewRead, SessionSweepError> {
     let idle_micros = idle_micros(idle_lifetime).ok_or_else(|| SessionSweepError {
         sessions: Vec::new(),
     })?;
-    let snapshot = read_review_snapshot(client, keys, bearer_digest, idle_micros).await?;
+    let snapshot =
+        read_review_snapshot(client, keys, bearer_digest, review_audience, idle_micros).await?;
     let mut ended = Vec::new();
     let mut unreadable = snapshot.unreadable;
     if !snapshot.over.is_empty() {
@@ -188,6 +193,7 @@ async fn read_review_snapshot(
     client: &Client,
     keys: &SealingKeys,
     bearer_digest: &[u8; 32],
+    review_audience: Option<&str>,
     idle_micros: i64,
 ) -> Result<ReviewSnapshot, SessionSweepError> {
     let unavailable = || SessionSweepError {
@@ -244,7 +250,17 @@ async fn read_review_snapshot(
                 let Some(session) = read_session_from_row(key, payload, row, arrived, 6) else {
                     return Err(unavailable());
                 };
-                ReviewFound::One(Box::new(session))
+                let held = review_audience.is_some_and(|audience| {
+                    session
+                        .payload
+                        .holds_review_bearer(bearer_digest, audience, session.read.now)
+                });
+                if held {
+                    ReviewFound::One(Box::new(session))
+                } else {
+                    tracing::warn!("a review entry did not match its session and was ignored");
+                    ReviewFound::Missing
+                }
             }
         },
         _ => ReviewFound::Ambiguous,
@@ -258,10 +274,12 @@ async fn read_review_snapshot(
 
 #[cfg(all(test, feature = "postgres-test"))]
 pub(super) mod tests {
+    use sha2::{Digest, Sha256};
+
     use super::*;
     use crate::store_postgres::sessions::tests::{
         add_sealed_session, add_sealed_session_with_keys, change, lost_connection, refresh_token,
-        rows as session_rows, swept_names, IDLE,
+        rows as session_rows, seal_review_bearer, swept_names, IDLE, REVIEW_AUDIENCE,
     };
     use crate::store_postgres::tests::{
         assert_unreadable_read_log, capture_store_logs, guarded, keys, ok, refuse_commits,
@@ -761,7 +779,13 @@ pub(super) mod tests {
         bearer_digest: &[u8; 32],
     ) -> Result<ReviewRead, SessionSweepError> {
         guarded(
-            review_read(client, sealing_keys, bearer_digest, IDLE),
+            review_read(
+                client,
+                sealing_keys,
+                bearer_digest,
+                Some(REVIEW_AUDIENCE),
+                IDLE,
+            ),
             "the review read answers in time",
         )
         .await
@@ -774,10 +798,11 @@ pub(super) mod tests {
         read_with_keys(client, &keys(), bearer_digest).await
     }
 
-    /// Remembers `bearer` for `session` until `seconds` from the database's
-    /// `now()`.
+    /// Makes `session` hold `bearer` until `seconds` from the database's
+    /// `now()`, in its seal and in the index.
     async fn hold(client: &mut Client, named: &Named, bearer: &str, session: &str, seconds: i64) {
         let expires_at = from_database_now(client, seconds).await;
+        seal_review_bearer(client, &named.get(session), &named.get(bearer), expires_at).await;
         remember(client, &named.get(bearer), &named.get(session), expires_at).await;
     }
 
@@ -873,6 +898,80 @@ pub(super) mod tests {
 
         // Neither `last_seen` nor any other column is written.
         assert_eq!(session_rows(&client, &named).await, before);
+        schema.drop().await;
+    }
+
+    /// `events` is the one warning a review read logs when the entry it
+    /// found names a session that does not hold the bearer.
+    fn assert_ignored_entry_log(events: &[serde_json::Value]) {
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(
+            events[0].get("level").and_then(serde_json::Value::as_str),
+            Some("WARN")
+        );
+        let fields = ok(
+            events[0]
+                .get("fields")
+                .and_then(serde_json::Value::as_object)
+                .ok_or(()),
+            "captured warning fields",
+        );
+        assert_eq!(fields.len(), 1);
+        assert_eq!(
+            fields.get("message").and_then(serde_json::Value::as_str),
+            Some("a review entry did not match its session and was ignored")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bearer_its_session_does_not_hold_is_missing() {
+        let schema = review_schema().await;
+        let mut client = schema.connect().await;
+        let named = Named::new(&["one"]);
+        add_sealed_session(&client, &named.get("one"), "one", 3_600, -120).await;
+        // An index entry for a bearer the session's seal never held.
+        let bearer: [u8; 32] = Sha256::digest(b"synthetic-review-access-unheld").into();
+        let expires_at = from_database_now(&client, 600).await;
+        remember(&mut client, &bearer, &named.get("one"), expires_at).await;
+        let before = session_rows(&client, &named).await;
+
+        let (outcome, _, events) = capture_store_logs(read(&mut client, &bearer)).await;
+        assert_eq!(read_names(&named, outcome), ("missing", vec![], 0));
+        assert_ignored_entry_log(&events);
+        assert_eq!(session_rows(&client, &named).await, before);
+        schema.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_bearer_whose_entry_names_another_session_is_missing() {
+        let schema = review_schema().await;
+        let mut client = schema.connect().await;
+        let named = Named::new(&["bearer", "holder", "other"]);
+        add_sealed_session(&client, &named.get("holder"), "holder", 3_600, -120).await;
+        add_sealed_session(&client, &named.get("other"), "other", 3_600, -120).await;
+        hold(&mut client, &named, "bearer", "holder", 600).await;
+        let (held, _, _) = capture_store_logs(read(&mut client, &named.get("bearer"))).await;
+        assert_eq!(read_names(&named, held), ("holder", vec![], 0));
+
+        let moved = ok(
+            guarded(
+                client.execute(
+                    "UPDATE review_tokens SET session_key = $2 WHERE session_key = $1",
+                    &[
+                        &named.get("holder").as_slice(),
+                        &named.get("other").as_slice(),
+                    ],
+                ),
+                "move the entry in time",
+            )
+            .await,
+            "move the entry",
+        );
+        assert_eq!(moved, 1);
+        let (outcome, _, events) =
+            capture_store_logs(read(&mut client, &named.get("bearer"))).await;
+        assert_eq!(read_names(&named, outcome), ("missing", vec![], 0));
+        assert_ignored_entry_log(&events);
         schema.drop().await;
     }
 
@@ -1029,15 +1128,15 @@ pub(super) mod tests {
         for name in ["over", "over two", "over three"] {
             add_sealed_session(&client, &named.get(name), name, -60, 0).await;
         }
-        for name in ["live", "over", "over two", "over three"] {
-            change(&client, &named.get(name), "key_version = 8", None).await;
-        }
         hold(&mut client, &named, "live bearer", "live", 600).await;
         hold(&mut client, &named, "over bearer", "over", 600).await;
         hold(&mut client, &named, "both bearer", "live", 600).await;
         hold(&mut client, &named, "both bearer", "over two", 600).await;
         hold(&mut client, &named, "mixed bearer", "live readable", 600).await;
         hold(&mut client, &named, "mixed bearer", "over three", 600).await;
+        for name in ["live", "over", "over two", "over three"] {
+            change(&client, &named.get(name), "key_version = 8", None).await;
+        }
         let before = session_rows(&client, &named).await;
 
         let (outcome, _, events) =
@@ -1122,6 +1221,9 @@ pub(super) mod tests {
             0,
         )
         .await;
+        for session in ["live", "over", "unreadable over"] {
+            hold(&mut client, &named, "bearer", session, 600).await;
+        }
         change(
             &client,
             &named.get("unreadable over"),
@@ -1129,9 +1231,6 @@ pub(super) mod tests {
             None,
         )
         .await;
-        for session in ["live", "over", "unreadable over"] {
-            hold(&mut client, &named, "bearer", session, 600).await;
-        }
         let before = session_rows(&client, &named).await;
 
         let (outcome, _, events) =
@@ -1255,7 +1354,13 @@ pub(super) mod tests {
         let idle_micros = ok(idle_micros(IDLE).ok_or(()), "idle micros fit");
         let snapshot = ok(
             guarded(
-                read_review_snapshot(&client, &keys(), &named.get("bearer"), idle_micros),
+                read_review_snapshot(
+                    &client,
+                    &keys(),
+                    &named.get("bearer"),
+                    Some(REVIEW_AUDIENCE),
+                    idle_micros,
+                ),
                 "read the review snapshot in time",
             )
             .await,

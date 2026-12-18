@@ -150,7 +150,7 @@ pub(crate) enum SessionRemoval {
     /// No row: never stored, or already removed.
     Missing,
     /// The session removed. Its refresh tokens are still to be revoked.
-    Removed(SessionPayload),
+    Removed(Box<SessionPayload>),
     /// A row that did not open or decode: malformed, sealed under a key that
     /// is not configured, or changed. Nothing of it is returned.
     Unreadable,
@@ -184,14 +184,14 @@ pub(crate) async fn remove_session(
     let removed = match row {
         None => SessionRemoval::Missing,
         Some(row) => match opened_payload(keys, key, &row, 0) {
-            Some(payload) => SessionRemoval::Removed(payload),
+            Some(payload) => SessionRemoval::Removed(Box::new(payload)),
             None => SessionRemoval::Unreadable,
         },
     };
     match transaction.commit().await {
         Ok(()) => Ok(removed),
         Err(_) => Err(unavailable(match removed {
-            SessionRemoval::Removed(payload) => Some(payload),
+            SessionRemoval::Removed(payload) => Some(*payload),
             SessionRemoval::Missing | SessionRemoval::Unreadable => None,
         })),
     }
@@ -560,7 +560,8 @@ pub(super) enum RewriteOutcome<T> {
 
 /// Locks the session row `key` (`SELECT ... FOR UPDATE`), opens its seal,
 /// passes the payload and the statement's `statement_timestamp()` to `mutate`,
-/// and when it asks to write, reseals under the current key with a fresh
+/// and when it asks to write, drops the expired earlier review bearers and
+/// any past the bound, reseals under the current key with a fresh
 /// nonce, updates `person_digest` under the current key, writes the row
 /// without changing `last_seen` (clearing renewal backoff columns and
 /// remembering a review bearer inside the same transaction when requested by
@@ -631,6 +632,7 @@ pub(super) async fn rewrite_session<T>(
         }
         RewriteDecision::Write(output) => output,
     };
+    payload.prune_earlier_review_bearers(statement_time);
     let digests = keys
         .person_digests(&payload.issuer, &payload.subject)
         .map_err(|_| SessionsUnavailable)?;
@@ -764,6 +766,7 @@ pub(super) mod tests {
     use zeroize::Zeroizing;
 
     use super::*;
+    use crate::store_payload::EarlierBearer;
     use crate::store_payload::{ActingForPayload, GrantPayload};
     use crate::store_postgres::review::{self, ReviewFound};
     use crate::store_postgres::tests::{
@@ -771,7 +774,9 @@ pub(super) mod tests {
         fresh_key, guarded, keys, ok, refuse_commits, rotating_keys, v2_only_keys, Named, Scratch,
         V1_KEY_VERSION, V2_KEY_VERSION,
     };
-    use crate::store_seal::{seal, Sealed, SealingKey};
+    use crate::store_seal::{open, seal, Sealed, SealingKey};
+
+    pub(in crate::store_postgres) use super::admission::tests::REVIEW_AUDIENCE;
 
     /// The idle lifetime the tests ask with.
     pub(in crate::store_postgres) const IDLE: Duration = Duration::from_secs(30 * 60);
@@ -817,6 +822,9 @@ pub(super) mod tests {
                 register: format!("synthetic-register-{tag}"),
                 party: format!("synthetic-party-{tag}"),
             }),
+            // Far past any test, so the row's `deadline` decides.
+            deadline: at + time::Duration::days(365 * 100),
+            earlier_review_bearers: Vec::new(),
         }
     }
 
@@ -935,6 +943,77 @@ pub(super) mod tests {
             "add a session",
         );
         assert_eq!(added, 1);
+    }
+
+    /// Opens the seal of the session row `key`, under whichever test key
+    /// version sealed it, lets `change` edit the payload, and seals it again
+    /// under that same version, leaving every other column as it was.
+    pub(in crate::store_postgres) async fn reseal(
+        client: &Client,
+        key: &[u8; 32],
+        change: impl FnOnce(&mut SessionPayload),
+    ) {
+        let row = ok(
+            guarded(
+                client.query_one(
+                    "SELECT key_version, nonce, sealed FROM sessions WHERE session_key = $1",
+                    &[&key.as_slice()],
+                ),
+                "read the seal in time",
+            )
+            .await,
+            "read the seal",
+        );
+        let stored = Sealed {
+            key_version: ok(u32::try_from(row.get::<_, i64>(0)), "a key version"),
+            nonce: row.get(1),
+            sealed: row.get(2),
+        };
+        let plaintext = ok(
+            open(&rotating_keys(), Table::Sessions, key, &stored),
+            "the seal opens",
+        );
+        let mut payload = ok(SessionPayload::decode(&plaintext), "the payload decodes");
+        change(&mut payload);
+        let same_version = if stored.key_version == V1_KEY_VERSION {
+            keys()
+        } else {
+            v2_only_keys()
+        };
+        let plaintext = ok(payload.encode(), "the payload encodes");
+        let resealed = ok(
+            seal(&same_version, Table::Sessions, key, &plaintext),
+            "the payload seals",
+        );
+        let updated = ok(
+            guarded(
+                client.execute(
+                    "UPDATE sessions SET nonce = $2, sealed = $3 WHERE session_key = $1",
+                    &[&key.as_slice(), &resealed.nonce, &resealed.sealed],
+                ),
+                "write the seal in time",
+            )
+            .await,
+            "write the seal",
+        );
+        assert_eq!(updated, 1);
+    }
+
+    /// Makes the session row `key` hold the review bearer whose digest is
+    /// `bearer_digest` until `expires_at`, as an earlier review bearer.
+    pub(in crate::store_postgres) async fn seal_review_bearer(
+        client: &Client,
+        key: &[u8; 32],
+        bearer_digest: &[u8; 32],
+        expires_at: OffsetDateTime,
+    ) {
+        reseal(client, key, |payload| {
+            payload.earlier_review_bearers.push(EarlierBearer {
+                digest: *bearer_digest,
+                expires_at,
+            });
+        })
+        .await;
     }
 
     /// Every stored row, by its key's name.
@@ -1491,6 +1570,7 @@ pub(super) mod tests {
 
         let expires_at = review::tests::from_database_now(&client, 600).await;
         for (bearer, session) in [("shared", "ended"), ("own", "ended"), ("shared", "staying")] {
+            seal_review_bearer(&client, &named.get(session), &named.get(bearer), expires_at).await;
             review::tests::remember(
                 &mut client,
                 &named.get(bearer),
@@ -1516,7 +1596,13 @@ pub(super) mod tests {
         );
         let own = ok(
             guarded(
-                review::review_read(&mut client, &keys(), &named.get("own"), IDLE),
+                review::review_read(
+                    &mut client,
+                    &keys(),
+                    &named.get("own"),
+                    Some(REVIEW_AUDIENCE),
+                    IDLE,
+                ),
                 "read cascaded bearer in time",
             )
             .await,
@@ -1528,7 +1614,13 @@ pub(super) mod tests {
 
         let shared = ok(
             guarded(
-                review::review_read(&mut client, &keys(), &named.get("shared"), IDLE),
+                review::review_read(
+                    &mut client,
+                    &keys(),
+                    &named.get("shared"),
+                    Some(REVIEW_AUDIENCE),
+                    IDLE,
+                ),
                 "read shared bearer in time",
             )
             .await,

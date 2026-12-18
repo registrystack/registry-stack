@@ -7,8 +7,9 @@
 //! hop in order, the index of the hop in flight, `state`, `nonce`, the
 //! verifier, the person once the first hop named them, and what each finished
 //! hop obtained. A row of `sessions` seals the kind, the issuer, the subject,
-//! the external flag, the claims, each audience's tokens and times, and the
-//! chosen register and party.
+//! the external flag, the claims, each audience's tokens and times, the
+//! chosen register and party, the absolute deadline, and the digest and
+//! expiry of each earlier review bearer still valid.
 //!
 //! The encoding is length-prefixed binary. It carries no layout version of
 //! its own: the seal binds the layout. Times are absolute, to the
@@ -16,11 +17,16 @@
 //! and every token, `state`, `nonce` and verifier decodes into a value that
 //! is wiped when dropped. No error carries a value. `Debug` output shows only
 //! the kind, an audience and the hop index: never a token, `state`, `nonce`,
-//! verifier, issuer, subject, claim, return path, register or party.
+//! verifier, issuer, subject, claim, return path, register, party or bearer
+//! digest.
 
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use zeroize::Zeroizing;
+
+/// The most earlier review bearers a session keeps.
+pub(crate) const EARLIER_REVIEW_BEARERS: usize = 4;
 
 /// Why a payload was not encoded or decoded. Carries nothing else.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -105,6 +111,22 @@ impl std::fmt::Debug for ActingForPayload {
     }
 }
 
+/// A review bearer the session held before its current one: the SHA-256 of
+/// the token and the token's expiry.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) struct EarlierBearer {
+    pub(crate) digest: [u8; 32],
+    pub(crate) expires_at: OffsetDateTime,
+}
+
+impl std::fmt::Debug for EarlierBearer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("EarlierBearer")
+            .finish_non_exhaustive()
+    }
+}
+
 /// The sealed part of a `sessions` row.
 pub(crate) struct SessionPayload {
     pub(crate) kind: String,
@@ -115,6 +137,11 @@ pub(crate) struct SessionPayload {
     /// Each audience's grant, in the session's order.
     pub(crate) grants: Vec<GrantPayload>,
     pub(crate) acting_for: Option<ActingForPayload>,
+    /// The absolute end of the session, written once at admission.
+    pub(crate) deadline: OffsetDateTime,
+    /// The review bearers the session held before its current one and that
+    /// are still valid, oldest first, at most `EARLIER_REVIEW_BEARERS`.
+    pub(crate) earlier_review_bearers: Vec<EarlierBearer>,
 }
 
 impl std::fmt::Debug for SessionPayload {
@@ -201,6 +228,15 @@ impl SessionPayload {
             writer.text(&acting_for.register)?;
             writer.text(&acting_for.party)?;
         }
+        writer.time(self.deadline);
+        if self.earlier_review_bearers.len() > EARLIER_REVIEW_BEARERS {
+            return Err(PayloadError::DoesNotEncode);
+        }
+        writer.length(self.earlier_review_bearers.len())?;
+        for bearer in &self.earlier_review_bearers {
+            writer.bytes(&bearer.digest);
+            writer.time(bearer.expires_at);
+        }
         Ok(writer.finish())
     }
 
@@ -221,6 +257,18 @@ impl SessionPayload {
         } else {
             None
         };
+        let deadline = reader.time()?;
+        let count = reader.length()?;
+        if count > EARLIER_REVIEW_BEARERS {
+            return Err(PayloadError::DoesNotDecode);
+        }
+        let mut earlier_review_bearers = Vec::with_capacity(count);
+        for _ in 0..count {
+            earlier_review_bearers.push(EarlierBearer {
+                digest: reader.array()?,
+                expires_at: reader.time()?,
+            });
+        }
         reader.finish()?;
         Ok(Self {
             kind,
@@ -230,7 +278,68 @@ impl SessionPayload {
             claims,
             grants,
             acting_for,
+            deadline,
+            earlier_review_bearers,
         })
+    }
+
+    /// Whether the session holds the review bearer whose SHA-256 is `digest`
+    /// at `now`: as the token of its grant for `review_audience`, before that
+    /// grant's expiry, or as an earlier review bearer before its expiry.
+    pub(crate) fn holds_review_bearer(
+        &self,
+        digest: &[u8; 32],
+        review_audience: &str,
+        now: OffsetDateTime,
+    ) -> bool {
+        let current = self.grants.iter().any(|grant| {
+            grant.audience == review_audience
+                && grant.expires_at > now
+                && Sha256::digest(grant.access_token.as_bytes()).as_slice() == digest
+        });
+        current
+            || self
+                .earlier_review_bearers
+                .iter()
+                .any(|bearer| bearer.digest == *digest && bearer.expires_at > now)
+    }
+
+    /// Before the grant for `review_audience` takes `next_token`, keeps its
+    /// current token as an earlier review bearer when the two differ and the
+    /// current one is still valid at `now`.
+    pub(crate) fn keep_replaced_review_bearer(
+        &mut self,
+        review_audience: &str,
+        next_token: &str,
+        now: OffsetDateTime,
+    ) {
+        let Some(grant) = self
+            .grants
+            .iter()
+            .find(|grant| grant.audience == review_audience)
+        else {
+            return;
+        };
+        if grant.access_token.as_str() == next_token || grant.expires_at <= now {
+            return;
+        }
+        let replaced = EarlierBearer {
+            digest: Sha256::digest(grant.access_token.as_bytes()).into(),
+            expires_at: grant.expires_at,
+        };
+        self.earlier_review_bearers.push(replaced);
+    }
+
+    /// Drops the earlier review bearers expired at `now`, then the oldest
+    /// past `EARLIER_REVIEW_BEARERS`.
+    pub(crate) fn prune_earlier_review_bearers(&mut self, now: OffsetDateTime) {
+        self.earlier_review_bearers
+            .retain(|bearer| bearer.expires_at > now);
+        let excess = self
+            .earlier_review_bearers
+            .len()
+            .saturating_sub(EARLIER_REVIEW_BEARERS);
+        self.earlier_review_bearers.drain(..excess);
     }
 }
 
@@ -532,6 +641,18 @@ mod tests {
                 ),
             ],
             acting_for,
+            deadline: at(1_765_043_200_000_000_123),
+            earlier_review_bearers: vec![
+                earlier(0x41, 1_765_000_500_000_000_001),
+                earlier(0x42, 1_765_000_900_999_999_999),
+            ],
+        }
+    }
+
+    fn earlier(byte: u8, nanos: i128) -> EarlierBearer {
+        EarlierBearer {
+            digest: [byte; 32],
+            expires_at: at(nanos),
         }
     }
 
@@ -588,6 +709,11 @@ mod tests {
             }
             _ => panic!("the chosen party differs"),
         }
+        assert_eq!(decoded.deadline, expected.deadline);
+        assert_eq!(
+            decoded.earlier_review_bearers,
+            expected.earlier_review_bearers
+        );
     }
 
     #[test]
@@ -896,6 +1022,7 @@ mod tests {
             "issuer.example.test",
             "urn:register",
             "11111111-1111",
+            "65, 65",
         ];
         let shown = [
             format!("{:?}", pending_mid_way()),
@@ -903,6 +1030,7 @@ mod tests {
             format!("{:?}", pending_mid_way().grants),
             format!("{:?}", pending_mid_way().person),
             format!("{:?}", chosen()),
+            format!("{:?}", earlier(0x41, 0)),
         ];
         for text in &shown {
             for canary in canaries {
@@ -914,6 +1042,144 @@ mod tests {
             "{}",
             shown[0]
         );
+    }
+
+    #[test]
+    fn a_session_keeps_its_deadline_and_every_earlier_review_bearer() {
+        let mut payload = session(None, false);
+        payload.earlier_review_bearers = (0..EARLIER_REVIEW_BEARERS)
+            .map(|index| {
+                let index = u8::try_from(index).expect("small");
+                earlier(0x50 + index, 1_765_000_000_000_000_000 + i128::from(index))
+            })
+            .collect();
+        let decoded = round_trip_session(&payload);
+        assert_same_session(&decoded, &payload);
+        assert_eq!(decoded.deadline, at(1_765_043_200_000_000_123));
+        assert_eq!(decoded.earlier_review_bearers.len(), EARLIER_REVIEW_BEARERS);
+
+        payload.earlier_review_bearers.clear();
+        assert_same_session(&round_trip_session(&payload), &payload);
+    }
+
+    #[test]
+    fn more_earlier_review_bearers_than_the_bound_are_refused() {
+        let mut payload = session(None, false);
+        payload.earlier_review_bearers = (0..=EARLIER_REVIEW_BEARERS)
+            .map(|_| earlier(0x60, 1_765_000_000_000_000_000))
+            .collect();
+        assert_eq!(payload.encode().err(), Some(PayloadError::DoesNotEncode));
+
+        // A count one past the bound, followed by that many entries.
+        payload
+            .earlier_review_bearers
+            .truncate(EARLIER_REVIEW_BEARERS);
+        let mut bytes = payload.encode().expect("encodes").to_vec();
+        let entry = 32 + 16;
+        let count_at = bytes.len() - EARLIER_REVIEW_BEARERS * entry - 4;
+        let over = u32::try_from(EARLIER_REVIEW_BEARERS + 1).expect("small");
+        bytes[count_at..count_at + 4].copy_from_slice(&over.to_be_bytes());
+        let last = bytes[bytes.len() - entry..].to_vec();
+        bytes.extend_from_slice(&last);
+        assert_eq!(
+            SessionPayload::decode(&bytes).err(),
+            Some(PayloadError::DoesNotDecode)
+        );
+    }
+
+    fn review_session(token: &str, expires_at: OffsetDateTime) -> SessionPayload {
+        let mut payload = session(None, false);
+        payload.grants.push(GrantPayload {
+            audience: "review".to_owned(),
+            access_token: secret(token),
+            expires_at,
+            issued_at: at(0),
+            refresh_token: None,
+        });
+        payload
+    }
+
+    fn sha256(token: &str) -> [u8; 32] {
+        Sha256::digest(token.as_bytes()).into()
+    }
+
+    #[test]
+    fn a_session_holds_its_review_bearer_and_its_earlier_ones_until_they_expire() {
+        let now = at(1_765_000_000_000_000_000);
+        let second = time::Duration::SECOND;
+        let mut payload = review_session("current-review", now + second);
+        payload.earlier_review_bearers = vec![
+            EarlierBearer {
+                digest: sha256("earlier-live"),
+                expires_at: now + second,
+            },
+            EarlierBearer {
+                digest: sha256("earlier-expired"),
+                expires_at: now,
+            },
+        ];
+        for (token, audience, when, held) in [
+            ("current-review", "review", now, true),
+            ("current-review", "review", now + second, false),
+            ("current-review", "zulu-registry", now, false),
+            ("synthetic-access-zulu-registry", "review", now, false),
+            ("earlier-live", "review", now, true),
+            ("earlier-live", "review", now + second, false),
+            ("earlier-live", "elsewhere", now, true),
+            ("earlier-expired", "review", now, false),
+            ("never-held", "review", now, false),
+        ] {
+            assert_eq!(
+                payload.holds_review_bearer(&sha256(token), audience, when),
+                held,
+                "{token} for {audience}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_replaced_review_bearer_is_kept_until_it_expires_and_the_list_stays_bounded() {
+        let now = at(1_765_000_000_000_000_000);
+        let second = time::Duration::SECOND;
+
+        // The same token again adds nothing.
+        let mut payload = review_session("current", now + second);
+        payload.earlier_review_bearers.clear();
+        payload.keep_replaced_review_bearer("review", "current", now);
+        assert!(payload.earlier_review_bearers.is_empty());
+
+        // An expired token is not kept, nor anything for an audience the
+        // session has no grant for.
+        let mut expired = review_session("current", now);
+        expired.earlier_review_bearers.clear();
+        expired.keep_replaced_review_bearer("review", "next", now);
+        expired.keep_replaced_review_bearer("no-such-audience", "next", now);
+        assert!(expired.earlier_review_bearers.is_empty());
+
+        // A different live token is kept with its expiry.
+        payload.keep_replaced_review_bearer("review", "next", now);
+        assert_eq!(
+            payload.earlier_review_bearers,
+            [EarlierBearer {
+                digest: sha256("current"),
+                expires_at: now + second,
+            }]
+        );
+
+        // Pruning drops the expired, then the oldest past the bound.
+        payload.earlier_review_bearers = (0..=EARLIER_REVIEW_BEARERS + 1)
+            .map(|index| EarlierBearer {
+                digest: [u8::try_from(index).expect("small"); 32],
+                expires_at: now + second * i32::try_from(index).expect("small"),
+            })
+            .collect();
+        payload.prune_earlier_review_bearers(now);
+        let kept: Vec<u8> = payload
+            .earlier_review_bearers
+            .iter()
+            .map(|bearer| bearer.digest[0])
+            .collect();
+        assert_eq!(kept, [2, 3, 4, 5]);
     }
 
     #[test]
