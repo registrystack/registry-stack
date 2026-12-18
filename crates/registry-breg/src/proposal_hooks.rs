@@ -25,6 +25,30 @@ pub const PROPOSAL_EVENT_SCHEMA_PATH: &str =
 /// Fixed metadata only. This bound applies to the complete canonical envelope.
 pub const MAX_PROPOSAL_EVENT_PAYLOAD_BYTES: u32 = 8192;
 
+/// Every lifecycle transition an event can carry, in schema order. An
+/// authored hook without a `transitions` filter receives each of them.
+pub const PROPOSAL_EVENT_TRANSITIONS: [ProposalEventTransition; 14] = [
+    ProposalEventTransition::Started,
+    ProposalEventTransition::Edited,
+    ProposalEventTransition::Submitted,
+    ProposalEventTransition::Revised,
+    ProposalEventTransition::Rebased,
+    ProposalEventTransition::Retried,
+    ProposalEventTransition::Cancelled,
+    ProposalEventTransition::Applied,
+    ProposalEventTransition::Rejected,
+    ProposalEventTransition::ReviewReturned,
+    ProposalEventTransition::Added,
+    ProposalEventTransition::Asked,
+    ProposalEventTransition::Answered,
+    ProposalEventTransition::Messaged,
+];
+
+/// Who caused a lifecycle transition: a verified caller, the built-in
+/// system executor or activation, a review authority, or an operator
+/// recovery command.
+pub const PROPOSAL_EVENT_AUTHORITY_KINDS: [&str; 4] = ["caller", "system", "review", "operator"];
+
 pub fn proposal_event_schema() -> Value {
     let digest = json!({"type":"string","pattern":"^sha256:[0-9a-f]{64}$"});
     let nullable_digest = json!({"anyOf":[digest.clone(),{"type":"null"}]});
@@ -39,8 +63,8 @@ pub fn proposal_event_schema() -> Value {
             "submissionVersion":{"type":"integer","minimum":1,"maximum":4294967295u64},
             "revision":{"type":"integer","minimum":1,"maximum":9007199254740991u64},
             "fromState":{"anyOf":[states.clone(),{"const":"none"}]},"state":states,
-            "transition":{"type":"string","enum":["started","edited","submitted","revised","rebased","retried","cancelled","applied","rejected","review-returned","added","asked","answered","messaged"]},
-            "effectDigest":nullable_digest.clone(),"authorityKind":{"enum":["caller","system","review"]},
+            "transition":{"type":"string","enum":PROPOSAL_EVENT_TRANSITIONS.map(ProposalEventTransition::as_str)},
+            "effectDigest":nullable_digest.clone(),"authorityKind":{"enum":PROPOSAL_EVENT_AUTHORITY_KINDS},
             "systemApplyGrantRevision":nullable_digest,
             "turn":{"type":"string","enum":["party","official","nobody"]},
             "messageFrom":{"enum":["party","official"]}},
@@ -326,22 +350,32 @@ fn altered_native_delivery_authority_is_refused_by_exact_rederivation() {
 pub fn matching_transitions(
     transitions: &BTreeSet<ProposalEventTransition>,
 ) -> impl Iterator<Item = ProposalEventTransition> + '_ {
-    [
-        ProposalEventTransition::Started,
-        ProposalEventTransition::Edited,
-        ProposalEventTransition::Submitted,
-        ProposalEventTransition::Revised,
-        ProposalEventTransition::Rebased,
-        ProposalEventTransition::Retried,
-        ProposalEventTransition::Cancelled,
-        ProposalEventTransition::Applied,
-        ProposalEventTransition::Rejected,
-        ProposalEventTransition::ReviewReturned,
-        ProposalEventTransition::Added,
-        ProposalEventTransition::Asked,
-        ProposalEventTransition::Answered,
-        ProposalEventTransition::Messaged,
-    ]
-    .into_iter()
-    .filter(|transition| transitions.is_empty() || transitions.contains(transition))
+    PROPOSAL_EVENT_TRANSITIONS
+        .into_iter()
+        .filter(|transition| transitions.is_empty() || transitions.contains(transition))
+}
+
+#[cfg(test)]
+#[test]
+fn event_schema_enums_are_the_shared_vocabularies() {
+    let schema = proposal_event_schema();
+    let transitions = PROPOSAL_EVENT_TRANSITIONS
+        .iter()
+        .map(|transition| json!(transition.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(schema["properties"]["transition"]["enum"], json!(transitions));
+    assert_eq!(
+        schema["properties"]["authorityKind"]["enum"],
+        json!(["caller", "system", "review", "operator"])
+    );
+    assert_eq!(
+        matching_transitions(&BTreeSet::new()).collect::<Vec<_>>(),
+        PROPOSAL_EVENT_TRANSITIONS,
+        "a hook without a filter receives every transition"
+    );
+    assert_eq!(
+        matching_transitions(&BTreeSet::from([ProposalEventTransition::Cancelled]))
+            .collect::<Vec<_>>(),
+        [ProposalEventTransition::Cancelled]
+    );
 }

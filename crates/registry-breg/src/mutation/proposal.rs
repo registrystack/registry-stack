@@ -575,7 +575,7 @@ impl MutationTransaction {
         crate::proposal_events::insert_proposal_lifecycle_event(
             tx,
             registry,
-            action,
+            Some(action),
             self.event_destinations.as_deref(),
             crate::proposal_events::ProposalLifecycleEvent {
                 action_id,
@@ -2836,7 +2836,7 @@ impl MutationTransaction {
         crate::proposal_events::insert_proposal_lifecycle_event(
             tx,
             registry,
-            action,
+            Some(action),
             self.event_destinations.as_deref(),
             crate::proposal_events::ProposalLifecycleEvent {
                 action_id: &action.id,
