@@ -316,7 +316,7 @@
   closes application jobs, records a `cancelled` event with authority kind
   `operator` and audits a keyed hash of `--operator-reference`. An
   unblocked, draft or ended Proposal is refused and nothing changes.
-- Added: activation records one `proposal.blocked` lifecycle event, with
+- BREAKING: activation records one `proposal.blocked` lifecycle event, with
   authority kind `system`, for each Proposal it newly blocks, and advances
   its revision. The `transition` enum gains `blocked` and `authorityKind`
   gains `operator`. Receivers that filter on `transitions` see no change.
