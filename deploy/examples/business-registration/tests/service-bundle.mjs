@@ -569,7 +569,12 @@ export async function startSession({ manifest, breg, credential, person, passes 
   const refusals = []
   const timeoutFor = wire.functionTimeoutFor(manifestTimeoutsMs(manifest))
   const door = await wire.startCallListener({ passes: store, log: message => refusals.push(message) })
-  const pageCaller = wire.pageCaller(person)
+  // The caller of a person's page call as Session names it (CALL_CALLER_HEADER in its wire
+  // module), with no sign-in claims.
+  const pageCaller = Object.freeze({
+    kind: 'person', via: 'page',
+    person: { subject: person.subject, issuer: person.issuer, signInKind: person.signInKind, claims: {} },
+  })
   const owner = Symbol('session')
 
   async function forward(request, response, _product, path, rawQuery) {
