@@ -69,7 +69,7 @@ client must be one the identity provider grants only to the people allowed
 to change status. A reconciliation run
 (`evidence credential-status reconcile`) compares one requirement's entries
 with a complete extract the deployment delivers, only suspends, stops at the
-mapping's `maximumChangePercent` guard, removes the extract on every exit, and
+mapping's `maximumChangePercent` guard, removes the extract when a run ends, and
 leaves revocation and reinstatement of what it suspended to a person.
 Evidence has no scheduler: the platform runs the extract writer and the run.
 Lists of a requirement that maps source changes stop being re-signed with a

@@ -69,7 +69,7 @@ draft_comparison:
       evidence_accepts: required integer
     - field: token `exp`
       drafts: recommended (14, 21, 22)
-      evidence_emits: always, `listLifetimeSeconds` after `iat`
+      evidence_emits: always, the earlier of `listLifetimeSeconds` after `iat` and `stalenessBoundHours` after the oldest reconciliation observation
       evidence_accepts: required integer, honoured at most 7 days after `iat` by default. Stricter than the drafts on purpose, because a list without `exp` could be replayed forever.
     - field: token `ttl`
       drafts: recommended, a positive number (14, 21, 22)
@@ -154,7 +154,7 @@ token:
     iss: the credential's `iss`, which is `service.providerId`
     sub: the list `uri`, byte for byte
     iat: the publication instant, in whole seconds
-    exp: "`iat` plus `listLifetimeSeconds`"
+    exp: "the earlier of `iat` plus `listLifetimeSeconds` and the oldest reconciliation observation plus `stalenessBoundHours`"
     ttl: "`publicationIntervalSeconds`"
     status_list: "`bits: 2` and `lst`, the zlib-compressed byte array"
   bits: 2
@@ -176,7 +176,7 @@ route:
   query: none. A request with a query string is answered 501.
   response: "`200` with `Content-Type: application/statuslist+jwt`, the compact token as the body, and `Cache-Control: max-age` no longer than `ttl`. An unknown list id is `404`."
   redirects: never
-  authentication: none. The route is public and carries its own rate limit.
+  authentication: none. The route is public; limit it at the ingress.
   lookup: >-
     The list is the only thing served. There is no route that takes a
     credential, an index, a subject, or a holder key, so status cannot be
@@ -191,7 +191,7 @@ lifetime_and_caching:
     `publicationIntervalSeconds`, and after a status change within that same
     interval. A change is therefore visible in the served list no later than
     one publication interval after it is recorded.
-  exp: "`listLifetimeSeconds` after `iat`, at least two publication intervals and at most 7 days, so a list never outlives the verifier's default horizon"
+  exp: "`listLifetimeSeconds` after `iat`, at least two publication intervals and at most 7 days, so a list never outlives the verifier's default horizon, and never later than `stalenessBoundHours` after the oldest reconciliation observation"
   ttl: equal to the publication interval
   client_cache: The Evidence clients keep no list between checks. Each status check fetches the list once.
 unlinkability:

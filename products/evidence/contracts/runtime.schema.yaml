@@ -407,7 +407,7 @@ properties:
       database:
         description: >-
           The PostgreSQL connection of the status ledger, provisioned with `evidencectl
-          provision --store status`. Evidence is the only writer; it applies its own
+          provision` and `store: status` in its file. Evidence is the only writer; it applies its own
           migrations through `migrationUrlRef` at startup and writes through the
           least-privileged `runtimeUrlRef`.
         $ref: '#/$defs/StatusDatabase'

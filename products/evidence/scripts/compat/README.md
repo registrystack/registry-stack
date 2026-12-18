@@ -119,10 +119,7 @@ The wallet fetches the list over HTTPS only, so the rig puts a TLS terminator
 with a throwaway certificate authority in front of Evidence, gives the wallet a
 trust store holding that authority, and allows private networks in the
 wallet's fetch guard because the list is served from the container host. These
-exist only inside the script. The deployment target format has no
-`credentialStatus` member, so the script adds the requirement's declaration
-and the runtime block to the packaged output and refreshes the package digest
-list for that one file.
+exist only inside the script.
 
 ```sh
 EVIDENCE_WALLET_COMPAT=1 \
