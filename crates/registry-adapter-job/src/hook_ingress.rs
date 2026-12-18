@@ -1163,7 +1163,7 @@ mod tests {
     #[tokio::test]
     async fn real_http_ingress_authenticates_before_rate_and_coalesces_duplicates() {
         let (address, _gate, task) = test_server("/hooks/kobo", 2).await;
-        let client = reqwest::Client::new();
+        let client = registry_platform_httputil::reqwest_client();
         let url = format!("http://{address}/hooks/kobo");
 
         let unauthenticated = client
@@ -1209,7 +1209,7 @@ mod tests {
     #[tokio::test]
     async fn oversized_body_is_refused_before_it_can_start_a_pass() {
         let (address, gate, task) = test_server("/hooks/kobo", 2).await;
-        let response = reqwest::Client::new()
+        let response = registry_platform_httputil::reqwest_client()
             .post(format!("http://{address}/hooks/kobo"))
             .header(AUTHORIZATION, basic_header("correct horse battery staple"))
             .body(vec![b'x'; MAX_HOOK_BODY_BYTES + 1])
@@ -1470,7 +1470,7 @@ mod tests {
         partial
             .write_all(b"POST /hooks/kobo HTTP/1.1\r\nHost: loopback\r\nX-Stalled: ")
             .expect("write an intentionally incomplete request head");
-        let barrier = reqwest::get(format!("http://{address}/accepted-after-partial"))
+        let barrier = registry_platform_httputil::reqwest_client().get(format!("http://{address}/accepted-after-partial")).send()
             .await
             .expect("the accept loop continues past the partial connection");
         assert_eq!(barrier.status(), StatusCode::NOT_FOUND);
@@ -1492,7 +1492,7 @@ mod tests {
     async fn real_router_preserves_unreserved_punctuation_and_never_decodes_unicode_paths() {
         let accepted_path = "/hooks/kobo-submissions_v1.~ready";
         let (address, _gate, task) = test_server(accepted_path, 2).await;
-        let client = reqwest::Client::new();
+        let client = registry_platform_httputil::reqwest_client();
         let authorization = basic_header("correct horse battery staple");
 
         let accepted = client
@@ -1566,7 +1566,7 @@ mod tests {
             let server = plan.bind(readiness).await.expect("bind hook ingress");
             let address = server.local_addr().expect("bound local addr");
             let task = tokio::spawn(async move { server.serve(std::future::pending()).await });
-            let client = reqwest::Client::new();
+            let client = registry_platform_httputil::reqwest_client();
             let refusals_before = metrics.render(None);
             let path = format!("http://{address}{READY_PATH}");
             let inactive = client.get(&path).send().await.expect("inactive readiness");

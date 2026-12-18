@@ -11,6 +11,7 @@ pub mod jws;
 pub mod mac;
 pub mod random;
 pub mod sealed_value;
+pub mod tls;
 #[cfg(feature = "transit")]
 pub mod transit_datakey;
 #[cfg(all(test, unix, feature = "transit"))]
@@ -1190,6 +1191,10 @@ fn build_transit_client(socket_path: &Path) -> Result<reqwest::Client, SigningEr
 fn transit_client_builder(socket_path: &Path) -> Result<reqwest::ClientBuilder, SigningError> {
     #[cfg(unix)]
     {
+        // reqwest builds its TLS configuration from the process provider even
+        // for a Unix-domain socket, so the provider is installed first.
+        tls::install_default_provider()
+            .map_err(|_| transit_error("transit provider configuration is invalid"))?;
         Ok(reqwest::Client::builder()
             .no_proxy()
             .unix_socket(socket_path.to_path_buf()))

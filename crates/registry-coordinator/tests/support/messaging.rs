@@ -113,7 +113,7 @@ impl Messaging {
             ],
             &root.path().join("package.log"),
         );
-        let jwks = reqwest::get(issuer.jwks_uri())
+        let jwks = registry_platform_httputil::reqwest_client().get(issuer.jwks_uri()).send()
             .await
             .unwrap()
             .bytes()
@@ -169,7 +169,10 @@ impl Messaging {
             schema,
             child: Some(child),
         };
-        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let http = registry_platform_httputil::reqwest_client_builder()
+            .no_proxy()
+            .build()
+            .unwrap();
         let stop = Instant::now() + Duration::from_secs(30);
         loop {
             assert!(

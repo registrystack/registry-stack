@@ -11,6 +11,11 @@ Outbound HTTP utilities for registry services.
   `MAXIMUM_TRUSTED_ROOT_CERTIFICATES` before client construction.
   Pair it with `ServiceBaseUrl` for configured credential-bearing services or
   `FetchUrlPolicy` for user-controlled destinations.
+- `try_reqwest_client_builder` starts a `reqwest::ClientBuilder` after
+  installing the process TLS provider from `registry_platform_crypto::tls`,
+  which reqwest needs before it builds any client. `reqwest_client_builder`
+  and `reqwest_client` are the panicking forms for tests and developer tools.
+  `OutboundClientBuilder` installs the provider itself.
 - `read_bounded` for response bodies with content-length and streaming byte
   limits.
 - `validate_response_headers(headers, PeerPolicy)` checks the 64-field and 64 KiB

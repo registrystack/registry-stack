@@ -567,7 +567,7 @@ async fn the_extract_reads_one_snapshot_of_every_live_record() {
     );
 
     // Seed LIVE_RECORDS + 1 records, change one status, and tombstone one.
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let numbers = (0..=LIVE_RECORDS)
         .map(|index| format!("LIC-{index:04}"))
         .collect::<Vec<_>>();
@@ -1165,7 +1165,7 @@ async fn the_extract_projects_every_field_type_as_a_record_hook_does() {
         now + 600,
     );
 
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let (party, _) = write(
         &http,
         &base_url,

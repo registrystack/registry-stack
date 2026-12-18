@@ -137,7 +137,7 @@ async fn invoke_immediate_action(
     client: &client_http::ClientHttp,
     idempotency_key: &str,
 ) -> (StatusCode, Value) {
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .post(format!("{}/v1/actions/register", client.base_url))
         .header("content-type", "application/json")
         .header("idempotency-key", idempotency_key)
@@ -458,7 +458,7 @@ async fn raw_upload(
     key: &str,
 ) -> reqwest::Response {
     let value = serde_json::to_value(draft).unwrap();
-    reqwest::Client::new()
+    registry_platform_httputil::reqwest_client()
         .patch(format!(
             "{}/v1/proposals/{}/attachments/{slot}?accessProfile=clerk",
             http.base_url,
@@ -481,7 +481,7 @@ async fn raw_download(
     http: &client_http::ClientHttp,
     draft: &registry_breg_client::BRegProposal,
 ) -> reqwest::Response {
-    reqwest::Client::new()
+    registry_platform_httputil::reqwest_client()
         .get(format!(
             "{}/v1/proposals/{}/attachments/support?accessProfile=clerk&submissionVersion=1",
             http.base_url,
@@ -936,7 +936,7 @@ async fn review_document_binding_refusals_precede_s3_and_revise_never_follows_su
         .unwrap();
     let submitted = client.execute_proposal(&prepared).await.unwrap().value;
     let requests = s3.state.requests.load(Ordering::SeqCst);
-    let context_response = reqwest::Client::new()
+    let context_response = registry_platform_httputil::reqwest_client()
         .get(format!(
             "{}/v1/proposals/{}/review-context?accessProfile=reviewer",
             fixture.http.base_url,
@@ -958,8 +958,11 @@ async fn review_document_binding_refusals_precede_s3_and_revise_never_follows_su
             .as_str()
             .unwrap()
     );
-    let download =
-        |base: &str, path: &str| reqwest::Client::new().get(format!("{base}{path}")).send();
+    let download = |base: &str, path: &str| {
+        registry_platform_httputil::reqwest_client()
+            .get(format!("{base}{path}"))
+            .send()
+    };
     let response = download(&fixture.http.base_url, &path).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(

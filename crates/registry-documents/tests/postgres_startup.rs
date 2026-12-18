@@ -91,7 +91,7 @@ async fn a_prepared_runtime_serves_documents_only_to_a_verified_caller() {
     ))
     .unwrap();
     assert!(development_client.health().await.is_ok());
-    let ready = reqwest::get(base.join("ready").unwrap()).await.unwrap();
+    let ready = registry_platform_httputil::reqwest_client().get(base.join("ready").unwrap()).send().await.unwrap();
     assert_eq!(ready.status(), reqwest::StatusCode::OK);
     assert_eq!(ready.headers()["registry-posture"], "development");
     assert_eq!(
@@ -114,7 +114,7 @@ async fn a_prepared_runtime_serves_documents_only_to_a_verified_caller() {
         let problem: serde_json::Value = response.json().await.unwrap();
         problem["type"].as_str().unwrap().to_owned()
     };
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let versioned = base.join("v1/").unwrap();
     for (method, path) in [
         (reqwest::Method::GET, "documents"),
@@ -216,7 +216,7 @@ async fn a_runtime_that_admits_the_package_clients_serves_a_call_from_each() {
     let server = tokio::spawn(prepared.serve_until(async {
         stopped.await.ok();
     }));
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let policies = format!("http://{address}/v1/document-policies");
     for principal in [APP, CITIZEN, READER, STAFF] {
         let response = http

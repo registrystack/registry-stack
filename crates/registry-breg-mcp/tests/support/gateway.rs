@@ -438,7 +438,7 @@ async fn counting_token_endpoint(
             target,
             count,
             response,
-            client: reqwest::Client::new(),
+            client: registry_platform_httputil::reqwest_client(),
         });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await

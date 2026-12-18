@@ -26,6 +26,14 @@ Crypto primitives shared by registry services.
 - `sha3_256(bytes)` exposes AWS-LC's SHA3-256 digest for a consumer with a
   pinned external protocol that requires it. The consumer defines the exact
   preimage, output representation, and any signature policy.
+- `tls`: the one rustls provider (AWS-LC) for every TLS client and server.
+  `tls::provider()` offers the hybrid group X25519MLKEM768 first and the
+  provider's classical groups after it, so a peer without the hybrid group
+  still completes a classical handshake. `tls::install_default_provider()`
+  installs it as the process default, accepts the identical provider already
+  installed, and returns `TlsProviderConflict` when a different provider is
+  installed. Call it before building any reqwest client, PostgreSQL connector
+  or `rustls::*Config::builder()`; reqwest has no provider of its own here.
 - `random_base64url(bytes)` (also `random::random_base64url`): an unpadded
   base64url token of 16 to 64 operating-system random bytes, for nonces,
   `state` values, and session references; other sizes are refused.

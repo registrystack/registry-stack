@@ -248,7 +248,7 @@ impl Casework {
         admin_task.abort();
         let separator = if database.contains('?') { '&' } else { '?' };
         let scoped_database = format!("{database}{separator}options=-csearch_path%3D{schema}");
-        let jwks = reqwest::get(issuer.jwks_uri())
+        let jwks = registry_platform_httputil::reqwest_client().get(issuer.jwks_uri()).send()
             .await
             .expect("read the synthetic issuer JWKS")
             .bytes()
@@ -334,7 +334,7 @@ impl Casework {
                 "native Casework exited; inspect {}",
                 log_path.display()
             );
-            if reqwest::get(format!("{origin}/ready"))
+            if registry_platform_httputil::reqwest_client().get(format!("{origin}/ready")).send()
                 .await
                 .is_ok_and(|response| response.status().is_success())
             {
@@ -360,7 +360,7 @@ impl Casework {
             chrono::Utc::now().timestamp() + 3600,
             BTreeMap::from([("casework_principal".to_owned(), json!(STAFF_SUBJECT))]),
         );
-        let http = reqwest::Client::new();
+        let http = registry_platform_httputil::reqwest_client();
         let directory: Value = http
             .get(format!("{origin}/v1/directory?accessProfile=administrator"))
             .bearer_auth(&admin_token)
@@ -404,7 +404,7 @@ impl Casework {
     }
 
     pub async fn approve(&self, requester_reference: &str) -> String {
-        let http = reqwest::Client::new();
+        let http = registry_platform_httputil::reqwest_client();
         let deadline = Instant::now() + Duration::from_secs(30);
         let task = loop {
             let page: Value = http

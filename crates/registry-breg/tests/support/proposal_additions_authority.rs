@@ -22,7 +22,7 @@ pub(super) async fn with_source(source: Value) -> client_http::ClientFixture {
 }
 
 async fn request(base: &str, profile: &str, id: &str, etag: &str, key: &str) -> reqwest::Response {
-    reqwest::Client::new()
+    registry_platform_httputil::reqwest_client()
         .post(format!(
             "{base}/v1/proposals/{id}/additions/other?accessProfile={profile}"
         ))
@@ -68,7 +68,7 @@ async fn addition_download_admission_is_independent_of_the_proposal_and_its_slot
     let fixture = with_source(source).await;
     let with_additions = submitted_addition_proposal(&fixture, "download-admission").await;
     let target = with_additions.input().unwrap()["target"].as_str().unwrap();
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .post(format!(
             "{}/v1/actions/plain-name/proposals?accessProfile=clerk",
             fixture.http.base_url
@@ -92,7 +92,7 @@ async fn addition_download_admission_is_independent_of_the_proposal_and_its_slot
             .unwrap(),
         )
         .await;
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let file = uuid::Uuid::new_v4();
     let absent = uuid::Uuid::new_v4().to_string();
     let mut bodies = Vec::new();
@@ -245,7 +245,7 @@ async fn additions_conceal_unknown_non_owner_and_out_of_boundary_proposals_ident
     let proposal = submitted_addition_proposal(&fixture, "oracle-add").await;
     let unknown = uuid::Uuid::new_v4().to_string();
     let other = fixture.client_for(claims("other-author", "zone-a")).await;
-    let client = reqwest::Client::new();
+    let client = registry_platform_httputil::reqwest_client();
     let oversized = vec![b'x'; 2048];
     for (case, base, target_id) in [
         ("unknown", &other.base_url, unknown.as_str()),
@@ -705,11 +705,11 @@ async fn additions_reviewer_cannot_download_a_file_missing_from_the_live_context
         b"second"
     );
     let reviewer = fixture.client_for(claims("reviewer", "zone-a")).await;
-    let context: Value = reqwest::get(format!(
+    let context: Value = registry_platform_httputil::reqwest_client().get(format!(
         "{}/v1/proposals/{}/review-context?accessProfile=reviewer",
         reviewer.base_url,
         first.id()
-    ))
+    )).send()
     .await
     .unwrap()
     .json()
@@ -723,10 +723,10 @@ async fn additions_reviewer_cannot_download_a_file_missing_from_the_live_context
     let first_file = first.addition_slot("other").unwrap().items()[0].id();
     assert!(!path.contains(other_file));
     let forged = path.replace(first_file, other_file);
-    let refused = reqwest::get(format!(
+    let refused = registry_platform_httputil::reqwest_client().get(format!(
         "{}{forged}&accessProfile=reviewer",
         reviewer.base_url
-    ))
+    )).send()
     .await
     .unwrap();
     assert_eq!(refused.status(), 404);

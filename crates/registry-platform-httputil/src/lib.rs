@@ -144,6 +144,45 @@ pub const DEFAULT_OUTBOUND_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// The one host name pinned to the loopback addresses in every built client.
 const LOCALHOST_NAME: &str = "localhost";
 
+/// Start a reqwest client builder once the process TLS provider is installed.
+///
+/// reqwest takes its TLS provider from the process default and, in this
+/// workspace, has no built-in fallback, so a reqwest client is started here
+/// or after [`registry_platform_crypto::tls::install_default_provider`].
+///
+/// # Errors
+///
+/// [`registry_platform_crypto::tls::TlsProviderConflict`] when a different
+/// TLS provider is already installed in this process.
+pub fn try_reqwest_client_builder(
+) -> Result<reqwest::ClientBuilder, registry_platform_crypto::tls::TlsProviderConflict> {
+    registry_platform_crypto::tls::install_default_provider()?;
+    Ok(reqwest::Client::builder())
+}
+
+/// [`try_reqwest_client_builder`] for tests and developer tools.
+///
+/// # Panics
+///
+/// Panics when a different TLS provider is already installed in this process.
+pub fn reqwest_client_builder() -> reqwest::ClientBuilder {
+    try_reqwest_client_builder().expect("the process TLS provider is the Registry Stack provider")
+}
+
+/// A default reqwest client for tests and developer tools, as
+/// `reqwest::Client::new()` after the process TLS provider is installed.
+///
+/// # Panics
+///
+/// Panics when a different TLS provider is already installed in this
+/// process, or where `reqwest::Client::new()` panics.
+#[must_use]
+pub fn reqwest_client() -> reqwest::Client {
+    reqwest_client_builder()
+        .build()
+        .expect("a default reqwest client builds")
+}
+
 /// Builder for outbound HTTP clients used by platform fetchers.
 #[derive(Clone)]
 pub struct OutboundClientBuilder {
@@ -294,6 +333,8 @@ impl OutboundClientBuilder {
         self,
         builder: reqwest::ClientBuilder,
     ) -> Result<reqwest::Client, OutboundClientBuildError> {
+        registry_platform_crypto::tls::install_default_provider()
+            .map_err(|_| OutboundClientBuildError::TlsProvider)?;
         if let Some((selected, _)) = &self.destination {
             // This client accepts arbitrary caller requests and therefore
             // requires a transport that can carry credentials.
@@ -508,6 +549,8 @@ pub enum OutboundClientBuildError {
         "a client carries credentials, and the destination is selected for private plain text"
     )]
     CredentialRequiresProtectedTransport,
+    #[error("a different TLS provider is already installed in this process")]
+    TlsProvider,
 }
 
 impl OutboundClientBuildError {
@@ -534,6 +577,7 @@ impl OutboundClientBuildError {
             Self::CredentialRequiresProtectedTransport => {
                 "a client carries credentials, and the destination is selected for private plain text"
             }
+            Self::TlsProvider => "a different TLS provider is already installed in this process",
         }
     }
 }
@@ -1028,7 +1072,8 @@ impl ValidatedFetchUrl {
             .host_str()
             .ok_or(FetchUrlError::MissingHost)?
             .to_string();
-        let builder = reqwest::Client::builder()
+        let builder = try_reqwest_client_builder()
+            .map_err(|_| FetchUrlError::OutboundClientBuild(OutboundClientBuildError::TlsProvider))?
             .timeout(timeout)
             .connect_timeout(timeout.min(DEFAULT_VALIDATED_FETCH_CONNECT_TIMEOUT))
             .redirect(reqwest::redirect::Policy::none())
@@ -2514,7 +2559,7 @@ mod tests {
     #[tokio::test]
     async fn read_bounded_accepts_body_within_limit() {
         let base = serve(Router::new().route("/body", get(|| async { "hello" }))).await;
-        let response = reqwest::get(format!("{base}/body"))
+        let response = crate::reqwest_client().get(format!("{base}/body")).send()
             .await
             .expect("request succeeds");
         let body = read_bounded(response, 5).await.expect("body within limit");
@@ -2530,7 +2575,7 @@ mod tests {
             }),
         ))
         .await;
-        let response = reqwest::get(format!("{base}/body"))
+        let response = crate::reqwest_client().get(format!("{base}/body")).send()
             .await
             .expect("request succeeds");
         let err = read_bounded(response, 5)
@@ -2548,7 +2593,7 @@ mod tests {
     #[tokio::test]
     async fn read_bounded_rejects_stream_over_limit() {
         let base = serve(Router::new().route("/body", get(|| async { "123456" }))).await;
-        let response = reqwest::get(format!("{base}/body"))
+        let response = crate::reqwest_client().get(format!("{base}/body")).send()
             .await
             .expect("request succeeds");
         let err = read_bounded(response, 5)

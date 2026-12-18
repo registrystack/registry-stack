@@ -229,7 +229,7 @@ async fn send(
     key: Option<&str>,
     etag: Option<&str>,
 ) -> (StatusCode, Value, Option<String>) {
-    let mut request = reqwest::Client::new()
+    let mut request = registry_platform_httputil::reqwest_client()
         .request(method, format!("{}{path}", http.base_url))
         .header("content-type", "application/json");
     if let Some(key) = key {
@@ -299,7 +299,7 @@ async fn set_membership_active(http: &client_http::ClientHttp, membership: &str,
     let path = format!("/v1/records/memberships/{membership}?accessProfile=membership-admin");
     let (code, _, etag) = send(http, Method::GET, &path, Value::Null, None, None).await;
     assert_eq!(code, StatusCode::OK);
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .patch(format!("{}{path}", http.base_url))
         .header("content-type", "application/json-patch+json")
         .header("if-match", etag.unwrap())
@@ -653,7 +653,7 @@ async fn review_context_requires_record_grant_and_current_membership() {
     .await;
     assert_eq!(code, StatusCode::CREATED, "{draft}");
     let id = draft["id"].as_str().unwrap();
-    let upload = reqwest::Client::new()
+    let upload = registry_platform_httputil::reqwest_client()
         .patch(format!(
             "{}/v1/proposals/{id}/attachments/support?accessProfile=clerk",
             fixture.http.base_url
@@ -822,7 +822,7 @@ async fn review_context_requires_record_grant_and_current_membership() {
         "{}&accessProfile=task-reviewer",
         document["download"]["path"].as_str().unwrap()
     );
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .get(format!("{}{}", reader.base_url, saved_download))
         .send()
         .await
@@ -871,7 +871,7 @@ async fn review_context_requires_record_grant_and_current_membership() {
             StatusCode::FORBIDDEN,
         ),
     ] {
-        let response = reqwest::Client::new().get(format!("{}{}", reader.base_url, refused)).send().await.unwrap();
+        let response = registry_platform_httputil::reqwest_client().get(format!("{}{}", reader.base_url, refused)).send().await.unwrap();
         assert_eq!(response.status(), expected, "{refused}");
     }
     for (method, expected) in [
@@ -884,7 +884,7 @@ async fn review_context_requires_record_grant_and_current_membership() {
         } else {
             saved_download.clone()
         };
-        let response = reqwest::Client::new()
+        let response = registry_platform_httputil::reqwest_client()
             .request(method, format!("{}{}", reader.base_url, denied_path))
             .send()
             .await
@@ -923,7 +923,7 @@ async fn review_context_requires_record_grant_and_current_membership() {
             "missing static Record permission disclosed context: {value}"
         );
         assert_eq!(
-            reqwest::Client::new()
+            registry_platform_httputil::reqwest_client()
                 .get(format!("{}{}", caller.base_url, saved_download))
                 .send()
                 .await
@@ -987,7 +987,7 @@ async fn review_context_requires_record_grant_and_current_membership() {
     assert_eq!(batch_code, StatusCode::OK);
     assert_eq!(batch, json!({"items":[{"id":id,"status":"concealed"}]}));
     assert_eq!(
-        reqwest::Client::new()
+        registry_platform_httputil::reqwest_client()
             .get(format!("{}{}", reader.base_url, saved_download))
             .send()
             .await
@@ -1009,7 +1009,7 @@ async fn review_context_requires_record_grant_and_current_membership() {
         .await
         .unwrap();
     assert_eq!(
-        reqwest::Client::new()
+        registry_platform_httputil::reqwest_client()
             .get(format!("{}{}", reader.base_url, saved_download))
             .send()
             .await
@@ -1025,7 +1025,7 @@ async fn review_context_requires_record_grant_and_current_membership() {
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        reqwest::Client::new()
+        registry_platform_httputil::reqwest_client()
             .get(format!("{}{}", reader.base_url, saved_download))
             .send()
             .await
@@ -1036,7 +1036,7 @@ async fn review_context_requires_record_grant_and_current_membership() {
     );
     status.active.store(true, Ordering::SeqCst);
     fixture.audit_capture.fail_after(1);
-    let failed_audit = reqwest::Client::new()
+    let failed_audit = registry_platform_httputil::reqwest_client()
         .get(format!("{}{}", reader.base_url, saved_download))
         .send()
         .await
@@ -1122,7 +1122,7 @@ async fn saved_review_document_requires_current_subject_consent() {
     .await;
     assert_eq!(code, StatusCode::CREATED, "{draft}");
     let id = draft["id"].as_str().unwrap();
-    let upload = reqwest::Client::new()
+    let upload = registry_platform_httputil::reqwest_client()
         .patch(format!(
             "{}/v1/proposals/{id}/attachments/support?accessProfile=clerk",
             fixture.http.base_url
@@ -1193,7 +1193,7 @@ async fn saved_review_document_requires_current_subject_consent() {
             .as_str()
             .unwrap()
     );
-    let download = reqwest::Client::new()
+    let download = registry_platform_httputil::reqwest_client()
         .get(format!("{}{}", reader.base_url, path))
         .send()
         .await
@@ -1220,7 +1220,7 @@ async fn saved_review_document_requires_current_subject_consent() {
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        reqwest::Client::new()
+        registry_platform_httputil::reqwest_client()
             .get(format!("{}{}", reader.base_url, path))
             .send()
             .await
@@ -1488,7 +1488,7 @@ async fn proposal_disclosures_refuse_a_signed_grant_expiring_during_terminal_aud
     .await;
     assert_eq!(code, StatusCode::CREATED, "{draft}");
     let id = draft["id"].as_str().unwrap();
-    let upload = reqwest::Client::new()
+    let upload = registry_platform_httputil::reqwest_client()
         .patch(format!(
             "{}/v1/proposals/{id}/attachments/support?accessProfile=clerk",
             fixture.http.base_url
@@ -1564,7 +1564,7 @@ async fn proposal_disclosures_refuse_a_signed_grant_expiring_during_terminal_aud
     .into_iter()
     .enumerate()
     {
-        let positive = reqwest::Client::new()
+        let positive = registry_platform_httputil::reqwest_client()
             .get(format!("{}{path}", current.base_url))
             .send()
             .await
@@ -1609,7 +1609,7 @@ async fn proposal_disclosures_refuse_a_signed_grant_expiring_during_terminal_aud
         .with_task_status(status.clone())
         .with_action_timeout_for_test(Duration::from_secs(8));
         let task = fixture.client_with_mutations(caller, service).await;
-        let response = reqwest::Client::new()
+        let response = registry_platform_httputil::reqwest_client()
             .get(format!("{}{path}", task.base_url))
             .send()
             .await
@@ -1966,7 +1966,7 @@ async fn applicant_progress_rechecks_withdrawal_and_audit_before_release() {
     );
 
     fixture.audit_capture.fail_after(1);
-    let failed = reqwest::Client::new()
+    let failed = registry_platform_httputil::reqwest_client()
         .get(format!("{}{}", fixture.http.base_url, path))
         .send()
         .await
@@ -3436,7 +3436,7 @@ async fn task_grant_context_malformed_requests_are_audited_and_fail_closed() {
 
     let check = TaskContextCheck {
         fixture: &fixture,
-        http: reqwest::Client::new(),
+        http: registry_platform_httputil::reqwest_client(),
     };
     // The valid object starts a read before the unbound draft is refused.
     let expect = TaskContextRefusalExpect {
@@ -3709,7 +3709,7 @@ async fn review_context_checks_each_frozen_membership_and_saved_document() {
     assert_eq!(status, StatusCode::CREATED);
     let id = draft["id"].as_str().unwrap();
     let support = format!("/v1/proposals/{id}/attachments/support?accessProfile=clerk");
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .patch(format!("{}{support}", fixture.http.base_url))
         .header("content-type", "text/plain")
         .header("if-match", etag.unwrap())
@@ -3759,7 +3759,7 @@ async fn review_context_checks_each_frozen_membership_and_saved_document() {
         "{}{saved}&accessProfile=member-review",
         fixture.http.base_url
     );
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let response = http.get(&download).send().await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert!(response.bytes().await.unwrap().as_ref() == b"Synthetic review document");
@@ -3936,7 +3936,7 @@ async fn attachment_membership_accounting_requires_accepted_refusal_audit() {
             "{}/v1/proposals/{id}/attachments/support?accessProfile=clerk",
             fixture.http.base_url
         );
-        let http = reqwest::Client::new();
+        let http = registry_platform_httputil::reqwest_client();
         for (reject_audit, expected_status, expected_code, expected_delta) in [
             (
                 false,
@@ -4079,7 +4079,7 @@ async fn submitted_create_membership_controls_attachments_answers_and_commands()
     let base = format!("/v1/proposals/{id}");
     let attachment = format!("{base}/attachments/support?accessProfile=clerk");
     let addition_upload = format!("{base}/additions/other?accessProfile=clerk");
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let document = |method: Method, path: &str, key: &str, etag: &str| {
         let sends_bytes = method != Method::DELETE;
         let request = http
@@ -4490,7 +4490,7 @@ fn proposal_member(id: &str) -> Value {
 
 /// The response status and the exact body bytes, for byte comparisons.
 async fn raw_get(http: &client_http::ClientHttp, path: &str) -> (StatusCode, String) {
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .get(format!("{}{path}", http.base_url))
         .send()
         .await
@@ -5233,7 +5233,7 @@ async fn proposal_target_refusals_are_identical_across_routes_and_postures() {
         .into_iter()
         .map(|op| (Method::POST, format!("/{op}"), "")),
     );
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     for posture in [Posture::Production, Posture::Development] {
         let service = Arc::new((*fixture.service()).clone().with_declared_posture_for_test(
             DeclaredPosture {
@@ -5591,7 +5591,7 @@ async fn send_for(
     etag: Option<&str>,
     party: Option<&str>,
 ) -> (StatusCode, Value, Option<String>) {
-    let mut request = reqwest::Client::new()
+    let mut request = registry_platform_httputil::reqwest_client()
         .request(method, format!("{}{path}", http.base_url))
         .header("content-type", "application/json");
     if let Some(key) = key {
@@ -5838,7 +5838,7 @@ async fn party_recorded_proposal_serves_asks_forms_and_additions_to_the_named_pa
         .as_str()
         .unwrap()
         .to_owned();
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .post(format!(
             "{}{base}/additions/other?accessProfile=clerk",
             fixture.http.base_url

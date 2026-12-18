@@ -237,7 +237,7 @@ async fn send_submit(
     key: &str,
 ) -> (reqwest::StatusCode, Value) {
     let document = serde_json::to_value(draft).unwrap();
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .post(format!(
             "{}/v1/proposals/{}/submit?accessProfile=clerk",
             fixture.http.base_url,

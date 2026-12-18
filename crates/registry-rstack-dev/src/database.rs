@@ -1620,12 +1620,8 @@ fn ip_to_url_host(address: std::net::IpAddr) -> UrlHost<String> {
 }
 
 pub(super) fn tls_connector(ca_pem: Option<&[u8]>) -> Result<MakeRustlsConnect> {
-    let provider = rustls::crypto::ring::default_provider();
-    if provider.install_default().is_err()
-        && rustls::crypto::CryptoProvider::get_default().is_none()
-    {
-        bail!("cannot initialize the PostgreSQL TLS provider");
-    }
+    registry_platform_crypto::tls::install_default_provider()
+        .context("cannot initialize the PostgreSQL TLS provider")?;
 
     if let Some(pem) = ca_pem {
         let roots = registry_platform_postgres::pem_root_store(pem)
@@ -1740,7 +1736,8 @@ mod tests {
 
     /// A TLS connector that trusts nothing; a stalled server never reaches TLS.
     fn untrusting_tls() -> MakeRustlsConnect {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        registry_platform_crypto::tls::install_default_provider()
+            .expect("the TLS provider installs");
         MakeRustlsConnect::new(
             rustls::ClientConfig::builder()
                 .with_root_certificates(rustls::RootCertStore::empty())

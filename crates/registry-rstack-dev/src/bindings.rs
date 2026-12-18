@@ -3490,7 +3490,10 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = registry_platform_httputil::reqwest_client_builder()
+            .no_proxy()
+            .build()
+            .unwrap();
         let issuer_id = input.plan.issuer.clone();
         for (case, typ, audience, status) in [
             (
@@ -3630,7 +3633,10 @@ mod tests {
             now,
             "assertion-once",
         ));
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = registry_platform_httputil::reqwest_client_builder()
+            .no_proxy()
+            .build()
+            .unwrap();
         let form = [
             ("grant_type", "client_credentials"),
             ("client_id", "context-reader-client"),
@@ -3866,7 +3872,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let client = reqwest::Client::new();
+        let client = registry_platform_httputil::reqwest_client();
 
         // 1. GET /oauth2/jwks returns ES256 public JWK with Cache-Control: no-store.
         let jwks_resp = runtime
@@ -4250,7 +4256,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let client = reqwest::Client::new();
+        let client = registry_platform_httputil::reqwest_client();
         let sign_assertion = || -> String {
             let key_text = std::fs::read_to_string(&key_path).unwrap();
             let private = PrivateJwk::parse(&key_text).unwrap();
@@ -4414,7 +4420,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let client = reqwest::Client::new();
+        let client = registry_platform_httputil::reqwest_client();
 
         let sign_assertion = |client_id: &str| -> String {
             let key_path = PathBuf::from(
@@ -4583,7 +4589,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let client = reqwest::Client::new();
+        let client = registry_platform_httputil::reqwest_client();
         let sign_assertion = || -> String {
             let key_text = std::fs::read_to_string(&key_path).unwrap();
             let private = PrivateJwk::parse(&key_text).unwrap();

@@ -349,12 +349,8 @@ fn apply_session_options(config: &mut Config) {
 }
 
 fn tls_connector(ca_pem: Option<&[u8]>) -> Result<MakeRustlsConnect, AdminConfigError> {
-    let provider = rustls::crypto::ring::default_provider();
-    if provider.install_default().is_err()
-        && rustls::crypto::CryptoProvider::get_default().is_none()
-    {
-        return Err(AdminConfigError::TlsProvider);
-    }
+    registry_platform_crypto::tls::install_default_provider()
+        .map_err(|_| AdminConfigError::TlsProvider)?;
 
     if let Some(pem) = ca_pem {
         let roots = registry_platform_postgres::pem_root_store(pem)

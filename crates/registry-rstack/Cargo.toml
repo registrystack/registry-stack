@@ -32,7 +32,10 @@ sha2.workspace = true
 signal-hook.workspace = true
 rustix.workspace = true
 tempfile.workspace = true
-ureq.workspace = true
+# The launcher is built without the FIPS module and AWS-LC
+# (products/platform/scripts/check-rstack-dependencies.py), so it keeps
+# ureq's own rustls backend on `ring`.
+ureq = { workspace = true, features = ["rustls"] }
 
 [dev-dependencies]
 base64.workspace = true

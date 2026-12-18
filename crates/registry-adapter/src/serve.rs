@@ -511,12 +511,8 @@ fn tls_connector(
     resolver: &SecretResolver,
 ) -> Result<tokio_postgres_rustls::MakeRustlsConnect, ServeError> {
     let invalid = |what: &str| ServeError::Configuration(format!("database tls: {what}"));
-    let provider = rustls::crypto::ring::default_provider();
-    if provider.install_default().is_err()
-        && rustls::crypto::CryptoProvider::get_default().is_none()
-    {
-        return Err(invalid("no crypto provider could be installed"));
-    }
+    registry_platform_crypto::tls::install_default_provider()
+        .map_err(|_| invalid("a different TLS provider is already installed"))?;
     if let Some(reference) = &config.ca_bundle_ref {
         let certificate = resolver
             .resolve_public_document(reference)

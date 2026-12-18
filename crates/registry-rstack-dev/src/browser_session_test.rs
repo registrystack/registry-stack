@@ -417,7 +417,7 @@ fn public_origin_signs_in_reads_writes_and_signs_out_via_the_preview_gateway() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let http = reqwest::Client::builder()
+        let http = registry_platform_httputil::reqwest_client_builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(5))
@@ -527,7 +527,7 @@ fn run_session_journey(expected_version: &str, namespace: Option<&str>) {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let http = reqwest::Client::builder()
+        let http = registry_platform_httputil::reqwest_client_builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(5))

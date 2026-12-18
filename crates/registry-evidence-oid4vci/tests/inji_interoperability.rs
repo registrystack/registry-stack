@@ -999,7 +999,7 @@ async fn copied_config_checks_starts_and_completes_the_real_binary_journey() {
             .spawn()
             .expect("start the real delivery binary"),
     );
-    let client = reqwest::Client::builder()
+    let client = registry_platform_httputil::reqwest_client_builder()
         .no_proxy()
         .build()
         .expect("build the loopback-only adopter client");

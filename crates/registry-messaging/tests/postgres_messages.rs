@@ -374,7 +374,7 @@ async fn http_call_context_stays_on_each_message_request_audit() {
         "callerKind": "person", "via": "page", "signIn": "staff", "principalPseudonym": principal
     });
 
-    let http = reqwest::Client::builder()
+    let http = registry_platform_httputil::reqwest_client_builder()
         .no_proxy()
         .timeout(Duration::from_secs(10))
         .build()

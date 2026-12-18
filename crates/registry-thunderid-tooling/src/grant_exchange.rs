@@ -50,7 +50,8 @@ pub(super) async fn acquire(
         .map_err(|_| refused("the configured Casework endpoint is invalid"))?
         .pop_if_empty()
         .extend(["v1", "task-grants", grant_id, "assertion"]);
-    let http = reqwest::Client::builder()
+    let http = registry_platform_httputil::try_reqwest_client_builder()
+        .map_err(|_| refused("the assertion transport is unavailable"))?
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(5))

@@ -165,7 +165,7 @@ async fn start_with(source: Value) -> History {
         .unwrap_or_else(|errors| panic!("write fixture compiles: {errors:#?}"));
     History {
         fixture: ClientFixture::start(registry, claims()).await,
-        http: reqwest::Client::new(),
+        http: registry_platform_httputil::reqwest_client(),
         keys: std::cell::Cell::new(0),
     }
 }

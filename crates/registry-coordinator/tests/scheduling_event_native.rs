@@ -56,7 +56,7 @@ async fn forward(
         .unwrap()
         .clone()
         .expect("Coordinator starts before the lifecycle command");
-    let response = reqwest::Client::builder()
+    let response = registry_platform_httputil::reqwest_client_builder()
         .no_proxy()
         .build()
         .unwrap()
@@ -197,7 +197,7 @@ async fn start_coordinator(config: &Path, origin: &str) -> Process {
             "native Coordinator exited; inspect {}",
             log_path.display()
         );
-        if reqwest::get(format!("{origin}/ready"))
+        if registry_platform_httputil::reqwest_client().get(format!("{origin}/ready")).send()
             .await
             .is_ok_and(|response| response.status().is_success())
         {
@@ -431,7 +431,7 @@ async fn coordinator(
 }
 
 async fn endpoint_status(origin: &str, path: &str) -> Option<u16> {
-    reqwest::Client::builder()
+    registry_platform_httputil::reqwest_client_builder()
         .no_proxy()
         .build()
         .ok()?
@@ -673,7 +673,10 @@ async fn native_scheduling_lifecycle_drives_one_message_per_signed_event() {
     let event: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(event["data"]["appointmentId"], appointment.appointment_id);
     assert_eq!(event["data"]["state"], "confirmed");
-    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let http = registry_platform_httputil::reqwest_client_builder()
+        .no_proxy()
+        .build()
+        .unwrap();
     for _ in 0..2 {
         assert_eq!(
             http.post(format!("{coordinator_origin}{target}"))
@@ -877,7 +880,7 @@ async fn native_signed_scheduling_confirmation_drives_one_deduplicated_message()
     let event: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(event["data"]["appointmentId"], appointment.appointment_id);
     assert_eq!(target, REMINDER_CONFIRMATION_TARGET);
-    let response = reqwest::Client::builder()
+    let response = registry_platform_httputil::reqwest_client_builder()
         .no_proxy()
         .build()
         .unwrap()
@@ -1023,7 +1026,10 @@ async fn native_authored_scheduling_reminder_drives_one_deduplicated_message() {
         appointment.appointment_id
     );
     wait_for_messages(&messaging, 1, &timeout_context).await;
-    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let http = registry_platform_httputil::reqwest_client_builder()
+        .no_proxy()
+        .build()
+        .unwrap();
     let confirmation_replay = http
         .post(format!("{coordinator_origin}{confirmation_target}"))
         .headers(confirmation_headers)

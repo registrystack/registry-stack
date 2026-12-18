@@ -2234,10 +2234,10 @@ async fn native_submission_remote_refusal_warns_the_operator_without_values() {
 }
 
 async fn review_status(fixture: &client_http::ClientFixture, id: Uuid) -> Value {
-    let response = reqwest::get(format!(
+    let response = registry_platform_httputil::reqwest_client().get(format!(
         "{}/v1/proposals/{id}/review-status?accessProfile=clerk",
         fixture.http.base_url
-    ))
+    )).send()
     .await
     .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);

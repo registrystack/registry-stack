@@ -2006,7 +2006,7 @@ mod tests {
             )
             .unwrap();
 
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = registry_platform_crypto::tls::provider();
         let server_config = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .unwrap()

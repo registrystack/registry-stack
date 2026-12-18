@@ -571,14 +571,14 @@ mod tests {
     #[tokio::test]
     async fn mock_idp_rotation_serves_new_kid() {
         let idp = MockIdp::start().await;
-        let before = reqwest::get(idp.jwks_uri())
+        let before = registry_platform_httputil::reqwest_client().get(idp.jwks_uri()).send()
             .await
             .expect("jwks response")
             .json::<Value>()
             .await
             .expect("jwks json");
         idp.rotate_key();
-        let after = reqwest::get(idp.jwks_uri())
+        let after = registry_platform_httputil::reqwest_client().get(idp.jwks_uri()).send()
             .await
             .expect("jwks response")
             .json::<Value>()
@@ -596,7 +596,7 @@ mod tests {
             .respond_json(200, json!({ "ok": true }))
             .await;
 
-        let response = reqwest::Client::new()
+        let response = registry_platform_httputil::reqwest_client()
             .post(format!("{}/claims", upstream.url()))
             .body("abc")
             .send()

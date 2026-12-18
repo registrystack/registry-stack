@@ -387,7 +387,7 @@ fn client_assertion(
 }
 
 async fn granted_access_token(endpoint: &str, form: &[(&str, &str)]) -> String {
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .post(endpoint)
         .form(form)
         .send()

@@ -658,7 +658,7 @@ async fn payment_http_push_and_feed_recovery_preserve_receiver_and_release_bound
         project: Arc::new(project),
     }))
     .await;
-    let client = reqwest::Client::builder()
+    let client = registry_platform_httputil::reqwest_client_builder()
         .no_proxy()
         .build()
         .expect("payment HTTP client");

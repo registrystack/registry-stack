@@ -720,7 +720,7 @@ async fn readiness_probe_uses_overall_budget_for_database_evaluation() {
         .mount(&service)
         .await;
     probe_service_readiness(
-        &reqwest::Client::new(),
+        &registry_platform_httputil::reqwest_client(),
         &service.uri(),
         std::time::Duration::from_secs(2),
     )
@@ -747,7 +747,7 @@ async fn readiness_probe_never_accepts_health_or_unready_as_ready() {
         .mount(&service)
         .await;
     let error = probe_service_readiness(
-        &reqwest::Client::new(),
+        &registry_platform_httputil::reqwest_client(),
         &service.uri(),
         std::time::Duration::from_millis(300),
     )
@@ -1420,7 +1420,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         .await
         .unwrap();
     });
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let token = |client, subject, scope| {
         issuer.issue_access_token(
             client,
@@ -3723,7 +3723,7 @@ async fn ordinary_start_refuses_raw_party_headers_before_workflow_authorization(
             ..state
         })
         .await;
-        let http = reqwest::Client::new();
+        let http = registry_platform_httputil::reqwest_client();
         let bearer = f.token("producer-a", "owner-a", "coordinator:start");
         let other = f.token("producer-b", "owner-b", "coordinator:start");
         let body = json!({
@@ -4283,7 +4283,7 @@ async fn a_listed_client_token_for_an_unlisted_subject_is_refused_at_start_and_c
         .await
         .unwrap();
     let (origin, server) = serve_runtime(&runtime, &workflows).await;
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let listed = f.token("producer-a", "owner-a", "coordinator:start");
     let contract: Value = http
         .get(format!("{origin}/v1/workflows/{DELAYED}"))
@@ -4371,7 +4371,7 @@ async fn start_input_is_not_bound_to_the_caller_subject() {
         .await
         .unwrap();
     let (origin, server) = serve_runtime(&runtime, &workflows).await;
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let input = json!({"applicationId":"00000000-0000-4000-8000-000000000021","sendAfter":(Utc::now()+chrono::Duration::minutes(20)).to_rfc3339()});
     let mut runs = Vec::new();
     for (client, subject) in [("producer-a", "owner-a"), ("producer-wide", "owner-wide")] {
@@ -4410,7 +4410,7 @@ async fn clients_sharing_a_subject_keep_distinct_run_ownership_and_admission_key
     let state = runtime_http_state(&runtime, &workflows).await;
     let store = Arc::clone(&state.store);
     let (origin, server) = serve_fixture(state).await;
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let first = f.token("producer-a", "shared-subject", "coordinator:start");
     let second = f.token("producer-wide", "shared-subject", "coordinator:start");
     let operator = f.token("operator", "operator", "coordinator:operate");
@@ -4569,7 +4569,7 @@ async fn check_now_answers_an_inspector_and_refuses_a_missing_wait_run_or_grant(
         .await
         .unwrap();
     let (origin, server) = serve_runtime(&runtime, &workflows).await;
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let producer = f.token("producer-a", "check-producer", "coordinator:start");
     let operator = f.token("operator", "operator", "coordinator:operate");
     let input = json!({"applicationId":"00000000-0000-4000-8000-000000000001","sendAfter":(Utc::now()+chrono::Duration::minutes(20)).to_rfc3339()});
@@ -5162,7 +5162,7 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
         adapters: adapters.clone(),
     })
     .await;
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let producer_a = f.token("producer-a", "owner-a", "coordinator:start");
     let producer_b = f.token("producer-b", "owner-b", "coordinator:start");
     let producer_wide = f.token("producer-wide", "owner-wide", "coordinator:start");
@@ -5659,7 +5659,7 @@ async fn deployment_operators_act_on_every_flow_without_a_flow_list() {
             .unwrap(),
     );
     let adapters = Arc::new(HttpAdapters::new(&runtime).unwrap());
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let deployment_operator = f.token(
         "deployment-operator",
         "deployment-operator",
@@ -5928,7 +5928,7 @@ async fn the_service_waits_out_an_unreachable_database_and_stops_on_a_moved_acti
         .await
         .unwrap();
     let store = deployment::open(&runtime, false).await.unwrap();
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let mut child = spawn_service(&service_path, false);
     let mut lines = stderr_lines(&mut child);
     let mut seen = Vec::new();
@@ -6040,7 +6040,7 @@ async fn a_rotated_key_set_refuses_starts_and_readiness_on_the_old_runtime_file(
         .await
         .unwrap();
     let (origin, server) = serve_runtime(&runtime, &workflows).await;
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     probe_service_readiness(&http, &origin, std::time::Duration::from_secs(10))
         .await
         .unwrap_or_else(|diagnostic| panic!("router was not ready: {diagnostic}"));
@@ -6171,7 +6171,7 @@ async fn a_rotated_key_set_stops_a_service_on_the_old_runtime_file_before_it_dis
     );
     let mut lines = stderr_lines(&mut child);
     let mut seen = Vec::new();
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     await_service_start(&mut lines, &mut seen).await;
     probe_service_readiness(&http, &origin, std::time::Duration::from_secs(10))
         .await
@@ -6289,7 +6289,7 @@ async fn a_terminated_service_finishes_the_attempt_in_flight_and_leases_nothing_
     deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let mut child = spawn_service(&service_path, false);
     let mut lines = stderr_lines(&mut child);
     let mut seen = Vec::new();
@@ -6422,7 +6422,7 @@ async fn the_metrics_listener_counts_closed_series_and_leaves_the_gauge_stale_in
     deployment::apply(&migration, &runtime, &workflows, &[], None)
         .await
         .unwrap();
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let mut child = spawn_service(&service_path, false);
     let mut lines = stderr_lines(&mut child);
     let mut seen = Vec::new();
@@ -7306,7 +7306,7 @@ async fn assert_retained_definition_refusal_holds_run_alone(
     // Two due runs. The earlier one receives a retained snapshot that this
     // version refuses to restore.
     let (origin, server) = serve_runtime(&runtime, &workflows).await;
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let producer = f.token("producer-a", "owner-a", "coordinator:start");
     let operator = f.token("operator", "operator", "coordinator:operate");
     let input = |minutes: i64| json!({"applicationId":"00000000-0000-4000-8000-000000000001","sendAfter":(Utc::now()+chrono::Duration::minutes(minutes)).to_rfc3339()});
@@ -7626,7 +7626,7 @@ async fn rehearsal_helpers_omit_raw_cli_output_and_service_stderr_on_failure() {
     let bind = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, next_service_port()));
     let origin = format!("http://{bind}");
     let join_err = tokio::spawn(async move {
-        let http = reqwest::Client::new();
+        let http = registry_platform_httputil::reqwest_client();
         let _ = RunningService::start(&bins, &runtime, &http, &origin, true).await;
     })
     .await
@@ -7658,7 +7658,7 @@ async fn rehearsal_health_probe_accepts_health_even_when_ready_is_unavailable() 
         .mount(&service)
         .await;
     probe_service_health(
-        &reqwest::Client::new(),
+        &registry_platform_httputil::reqwest_client(),
         &service.uri(),
         std::time::Duration::from_secs(2),
     )
@@ -7672,7 +7672,7 @@ async fn rehearsal_health_probe_accepts_health_even_when_ready_is_unavailable() 
         .mount(&failing)
         .await;
     let error = probe_service_health(
-        &reqwest::Client::new(),
+        &registry_platform_httputil::reqwest_client(),
         &failing.uri(),
         std::time::Duration::from_millis(200),
     )
@@ -7691,7 +7691,7 @@ async fn rehearsal_await_run_state_accepts_target_and_fails_on_unexpected_state(
     };
 
     let server = MockServer::start().await;
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let attention_run = Uuid::new_v4();
     Mock::given(method("GET"))
         .and(path(format!("/v1/runs/{attention_run}")))
@@ -7760,7 +7760,7 @@ async fn rehearsal_await_run_state_accepts_target_and_fails_on_unexpected_state(
     let origin = server.uri();
     let join_err = tokio::spawn(async move {
         let _ = upgrade_rehearsal::await_run_state(
-            &reqwest::Client::new(),
+            &registry_platform_httputil::reqwest_client(),
             &origin,
             "synthetic-operator-token",
             unexpected_run,
@@ -7808,7 +7808,7 @@ async fn rehearsal_messaging_mock_contract_and_multi_run_held_assertions() {
 
     let mocks = upgrade_rehearsal::OutboundMocks::start().await;
     mocks.mount_messaging_uncertain_submit(&app_id).await;
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let synthetic_key = "rehearsal-synthetic-submit-key";
     let submit_response = http
         .post(format!("{}/v1/messages", mocks.messaging.uri()))
@@ -7964,7 +7964,7 @@ async fn rehearsal_v059_retention_dry_run_refusal_contract_and_redaction() {
     let cutoff_str = cutoff.to_rfc3339();
     let dry_body = json!({"before": cutoff_str, "limit": 100, "dryRun": true});
     let ctrl_body = json!({"before": cutoff_str, "limit": 100});
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let tok = "SYNTHETIC_TOKEN_SECRET_DO_NOT_PRINT";
     let body_sec = "SYNTHETIC_BODY_SECRET_DO_NOT_PRINT";
     let auth = format!("Bearer {tok}");
@@ -8548,7 +8548,7 @@ async fn an_unreadable_snapshot_or_store_outage_fails_the_check_and_holds_nothin
         .await
         .unwrap();
     let (origin, server) = serve_runtime(&runtime, &workflows).await;
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let producer = f.token("producer-a", "owner-a", "coordinator:start");
     let input = json!({"applicationId":"00000000-0000-4000-8000-000000000001","sendAfter":(Utc::now()+chrono::Duration::minutes(20)).to_rfc3339()});
     let (status, body) = start_run(&http, &origin, &producer, "outage", DELAYED, input).await;
@@ -8635,7 +8635,7 @@ async fn access_profile_roles_and_workflow_grants_enforce_every_route_boundary()
         .await
         .unwrap();
     let (origin, server) = serve_runtime(&runtime, &workflows).await;
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
 
     let producer_a = f.token("producer-a", "owner-a", "coordinator:start");
     let producer_b = f.token("producer-b", "owner-b", "coordinator:start");
@@ -8959,7 +8959,7 @@ async fn operator_reason_validation_returns_value_free_pointer_problems() {
         .await
         .unwrap();
     let (origin, server) = serve_runtime(&runtime, &workflows).await;
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let producer = f.token("producer-a", "owner-a", "coordinator:start");
     let operator = f.token("operator", "operator", "coordinator:operate");
     let input = json!({
@@ -9347,7 +9347,7 @@ async fn retention_http_preview_erase_and_strict_dry_run_parsing() {
         .await
         .unwrap_or_else(|error| panic!("deployment apply failed: {}", error.code));
     let (origin, server) = serve_runtime(&runtime, &workflows).await;
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let audit_path = f.root_path.join("audit.jsonl");
 
     let producer_a = f.token("producer-a", "owner-a", "coordinator:start");

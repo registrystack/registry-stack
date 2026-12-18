@@ -1033,7 +1033,8 @@ fn tls(
     database: &DatabaseConfig,
     secrets: &registry_platform_config::SecretResolver,
 ) -> Result<tokio_postgres_rustls::MakeRustlsConnect> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    registry_platform_crypto::tls::install_default_provider()
+        .map_err(|_| fail("report a defect: the database TLS provider could not be selected"))?;
     if let Some(r) = &database.ca_bundle_ref {
         let value = secrets
             .resolve_public_document(r)

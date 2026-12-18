@@ -2569,7 +2569,7 @@ fn agent_token(issuer: &str, grant: u64, proposal: Option<Uuid>) -> Value {
 }
 
 async fn agent_get(http: &client_http::ClientHttp, path: &str) -> (StatusCode, Vec<u8>) {
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .get(format!("{}{path}", http.base_url))
         .send()
         .await
@@ -2966,7 +2966,7 @@ async fn asks_reach_only_a_human_caller_who_may_answer_this_proposal() {
     let task = fixture
         .client_for(auth.authenticate(&idp.mint_token(token)).await.unwrap())
         .await;
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .get(format!(
             "{}/v1/proposals/{id}?accessProfile=task-answerer",
             task.base_url
@@ -2977,7 +2977,7 @@ async fn asks_reach_only_a_human_caller_who_may_answer_this_proposal() {
     assert_eq!(response.status().as_u16(), 200);
     let etag = response.headers()["etag"].to_str().unwrap().to_owned();
     assert_no_asks(&response.json().await.unwrap(), "task agent");
-    let answered = reqwest::Client::new()
+    let answered = registry_platform_httputil::reqwest_client()
         .post(format!(
             "{}/v1/proposals/{id}/asks/{ask}/answer?accessProfile=task-answerer",
             task.base_url

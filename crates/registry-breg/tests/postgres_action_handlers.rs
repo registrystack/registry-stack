@@ -1138,7 +1138,7 @@ accessProfiles:
     )
     .unwrap();
     let fixture = client_http::ClientFixture::start(registry, claims).await;
-    let client = reqwest::Client::new();
+    let client = registry_platform_httputil::reqwest_client();
     let url = format!("{}/v1/actions/issue-invitation", fixture.http.base_url);
     let issue = |key: &str, issued_by: &str| {
         client

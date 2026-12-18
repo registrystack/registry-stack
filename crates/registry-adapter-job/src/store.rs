@@ -814,7 +814,7 @@ fn postgres_tls_from_root_store(
     #[cfg(feature = "job-rabbitmq")]
     crate::tls_provider::initialize().map_err(|_| ())?;
     #[cfg(not(feature = "job-rabbitmq"))]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    registry_platform_crypto::tls::install_default_provider().map_err(|_| ())?;
     let client = rustls::ClientConfig::builder()
         .with_root_certificates(roots)
         .with_no_client_auth();

@@ -252,7 +252,10 @@ impl Scheduling {
             schema,
             child: Some(child),
         };
-        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let http = registry_platform_httputil::reqwest_client_builder()
+            .no_proxy()
+            .build()
+            .unwrap();
         let stop = Instant::now() + Duration::from_secs(30);
         loop {
             assert!(

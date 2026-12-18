@@ -67,7 +67,9 @@ async fn exchange(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
-    let mut request = reqwest::Client::new().post(&grants.endpoint).body(body);
+    let mut request = registry_platform_httputil::reqwest_client()
+        .post(&grants.endpoint)
+        .body(body);
     if let Some(value) = headers.get("content-type") {
         request = request.header("content-type", value);
     }
@@ -189,7 +191,7 @@ impl Process {
                 .unwrap(),
         );
         let deadline = Instant::now() + Duration::from_secs(30);
-        let http = reqwest::Client::new();
+        let http = registry_platform_httputil::reqwest_client();
         loop {
             assert!(
                 process.0.try_wait().unwrap().is_none(),
@@ -340,7 +342,7 @@ async fn native_citizen_gateway_and_review_share_engine_owned_authority() {
         .expect("BREG_REVIEW_NATIVE_BIN names matching built breg-review");
     let review_process =
         Process::start(Path::new(&review_binary), &review_config, &review_origin).await;
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
     let service_token = issuer.issue_access_token(
         "application-reader",
         "fixture-reader",

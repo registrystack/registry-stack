@@ -161,7 +161,7 @@ impl ServiceProcess {
     }
 
     pub async fn wait_until_ready(&mut self, url: &str) {
-        let http = reqwest::Client::builder()
+        let http = registry_platform_httputil::reqwest_client_builder()
             .no_proxy()
             .build()
             .expect("readiness client");

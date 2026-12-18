@@ -325,7 +325,7 @@ async fn run(superuser_url: String, ca_pem: Vec<u8>, owner_password: String, nam
         "coordinator:start",
         Utc::now().timestamp() + 300,
     );
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .get(format!("{origin}/v1/workflows/{DELAYED}"))
         .bearer_auth(token)
         .send()

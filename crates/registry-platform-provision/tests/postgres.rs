@@ -52,13 +52,7 @@ fn quote_literal(value: &str) -> String {
 }
 
 fn tls(ca: &[u8]) -> MakeRustlsConnect {
-    let provider = rustls::crypto::ring::default_provider();
-    if provider.install_default().is_err() {
-        assert!(
-            rustls::crypto::CryptoProvider::get_default().is_some(),
-            "no TLS provider"
-        );
-    }
+    registry_platform_crypto::tls::install_default_provider().expect("the TLS provider installs");
     let mut roots = rustls::RootCertStore::empty();
     for certificate in CertificateDer::pem_slice_iter(ca) {
         roots.add(certificate.expect("CA PEM")).expect("CA root");

@@ -78,7 +78,8 @@ async fn send(
     key: Option<&str>,
     etag: Option<&str>,
 ) -> (StatusCode, Value, Option<String>) {
-    let mut request = reqwest::Client::new().request(method, format!("{}{path}", http.base_url));
+    let mut request = registry_platform_httputil::reqwest_client()
+        .request(method, format!("{}{path}", http.base_url));
     if !body.is_null() {
         request = request.json(&body);
     }

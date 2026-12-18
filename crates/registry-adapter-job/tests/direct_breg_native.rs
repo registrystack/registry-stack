@@ -257,7 +257,7 @@ async fn forward_breg(
         .path_and_query()
         .map(|value| value.as_str())
         .unwrap_or("/");
-    let answer = reqwest::Client::new()
+    let answer = registry_platform_httputil::reqwest_client()
         .request(
             parts.method.clone(),
             format!("{}{target}", proxy.destination),

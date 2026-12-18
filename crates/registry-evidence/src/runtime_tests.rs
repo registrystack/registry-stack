@@ -1624,7 +1624,7 @@ async fn a_configured_metrics_listener_serves_beside_the_evidence_listener() {
     let server = tokio::spawn(crate::server::serve(runtime, async move {
         let _ = stopped.await;
     }));
-    let client = reqwest::Client::new();
+    let client = registry_platform_httputil::reqwest_client();
     let evidence = format!("http://127.0.0.1:{evidence_port}");
     let telemetry = format!("http://127.0.0.1:{metrics_port}");
     await_ready(&client, &format!("{evidence}/health")).await;
@@ -2845,7 +2845,7 @@ async fn graceful_shutdown_waits_for_admitted_evaluation_and_terminal_audit() {
     });
     tokio::task::yield_now().await;
 
-    let client = reqwest::Client::builder()
+    let client = registry_platform_httputil::reqwest_client_builder()
         .no_proxy()
         .build()
         .expect("test client builds");
@@ -2901,7 +2901,7 @@ async fn graceful_shutdown_waits_for_admitted_request_batch_and_terminal_audit()
     });
     tokio::task::yield_now().await;
 
-    let client = reqwest::Client::builder()
+    let client = registry_platform_httputil::reqwest_client_builder()
         .no_proxy()
         .build()
         .expect("test client builds");
@@ -15193,7 +15193,7 @@ impl LoadFixture {
             }
         });
 
-        let client = reqwest::Client::builder()
+        let client = registry_platform_httputil::reqwest_client_builder()
             .pool_max_idle_per_host(LOAD_CONCURRENCY)
             .timeout(Duration::from_secs(30))
             .build()
@@ -15769,7 +15769,7 @@ impl SustainedFixture {
             }
         });
 
-        let client = reqwest::Client::builder()
+        let client = registry_platform_httputil::reqwest_client_builder()
             .pool_max_idle_per_host(SUSTAINED_CONCURRENCY)
             .no_proxy()
             .timeout(Duration::from_secs(30))

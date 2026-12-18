@@ -73,7 +73,7 @@ async fn serve_reaches_readiness_and_stops_gracefully_on_sigterm() {
     service
         .wait_until_ready(&format!("http://{address}/ready"))
         .await;
-    let ready = reqwest::get(format!("http://{address}/ready"))
+    let ready = registry_platform_httputil::reqwest_client().get(format!("http://{address}/ready")).send()
         .await
         .unwrap();
     assert_eq!(ready.headers()["registry-posture"], "development");
@@ -108,7 +108,7 @@ async fn serve_reaches_readiness_and_stops_gracefully_on_sigterm() {
         let endpoint = format!("http://{address}/mcp");
         let host = format!("localhost:{}", address.port());
         async move {
-            reqwest::Client::builder()
+            registry_platform_httputil::reqwest_client_builder()
                 .no_proxy()
                 .build()
                 .expect("MCP smoke client")

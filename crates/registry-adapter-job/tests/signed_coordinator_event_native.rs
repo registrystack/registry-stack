@@ -482,7 +482,7 @@ impl NativeCoordinator {
                 "native Coordinator exited; inspect {}",
                 log_path.display()
             );
-            if reqwest::get(format!("{origin}/ready"))
+            if registry_platform_httputil::reqwest_client().get(format!("{origin}/ready")).send()
                 .await
                 .is_ok_and(|response| response.status().is_success())
             {
@@ -519,7 +519,7 @@ async fn forward(
     body: Bytes,
 ) -> impl IntoResponse {
     headers.remove("host");
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .post(format!("{}{}", proxy.destination, TARGET))
         .headers(headers)
         .body(body)
@@ -571,7 +571,7 @@ async fn wait_for_proposal(issuer: &TestAuthorizationServer, coordinator_origin:
     let mut checked = false;
     let final_status = loop {
         if !checked {
-            let response = reqwest::Client::new()
+            let response = registry_platform_httputil::reqwest_client()
                 .post(format!("{coordinator_origin}/v1/runs/{run}/check"))
                 .bearer_auth(&token)
                 .json(&json!({"step": "await-proposal"}))
@@ -588,7 +588,7 @@ async fn wait_for_proposal(issuer: &TestAuthorizationServer, coordinator_origin:
                     .is_some_and(|reads| reads > 0);
             }
         }
-        let response = reqwest::Client::new()
+        let response = registry_platform_httputil::reqwest_client()
             .get(format!("{coordinator_origin}/v1/runs/{run}"))
             .bearer_auth(&token)
             .send()
@@ -620,7 +620,7 @@ async fn wait_for_proposal(issuer: &TestAuthorizationServer, coordinator_origin:
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     assert_eq!(final_status["outcome"], "proposal-applied");
-    let inspection: Value = reqwest::Client::new()
+    let inspection: Value = registry_platform_httputil::reqwest_client()
         .get(format!("{coordinator_origin}/v1/runs/{run}/inspect"))
         .bearer_auth(&token)
         .send()
@@ -672,7 +672,7 @@ async fn wait_for_outcome(
     let deadline = started + Duration::from_secs(45);
     let mut trace = RunStateTrace::default();
     loop {
-        let status: Value = reqwest::Client::new()
+        let status: Value = registry_platform_httputil::reqwest_client()
             .get(format!("{coordinator_origin}/v1/runs/{run}"))
             .bearer_auth(&token)
             .send()
@@ -708,7 +708,7 @@ async fn assert_revised_run_used_resolved_lookup(
     coordinator_origin: &str,
     run: &str,
 ) {
-    let inspection: Value = reqwest::Client::new()
+    let inspection: Value = registry_platform_httputil::reqwest_client()
         .get(format!("{coordinator_origin}/v1/runs/{run}/inspect"))
         .bearer_auth(operator_token(issuer))
         .send()
@@ -747,7 +747,7 @@ async fn assert_revised_run_used_unresolved_review(
     coordinator_origin: &str,
     run: &str,
 ) {
-    let inspection: Value = reqwest::Client::new()
+    let inspection: Value = registry_platform_httputil::reqwest_client()
         .get(format!("{coordinator_origin}/v1/runs/{run}/inspect"))
         .bearer_auth(operator_token(issuer))
         .send()
@@ -818,7 +818,7 @@ async fn assert_attention_list(
     let token = operator_token(issuer);
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        let page: Value = reqwest::Client::new()
+        let page: Value = registry_platform_httputil::reqwest_client()
             .get(format!("{coordinator_origin}/v1/runs?attention=true"))
             .bearer_auth(&token)
             .send()

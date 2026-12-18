@@ -60,7 +60,9 @@ serde_norway.workspace = true
 sha2.workspace = true
 signal-hook.workspace = true
 tokio = { workspace = true, features = ["io-util", "process", "signal"] }
-ureq.workspace = true
+# TLS through the Registry Stack provider (`registry_platform_crypto::tls`),
+# never ureq's `ring` default.
+ureq = { workspace = true, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 url.workspace = true
 zeroize.workspace = true
 tempfile.workspace = true

@@ -27,7 +27,7 @@ fn start_arguments() -> Value {
 }
 
 async fn post_mcp(harness: &Harness, token: Option<&str>) -> reqwest::Response {
-    let mut request = reqwest::Client::new()
+    let mut request = registry_platform_httputil::reqwest_client()
         .post(&harness.resource)
         .header(header::ACCEPT, "application/json, text/event-stream")
         .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
@@ -64,7 +64,7 @@ async fn an_unauthenticated_request_is_pointed_at_the_resource_metadata() {
     let suffixed = format!("{root}/mcp");
     let mut documents = Vec::new();
     for url in [metadata_url.to_owned(), root, suffixed] {
-        let response = reqwest::get(&url).await.expect("metadata answers");
+        let response = registry_platform_httputil::reqwest_client().get(&url).send().await.expect("metadata answers");
         assert_eq!(response.status(), StatusCode::OK, "{url}");
         documents.push(response.json::<Value>().await.expect("metadata is JSON"));
     }
@@ -119,7 +119,7 @@ async fn a_token_for_another_audience_is_refused_before_any_exchange() {
 async fn registry_requests_follow_the_current_list_or_call_trace() {
     let harness = Harness::start(Limits::default()).await;
     let token = harness.token(CITIZEN_A);
-    let client = reqwest::Client::new();
+    let client = registry_platform_httputil::reqwest_client();
     for (parent, body, paths) in [
         (
             "00-11111111111111111111111111111111-1234567890abcdef-01",
@@ -458,7 +458,7 @@ async fn each_citizen_and_each_client_is_rate_limited() {
 #[tokio::test]
 async fn health_readiness_and_unknown_routes() {
     let harness = Harness::start(Limits::default()).await;
-    let health = reqwest::get(format!("{}/health", harness.origin))
+    let health = registry_platform_httputil::reqwest_client().get(format!("{}/health", harness.origin)).send()
         .await
         .expect("health answers");
     assert_eq!(health.status(), StatusCode::OK);
@@ -479,7 +479,7 @@ async fn health_readiness_and_unknown_routes() {
         json!({"status": "alive"})
     );
 
-    let ready = reqwest::get(format!("{}/ready", harness.origin))
+    let ready = registry_platform_httputil::reqwest_client().get(format!("{}/ready", harness.origin)).send()
         .await
         .expect("ready answers");
     assert_eq!(ready.status(), StatusCode::OK);
@@ -493,7 +493,7 @@ async fn health_readiness_and_unknown_routes() {
         .iter()
         .any(|setting| setting["pointer"] == "/resourceServer/resource"));
 
-    let missing = reqwest::get(format!("{}/admin", harness.origin))
+    let missing = registry_platform_httputil::reqwest_client().get(format!("{}/admin", harness.origin)).send()
         .await
         .expect("unknown route answers");
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
@@ -531,7 +531,7 @@ async fn readiness_reports_not_ready_when_the_audit_journal_is_not_writable() {
     std::fs::set_permissions(&audit_file, std::fs::Permissions::from_mode(0o644))
         .expect("audit file permissions widen");
 
-    let ready = reqwest::get(format!("{}/ready", harness.origin))
+    let ready = registry_platform_httputil::reqwest_client().get(format!("{}/ready", harness.origin)).send()
         .await
         .expect("ready answers");
     assert_eq!(ready.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -547,7 +547,7 @@ async fn readiness_reports_not_ready_when_the_audit_journal_is_not_writable() {
 async fn a_foreign_host_or_any_origin_is_refused() {
     let harness = Harness::start(Limits::default()).await;
     let token = harness.token(CITIZEN_A);
-    let client = reqwest::Client::new();
+    let client = registry_platform_httputil::reqwest_client();
     let initialize = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
         "protocolVersion": "2025-06-18", "capabilities": {},
         "clientInfo": {"name": "probe", "version": "1"}}});
@@ -583,7 +583,7 @@ async fn an_ipv6_resource_is_served_under_its_bracketed_host() {
     let socket = harness.resource.replace("[::1]", "127.0.0.1");
     let host = harness.origin["http://".len()..].to_owned();
     let token = harness.token(CITIZEN_A);
-    let client = reqwest::Client::new();
+    let client = registry_platform_httputil::reqwest_client();
     let list = |host: &str| {
         client
             .post(&socket)
@@ -621,7 +621,7 @@ async fn a_wrong_host_or_any_origin_is_refused_before_authentication() {
     })
     .await;
     let token = harness.token(CITIZEN_A);
-    let client = reqwest::Client::new();
+    let client = registry_platform_httputil::reqwest_client();
     let probes = [
         (Some(token.as_str()), header::HOST, "attacker.example.test"),
         (
@@ -975,7 +975,7 @@ async fn built_gateway_reports_and_audits_its_posture_behind_a_loopback_proxy() 
         .await
         .unwrap();
         let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let ready = reqwest::get(format!("http://{address}/ready"))
+        let ready = registry_platform_httputil::reqwest_client().get(format!("http://{address}/ready")).send()
             .await
             .unwrap();
         assert_eq!(ready.status(), StatusCode::OK);
@@ -1261,7 +1261,7 @@ async fn production_and_development_refusals_preserve_status_and_posture_detail(
     const ISSUER: &str = "https://issuer.example.test";
     let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
     let gateway_key = generate_private_jwk(GeneratedKeyAlgorithm::Es384).unwrap();
-    let client = reqwest::Client::new();
+    let client = registry_platform_httputil::reqwest_client();
 
     for posture in [Posture::Production, Posture::Development] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

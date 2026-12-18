@@ -2858,7 +2858,7 @@ mod tests {
             .build()
             .unwrap();
         runtime.block_on(async {
-            let http = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+            let http = registry_platform_httputil::reqwest_client_builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().unwrap();
             server.activate(clock().unwrap() + 1800);
             let verifier = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
             let auth_url = format!("{}/authorize?client_id=app&redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fcallback&response_type=code&code_challenge={}&code_challenge_method=S256&state=state-1&nonce=nonce-1&scope=openid%20registry.read&resource=urn%3Atest%3Apeople", server.origin, pkce_challenge(verifier));
@@ -2957,7 +2957,7 @@ mod tests {
             .build()
             .unwrap();
         runtime.block_on(async {
-            let http = reqwest::Client::builder()
+            let http = registry_platform_httputil::reqwest_client_builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
@@ -3141,7 +3141,7 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             server.activate(clock().unwrap() + 1800);
-            let http = reqwest::Client::builder()
+            let http = registry_platform_httputil::reqwest_client_builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
@@ -3289,7 +3289,7 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             server.activate(clock().unwrap() + 1800);
-            let http = reqwest::Client::builder()
+            let http = registry_platform_httputil::reqwest_client_builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
@@ -3613,7 +3613,7 @@ mod tests {
             )
             .unwrap();
             runtime.block_on(async {
-                let http = reqwest::Client::builder()
+                let http = registry_platform_httputil::reqwest_client_builder()
                     .no_proxy()
                     .redirect(reqwest::redirect::Policy::none())
                     .build()
@@ -3743,7 +3743,7 @@ mod tests {
             .build()
             .unwrap();
         runtime.block_on(async {
-            let http = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+            let http = registry_platform_httputil::reqwest_client_builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().unwrap();
             let metadata: Value = http.get(format!("{}/.well-known/openid-configuration", server.origin))
                 .send().await.unwrap().json().await.unwrap();
             assert!(server.alive());
@@ -4009,7 +4009,7 @@ mod tests {
         });
         drop(server);
         runtime.block_on(async {
-            let response = reqwest::Client::builder()
+            let response = registry_platform_httputil::reqwest_client_builder()
                 .no_proxy()
                 .build()
                 .unwrap()
@@ -4073,7 +4073,7 @@ mod tests {
             .build()
             .unwrap();
         runtime.block_on(async {
-            let http = reqwest::Client::builder()
+            let http = registry_platform_httputil::reqwest_client_builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
@@ -4426,7 +4426,10 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            let http = reqwest::Client::builder().no_proxy().build().unwrap();
+            let http = registry_platform_httputil::reqwest_client_builder()
+                .no_proxy()
+                .build()
+                .unwrap();
             let assertion = |key: registry_platform_crypto::PrivateJwk,
                              client: &'static str,
                              jti: &'static str| {
@@ -4906,7 +4909,10 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            let http = reqwest::Client::builder().no_proxy().build().unwrap();
+            let http = registry_platform_httputil::reqwest_client_builder()
+                .no_proxy()
+                .build()
+                .unwrap();
             let exchange = |client: &'static str,
                             key: registry_platform_crypto::PrivateJwk,
                             id_token: zeroize::Zeroizing<String>,

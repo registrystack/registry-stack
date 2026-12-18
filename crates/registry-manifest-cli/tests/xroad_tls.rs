@@ -183,8 +183,7 @@ impl Admin {
         }
         pem.push_str("-----END CERTIFICATE-----\n");
         fs::write(dir.path().join("ca.pem"), pem).unwrap();
-        let provider = tokio_rustls::rustls::crypto::ring::default_provider();
-        let config = ServerConfig::builder_with_provider(Arc::new(provider))
+        let config = ServerConfig::builder_with_provider(registry_platform_crypto::tls::provider())
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()

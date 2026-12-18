@@ -918,7 +918,7 @@ impl<'a> ProductRunner<'a> {
             runtime: tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?,
-            http: reqwest::Client::builder()
+            http: registry_platform_httputil::try_reqwest_client_builder()?
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(5))

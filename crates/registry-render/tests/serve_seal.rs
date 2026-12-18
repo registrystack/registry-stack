@@ -165,17 +165,16 @@ fn start_tsa_under_private_ca(mode: TsaMode) -> (Tsa, String) {
             &rcgen::Issuer::from_params(&authority, &authority_key),
         )
         .expect("the private CA signs the server certificate");
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .expect("TLS protocol versions")
-    .with_no_client_auth()
-    .with_single_cert(
-        vec![server.der().clone()],
-        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server_key.serialize_der())),
-    )
-    .expect("TLS server configuration");
+    let config =
+        rustls::ServerConfig::builder_with_provider(registry_platform_crypto::tls::provider())
+            .with_safe_default_protocol_versions()
+            .expect("TLS protocol versions")
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![server.der().clone()],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server_key.serialize_der())),
+            )
+            .expect("TLS server configuration");
     (
         start_tsa_over(mode, Some(Arc::new(config))),
         pem_certificate(authority_certificate.der()),

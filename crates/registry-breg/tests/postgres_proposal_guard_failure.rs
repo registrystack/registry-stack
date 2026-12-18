@@ -450,7 +450,7 @@ async fn raw_transition(
     key: &str,
 ) -> (u16, Value) {
     let link = serde_json::to_value(proposal).unwrap()["links"][operation].clone();
-    let response = reqwest::Client::new()
+    let response = registry_platform_httputil::reqwest_client()
         .post(format!(
             "{}{}",
             fixture.http.base_url,
@@ -569,7 +569,7 @@ async fn concealed_guard_in_development_posture_matches_an_unknown_target() {
         ));
     let dev_http =
         client_http::ClientHttp::start(registry_breg::api::router(dev_service), claims()).await;
-    let http = reqwest::Client::new();
+    let http = registry_platform_httputil::reqwest_client();
 
     // Control: development posture attaches `failedCheck` on ordinary refusals
     // served through this router.
