@@ -1187,6 +1187,12 @@ impl PaymentService {
         tx: &tokio_postgres::Transaction<'_>,
         id: Uuid,
     ) -> Result<(), Error> {
+        // Collection calls hold this advisory-lock transaction across outbound
+        // BReg and payment-provider HTTP calls, so disable the runtime session
+        // idle-in-transaction timeout for this transaction only.
+        tx.batch_execute("SET LOCAL idle_in_transaction_session_timeout = 0")
+            .await
+            .map_err(|_| Error::Unavailable)?;
         let name = format!("adapter-payment/{}/{}", self.store.deployment, id);
         let row = tx
             .query_one(
@@ -1376,5 +1382,119 @@ mod tests {
             validate_http_observation(&binding, &command, &wrong_correlation),
             Err(ConnectorError::Protocol)
         );
+    }
+
+    #[cfg(feature = "postgres-test")]
+    #[tokio::test]
+    async fn attempt_lock_survives_session_idle_in_transaction_timeout() {
+        use crate::payments::{
+            model::PreparedRegistryAction, provider_mapping::ProviderAcceptance, registry::BillView,
+        };
+        use registry_platform_config::Posture;
+        use serde_json::{Map, Value};
+
+        struct UnusedRegistry;
+        #[async_trait]
+        impl RegistryPort for UnusedRegistry {
+            async fn read_bill(&self, _: &PaymentBinding, _: Uuid) -> Result<BillView, Error> {
+                unreachable!("lock test never calls the registry")
+            }
+            async fn prepare(
+                &self,
+                _: &PaymentBinding,
+                _: bool,
+                _: &str,
+                _: Map<String, Value>,
+            ) -> Result<PreparedRegistryAction, Error> {
+                unreachable!("lock test never calls the registry")
+            }
+            async fn invoke(
+                &self,
+                _: &PaymentBinding,
+                _: bool,
+                _: &PreparedRegistryAction,
+            ) -> Result<(), Error> {
+                unreachable!("lock test never calls the registry")
+            }
+        }
+
+        struct UnusedProvider;
+        #[async_trait]
+        impl ProviderPort for UnusedProvider {
+            async fn submit(
+                &self,
+                _: &PaymentBinding,
+                _: &CollectionProviderCommand,
+            ) -> Result<ProviderSubmission, ConnectorError> {
+                unreachable!("lock test never calls the provider")
+            }
+            async fn observe(
+                &self,
+                _: &PaymentBinding,
+                _: &CollectionProviderCommand,
+                _: &str,
+                _: Option<&ProviderAcceptance>,
+            ) -> Result<Observation, ConnectorError> {
+                unreachable!("lock test never calls the provider")
+            }
+        }
+
+        let url = std::env::var("ADAPTER_TEST_DATABASE_URL")
+            .expect("postgres-test requires ADAPTER_TEST_DATABASE_URL");
+        let mut pg_config: tokio_postgres::Config = url.parse().unwrap();
+        let existing = pg_config.get_options().map(str::trim).unwrap_or("");
+        let options = if existing.is_empty() {
+            "-c idle_in_transaction_session_timeout=200ms".to_owned()
+        } else {
+            format!("{existing} -c idle_in_transaction_session_timeout=200ms")
+        };
+        pg_config.options(&options);
+
+        let manager = deadpool_postgres::Manager::new(pg_config, tokio_postgres::NoTls);
+        let pool = deadpool_postgres::Pool::builder(manager)
+            .max_size(4)
+            .build()
+            .unwrap();
+        let store = PaymentStore::new(
+            pool.clone(),
+            format!("payment-lock-test-{}", Uuid::new_v4()),
+            Posture::Production,
+        );
+        let payments_config: PaymentsConfig =
+            serde_json::from_value(json!({"connections":[]})).unwrap();
+        let service = PaymentService {
+            config: Arc::new(payments_config),
+            store,
+            registry: Arc::new(UnusedRegistry),
+            provider: Arc::new(UnusedProvider),
+            calls: Arc::new(Semaphore::new(8)),
+        };
+
+        let attempt_id = Uuid::new_v4();
+        let mut client1 = pool.get().await.unwrap();
+        let tx1 = client1.transaction().await.unwrap();
+        service.lock_attempt(&tx1, attempt_id).await.unwrap();
+
+        tokio::time::sleep(Duration::from_millis(450)).await;
+
+        let mut client2 = pool.get().await.unwrap();
+        let tx2 = client2.transaction().await.unwrap();
+        let second = service.lock_attempt(&tx2, attempt_id).await;
+        assert_eq!(
+            second,
+            Err(Error::Unavailable),
+            "first lock transaction must survive session idle_in_transaction_session_timeout"
+        );
+        tx2.rollback().await.unwrap();
+        tx1.commit()
+            .await
+            .expect("first lock transaction must remain open until commit");
+
+        let session_timeout: String = client1
+            .query_one("SHOW idle_in_transaction_session_timeout", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(session_timeout, "200ms");
     }
 }

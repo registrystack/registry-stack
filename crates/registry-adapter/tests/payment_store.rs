@@ -366,3 +366,41 @@ async fn adapter_call_context_migration_is_idempotent() {
         }
     }
 }
+
+#[tokio::test]
+async fn set_runtime_session_defaults_lets_caller_url_options_override_defaults() {
+    let url = std::env::var("ADAPTER_TEST_DATABASE_URL")
+        .expect("postgres-test requires ADAPTER_TEST_DATABASE_URL");
+    let separator = if url.contains('?') { '&' } else { '?' };
+    let override_url = format!("{url}{separator}options=-c%20statement_timeout%3D0");
+    let mut config: tokio_postgres::Config = override_url.parse().unwrap();
+    registry_platform_postgres::set_runtime_session_defaults(&mut config);
+    assert_eq!(
+        config.get_options(),
+        Some(
+            "-c statement_timeout=30s -c idle_in_transaction_session_timeout=30s \
+             -c statement_timeout=0"
+        )
+    );
+
+    let (client, connection) = config.connect(tokio_postgres::NoTls).await.unwrap();
+    let driver = tokio::spawn(async move {
+        if let Err(error) = connection.await {
+            panic!("postgres connection failed: {error}");
+        }
+    });
+    let statement_timeout: String = client
+        .query_one("SHOW statement_timeout", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let idle_timeout: String = client
+        .query_one("SHOW idle_in_transaction_session_timeout", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(statement_timeout, "0");
+    assert_eq!(idle_timeout, "30s");
+    drop(client);
+    driver.await.unwrap();
+}
