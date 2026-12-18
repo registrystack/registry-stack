@@ -40,6 +40,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use registry_platform_authcommon::client_assertion::{
     sign_client_assertion, ClientAssertionError, ClientAssertionRequest,
+    CLIENT_ASSERTION_ALGORITHMS,
 };
 use registry_platform_crypto::PrivateJwk;
 use serde::{Deserialize, Deserializer};
@@ -861,11 +862,17 @@ impl PrivateKeyJwt {
         // accepts: `token_endpoint_auth_signing_alg_values_supported` is the
         // server's choice to publish, not this client's to narrow. Parsing a
         // `PrivateJwk` already refuses any algorithm the crypto crate does not
-        // support, so this arm is a floor rather than a path a caller can reach.
+        // support. ML-DSA client assertions are not offered yet, so this arm also
+        // refuses the ML-DSA keys the crypto crate parses and keeps the client to
+        // the classical algorithms.
         // Checking here rather than leaving it to the builder is what keeps the
         // promise this constructor makes: a key that cannot produce an assertion
         // is refused now, not once per request.
-        if config.client_key.algorithm().is_err() {
+        if !config
+            .client_key
+            .algorithm()
+            .is_ok_and(|algorithm| CLIENT_ASSERTION_ALGORITHMS.contains(&algorithm))
+        {
             return Err(refuse(
                 "the client key must state a supported signing algorithm",
             ));
@@ -3287,6 +3294,26 @@ mod tests {
             let error = PrivateKeyJwt::new(candidate).expect_err(reason);
             assert_eq!(error, TokenError::Configuration { reason });
         }
+    }
+
+    /// ML-DSA client assertions are not offered yet, so an ML-DSA client key is
+    /// refused at construction, and the refusal names no key material.
+    #[test]
+    fn an_ml_dsa_client_key_is_refused_at_construction() {
+        use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+
+        let mut key = generate_private_jwk(GeneratedKeyAlgorithm::MlDsa65).expect("ML-DSA-65 key");
+        key.kid = Some(KEY_ID.to_owned());
+        let seed = key.priv_key.clone().expect("seed");
+        let error = PrivateKeyJwt::new(config(endpoint("https://tokens.example.org"), key))
+            .expect_err("an ML-DSA client key must be refused");
+        assert_eq!(
+            error,
+            TokenError::Configuration {
+                reason: "the client key must state a supported signing algorithm"
+            }
+        );
+        assert!(!format!("{error} {error:?}").contains(&seed));
     }
 
     /// A key, a cached credential, and an assertion are all secrets. None of them
