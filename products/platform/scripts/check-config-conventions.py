@@ -148,7 +148,8 @@ DATE_RE = re.compile(r"\b[0-9]{4}-[0-9]{2}-[0-9]{2}\b")
 
 SHARED_FORMAT = "platform/runtime-config-blocks"
 SHARED_BLOCKS = (
-    "ListenerConfig", "PrivateListenerConfig", "DatabaseConfig", "OidcIssuerConfig",
+    "ListenerConfig", "PrivateListenerConfig", "DatabaseConfig", "PooledDatabaseConfig",
+    "DatabasePoolConfig", "OidcIssuerConfig",
     "OidcClientsConfig", "JwksSource", "AuditKeyConfig", "SecretProvidersConfig",
     "SecretReference", "IdentityConfig", "ProjectIdentity", "Url", "LocalId",
     "ExternalId", "Digest", "TaskGrantStatusConfig", "ObjectStorageConfig",

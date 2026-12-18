@@ -6,8 +6,8 @@ use crate::blocks::{
     AttachmentVerifierConfig, AuditKeyConfig, CallContextVerifierConfig, DatabaseConfig,
     JwksSource, ListenerConfig, MandateCheckConfig, MetricsListenerConfig, ObjectStorageConfig,
     OidcClientsConfig, OidcIssuerConfig, OidcPackageClientsConfig, PackageConfig,
-    PrivateListenerConfig, SecretProvidersConfig, StrictSecretProvidersConfig,
-    TaskGrantStatusConfig, UrlHookDestinationConfig,
+    PooledDatabaseConfig, PrivateListenerConfig, SecretProvidersConfig,
+    StrictSecretProvidersConfig, TaskGrantStatusConfig, UrlHookDestinationConfig,
 };
 use crate::caller_issuers::{
     AccessProfileClients, AllowedClients, CallerIssuerCore, CallerIssuers, ClientList,
@@ -25,6 +25,7 @@ struct SharedBlocks {
     secret_providers: SecretProvidersConfig,
     strict_secret_providers: StrictSecretProvidersConfig,
     database: DatabaseConfig,
+    pooled_database: PooledDatabaseConfig,
     jwks_source: JwksSource,
     call_context: CallContextVerifierConfig,
     package: PackageConfig,

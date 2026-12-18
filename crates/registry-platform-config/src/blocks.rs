@@ -492,6 +492,35 @@ pub struct DatabaseConfig {
     pub transport: Option<Gated<DatabaseTransport>>,
 }
 
+/// The PostgreSQL connection a stateful runtime uses, with optional runtime
+/// connection-pool bounds under `pool`. Both URLs are secret references and
+/// may name the same secret.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PooledDatabaseConfig {
+    /// Secret reference to the least-privileged runtime connection URL.
+    #[cfg_attr(feature = "schema", schemars(with = "SecretReference"))]
+    pub runtime_url_ref: String,
+    /// Secret reference to the migration connection URL.
+    #[cfg_attr(feature = "schema", schemars(with = "SecretReference"))]
+    pub migration_url_ref: String,
+    /// Secret reference to a PEM root certificate the connection trusts.
+    /// Absent, the connection trusts the platform's root certificates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "SecretReference"))]
+    pub ca_bundle_ref: Option<String>,
+    /// How the connection is protected. Absent means `verified-tls`. A
+    /// plaintext transport must match the database hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Gated<DatabaseTransport>"))]
+    pub transport: Option<Gated<DatabaseTransport>>,
+    /// Optional runtime connection-pool bounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "DatabasePoolConfig"))]
+    pub pool: Option<DatabasePoolConfig>,
+}
+
 /// One secret reference of a database block, and how a tool reads it: the CA
 /// bundle is a public document, and each URL is a secret. A provisioning tool
 /// names the member it reads, so the read follows the member and a renamed key
@@ -575,6 +604,68 @@ impl DatabaseConfig {
             references.push(("database.caBundleRef", reference.as_str()));
         }
         references
+    }
+}
+
+impl fmt::Debug for PooledDatabaseConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PooledDatabaseConfig")
+            .field("runtime_url_ref", &"<redacted>")
+            .field("migration_url_ref", &"<redacted>")
+            .field(
+                "ca_bundle_ref",
+                &self.ca_bundle_ref.as_ref().map(|_| "<redacted>"),
+            )
+            .field("transport", &self.transport)
+            .field("pool", &self.pool)
+            .finish()
+    }
+}
+
+impl From<DatabaseConfig> for PooledDatabaseConfig {
+    fn from(config: DatabaseConfig) -> Self {
+        Self {
+            runtime_url_ref: config.runtime_url_ref,
+            migration_url_ref: config.migration_url_ref,
+            ca_bundle_ref: config.ca_bundle_ref,
+            transport: config.transport,
+            pool: None,
+        }
+    }
+}
+
+impl PooledDatabaseConfig {
+    /// Every secret reference this block configures, with its field.
+    #[must_use]
+    pub fn references(&self) -> Vec<(&'static str, &str)> {
+        let mut references = vec![
+            ("database.runtimeUrlRef", self.runtime_url_ref.as_str()),
+            ("database.migrationUrlRef", self.migration_url_ref.as_str()),
+        ];
+        if let Some(reference) = &self.ca_bundle_ref {
+            references.push(("database.caBundleRef", reference.as_str()));
+        }
+        references
+    }
+
+    /// The connection settings without the runtime pool block.
+    #[must_use]
+    pub fn as_database_config(&self) -> DatabaseConfig {
+        DatabaseConfig {
+            runtime_url_ref: self.runtime_url_ref.clone(),
+            migration_url_ref: self.migration_url_ref.clone(),
+            ca_bundle_ref: self.ca_bundle_ref.clone(),
+            transport: self.transport.clone(),
+        }
+    }
+
+    /// Effective runtime pool size, defaulting to
+    /// [`DEFAULT_DATABASE_POOL_MAXIMUM_CONNECTIONS`] when `database.pool` is
+    /// omitted.
+    #[must_use]
+    pub fn effective_maximum_connections(&self) -> usize {
+        DatabasePoolConfig::effective_maximum_connections(self.pool.as_ref())
     }
 }
 
@@ -861,6 +952,37 @@ impl DatabaseConfig {
         resolve: &HostResolver,
     ) -> Result<PermittedTransport, DatabaseTransportError> {
         permitted_transport_with(self, hosts, witness, resolve)
+    }
+}
+
+impl PooledDatabaseConfig {
+    /// See [`DatabaseConfig::declared_transport`].
+    pub fn declared_transport(
+        &self,
+        witness: Option<&DevelopmentWitness>,
+    ) -> Result<DatabaseTransport, DatabaseTransportError> {
+        self.as_database_config().declared_transport(witness)
+    }
+
+    /// See [`DatabaseConfig::permitted_transport`].
+    pub fn permitted_transport(
+        &self,
+        hosts: &[DatabaseHost],
+        witness: Option<&DevelopmentWitness>,
+    ) -> Result<PermittedTransport, DatabaseTransportError> {
+        self.as_database_config()
+            .permitted_transport(hosts, witness)
+    }
+
+    /// See [`DatabaseConfig::permitted_transport_with_resolver`].
+    pub fn permitted_transport_with_resolver(
+        &self,
+        hosts: &[DatabaseHost],
+        witness: Option<&DevelopmentWitness>,
+        resolve: &HostResolver,
+    ) -> Result<PermittedTransport, DatabaseTransportError> {
+        self.as_database_config()
+            .permitted_transport_with_resolver(hosts, witness, resolve)
     }
 }
 
