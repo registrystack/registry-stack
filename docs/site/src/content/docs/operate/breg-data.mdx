@@ -179,23 +179,29 @@ The file is UTF-8 JSON Lines (`application/vnd.registrystack.evidence.status-ext
 
 ```json
 {"kind":"header","schema":"registry.evidence.status-reconciliation-extract/v1","extractId":"20261218T091500Z-4f0c2a9e1b7d3c55","publisher":"https://licences.example.org/registry","mapping":"licence-status","publishedAt":"2026-12-18T09:15:00Z"}
-{"kind":"record","revision":3,"projection":{"licence_number":"LIC-0042","licence_status":"revoked"}}
+{"kind":"record","revision":3,"projection":{"number":"LIC-0042","status":"revoked"}}
 {"kind":"trailer","recordCount":1}
 ```
 
-Each record line holds exactly the selector and status members, under the names you give them, with values as the Record API serves them.
-`publishedAt` is the time read before the first request, and `extractId` is printed in the report.
+Each record line holds exactly the selector fields and the status field, keyed by their field ids as the registry project declares them, which is how a Record hook's projected values name them.
+Values are written as the Record API serves them, and a field with no value is written as `null`.
+`publishedAt` is the `bregctl` host's clock, read before the first request, because the Base Registry Engine (BReg) snapshot answer carries no commit time.
+Every record in the file reflects the register at `publishedAt` or later.
+`extractId` is printed in the report.
 An extract holds at most 10,000,000 records and 2 GiB.
 
 :::caution
-The extract is as sensitive as the register it is read from: it names every subject of the Record type and their current status.
-Store and move it as you would the register's own data, and delete it once Evidence has read it.
+The file holds the selector and status values of every current record of the type, so it is as sensitive as the register it is read from.
+Keep it on a memory-backed volume and remove it after the run, once Evidence has read it.
 :::
+
+{/* TODO[evidence]: name the shipped extract job here once it exists; no job
+    in this repository writes or removes the file yet. */}
 
 ### Set up the service client and profile once
 
 1. Register a confidential service client at your issuer that authenticates with private-key JWT. Give it its own key pair (register the public JWK), the BReg resource as its audience, and one scope used for nothing else, for example `registry:status-extract`. Admit the client in BReg's issuer entry (`allowedClients`, with `service` in `clientActorKinds`).
-2. Add a service profile to the registry project and activate it. The profile needs `actorKind: service`, the dedicated scope in `requiredScopes`, `allowDataExport: true`, and the `list` and `snapshot` operations on the Record type with `rowBoundaries: unrestricted`. It must read the selector and status fields.
+2. Add a service profile to the registry project and activate it. The profile needs `actorKind: service`, the dedicated scope in `requiredScopes`, `allowDataExport: true`, and the `list` and `snapshot` operations on the Record type with `rowBoundaries: unrestricted`. It must read the selector and status fields, and neither may be an `encrypted` field.
 
 ```yaml
 accessProfiles:
@@ -213,7 +219,8 @@ accessProfiles:
 ```
 
 The command refuses a profile that could leave a record out without saying so: a row boundary, a membership boundary, a consent requirement, required filters, an acting-for statement or task grant, or a disclosure condition that withholds a record or one of the extract's fields.
-Each refusal names the part of the profile to change.
+It also refuses an `encrypted` selector or status field, because the extract would carry its plaintext.
+Each refusal names the part of the profile or the field to change.
 
 If you generate the issuer configuration with `rstack identity generate`, it does not create this client from the profile alone.
 Declare the client under `clients` in `identity-deployment.yaml` with its public key file, give it a role in `service.yaml` with `actorKind: service` and `accessProfiles: {breg: [status-extract]}`, and the generator writes the `private_key_jwt` client with the profile's scope. See [Generate identity configuration](../advanced/generate-identity-configuration/).
@@ -232,36 +239,49 @@ bregctl data status-extract \
   --scope registry:status-extract \
   --client-key-file /srv/registry/private/status-extract.jwk \
   --record-type licence --profile status-extract \
-  --selector licence_number=number \
-  --status licence_status=status \
+  --field number \
+  --status-field status \
   --publisher https://licences.example.org/registry \
   --mapping licence-status \
   --output /srv/registry/export/licence-status.jsonl
 ```
 
 Use `--access-token-file` instead of the five private-key JWT settings when another process supplies a token. The two forms cannot be combined.
-The client key file must be owner-only.
+The token file and the client key file must each be an owner-only, single-link regular file.
 When BReg refuses a page as unauthenticated, the command requests a new token (or rereads the token file) once for that page.
 
-`--selector` and `--status` take `<name>=<Record API field>`, where the name is a lowercase handle the extract writes the value under.
+`--field` (repeat it for each selector field) and `--status-field` take a field id as the registry project declares it, not its Record API name. An unknown id is refused with the Record type's field ids listed.
 `--mapping` names the Evidence status mapping the extract serves, and `--publisher` is the absolute URI that identifies this registry to Evidence.
+
+`--package` must be the package BReg has activated.
+Before the first page, the command compares the compiled registry revision BReg serves with the package's, and refuses with `data.status-extract.package-mismatch` when they differ, because its profile checks would not describe the profile BReg enforces.
+The report gives the served revision as `registryRevision`.
 
 The selectors must be exactly the fields of one `unique` constraint declared on the Record type, with no condition other than the active lifecycle.
 A register whose subjects are keyed by a field that is not declared unique cannot be extracted.
 
 The output file must not exist.
-The command writes an owner-only temporary file beside it and renames it into place only after the trailer is written and synced.
+The command writes an owner-only temporary file beside it, named `.bregctl-data-<pid>-<n>.tmp`.
+Only after the trailer is written and synced does it hard-link the output name to that file, which never replaces an existing file, and then remove the temporary name.
+If the directory cannot be synced after the link, the command removes the output again and refuses with exit code 3.
 A failed or interrupted run removes the temporary file and leaves no output.
-A run is refused, and writes nothing, when a record has no value for a selector or the status field.
-The report gives `extractId`, `mapping`, `publisher`, `publishedAt`, `recordCount`, the file's byte length and its SHA-256 digest, and no values.
+A run killed with `SIGKILL` cannot clean up and may leave the temporary file behind. Remove it by hand.
+The report gives `extractId`, `mapping`, `publisher`, `publishedAt`, `registryRevision`, `recordCount`, the file's byte length and its SHA-256 digest, and no record values.
+
+An interrupted run, a transport failure and an unavailable BReg exit with code 3 and a diagnostic code ending in `.unavailable`.
+Retry them once the cause is fixed.
 
 ### After a history erasure
 
-BReg serves no snapshot after `bregctl history erase --apply` until coverage is re-established, and the command refuses with `data.status-extract.snapshot.unavailable`.
-Run `bregctl history rebaseline` as described in [Restore snapshot coverage after an erasure](../breg-retention/#restore-snapshot-coverage-after-an-erasure), then run the extract again.
+BReg serves no snapshot after `bregctl history erase --apply` until coverage is re-established.
+The command then refuses with `data.status-extract.snapshot.unavailable` and exit code 3, the same answer as any other unavailable snapshot, so it does not name the cause.
+If you erased history, run `bregctl history rebaseline` as described in [Restore snapshot coverage after an erasure](../breg-retention/#restore-snapshot-coverage-after-an-erasure), then run the extract again.
+Otherwise, BReg's logs name the cause.
 The rebaseline keeps every record's current revision, so the new extract carries the same revisions.
 
 {/* Evidence: crates/registry-bregctl/src/status_extract.rs, run(), check_arguments(), Credentials, ExtractWriter,
+    served_registry_revision(), ExtractWriter::finish_with(), record_line();
+    crates/registry-bregctl/src/data_lifecycle.rs, read_owner_only_access_token();
     MAXIMUM_EXTRACT_RECORDS, MAXIMUM_EXTRACT_BYTES;
     crates/registry-breg/src/data.rs, StatusExtractPlan::from_compiled(), StatusExtractPlanError;
     crates/registry-bregctl/tests/status_extract_postgres.rs;
