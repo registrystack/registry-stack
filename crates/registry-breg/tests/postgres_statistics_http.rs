@@ -4269,26 +4269,13 @@ fn statistics_router_with_pauses(
     publish_pause: Option<StatisticsPublishPause>,
     withdrawal_pause: Option<StatisticsWithdrawalPause>,
 ) -> axum::Router {
-    let cursors = Arc::new(
-        CursorCodec::new(Zeroizing::new(vec![0x31; 32]), Duration::from_secs(300))
-            .expect("cursor key is valid"),
-    );
-    let records = Arc::new(PostgresRecordReadService::new(
+    let statistics = PostgresStatisticsService::new(
         pool.clone(),
         registry.clone(),
         identity.clone(),
         lock_key,
         Duration::from_secs(2),
         audit.clone(),
-        cursors.clone(),
-    ));
-    let statistics = PostgresStatisticsService::new(
-        pool,
-        registry.clone(),
-        identity.clone(),
-        lock_key,
-        Duration::from_secs(2),
-        audit,
     )
     .with_trace_for_test(trace);
     let statistics = match publish_pause {
@@ -4299,6 +4286,31 @@ fn statistics_router_with_pauses(
         Some(pause) => statistics.with_withdrawal_pause_for_test(pause),
         None => statistics,
     };
+    statistics_router_over(pool, registry, identity, lock_key, audit, statistics)
+}
+
+/// The statistics router over an already configured statistics service.
+fn statistics_router_over(
+    pool: registry_breg::postgres::RuntimePool,
+    registry: Arc<registry_breg::CompiledRegistry>,
+    identity: registry_breg::postgres::ExpectedRegistryIdentity,
+    lock_key: RegistryLockKey,
+    audit: RegistryAudit,
+    statistics: PostgresStatisticsService,
+) -> axum::Router {
+    let cursors = Arc::new(
+        CursorCodec::new(Zeroizing::new(vec![0x31; 32]), Duration::from_secs(300))
+            .expect("cursor key is valid"),
+    );
+    let records = Arc::new(PostgresRecordReadService::new(
+        pool,
+        registry.clone(),
+        identity.clone(),
+        lock_key,
+        Duration::from_secs(2),
+        audit,
+        cursors.clone(),
+    ));
     let statistics = Arc::new(statistics);
     router(Arc::new(
         HttpService::new(
@@ -6729,5 +6741,556 @@ async fn a_batch_predicted_over_the_cell_cap_is_refused_before_any_read() {
         );
     }
     database.assert_every_audit_request_answered_once();
+    database.cleanup().await;
+}
+
+const RELEASE_HOOK_INSTANCE: &str = "statistics-hooks-test";
+
+fn release_hook_registry() -> registry_breg::CompiledRegistry {
+    let mut source = statistics_registry_source();
+    source["statisticalDatasets"]["records-by-category"]["hooks"] =
+        json!([{"id":"release-notice","handler":{"type":"url","destinationId":"observer"}}]);
+    compile_statistics_registry(source)
+}
+
+/// The operator binding of the `observer` destination at a loopback port,
+/// signed with a fixed test key.
+fn release_hook_destinations(
+    registry: &registry_breg::CompiledRegistry,
+    port: u16,
+) -> (
+    tempfile::TempDir,
+    Arc<registry_breg::event_destination::ActivatedEventDestinationRegistry>,
+) {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().expect("secret directory");
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
+        .expect("secret directory is private");
+    let key_path = root.path().join("observer-key");
+    std::fs::write(&key_path, [7u8; 32]).expect("signing key writes");
+    std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))
+        .expect("signing key is private");
+    let mut config = include_str!("../../../products/breg/examples/minimal/runtime.example.yaml")
+        .replace(
+            "/var/lib/breg/secrets",
+            root.path().to_str().expect("UTF-8 path"),
+        )
+        .replace("environment: example", "environment: local");
+    config.push_str(&format!("\ndestinations:\n  hooks:\n    observer:\n      origin: http://127.0.0.1:{port}/\n      path: /events\n      networkProfile: loopback-http\n      dnsFamily: dual-stack-strict\n      allowedPrivateCidrs: []\n      hmacSha256KeyRef: secret:file/observer-key\n      classificationCeiling: internal\n      deliveryCeilings:\n        attemptTimeoutMilliseconds: 1000\n        maximumAttempts: 2\n"));
+    let destinations = registry_breg::runtime_config::parse_runtime_config(
+        &config,
+        registry_platform_config::DeclaredPosture {
+            posture: registry_platform_config::Posture::Production,
+            source: registry_platform_config::PostureSource::Default,
+        },
+    )
+    .expect("runtime configuration parses")
+    .activate_event_destinations(registry)
+    .expect("the observer destination binds the release hook");
+    (root, Arc::new(destinations))
+}
+
+/// A database, router and destination binding whose statistics service
+/// captures release hook events for the `observer` destination.
+struct ReleaseHookFixture {
+    database: TestDatabase,
+    app: axum::Router,
+    compiled: Arc<registry_breg::CompiledRegistry>,
+    identity: registry_breg::postgres::ExpectedRegistryIdentity,
+    /// Holds the signing key file for as long as the fixture lives.
+    _secrets: tempfile::TempDir,
+    destinations: Arc<registry_breg::event_destination::ActivatedEventDestinationRegistry>,
+    prior_period: String,
+}
+
+async fn release_hook_fixture(label: &str, port: u16) -> ReleaseHookFixture {
+    let database = TestDatabase::create(4).await;
+    let (migration, migration_task) = database.connect_migration().await;
+    let compiled = Arc::new(release_hook_registry());
+    install_compiled_schema(&migration, &compiled, &database.runtime_role)
+        .await
+        .expect("compiled schema installs");
+    let identity = initialize_compiled_registry_state_for_test(
+        &migration,
+        &database.runtime_role,
+        &compiled,
+        RegistryStateTestIdentity {
+            package_id: PACKAGE_ID,
+            database_id: DATABASE_ID,
+            label,
+        },
+    )
+    .await
+    .expect("runtime identity initializes");
+    migration_task.abort();
+    let pool = database.runtime_config.build_pool().expect("pool builds");
+    let lock_key = RegistryLockKey::derive(PACKAGE_ID).expect("lock key derives");
+    let today = Utc::now().date_naive();
+    let prior = today
+        .with_day(1)
+        .expect("current month has a first day")
+        .checked_sub_days(Days::new(1))
+        .expect("previous month exists");
+    seed_records(&pool, lock_key, &identity, &compiled, today, prior).await;
+    let (secrets, destinations) = release_hook_destinations(&compiled, port);
+    let audit = database.audit(
+        AuditProfile::production_from_secret_bytes(vec![0x7a; 32].into())
+            .expect("audit profile is keyed"),
+    );
+    let statistics = PostgresStatisticsService::new(
+        pool.clone(),
+        compiled.clone(),
+        identity.clone(),
+        lock_key,
+        Duration::from_secs(2),
+        audit.clone(),
+    )
+    .with_event_destinations(Some(destinations.clone()), RELEASE_HOOK_INSTANCE);
+    let app = statistics_router_over(
+        pool,
+        compiled.clone(),
+        identity.clone(),
+        lock_key,
+        audit,
+        statistics,
+    );
+    ReleaseHookFixture {
+        database,
+        app,
+        compiled,
+        identity,
+        _secrets: secrets,
+        destinations,
+        prior_period: month_code(prior),
+    }
+}
+
+async fn release_outbox_rows(database: &TestDatabase) -> Vec<tokio_postgres::Row> {
+    database
+        .admin
+        .query(
+            "SELECT event_id, event_type, trigger, entity_id, record_reference, record_revision,
+                    payload, created_at
+               FROM registry_internal.registry_outbox
+           ORDER BY outbox_id",
+            &[],
+        )
+        .await
+        .expect("outbox rows read")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn release_hooks_capture_one_identifier_only_event_per_committed_release_change() {
+    // Nothing is delivered here, so the bound port is never contacted.
+    let ReleaseHookFixture {
+        database,
+        app,
+        compiled,
+        identity,
+        _secrets,
+        prior_period,
+        ..
+    } = release_hook_fixture("package-statistics-release-hooks-1", 9).await;
+    let publisher = claims("publisher", false);
+    let dataset = &compiled.statistical_datasets()["records-by-category"];
+    let reference = format!("records-by-category/{prior_period}");
+
+    let published = publish(
+        &app,
+        &prior_period,
+        "hook-publish",
+        "provisional",
+        publisher.clone(),
+    )
+    .await;
+    assert_eq!(published.status(), StatusCode::CREATED);
+    let header = body_json(published).await;
+    assert_eq!(release_row_count(&database, "registry_outbox").await, 1);
+    assert_eq!(
+        release_row_count(&database, "registry_webhook_deliveries").await,
+        1
+    );
+
+    // A replay of the committed key answers the stored response and captures
+    // nothing; a refused publication captures nothing.
+    let replayed = publish(
+        &app,
+        &prior_period,
+        "hook-publish",
+        "provisional",
+        publisher.clone(),
+    )
+    .await;
+    assert_eq!(replayed.status(), StatusCode::CREATED);
+    let current_period = month_code(Utc::now().date_naive());
+    let refused = publish(
+        &app,
+        &current_period,
+        "hook-unended",
+        "final",
+        publisher.clone(),
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(release_row_count(&database, "registry_outbox").await, 1);
+    assert_eq!(
+        release_row_count(&database, "registry_webhook_deliveries").await,
+        1
+    );
+
+    let withdrawn = withdraw(&app, &prior_period, 1, "hook-withdraw", publisher.clone()).await;
+    assert_eq!(withdrawn.status(), StatusCode::OK);
+    let replayed_withdrawal =
+        withdraw(&app, &prior_period, 1, "hook-withdraw", publisher.clone()).await;
+    assert_eq!(replayed_withdrawal.status(), StatusCode::OK);
+    let again = withdraw(&app, &prior_period, 1, "hook-withdraw-again", publisher).await;
+    assert_eq!(again.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(release_row_count(&database, "registry_outbox").await, 2);
+    assert_eq!(
+        release_row_count(&database, "registry_webhook_deliveries").await,
+        2
+    );
+
+    let rows = release_outbox_rows(&database).await;
+    for (row, transition) in rows.iter().zip([
+        registry_breg::contract::ReleaseEventTransition::Published,
+        registry_breg::contract::ReleaseEventTransition::Withdrawn,
+    ]) {
+        let event_id = row.get::<_, uuid::Uuid>(0);
+        assert_eq!(
+            event_id,
+            registry_breg::release_hooks::release_event_id(
+                "release-notice",
+                &reference,
+                1,
+                transition
+            )
+            .expect("release event id derives")
+        );
+        assert_eq!(row.get::<_, String>(1), "release-notice");
+        assert_eq!(row.get::<_, String>(2), "statistical-release");
+        assert_eq!(row.get::<_, String>(3), "records-by-category");
+        assert_eq!(row.get::<_, String>(4), reference);
+        assert_eq!(row.get::<_, i64>(5), 1);
+        let payload = row.get::<_, Vec<u8>>(6);
+        let envelope = registry_platform_hooks::HookEnvelope::from_canonical_bytes(
+            &payload,
+            &registry_platform_hooks::EnvelopeLimits::default(),
+        )
+        .expect("the stored payload is one canonical envelope");
+        assert_eq!(envelope.id, event_id.to_string());
+        assert_eq!(envelope.event_type, "release-notice");
+        assert_eq!(
+            envelope.source,
+            format!("urn:registrystack:registry:{PACKAGE_ID}:instance:{RELEASE_HOOK_INSTANCE}")
+        );
+        assert_eq!(
+            envelope.subject,
+            registry_platform_hooks::EventSubject::release(reference.clone(), 1)
+        );
+        assert_eq!(
+            envelope.dataschema,
+            registry_breg::release_hooks::RELEASE_EVENT_SCHEMA
+        );
+        assert_eq!(
+            envelope.causation,
+            registry_platform_hooks::Causation::root(&envelope.id)
+        );
+        assert_eq!(
+            std::time::SystemTime::from(envelope.time),
+            row.get::<_, std::time::SystemTime>(7)
+        );
+        assert_eq!(
+            envelope.data,
+            json!({
+                "datasetId": "records-by-category",
+                "periodCode": prior_period,
+                "version": 1,
+                "status": "provisional",
+                "transition": transition.as_str(),
+                "definitionDigest": dataset.definition_digest,
+            })
+        );
+        let text = std::str::from_utf8(&payload).expect("payload is UTF-8");
+        for absent in [
+            header["contentDigest"].as_str().expect("content digest"),
+            header["computedAt"].as_str().expect("computed at"),
+            identity.package_digest.as_str(),
+            "source-data-error",
+            "cells",
+            PRINCIPAL_CANARY,
+            "hook-publish",
+            "hook-withdraw",
+        ] {
+            assert!(!text.contains(absent), "release event carried {absent}");
+        }
+    }
+    let deliveries = database
+        .admin
+        .query(
+            "SELECT compiled_delivery_id, logical_destination_id, data_schema, operator_replay
+               FROM registry_internal.registry_webhook_deliveries",
+            &[],
+        )
+        .await
+        .expect("delivery rows read");
+    for delivery in deliveries {
+        assert_eq!(
+            delivery.get::<_, String>(0),
+            "events.statistics.records-by-category.release-notice.webhook"
+        );
+        assert_eq!(delivery.get::<_, String>(1), "observer");
+        assert_eq!(
+            delivery.get::<_, String>(2),
+            registry_breg::release_hooks::RELEASE_EVENT_SCHEMA
+        );
+        assert!(delivery.get::<_, bool>(3));
+    }
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unbound_release_hook_refuses_the_publication_and_captures_nothing() {
+    let database = TestDatabase::create(4).await;
+    let (migration, migration_task) = database.connect_migration().await;
+    let compiled = Arc::new(release_hook_registry());
+    install_compiled_schema(&migration, &compiled, &database.runtime_role)
+        .await
+        .expect("compiled schema installs");
+    let identity = initialize_compiled_registry_state_for_test(
+        &migration,
+        &database.runtime_role,
+        &compiled,
+        RegistryStateTestIdentity {
+            package_id: PACKAGE_ID,
+            database_id: DATABASE_ID,
+            label: "package-statistics-release-hooks-unbound",
+        },
+    )
+    .await
+    .expect("runtime identity initializes");
+    migration_task.abort();
+    let pool = database.runtime_config.build_pool().expect("pool builds");
+    let lock_key = RegistryLockKey::derive(PACKAGE_ID).expect("lock key derives");
+    let today = Utc::now().date_naive();
+    let prior = today
+        .with_day(1)
+        .expect("current month has a first day")
+        .checked_sub_days(Days::new(1))
+        .expect("previous month exists");
+    seed_records(&pool, lock_key, &identity, &compiled, today, prior).await;
+    // No event destinations are bound, so the hook cannot be captured.
+    let app = statistics_router(
+        pool,
+        compiled,
+        identity,
+        lock_key,
+        database.audit(
+            AuditProfile::production_from_secret_bytes(vec![0x7b; 32].into())
+                .expect("audit profile is keyed"),
+        ),
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        None,
+    );
+    let response = publish(
+        &app,
+        &month_code(prior),
+        "unbound-publish",
+        "final",
+        claims("publisher", false),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    for table in [
+        "registry_statistical_release_versions",
+        "registry_statistical_release_contents",
+        "registry_outbox",
+        "registry_webhook_deliveries",
+        "registry_idempotency",
+    ] {
+        assert_eq!(release_row_count(&database, table).await, 0, "{table}");
+    }
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn release_hook_deliveries_sign_identifier_only_bytes_and_refuse_callback_answers() {
+    use axum::{body::Bytes, extract::State, http::HeaderMap, routing::post};
+    type Received = Arc<tokio::sync::Mutex<Vec<(HeaderMap, Vec<u8>)>>>;
+    // Every delivery is answered with a proposal, which a release observer
+    // has no authority to apply.
+    async fn receive(
+        State(received): State<Received>,
+        headers: HeaderMap,
+        body: Bytes,
+    ) -> (StatusCode, [(&'static str, &'static str); 1], &'static [u8]) {
+        received.lock().await.push((headers, body.to_vec()));
+        (
+            StatusCode::OK,
+            [("content-type", "application/json")],
+            br#"{"answer":"proposal","document":{"action":"release-callback","input":{},"outcome":{}}}"#
+                .as_slice(),
+        )
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("receiver binds");
+    let port = listener.local_addr().expect("receiver address").port();
+    let received: Received = Arc::default();
+    let receiver_app = axum::Router::new()
+        .route("/events", post(receive))
+        .with_state(received.clone());
+    let receiver = tokio::spawn(async move {
+        axum::serve(listener, receiver_app)
+            .await
+            .expect("receiver serves")
+    });
+    let ReleaseHookFixture {
+        database,
+        app,
+        compiled,
+        identity,
+        _secrets,
+        destinations,
+        prior_period,
+    } = release_hook_fixture("package-statistics-release-hooks-2", port).await;
+    let publisher = claims("publisher", false);
+    let published = publish(
+        &app,
+        &prior_period,
+        "signed-publish",
+        "final",
+        publisher.clone(),
+    )
+    .await;
+    assert_eq!(published.status(), StatusCode::CREATED);
+    let withdrawn = withdraw(&app, &prior_period, 1, "signed-withdraw", publisher).await;
+    assert_eq!(withdrawn.status(), StatusCode::OK);
+
+    let handlers = registry_breg::hooks::local_hook_handlers(&compiled, &identity.activation_id);
+    #[cfg(feature = "wasm")]
+    let handlers = handlers.with_wasm_runtime(
+        registry_breg::hooks::default_hook_wasm_runtime().expect("the hook wasm runtime starts"),
+    );
+    let service = registry_breg::hooks::HookDeliveryService::new(
+        database.runtime_config.build_pool().expect("pool builds"),
+        destinations,
+        Arc::new(handlers),
+        compiled.clone(),
+        identity.clone(),
+        RELEASE_HOOK_INSTANCE,
+        RegistryLockKey::derive(PACKAGE_ID).expect("lock key derives"),
+        Duration::from_secs(2),
+        database.audit(
+            AuditProfile::production_from_secret_bytes(vec![0x7c; 32].into())
+                .expect("audit profile is keyed"),
+        ),
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            service.deliver_once().await,
+            Ok(registry_breg::hooks::HookWorkOutcome::DeadLettered)
+        );
+    }
+    let states = database
+        .admin
+        .query(
+            "SELECT state, proposal_code FROM registry_internal.registry_webhook_delivery_state",
+            &[],
+        )
+        .await
+        .expect("delivery states read");
+    assert_eq!(states.len(), 2);
+    for state in states {
+        assert_eq!(state.get::<_, String>(0), "dead-lettered");
+        assert_eq!(
+            state.get::<_, Option<String>>(1).as_deref(),
+            Some("hook.proposal.observer-only")
+        );
+    }
+
+    let withdrawn_payload: Vec<u8> = database
+        .admin
+        .query_one(
+            "SELECT payload FROM registry_internal.registry_outbox WHERE event_id = $1",
+            &[&registry_breg::release_hooks::release_event_id(
+                "release-notice",
+                &format!("records-by-category/{prior_period}"),
+                1,
+                registry_breg::contract::ReleaseEventTransition::Withdrawn,
+            )
+            .expect("release event id derives")],
+        )
+        .await
+        .expect("withdrawn event payload reads")
+        .get(0);
+    let requests = received.lock().await;
+    assert_eq!(requests.len(), 2);
+    let (headers, body) = requests
+        .iter()
+        .find(|(_, body)| *body == withdrawn_payload)
+        .expect("the withdrawn release was delivered as its stored bytes");
+    use registry_platform_crypto::delivery_signature::{
+        verify, DeliveryKey, DeliveryKeys, SignedContent, DELIVERY_TOLERANCE,
+    };
+    verify(
+        &DeliveryKeys::new(DeliveryKey::new(&[7; 32]).expect("key"), None).expect("keys"),
+        SignedContent {
+            id: headers["webhook-id"].to_str().expect("webhook id"),
+            timestamp: headers["webhook-timestamp"]
+                .to_str()
+                .expect("webhook timestamp"),
+            signature: headers["webhook-signature"]
+                .to_str()
+                .expect("webhook signature"),
+            body,
+        },
+        std::time::SystemTime::now(),
+        DELIVERY_TOLERANCE,
+    )
+    .expect("the delivery is signed with the destination key");
+    let envelope: Value = serde_json::from_slice(body).expect("delivered body is JSON");
+    assert_eq!(
+        envelope["data"]
+            .as_object()
+            .expect("data is an object")
+            .keys()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            "datasetId",
+            "definitionDigest",
+            "periodCode",
+            "status",
+            "transition",
+            "version"
+        ])
+    );
+    assert_eq!(envelope["data"]["transition"], "withdrawn");
+    assert_eq!(envelope["data"]["status"], "final");
+    let digests = std::str::from_utf8(body)
+        .expect("body is UTF-8")
+        .matches("sha256:")
+        .count();
+    assert_eq!(digests, 1, "only the definition digest is carried");
+    let text = std::str::from_utf8(body).expect("body is UTF-8");
+    for absent in [
+        "source-data-error",
+        "cells",
+        "measure",
+        "reason",
+        PRINCIPAL_CANARY,
+        "principal",
+        "purpose",
+        "signed-withdraw",
+        identity.package_digest.as_str(),
+    ] {
+        assert!(
+            !text.contains(absent),
+            "withdrawn delivery carried {absent}"
+        );
+    }
+    drop(requests);
+    receiver.abort();
     database.cleanup().await;
 }

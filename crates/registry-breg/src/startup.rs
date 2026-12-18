@@ -2223,7 +2223,11 @@ async fn finish_prepared_server(
             config.operational_timeouts().record_lock,
             audit.clone(),
         )
-        .with_idempotency_policy(idempotency.clone()),
+        .with_idempotency_policy(idempotency.clone())
+        .with_event_destinations(
+            Some(Arc::clone(&event_destinations)),
+            config.identity().instance_id(),
+        ),
     );
     let mutations = PostgresRecordMutationService::new_with_event_destinations(
         pool.clone(),

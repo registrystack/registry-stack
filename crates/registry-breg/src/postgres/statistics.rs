@@ -15,6 +15,8 @@ use tokio_postgres::types::ToSql;
 use crate::api::{AuthorizedRequestContext, ReadServiceError};
 use crate::audit::RegistryAudit;
 use crate::compiler::{MAX_NON_ADDITIVE_DIMENSIONS, MAX_STATISTICAL_DIMENSIONS};
+use crate::contract::ReleaseEventTransition;
+use crate::event_destination::ActivatedEventDestinationRegistry;
 use crate::history_reference::SnapshotReference;
 use crate::idempotency::{
     insert_result, lock_and_load, resolve_binding, HeldResponse, IdempotencyBinding,
@@ -46,6 +48,13 @@ use super::{
 };
 
 const CONTENT_TYPE_JSON: &[u8] = b"application/json";
+
+/// Where release hook events are delivered from and to.
+#[derive(Clone)]
+struct ReleaseEventBinding {
+    destinations: Option<Arc<ActivatedEventDestinationRegistry>>,
+    source: String,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StatisticsReleaseSelection {
@@ -295,6 +304,7 @@ pub struct PostgresStatisticsService {
     lock_timeout: Duration,
     audit: RegistryAudit,
     idempotency: IdempotencyPolicy,
+    release_events: Option<ReleaseEventBinding>,
     #[cfg(feature = "postgres-test")]
     test_trace: Option<Arc<std::sync::Mutex<Vec<String>>>>,
     #[cfg(feature = "postgres-test")]
@@ -547,6 +557,15 @@ impl PostgresStatisticsService {
         .await
         .map_err(map_idempotency)?;
         self.trace_for_test("publish.idempotency-inserted");
+        self.insert_release_events(
+            transaction.transaction(),
+            dataset,
+            &period.code,
+            version,
+            release_status(request.status),
+            ReleaseEventTransition::Published,
+        )
+        .await?;
         commit_release_write(transaction, commit).await?;
         self.trace_for_test("publish.committed");
         Ok(StatisticsMutationOutcome {
@@ -941,6 +960,7 @@ impl PostgresStatisticsService {
             lock_timeout,
             audit,
             idempotency: IdempotencyPolicy::default(),
+            release_events: None,
             #[cfg(feature = "postgres-test")]
             test_trace: None,
             #[cfg(feature = "postgres-test")]
@@ -956,6 +976,59 @@ impl PostgresStatisticsService {
     pub fn with_idempotency_policy(mut self, policy: IdempotencyPolicy) -> Self {
         self.idempotency = policy;
         self
+    }
+
+    /// Bind the destinations release hooks deliver to and the event source
+    /// every captured envelope carries. `instance_id` is the runtime file's
+    /// `identity.instanceId`. Without this binding a release that a hook
+    /// observes is refused rather than committed without its event.
+    #[must_use]
+    pub fn with_event_destinations(
+        mut self,
+        destinations: Option<Arc<ActivatedEventDestinationRegistry>>,
+        instance_id: &str,
+    ) -> Self {
+        self.release_events = Some(ReleaseEventBinding {
+            destinations,
+            source: crate::hooks::delivery_source(&self.expected.package_id, instance_id),
+        });
+        self
+    }
+
+    /// Capture the release hook events of one release change inside the
+    /// release transaction, after the idempotency result and before commit.
+    async fn insert_release_events(
+        &self,
+        transaction: &tokio_postgres::Transaction<'_>,
+        dataset: &CompiledStatisticalDataset,
+        period_code: &str,
+        version: i64,
+        status: &str,
+        transition: ReleaseEventTransition,
+    ) -> Result<(), StatisticsServiceError> {
+        let reference = release_reference_for(dataset, period_code);
+        crate::release_hooks::insert_release_events(
+            transaction,
+            &self.registry,
+            self.release_events
+                .as_ref()
+                .map(|binding| binding.source.as_str()),
+            self.release_events
+                .as_ref()
+                .and_then(|binding| binding.destinations.as_deref()),
+            crate::release_hooks::ReleaseEvent {
+                dataset,
+                period_code,
+                version,
+                status,
+                transition,
+                reference: &reference,
+                package_revision: &self.expected.activation_id,
+                schema_fingerprint: &self.expected.schema_fingerprint,
+            },
+        )
+        .await
+        .map_err(|_| StatisticsServiceError::Unavailable)
     }
 
     #[cfg(feature = "postgres-test")]
@@ -1362,6 +1435,15 @@ impl PostgresStatisticsService {
         )
         .await
         .map_err(map_idempotency)?;
+        self.insert_release_events(
+            transaction.transaction(),
+            dataset,
+            request.period_code,
+            request.version,
+            &state.get::<_, String>(1),
+            ReleaseEventTransition::Withdrawn,
+        )
+        .await?;
         commit_release_write(transaction, commit).await?;
         Ok(StatisticsMutationOutcome {
             response,

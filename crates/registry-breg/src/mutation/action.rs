@@ -1103,25 +1103,28 @@ impl MutationTransaction {
                 "The delivered envelope bytes could not be re-read as an envelope.",
             );
         };
-        // Proposal lifecycle observers are permanently notification-only.
-        // The delivered fixed contract also fences a forged compiled owner or
-        // principal before any callback candidate can resolve an Action grant.
+        // Proposal lifecycle and statistical release observers are
+        // permanently notification-only. The delivered fixed contract also
+        // fences a forged compiled owner or principal before any callback
+        // candidate can resolve an Action grant.
         if envelope.dataschema == crate::proposal_hooks::PROPOSAL_EVENT_SCHEMA
+            || envelope.dataschema == crate::release_hooks::RELEASE_EVENT_SCHEMA
             || registry
                 .event_deliveries()
                 .deliveries
                 .iter()
                 .any(|delivery| {
                     delivery.id == application.compiled_delivery_id
-                        && matches!(
-                            delivery.owner,
+                        && match delivery.owner {
                             crate::model::CompiledEventOwner::ProposalAction { .. }
-                        )
+                            | crate::model::CompiledEventOwner::StatisticalDataset { .. } => true,
+                            crate::model::CompiledEventOwner::RecordType { .. } => false,
+                        }
                 })
         {
             return dead_lettered_proposal(
                 "hook.proposal.observer-only",
-                "A Proposal lifecycle observer carries no callback application authority.",
+                "A Proposal lifecycle or statistical release observer carries no callback application authority.",
             );
         }
         let Ok(message) =

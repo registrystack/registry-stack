@@ -166,6 +166,7 @@ pub mod query;
 #[cfg(feature = "runtime")]
 pub(crate) mod query_binding;
 pub mod record_profile;
+pub mod release_hooks;
 pub mod review_integration;
 #[cfg(feature = "runtime")]
 pub mod review_recovery;

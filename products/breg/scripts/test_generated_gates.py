@@ -242,6 +242,8 @@ class GeneratedGateTests(unittest.TestCase):
                 "    shutil.copytree(generated / project, output, dirs_exist_ok=True)\n"
                 "elif example == 'proposal-event-schema':\n"
                 "    shutil.copy2(generated / 'event-schemas/proposal-lifecycle.schema.json', output)\n"
+                "elif example == 'statistical-release-event-schema':\n"
+                "    shutil.copy2(generated / 'event-schemas/statistical-release.schema.json', output)\n"
                 "elif example == 'hook-envelope-schema':\n"
                 "    override = os.environ.get('STUB_HOOK_ENVELOPE_OVERRIDE')\n"
                 "    if override is not None:\n"

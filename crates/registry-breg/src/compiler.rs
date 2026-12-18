@@ -571,6 +571,14 @@ fn compile_with_source_rules(
             );
         }
     }
+    for dataset in statistical_datasets.values() {
+        event_delivery_inventory.deliveries.extend(
+            dataset
+                .hooks
+                .iter()
+                .map(|hook| crate::release_hooks::compile_delivery(dataset, hook)),
+        );
+    }
     event_delivery_inventory
         .deliveries
         .sort_by(|left, right| left.id.cmp(&right.id));

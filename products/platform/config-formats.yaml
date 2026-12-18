@@ -5365,6 +5365,8 @@ formats:
 outOfScope:
   - files: products/breg/generated/event-schemas/proposal-lifecycle.schema.json
     reason: Generated Proposal lifecycle event payload, governed by the BReg event contract rather than a configuration format.
+  - files: products/breg/generated/event-schemas/statistical-release.schema.json
+    reason: Generated statistical release event payload, governed by the BReg event contract rather than a configuration format.
   - files: products/breg/generated/event-schemas/hook-envelope.schema.json
     reason: Generated hook envelope event wire contract, governed by the BReg and shared hook event contract rather than a configuration format.
   - files: products/documents/generated/events/*.schema.json

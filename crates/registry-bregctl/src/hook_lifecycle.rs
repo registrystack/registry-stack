@@ -197,6 +197,26 @@ pub(crate) fn sample(
                 EventSubject::proposal(format!("/v1/proposals/{SAMPLE_RECORD_ID}"), 1),
             )
         }
+        registry_breg::model::CompiledEventOwner::StatisticalDataset { dataset } => {
+            let compiled = registry
+                .statistical_datasets()
+                .get(dataset)
+                .ok_or(HookLifecycleError::Sample)?;
+            let hook = compiled
+                .hooks
+                .iter()
+                .find(|hook| hook.id == delivery.event_id)
+                .ok_or(HookLifecycleError::Sample)?;
+            let transition = registry_breg::release_hooks::matching_transitions(&hook.transitions)
+                .next()
+                .ok_or(HookLifecycleError::Sample)?;
+            let period_code = sample_period_code(compiled);
+            (
+                json!({"datasetId":dataset,"periodCode":period_code,"version":1,"status":"final","transition":transition.as_str(),"definitionDigest":compiled.definition_digest}),
+                delivery.event_id.clone(),
+                EventSubject::release(format!("{dataset}/{period_code}"), 1),
+            )
+        }
     };
     let source = format!(
         "urn:registrystack:registry:{}:instance:<configured-instance>",
@@ -470,6 +490,17 @@ fn list_item(status: HookDeliveryStatus) -> HookListItem {
 fn sample_time() -> Result<time::OffsetDateTime, HookLifecycleError> {
     time::OffsetDateTime::parse(SAMPLE_TIME, &time::format_description::well_known::Rfc3339)
         .map_err(|_| HookLifecycleError::Sample)
+}
+
+/// The dataset's first period: always a valid code of its granularity, and
+/// public authored configuration rather than a released value.
+fn sample_period_code(dataset: &registry_breg::model::CompiledStatisticalDataset) -> &str {
+    match &dataset.period {
+        registry_breg::model::CompiledStatisticalPeriod::Flow { first_period, .. }
+        | registry_breg::model::CompiledStatisticalPeriod::Stock { first_period, .. } => {
+            first_period
+        }
+    }
 }
 
 fn trigger_name(trigger: EventTrigger) -> &'static str {

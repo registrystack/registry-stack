@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://id.registrystack.org/schemas/breg/events-explanation/events-explanation.v1.schema.json",
   "title": "EventsExplanation",
-  "description": "Author inspection of deliveries enriched from each owning hook with its phase, handler type and Proposal transition selection. Proposal envelope fields come from the canonical Proposal event schema and include no Record values. Empty condition tests are omitted. Program bytes are absent.",
+  "description": "Author inspection of deliveries enriched from each owning hook with its phase, handler type and Proposal or statistical release transition selection. Proposal and release envelope fields come from their canonical event schemas and include no Record values. Empty condition tests are omitted. Program bytes are absent.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -22,7 +22,7 @@
       "description": "Normalized deliveries with owner-derived lifecycle selection.",
       "items": {
         "type": "object",
-        "x-registry-passthrough": "Compiler-owned delivery metadata enriched with phase and Proposal transitions from the owning definition.",
+        "x-registry-passthrough": "Compiler-owned delivery metadata enriched with phase and Proposal or statistical release transitions from the owning definition.",
         "required": [
           "phase",
           "handlerType"
@@ -35,7 +35,7 @@
             "enum": ["url", "rhai", "wasm"]
           },
           "envelopeFields": {
-            "description": "All data envelope field names from the canonical Proposal event schema, not projected Record fields.",
+            "description": "All data envelope field names from the canonical Proposal or statistical release event schema, not projected Record fields.",
             "type": "array",
             "minItems": 1,
             "uniqueItems": true,
@@ -62,7 +62,9 @@
                 "added",
                 "asked",
                 "answered",
-                "messaged"
+                "messaged",
+                "published",
+                "withdrawn"
               ]
             }
           }
@@ -73,7 +75,7 @@
             "properties": {
               "owner": {
                 "required": ["type"],
-                "properties": {"type": {"const": "proposal-action"}}
+                "properties": {"type": {"enum": ["proposal-action", "statistical-dataset"]}}
               }
             }
           },
