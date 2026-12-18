@@ -327,7 +327,7 @@ rustls = { version = "0.23", default-features = false, features = ["std", "ring"
 # `bundled` vendors the SQLite amalgamation, so a statement source needs no
 # system library. `hooks` carries the authorizer and the progress handler, which
 # are the statement source's safety boundary and its only real cancellation.
-rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "hooks", "limits"] }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "hooks", "limits"] }
 rustix = { version = "1", features = ["fs", "process"] }
 # SSH uses AWS-LC ciphers and RustCrypto KEX/signatures, not whole-session FIPS.
 russh = { version = "=0.65.2", default-features = false, features = ["aws-lc-rs"] }
@@ -336,8 +336,8 @@ rustls-native-certs = { version = "0.8.4" }
 # `ring` matches the backend rustls already resolves; the `aws-lc-rs` feature would add a second crypto provider.
 rustls-pki-types = { version = "1" }
 rustls-webpki = { version = "0.103.16", default-features = false, features = ["std", "ring"] }
-ryu-js = { version = "=1.0.3" }
-saphyr-parser = { version = "=0.3.4" }
+ryu-js = { version = "=1.0.4" }
+saphyr-parser = { version = "=0.4.1" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
 schemars = { version = "=1.2.3" }
