@@ -35,6 +35,8 @@ const HANDLE: &str = "practice-permit";
 /// The requirement every test allocates under: a URI, as a bundle writes it
 /// and the audit contracts require of `requirement`.
 const REQUIREMENT: &str = "urn:example:requirement:practice-permit:v1";
+/// A second requirement of the same bundle that maps source changes.
+const OTHER_REQUIREMENT: &str = "urn:example:requirement:disability-benefit:v1";
 const OPERATOR: &str = "OPS-2207";
 const CASE: &str = "CASE-5521";
 
@@ -189,6 +191,7 @@ impl Harness {
             &ReconcileRequest {
                 mapping,
                 mapping_version: mapping_version(1),
+                mapped_requirements: &[REQUIREMENT],
                 extract,
                 accept_guard,
             },
@@ -529,6 +532,7 @@ async fn sec_status_extract_incomplete_refused() {
             &ReconcileRequest {
                 mapping: &mapping(100),
                 mapping_version: mapping_version(1),
+                mapped_requirements: &[REQUIREMENT],
                 extract: &path,
                 accept_guard: None,
             },
@@ -665,6 +669,92 @@ async fn sec_status_extract_absence_never_unrevokes() {
     assert_eq!(moved_by_runs, 0);
 }
 
+/// The staleness clock of `requirement`, if it runs.
+async fn clock_of(test: &Harness, requirement: &str) -> Option<DateTime<Utc>> {
+    test.ledger
+        .ledger
+        .staleness_clock(&test.ledger.reserved, &[requirement])
+        .await
+        .unwrap()
+        .map(|clock| clock.instant())
+}
+
+#[tokio::test]
+async fn a_run_for_one_requirement_leaves_the_staleness_clock_of_another() {
+    let test = Harness::new().await;
+    test.allocate("person-one").await;
+    let other_observed = now() - TimeDelta::hours(5);
+    test.ledger
+        .ledger
+        .advance_staleness_clock(
+            &test.ledger.reserved,
+            OTHER_REQUIREMENT,
+            other_observed,
+            now(),
+        )
+        .await
+        .unwrap();
+    let extract =
+        Extract::new(vec![(2, record("person-one", "active"))]).write(test.directory.path());
+
+    let report = reconcile(
+        &test.ledger.ledger,
+        &test.ledger.reserved,
+        &test.audit,
+        AssuranceProfile::Local,
+        &ReconcileRequest {
+            mapping: &mapping(100),
+            mapping_version: mapping_version(1),
+            mapped_requirements: &[REQUIREMENT, OTHER_REQUIREMENT],
+            extract: &extract,
+            accept_guard: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(report.outcome, RunOutcome::Applied);
+    let other = clock_of(&test, OTHER_REQUIREMENT)
+        .await
+        .expect("the other requirement's clock still runs");
+    assert_eq!(other.timestamp(), other_observed.timestamp());
+}
+
+#[tokio::test]
+async fn a_run_that_fails_after_registering_leaves_its_own_staleness_clock() {
+    let test = Harness::new().await;
+    test.allocate("person-one").await;
+    let observed = now() - TimeDelta::hours(5);
+    test.ledger
+        .ledger
+        .advance_staleness_clock(&test.ledger.reserved, REQUIREMENT, observed, now())
+        .await
+        .unwrap();
+    // Fail the run at its first write after the mapping registration.
+    let client = inspector().await;
+    client
+        .batch_execute(&format!(
+            "CREATE FUNCTION {schema}.refuse_observation() RETURNS trigger \
+             LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$; \
+             CREATE TRIGGER refuse_observation BEFORE INSERT OR UPDATE ON {schema}.observations \
+             FOR EACH ROW EXECUTE FUNCTION {schema}.refuse_observation();",
+            schema = test.ledger.schema
+        ))
+        .await
+        .unwrap();
+    let extract =
+        Extract::new(vec![(2, record("person-one", "paused"))]).write(test.directory.path());
+
+    let report = test.run(&mapping(100), &extract, None).await;
+
+    assert_eq!(report.outcome, RunOutcome::Failed);
+    assert!(!report.staleness_clock_advanced);
+    let clock = clock_of(&test, REQUIREMENT)
+        .await
+        .expect("the failed run's clock still runs");
+    assert_eq!(clock.timestamp(), observed.timestamp());
+}
+
 #[tokio::test]
 async fn the_guard_stops_a_run_until_an_operator_accepts_its_count() {
     let test = Harness::new().await;
@@ -726,9 +816,11 @@ async fn the_guard_stops_a_run_until_an_operator_accepts_its_count() {
 async fn a_run_under_a_superseded_mapping_version_changes_nothing() {
     let test = Harness::new().await;
     test.allocate("person-one").await;
+    // A process on the newer bundle, which maps the same requirement, has
+    // registered and started its clock.
     test.ledger
         .ledger
-        .register_mapping_version(&test.ledger.reserved, mapping_version(2), &[])
+        .register_mapping_version(&test.ledger.reserved, mapping_version(2), &[REQUIREMENT])
         .await
         .unwrap();
     let before = test.ledger_rows().await;

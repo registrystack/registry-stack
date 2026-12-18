@@ -348,6 +348,10 @@ pub struct ReconcileRequest<'a> {
     pub mapping: &'a RequirementMapping,
     /// The mapping version this process presents: the bundle's highest.
     pub mapping_version: MappingVersion,
+    /// Every requirement of the bundle that maps source changes, as
+    /// `mapped_requirements` gives them. The run's mapping registration
+    /// keeps their staleness clocks and stops only the others.
+    pub mapped_requirements: &'a [&'a str],
     /// The extract file. It is removed when the run ends.
     pub extract: &'a Path,
     /// The most entries an operator accepted this one run suspending after
@@ -713,11 +717,13 @@ async fn run(
         return Ok(());
     }
 
-    // Apply, under the mapping version every write must name. The run moves
-    // the staleness clock itself once it has applied, so the registration
-    // starts none.
+    // Apply, under the mapping version every write must name. The
+    // registration names every mapped requirement, as startup does, so it
+    // stops no clock of theirs: a run that fails part way leaves its own clock
+    // where the last complete run set it, and the run moves only its own
+    // clock once it has applied.
     let registration = ledger
-        .register_mapping_version(pool, request.mapping_version, &[])
+        .register_mapping_version(pool, request.mapping_version, request.mapped_requirements)
         .await?;
     if matches!(registration, MappingRegistration::Superseded { .. }) {
         report.refuse(ExtractRefusal::MappingSuperseded);
