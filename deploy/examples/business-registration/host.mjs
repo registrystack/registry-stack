@@ -892,7 +892,7 @@ async function connectMigrationClient(name, target) {
 }
 
 // The service store's pool, on the same verified TLS and relay as a provided connection, with
-// every wait bounded by waitMs.
+// every wait bounded by waitMs and a new connection by at most the host's connect bound.
 function storePool(target, waitMs) {
   return new PgPool({
     ...verifiedPgOptions(target, () => new RelaySocket(target.host, target.port)),
