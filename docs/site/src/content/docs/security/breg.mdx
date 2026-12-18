@@ -740,7 +740,7 @@ Ordered by operator impact, each with condition, consequence, mitigation, and re
 
 ### `BREG-RES-32`: a status extract holds every live Record's key and status values in one file
 
-- **Condition / consequence**: `bregctl data status-extract` writes the named key fields and status field of every live Record of one type to one file, under an export-enabled service profile. Anyone who reads that file before it is removed learns those values for the whole register. BReg refuses encrypted fields, a profile that could leave a Record out without saying so, and a local package that differs from the one BReg serves, but it does not control where the file goes after the run.
+- **Condition / consequence**: `bregctl data status-extract` writes the named key fields and status field of every live Record of one type to one file, under an export-enabled service profile. Anyone who reads that file before it is removed learns those values for the whole register. `bregctl data status-extract` refuses encrypted fields, a profile that could leave a Record out without saying so, and a local package that differs from the one BReg serves, but it does not control where the file goes after the run.
 - **Mitigation**: write the extract owner-only to a memory-backed volume that only the reconciling process can read, remove it after the run, and give the export profile only the key and status fields the reconciliation needs. Related: `BREG-SEC-313`, `BREG-SEC-314`.
 
 ## Report a vulnerability
