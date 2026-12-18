@@ -45,6 +45,8 @@ identifier. All responses use `Cache-Control: no-store`.
 | `evidence.denied` | 403 | Evidence request is not permitted | the Evidence request is not permitted | Ask the operator for a grant that covers the requirement, purpose, and lookup. The response does not say which condition failed. |
 | `resource.not-found` | 404 | Requested resource was not found | the requested resource was not found | Check the route and HTTP method. |
 | `format.unsupported` | 406 | Requested format is not supported | the requested format is not supported | Send one exact supported `Accept` value. |
+| `idempotency.key-reused` | 409 | Idempotency key was reused | the idempotency key names another request | An operator route already ran another request under this `Idempotency-Key`. Send this change under a new key. |
+| `credential-status.transition-refused` | 409 | Credential status change refused | the entry's status does not allow this change; revocation is final | Read the entry's status before changing it. A revoked entry never changes again. Nothing changed. |
 | `evidence.unavailable` | 422 | Evidence could not be produced | evidence could not be produced for this request | Do not infer a cause or retry blindly. Retry only after the request inputs or the source's records may have changed. |
 | `evidence.rate-limited` | 429 | Evidence request rate is exhausted | the Evidence request rate is exhausted | Wait the one second `Retry-After: 1` states, then retry. |
 | `source.unavailable` | 503 | Authoritative source is unavailable | the authoritative source is unavailable | Retry with backoff, or contact the source operator. A selector value the Source places in a request path segment it cannot occupy (empty, `.` or `..`, or containing `/`, `\`, `%`, or a control character) also answers this problem, and a retry does not help: change the value. |
@@ -69,7 +71,7 @@ problem code from the error's `code`. Python raises the exception in the table; 
 | --- | --- | --- |
 | `denied` | `acting-for.unsupported`, `auth.invalid-credential`, `evidence.denied`, `evidence.rate-limited`, `platform.task-grant.development-assertion` | `DeniedError` |
 | `not-available` | `evidence.unavailable` | `NotAvailableError` |
-| `invalid-request` | `call-context.invalid`, `evidence.invalid-request`, `request.nonce-invalid`, `request.selector-invalid`, `resource.not-found`, `format.unsupported` | `InvalidRequestError` |
+| `invalid-request` | `call-context.invalid`, `evidence.invalid-request`, `request.nonce-invalid`, `request.selector-invalid`, `resource.not-found`, `format.unsupported`, `idempotency.key-reused`, `credential-status.transition-refused` | `InvalidRequestError` |
 | `unavailable` | `source.unavailable`, `service.unavailable` | `UnavailableError` |
 
 An HTTP `429` response may set the retry delay (`retry_after_seconds` in Python,
