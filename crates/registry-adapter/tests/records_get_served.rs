@@ -287,7 +287,7 @@ async fn a_call_context_bound_to_another_valid_bearer_is_refused_before_exchange
 }
 
 #[tokio::test]
-async fn adapter_journal_records_call_context_without_keyed_members() {
+async fn adapter_journal_records_call_context_with_the_keyed_person_reference() {
     let upstream = UpstreamDouble::start();
     let (served, signer, input) = start_lookup(&upstream).await;
     let bearer = served.token("records.read");
@@ -308,10 +308,21 @@ async fn adapter_journal_records_call_context_without_keyed_members() {
     assert_eq!(status, 200);
     assert!(body == without_context);
 
+    // The person is a keyed pseudonym under the deployment's audit key,
+    // derived as every product on the shared writer derives it.
+    let hasher = registry_platform_audit::AuditProfile::production_from_secret_bytes(
+        zeroize::Zeroizing::new(served_harness::AUDIT_KEY.as_bytes().to_vec()),
+    )
+    .expect("the test audit key is long enough")
+    .key_hasher();
+    let pseudonym =
+        registry_platform_audit::derive_principal_pseudonym(&hasher, SIGN_IN_ISSUER, PAGE_SUBJECT)
+            .expect("pseudonym");
     let expected = json!({
         "callId": input.call_id,
         "callerKind": "person",
         "via": "page",
+        "principalPseudonym": pseudonym,
         "signIn": "staff",
         "function": "lookup",
         "declarationDigest": digest_of(LOOKUP_DECLARATION),
@@ -321,8 +332,9 @@ async fn adapter_journal_records_call_context_without_keyed_members() {
     assert_eq!(created.len(), 2);
     assert!(
         created[0].get("callContext") == Some(&expected),
-        "the signed request must record exactly the keyless function facts"
+        "the signed request must record the function facts and the keyed person"
     );
+    // The same call without a context is a plain service call: no reference.
     assert!(created[1].get("callContext").is_none());
 
     // Scan every event's detail, separately from the bearer's single-issuer caller_ref.

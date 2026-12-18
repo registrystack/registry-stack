@@ -152,6 +152,14 @@ impl FacadeAudit {
             .expect("the caller class and its canonical input are not empty")
     }
 
+    /// The keyed hasher of this deployment's audit key, which the shared
+    /// call-context audit record derives its pseudonyms and party references
+    /// from, as every product on this writer does.
+    #[must_use]
+    pub fn key_hasher(&self) -> &AuditKeyHasher {
+        &self.hasher
+    }
+
     /// Whether the writer still accepts entries.
     pub async fn ready(&self) -> bool {
         self.writer.ready().await

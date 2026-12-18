@@ -267,6 +267,7 @@ Each entry names the operation, the caller as a keyed `hmac-sha256:` reference, 
     crates/registry-adapter/tests/postgres_security_boundaries.rs assert_no_markers. */}
 
 For each exchange with verified [call context](#verify-call-context-from-session), only `exchangeCreated` carries `detail.callContext`, including exchanges opened for invalid requests, asynchronous status checks, and GovStack capabilities.
+`callContext` records `callId`, `callerKind` and `via` in clear, `function` and `declarationDigest` for a function call, and `signIn` and `serviceRole` where present. The person behind a call is a keyed `principalPseudonym`, and a service is a keyed `clientPseudonym`, both under the `audit.hashKeyRef` key and derived as every product on the shared audit writer derives them. They match another product's references only when that product uses the same key. No plain subject or client identifier is written.
 Each status exchange records the status request's own context. Join later events by exchange ID.
 `callRefused` carries no context. The effective contract endpoint, probes, and unmatched routes write no exchange.
 
@@ -275,7 +276,7 @@ To find the exchange behind a response:
 - Generic profiles and asynchronous status: use `x-registry-request-id`, because these responses have no W3C trace. An exact replay retains the original response ID even though the journal gives the attempt its own exchange ID.
 - GovStack: match the trace ID in the response `traceparent` to `detail.traceId` on `exchangeCreated`, independently of `callContext.callId`. The Adapter continues a valid incoming trace or creates one, even without call context. GovStack adds the trace ID to fresh problems before terminal storage. On exact replay the header and journal identify the current attempt, while the stored problem body keeps the original `traceId`.
 
-{/* Evidence: crates/registry-adapter/src/facade.rs answer_async_status, caller_capabilities, ReplayedResponseRequestId;
+{/* Evidence: crates/registry-adapter/src/facade.rs answer_async_status, caller_capabilities, ReplayedResponseRequestId, exchange_creation_keys_the_session_service_and_propagates_audit_errors;
     crates/registry-adapter/tests/records_get_served.rs;
     crates/registry-adapter/tests/postgres_govstack_write_audit.rs;
     crates/registry-adapter/src/govstack/correlation.rs RequestCorrelation. */}
