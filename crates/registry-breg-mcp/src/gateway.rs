@@ -131,7 +131,11 @@ impl Gateway {
         authorization: ProviderAuthorization,
         trace: Option<&TraceContext>,
     ) -> Result<Contract, ToolError> {
-        Ok(self.session(authorization, trace).await?.contract)
+        self.client
+            .scope(authorization, trace, |client| async move {
+                Ok(self.session(client).await?.contract)
+            })
+            .await
     }
 
     /// Run one provider invocation. The shared edge has already admitted and
@@ -159,8 +163,7 @@ impl Gateway {
         let tool = invocation.tool.public_name();
         let arguments = invocation.arguments;
         screen_controlled(tool, arguments, [self.spec.target_input.as_str(), "owner"])?;
-        // Only await the registry session after local argument checks, and never for describe.
-        let session = self.session(authorization, invocation.trace);
+        // Only enter the scoped registry session after local argument checks, and never for describe.
         match tool {
             DESCRIBE_SERVICE => {
                 parse_no_arguments(arguments)?;
@@ -168,21 +171,55 @@ impl Gateway {
             }
             GET_MY_DETAILS => {
                 parse_no_arguments(arguments)?;
-                self.my_details(session.await?).await
+                self.client
+                    .scope(authorization, invocation.trace, |client| async move {
+                        let session = self.session(client).await?;
+                        self.my_details(session).await
+                    })
+                    .await
             }
-            START_APPLICATION => self.start(caller, session.await?, arguments).await,
+            START_APPLICATION => {
+                self.client
+                    .scope(authorization, invocation.trace, |client| async move {
+                        let session = self.session(client).await?;
+                        self.start(caller, session, arguments).await
+                    })
+                    .await
+            }
             LIST_APPLICATIONS => {
                 let cursor = crate::tools::parse_list(arguments)?;
-                self.list(session.await?, cursor).await
+                self.client
+                    .scope(authorization, invocation.trace, |client| async move {
+                        let session = self.session(client).await?;
+                        self.list(session, cursor).await
+                    })
+                    .await
             }
-            UPDATE_APPLICATION => self.update(caller, session.await?, arguments).await,
+            UPDATE_APPLICATION => {
+                self.client
+                    .scope(authorization, invocation.trace, |client| async move {
+                        let session = self.session(client).await?;
+                        self.update(caller, session, arguments).await
+                    })
+                    .await
+            }
             PREPARE_REVIEW => {
                 let application = parse_application(arguments)?;
-                self.prepare_review(session.await?, application).await
+                self.client
+                    .scope(authorization, invocation.trace, |client| async move {
+                        let session = self.session(client).await?;
+                        self.prepare_review(session, application).await
+                    })
+                    .await
             }
             GET_APPLICATION_STATUS => {
                 let application = parse_application(arguments)?;
-                self.status(session.await?, application).await
+                self.client
+                    .scope(authorization, invocation.trace, |client| async move {
+                        let session = self.session(client).await?;
+                        self.status(session, application).await
+                    })
+                    .await
             }
             _ => Err(ToolError::new(ToolErrorCode::InvalidArguments)),
         }
@@ -198,12 +235,7 @@ impl Gateway {
         })
     }
 
-    async fn session(
-        &self,
-        authorization: ProviderAuthorization,
-        trace: Option<&TraceContext>,
-    ) -> Result<Session, ToolError> {
-        let client = self.client.client(authorization)?.with_trace_context(trace);
+    async fn session(&self, client: BaseRegistryClient) -> Result<Session, ToolError> {
         let metadata = client
             .registry_contract(Some(&self.spec.access_profile))
             .await?

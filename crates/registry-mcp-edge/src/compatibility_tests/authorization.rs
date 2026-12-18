@@ -189,3 +189,35 @@ async fn an_actor_that_is_not_the_gateway_is_refused() {
         Err(AuthorizationError::Configuration)
     ));
 }
+
+#[tokio::test]
+async fn delegation_reuses_one_exchange_within_one_call_and_exchanges_freshly_per_call() {
+    let fixture = fixture().await;
+    let caller = caller(&fixture, now() + 300);
+
+    // Unused authorizations perform no exchange at all.
+    let _unused = fixture
+        .delegation
+        .authorization(&caller)
+        .expect("authorization");
+    assert_eq!(fixture.server.exchange_observations().len(), 0);
+
+    // Within one invocation, repeated bearer_token() calls reuse that call's
+    // exchanged token.
+    let first_call = fixture
+        .delegation
+        .authorization(&caller)
+        .expect("first authorization");
+    let first_a = header(&first_call.bearer_token().await.expect("first exchange"));
+    let first_b = header(&first_call.bearer_token().await.expect("cached in-call"));
+    assert_eq!(first_a, first_b);
+    assert_eq!(fixture.server.exchange_observations().len(), 1);
+
+    // A second invocation always performs a fresh RFC 8693 exchange.
+    let second_call = fixture
+        .delegation
+        .authorization(&caller)
+        .expect("second authorization");
+    let _second = header(&second_call.bearer_token().await.expect("second exchange"));
+    assert_eq!(fixture.server.exchange_observations().len(), 2);
+}

@@ -1579,3 +1579,187 @@ async fn review_reads_preserve_transport_failure_classification() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn service_status_reuses_service_binding_and_invalidates_on_error() {
+    let server = MockServer::start().await;
+    let export = export();
+    let identity = identity(&export);
+    let provider = provider(&server, export);
+    mocks(&server, "status", "status-bearer", false, DIGEST).await;
+
+    assert!(provider.service_status(&identity).await.unwrap().reviewable);
+    assert!(provider.service_status(&identity).await.unwrap().reviewable);
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.url.path() == "/v1/registry")
+            .count(),
+        1,
+        "repeated service_status calls should reuse the cached service binding"
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.url.path() == format!("/v1/proposals/{ID}/review-status"))
+            .count(),
+        2
+    );
+
+    // An error on a cached-binding read must evict the cached binding so the
+    // next call re-checks `/v1/registry` (and observes a peer version change).
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/proposals/{ID}/review-status")))
+        .respond_with(
+            ResponseTemplate::new(503)
+                .insert_header(
+                    "traceparent",
+                    "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+                )
+                .insert_header("cache-control", "no-store")
+                .set_body_raw(
+                    serde_json::to_vec(&json!({
+                        "type": "https://id.registrystack.org/problems/registry-breg/service/unavailable",
+                        "title": "Unavailable",
+                        "status": 503,
+                        "detail": "Unavailable",
+                        "code": "service.unavailable",
+                        "traceId": "4bf92f3577b34da6a3ce929d0e0e4736"
+                    }))
+                    .unwrap(),
+                    "application/problem+json",
+                ),
+        )
+        .with_priority(1)
+        .mount(&server)
+        .await;
+
+    assert_eq!(
+        provider.service_status(&identity).await.unwrap_err(),
+        ReviewContextError::Unavailable
+    );
+
+    Mock::given(method("GET"))
+        .and(path("/v1/registry"))
+        .and(query_param("accessProfile", "status"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("registry-engine-version", "999.0.0")
+                .insert_header(
+                    "traceparent",
+                    "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+                )
+                .insert_header("cache-control", "no-store")
+                .insert_header("vary", "authorization, accept")
+                .set_body_json(json!({})),
+        )
+        .with_priority(1)
+        .mount(&server)
+        .await;
+
+    assert_eq!(
+        provider.service_status(&identity).await.unwrap_err(),
+        ReviewContextError::VersionMismatch
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.url.path() == "/v1/registry")
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn task_grant_context_reuses_service_binding_across_calls() {
+    let server = MockServer::start().await;
+    let export = export();
+    let identity = identity(&export);
+    let provider = provider(&server, export.clone())
+        .with_task_grant_profile("task-context".into())
+        .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/v1/registry"))
+        .and(query_param("accessProfile", "task-context"))
+        .and(header("authorization", "Bearer status-bearer"))
+        .respond_with(response(json!({
+            "metadataVersion": "2", "id": "registry", "version": "1", "revision": DIGEST,
+            "recordTypes": [], "operations": [],
+            "proposals": {
+                "method": "GET", "path": "/v1/proposals", "accessProfiles": [],
+                "get": {"method": "GET", "path": "/v1/proposals/{proposal_id}", "accessProfiles": []},
+                "actions": [{
+                    "actionId": "correct-address", "accessProfile": "task-context",
+                    "operations": ["get-task-grant-context"], "readableInputs": [],
+                    "readableContextFields": ["reference"]
+                }]
+            }
+        })))
+        .mount(&server)
+        .await;
+    let request = ServiceContextRequest {
+        identity: identity.clone(),
+        request_id: uuid::Uuid::from_u128(10),
+        task_id: uuid::Uuid::from_u128(11),
+        task_revision: 2,
+        policy: PolicyBinding {
+            id: "booking-review".into(),
+            version: "1".into(),
+            digest: ContentDigest::parse(DIGEST).unwrap(),
+        },
+        purpose: "task-grant".into(),
+        fields: vec!["reference".into()],
+    };
+    let wire_request = json!({
+        "expected": {
+            "actionId": "correct-address",
+            "subject": {"source": "source", "subjectType": "proposal", "id": ID, "version": "1", "digest": DIGEST},
+            "contract": export.contract
+        },
+        "requestId": request.request_id, "taskId": request.task_id, "taskRevision": 2,
+        "policy": request.policy, "purpose": "task-grant", "fields": ["reference"]
+    });
+    Mock::given(method("POST"))
+        .and(path(format!("/v1/proposals/{ID}/task-grant-context")))
+        .and(query_param("accessProfile", "task-context"))
+        .and(header("authorization", "Bearer status-bearer"))
+        .and(body_json(wire_request.clone()))
+        .respond_with(response(json!({
+            "request": wire_request,
+            "proposal": {
+                "id": ID, "actionId": "correct-address", "actionRevision": DIGEST,
+                "submissionVersion": 1, "revision": 1, "effectDigest": DIGEST,
+                "authority": "casework", "policy": request.policy,
+                "subject": {"source": "source", "subjectType": "proposal", "id": ID, "version": "1", "digest": DIGEST},
+                "context": {"reference": "native-proposal", "contract": export.contract, "fields": {"reference": "REF-42"}},
+                "reviewable": true
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    for _ in 0..2 {
+        let observation = provider.task_grant_context(&request).await.unwrap();
+        assert_eq!(observation.fields["reference"], json!("REF-42"));
+    }
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|req| req.url.path() == "/v1/registry")
+            .count(),
+        1,
+        "repeated task_grant_context calls should reuse the cached service binding"
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|req| req.url.path() == format!("/v1/proposals/{ID}/task-grant-context"))
+            .count(),
+        2
+    );
+}
