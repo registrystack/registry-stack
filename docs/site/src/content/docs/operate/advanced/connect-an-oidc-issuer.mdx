@@ -302,6 +302,8 @@ origin to resolve to a private address. A signing-key URI you declare in configu
 reach keys at a container or private address that differs from the issuer's public name. A
 `jwks_uri` learned through discovery inherits the private address allowance only when it has the
 same scheme, host, and port as the issuer.
+The runtime ignores a fetched key it cannot use, such as an ML-DSA (`AKP`) or X25519 key, and
+refuses a token whose `kid` names one.
 
 | Deployment | Configuration |
 | --- | --- |
