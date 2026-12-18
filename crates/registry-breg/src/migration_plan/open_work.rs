@@ -610,4 +610,5 @@ fn differing_members(before: &Value, after: &Value, prefix: &str, members: &mut 
 }
 
 #[cfg(test)]
+#[path = "open_work/open_work_tests.rs"]
 mod tests;
