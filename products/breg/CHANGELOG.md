@@ -253,6 +253,11 @@
   single-root lookups bind an exact equality predicate instead of
   `$p::uuid IS NULL OR ...`) and add JSONB `@>` containment predicates for
   non-Decimal, non-null exact filters.
+- Changed: A task-grant request takes its purpose from the verified grant's
+  `registry_purpose`. `authentication.authorityClaims.purpose` now names only
+  the purpose claim on direct tokens. A deployment whose purpose claim has
+  another name served no task-grant token, because the exchanged token carried
+  the purpose only as `registry_purpose`. It now serves them.
 - BREAKING: The runtime file no longer accepts
   `authentication.authorityClaims.contextual`. BReg reads the task-grant and
   contextual claims only under their fixed names (`registry_actor_kind`,

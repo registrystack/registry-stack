@@ -598,3 +598,216 @@ async fn task_record_read_is_bound_to_the_grant_identity_by_the_profile_row_boun
     drop(task);
     fixture.finish().await;
 }
+
+/// A deployment whose direct tokens carry their purpose in `request_purpose`.
+/// A task-grant token carries only the grant's fixed `registry_purpose`.
+fn request_purpose_authenticator(
+    registry: &registry_breg::CompiledRegistry,
+    idp: &MockIdp,
+) -> RegistryAuthenticator {
+    let mut verifier = oidc_verifier_config(idp.issuer(), vec!["urn:example:breg".into()]);
+    verifier.allowed_clients = vec!["agent-client".into()];
+    RegistryAuthenticator::new(
+        registry,
+        verifier,
+        Arc::new(JwksFetcher::new_with_fetch_url_policy(
+            idp.jwks_uri(),
+            JwksFetcherConfig::defaults(),
+            FetchUrlPolicy::https_or_loopback(),
+        )),
+        AuthorityClaimConfig::new("registry_principal", Some("request_purpose".into()))
+            .with_trusted_actors(BTreeMap::from([(
+                "agent-client".into(),
+                "00000000-0000-4000-8000-0000000000aa".into(),
+            )])),
+    )
+    .unwrap()
+}
+
+fn grant_token_without_request_purpose(permissions: Value) -> Value {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    json!({"aud":"urn:example:breg","sub":"author","azp":"agent-client","registry_principal":"author",
+        "registry_actor_kind":"agent","registry_purpose":"directory-administration","scope":"contact:create",
+        "registry_grant_id":"00000000-0000-4000-8000-000000000011","registry_approver":"h:approver",
+        "registry_grant_source_issuer":"https://casework.example","registry_grant_client":"agent-client",
+        "registry_grant_resource":"urn:example:breg","registry_grant_exp":now+600,"exp":now+900,
+        "registry_grant_bounds":{"type":"breg","permissions":permissions},
+        "identity":{"jurisdiction":"zone-a"}})
+}
+
+fn directory_editor() -> VerifiedRequestClaims {
+    VerifiedRequestClaims::authenticated(
+        "registry_principal",
+        "editor",
+        BTreeSet::from(["registry:directory:write".into()]),
+        Some("directory-administration".into()),
+        BTreeMap::from([(
+            "jurisdiction".into(),
+            VerifiedClaimValue::direct_string("zone-a").unwrap(),
+        )]),
+    )
+    .unwrap()
+}
+
+/// The request purpose of a task-grant Action is the verified grant's
+/// purpose, so a deployment whose direct purpose claim is another name still
+/// serves the grant token.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn task_action_purpose_comes_from_the_grant_when_direct_purpose_is_another_claim() {
+    let registry = registry();
+    let idp = MockIdp::start().await;
+    let auth = request_purpose_authenticator(&registry, &idp);
+    let caller = auth
+        .authenticate(&idp.mint_token(grant_token_without_request_purpose(
+            json!([{"collection":"action:create-contact","operations":["invoke"]}]),
+        )))
+        .await
+        .unwrap();
+    let status = Arc::new(Status {
+        active: AtomicBool::new(true),
+        calls: AtomicUsize::new(0),
+    });
+    let checker = status.clone();
+    let fixture = client_http::ClientFixture::start_with_mutations(
+        registry,
+        directory_editor(),
+        move |mutations| mutations.with_task_status(checker),
+    )
+    .await;
+    let task = fixture.client_for(caller).await;
+    let metadata = task
+        .client
+        .registry_contract(Some("task-creator"))
+        .await
+        .unwrap();
+    let binding = metadata
+        .value
+        .select_action("create-contact", "task-creator")
+        .unwrap();
+    let input =
+        json!({"name":"Institution","email":"directory@example.test","jurisdiction":"zone-a"})
+            .as_object()
+            .unwrap()
+            .clone();
+    let request = BRegActionInvocationRequest::new(&binding, input, None).unwrap();
+    task.client
+        .invoke_action(&binding, &request, &key("grant-purpose-invoke"))
+        .await
+        .unwrap();
+    assert_eq!(status.calls.load(Ordering::SeqCst), 1);
+    let entries = fixture.audit_capture.entries();
+    assert!(
+        entries
+            .iter()
+            .filter_map(|entry| entry.get("record"))
+            .any(
+                |record| record["operationId"] == "actions.create-contact.invoke"
+                    && record["authorization"]["grantPseudonym"].is_string()
+                    && record["purposePresent"] == true
+            ),
+        "the Action audit records the grant's verified purpose: {entries:?}"
+    );
+    drop(task);
+    fixture.finish().await;
+}
+
+/// A record read under a task grant is for the grant's purpose. The subject
+/// access log records that verified purpose, not a value from the
+/// deployment's direct purpose claim.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn task_record_read_purpose_comes_from_the_grant_and_is_logged() {
+    let mut registry_source: Value = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(include_bytes!(
+            "../../../products/breg/examples/minimal/registry.yaml"
+        ))
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    registry_source["recordTypes"]["contact"]["accessLog"] = json!({"subjectField":"jurisdiction"});
+    registry_source["accessProfiles"].as_object_mut().unwrap().insert("task-reader".to_owned(), json!({"actorKind":"agent",
+        "requesterClients":["agent-client"],"principalClaim":"registry_principal","requiredScopes":["contact:create"],
+        "requiredPurposes":["directory-administration"],"taskGrant":{"sourceIssuer":"https://casework.example"},
+        "permissions":{"records":[{"recordType":"contact","operations":["get"],"readableFields":["name","email","jurisdiction"],
+            "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]}]}}));
+    let registry = compile_project(
+        &parse_project_json(&serde_json::to_vec(&registry_source).unwrap()).unwrap(),
+        &[],
+        CompileProfile::Authoring,
+    )
+    .unwrap();
+    let idp = MockIdp::start().await;
+    let auth = request_purpose_authenticator(&registry, &idp);
+    let fixture = client_http::ClientFixture::start(registry, directory_editor()).await;
+    let contract = fixture
+        .http
+        .client
+        .registry_contract(Some("directory-editor"))
+        .await
+        .unwrap();
+    let BRegDirectWrite::Create(create) = contract
+        .value
+        .select_direct_write("records.contact.create", "directory-editor")
+        .unwrap()
+    else {
+        panic!("records.contact.create is a create binding")
+    };
+    let Value::Object(data) =
+        json!({"name":"Zone A contact","email":"private@example.test","jurisdiction":"zone-a"})
+    else {
+        unreachable!("create payload is an object")
+    };
+    let id = fixture
+        .http
+        .client
+        .create_record(
+            &create,
+            &BRegCreateRequest::new(data).unwrap(),
+            &key("grant-purpose-create"),
+            BRegRecordFormat::Json,
+        )
+        .await
+        .unwrap()
+        .value
+        .data
+        .record_id
+        .clone();
+    let task = fixture
+        .client_for(
+            auth.authenticate(&idp.mint_token(grant_token_without_request_purpose(
+                json!([{"collection":"contacts","operations":["get"]}]),
+            )))
+            .await
+            .unwrap(),
+        )
+        .await;
+    let options = registry_breg_client::BRegRecordOptions::default()
+        .access_profile("task-reader")
+        .unwrap();
+    let read = task
+        .client
+        .get_record("contacts", &id, &options)
+        .await
+        .unwrap();
+    assert!(serde_json::to_string(&read.value)
+        .unwrap()
+        .contains("Zone A contact"));
+    let purposes = fixture
+        .database
+        .admin
+        .query(
+            "SELECT purpose FROM registry_internal.registry_subject_access_log
+             WHERE access_profile='task-reader'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get::<_, Option<String>>(0))
+        .collect::<Vec<_>>();
+    assert_eq!(purposes, vec![Some("directory-administration".to_owned())]);
+    drop(task);
+    fixture.finish().await;
+}

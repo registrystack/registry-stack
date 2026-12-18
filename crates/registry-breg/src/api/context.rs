@@ -262,6 +262,16 @@ impl VerifiedRequestClaims {
         })
     }
 
+    /// The same verified claims for another request purpose. The
+    /// authenticator takes a task-grant request's purpose from its grant, so
+    /// only a test can build a grant whose purpose is not the request's, to
+    /// prove each route still refuses one.
+    #[cfg(test)]
+    pub(crate) fn with_purpose_for_test(mut self, purpose: &str) -> Self {
+        self.purpose = Some(purpose.to_owned());
+        self
+    }
+
     pub(crate) fn with_call_context(mut self, context: VerifiedCallContext) -> Self {
         self.call_context = Some(Arc::new(context));
         self
