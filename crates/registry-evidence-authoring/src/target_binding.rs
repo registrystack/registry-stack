@@ -673,6 +673,84 @@ pub struct TargetAudit {
     pub retention_days: Option<BoundedU32<1, 36_500>>,
 }
 
+/// The runtime file's `credentialStatus` block, projected verbatim. Omitted
+/// optional members stay omitted, so the runtime applies its defaults; the
+/// runtime alone checks how the block binds the package.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TargetCredentialStatus {
+    pub database: TargetStatusDatabase,
+    pub pseudonym_keys: TargetStatusKeyRing,
+    pub holder_digest_keys: TargetStatusKeyRing,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_maximum_age_days: Option<BoundedU32<1, 365>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publication_interval_seconds: Option<BoundedU32<60, 3600>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_lifetime_seconds: Option<BoundedU32<120, 604_800>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staleness_bound_hours: Option<BoundedU32<1, 720>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(length(max = 16)))]
+    pub hook_sources: Option<Vec<TargetStatusHookSource>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(length(max = 16)))]
+    pub operator_clients: Option<UniqueList<ExternalId>>,
+}
+
+/// The shared platform PostgreSQL connection block of the status ledger.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TargetStatusDatabase {
+    pub runtime_url_ref: SecretReference,
+    pub migration_url_ref: SecretReference,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_bundle_ref: Option<SecretReference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<TargetDatabaseTransport>,
+}
+
+/// How the status ledger connection is protected. Absent means
+/// `verified-tls`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum TargetDatabaseTransport {
+    VerifiedTls,
+    LoopbackPlaintext,
+    PrivateNetworkPlaintext,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TargetStatusKeyRing {
+    pub current: TargetStatusKey,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 8)))]
+    pub retained: Option<Vec<TargetStatusKey>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TargetStatusKey {
+    pub version: BoundedU32<1, 2_147_483_647>,
+    pub key_ref: SecretReference,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TargetStatusHookSource {
+    pub publisher: ExternalId,
+    pub hmac_sha256_key_ref: SecretReference,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_hmac_sha256_key_ref: Option<SecretReference>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

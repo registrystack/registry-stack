@@ -194,6 +194,10 @@ pub struct EvidenceTarget {
     pub signing: Option<TargetSigning>,
     pub subject_binding: TargetSubjectBinding,
     pub audit: TargetAudit,
+    /// Optional credential status block, projected verbatim into the runtime
+    /// file. Required when a requirement declares `credentialStatus`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_status: Option<TargetCredentialStatus>,
     pub rate_limits: TargetRateLimits,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assurance_profile: Option<TargetAssuranceProfile>,
