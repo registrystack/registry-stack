@@ -3675,10 +3675,10 @@ mod membership_targets;
 pub(crate) fn compile_membership_with_unreferenced_source() -> crate::CompiledRegistry {
     let mut source = registry_platform_yaml::Reader::new("registry.yaml")
         .scan(include_bytes!(
-            "../tests/fixtures/v0.58.0-membership-predecessor/package/source/registry.yaml"
+            "../tests/fixtures/membership-proposal-target.yaml"
         ))
-        .expect("sealed v0.58.0 membership fixture scans")
-        .expect("sealed v0.58.0 membership fixture has a document")
+        .expect("membership fixture scans")
+        .expect("membership fixture has a document")
         .to_json_value();
     source["recordTypes"]["membership"]["membership"]["profiles"] = serde_json::json!(["clerk"]);
     let mut reserve = source["recordTypes"]["membership"].clone();

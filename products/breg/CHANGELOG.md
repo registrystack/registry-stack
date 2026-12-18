@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- BREAKING: BReg no longer reads a package sealed by v0.58.x directly. From a
+  v0.58.x or v0.59.x seal, activate a v0.60.0 successor first, then upgrade to
+  this release. The predecessor refusal and `bregctl check` name v0.60.0 as
+  the next release for a v0.58.x seal.
+- Fixed: a package sealed by a later release whose compiler identity carries a
+  member this release does not know is refused as sealed by that later
+  release, not as malformed JSON.
+- Changed: runtime startup and the package refusal give the same guidance for
+  a package in the retired apiVersion: keep its database for reconciliation,
+  inspect the original package with the release line that sealed it, and
+  deploy this release on a fresh database. `bregctl check` also says to keep
+  the database. The `config.retired-api-version` code is unchanged.
+
 ## 0.60.0
 
 - Added: `bregctl test --format junit` writes a JUnit XML report.
@@ -10,7 +23,7 @@
   `bregctl plan` could refuse a valid v0.58.0 database with
   `apply.database.catalog-refused`. The database stays unchanged.
   Verify the original v0.58.0 package with v0.58.0 tools and use it as
-  the baseline for the [v0.60.0 successor](../../docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx#upgrade-breg-directly-to-v0600).
+  the baseline for the [v0.60.0 successor](https://docs.registrystack.org/v/0.60.0/operate/advanced/upgrade-and-retire/#upgrade-breg-directly-to-v0600).
   BReg checks the exact catalogue the sealing release installed. Fixes #3341.
 
 - BREAKING: `bregctl history erase`, `bregctl proposal-retention erase`,

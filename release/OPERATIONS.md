@@ -1143,9 +1143,6 @@ Before 1.0, the forward path covers the immediate predecessor and follows the
 documented state boundary for each product. From v0.49.0, Evidence and
 Messaging upgrade in place.
 Operators normally upgrade one release at a time.
-From a v0.58.x or v0.59.x seal, operators
-[upgrade BReg directly to v0.60.0](../docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx#upgrade-breg-directly-to-v0600)
-in one activation. This BReg exception does not change the rehearsal floor.
 A patch release does not move the floor of its minor line, so its rehearsal
 may still start from the release before that line. The workflow does not do
 that by itself: it starts from the newest published release, which for a patch
