@@ -1324,18 +1324,19 @@ async function statisticsRead(sides, name, query) {
 }
 
 // What the function must find in a released or exact document: the release, the definition
-// and content identity, and the bytes BReg sent, as the full BReg response carries them.
+// identity, each dimension's codes with BReg's total code, and the bytes BReg sent, as the full
+// BReg response carries them.
 function documentIdentity(bytes) {
   const document = JSON.parse(bytes)
   return {
     status: 200,
     release: document.release ?? null,
     definitionDigest,
-    periods: document.periods.map(period => ({ code: period.code, contentDigest: period.version?.contentDigest ?? null })),
-    cells: document.cells.length,
+    periods: document.periods.map(period => period.code),
+    dimensions: [{ field: 'district', codes: ['north', 'south', '_T'] }, { field: 'sex', codes: ['f', 'm', '_T'] }],
+    cells: 9,
     digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex'),
     reprDigest: 'sha-256=:' + createHash('sha256').update(bytes).digest('base64') + ':',
-    etag: '"' + createHash('sha256').update(bytes).digest('hex').slice(0, 16) + '"',
   }
 }
 
@@ -1343,24 +1344,30 @@ const releaseRole = ['release-reader', 'Bearer service.release-reader']
 const exactRole = ['exact-reader', 'Bearer service.exact-reader']
 const statisticsBase = '/v1/statistics/births'
 
-test('a machine function lists two release header pages and reads a pinned final version through its service role', { skip }, async () => {
+test('a machine function lists every release header page and reads a pinned final version through its service role', { skip }, async () => {
   const sides = await statisticsSides()
   const pages = await statisticsRead(sides, 'release-summary', { read: 'pages' })
   assert.deepEqual(pages.ref, pages.dev)
-  assert.deepEqual(pages.dev.body, { more: true, pages: [
-    [{ period: '2026-Q1', version: 1, status: 'final', definitionDigest, contentDigest: pages.dev.body.pages[0][0].contentDigest, withdrawn: false }],
-    [{ period: '2026-Q1', version: 2, status: 'final', definitionDigest, contentDigest: null, withdrawn: true }],
-  ] })
+  // BReg's order, period then version descending, two headers a page.
+  const listed = sides.births.headers.map(header => ({
+    period: header.period, version: header.version, status: 'final', definitionDigest,
+    contentDigest: header.contentDigest ?? null, withdrawn: header.withdrawal !== undefined,
+  }))
+  assert.deepEqual(listed.map(({ period, version, withdrawn }) => [period, version, withdrawn]),
+    [['2026-Q3', 1, false], ['2026-Q2', 1, false], ['2026-Q1', 2, true], ['2026-Q1', 1, false]])
+  assert.equal(listed[2].contentDigest, null)
+  assert.deepEqual(pages.dev.body, { more: false, pages: [listed.slice(0, 2), listed.slice(2, 4)] })
   assert.deepEqual(pages.dev.breg, [[statisticsBase + '/releases', ...releaseRole], [statisticsBase + '/releases', ...releaseRole]])
 
   const pinned = await statisticsRead(sides, 'release-summary', { read: 'version', period: '2026-Q1', version: '1' })
   assert.deepEqual(pinned.ref, pinned.dev)
   const bytes = sides.births.documentFor('2026-Q1', { version: 1 })
   assert.deepEqual(pinned.dev.body, documentIdentity(bytes))
-  // The version the listing names is the one the function read.
   assert.deepEqual(pinned.dev.body.release, { period: '2026-Q1', version: 1, status: 'final', snapshot: null,
-    computedAt: '2026-04-02T09:00:00Z', packageDigest: pinned.dev.body.release.packageDigest })
-  assert.equal(pinned.dev.body.periods[0].contentDigest, pages.dev.body.pages[0][0].contentDigest)
+    computedAt: '2026-04-02T09:00:00+00:00', packageDigest: pinned.dev.body.release.packageDigest })
+  // The version the listing names is the one the function read: its header's content digest
+  // is the digest of the document's bytes.
+  assert.equal(pinned.dev.body.digest, listed[3].contentDigest)
   assert.deepEqual(pinned.dev.breg, [[statisticsBase + '/releases/2026-Q1/versions/1', ...releaseRole]])
 })
 
