@@ -1083,7 +1083,8 @@ harness_places_secrets() {
 
 # diagnostic_code FILE...: the code a product printed in any FILE: the code
 # nested in the first diagnostic's message as error[code], else that
-# diagnostic's code, else a JSON error code, else a human error[code] line.
+# diagnostic's code, else a JSON error code, else a human error[code] line,
+# else an error[code] after a binary's own `name: ...:` prefix.
 diagnostic_code() {
 	local file code=''
 	for file in "$@"; do
@@ -1093,6 +1094,9 @@ diagnostic_code() {
 			// .error.code // empty' "$file" 2>/dev/null) || code=''
 		if [[ -z "$code" ]]; then
 			code=$(perl -ne 'if (/^error\[([a-z0-9._-]+)\]/) { print $1; last }' "$file")
+		fi
+		if [[ -z "$code" ]]; then
+			code=$(perl -ne 'if (/^[a-z][a-z0-9-]*: (?:[^:\n]+: )?error\[([a-z0-9._-]+)\]/) { print $1; last }' "$file")
 		fi
 		[[ -z "$code" ]] || break
 	done
@@ -1288,6 +1292,9 @@ step_prepare() {
 		harness_edit "$RUNTIME_FILE" secret:env/REFERENCE_PASSWORD secret:file/reference-password
 		harness_edit "$RUNTIME_FILE" secret:env/ADAPTER_DB_RUNTIME secret:file/runtime-database-url
 		harness_edit "$RUNTIME_FILE" secret:env/ADAPTER_DB_MIGRATION secret:file/migration-database-url
+		harness_edit "$RUNTIME_FILE" secret:env/ADAPTER_AUDIT_HASH_KEY secret:file/audit-hash-key
+		# The audit writer creates the missing owner-only directory itself.
+		edit "$RUNTIME_FILE" "  path: /var/lib/registry-adapter/audit/audit.jsonl" "  path: $WORK/audit/audit.jsonl"
 		;;
 	evidence)
 		PRODUCT_KEY_DIRS+=("$PROJECT/.generated/secrets")
@@ -1753,7 +1760,7 @@ step_database() {
 			"$TOOL_BIN" --format json apply --initial --runtime-config "$RUNTIME_FILE" --package "$build/package"
 		;;
 	adapter)
-		# Adapter applies its journal and idempotency schema at startup.
+		# Adapter applies its write custody and idempotency schema at startup.
 		journey_unexercised database.connect
 		;;
 	esac
