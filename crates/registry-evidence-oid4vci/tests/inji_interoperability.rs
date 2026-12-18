@@ -187,6 +187,10 @@ struct FixtureIssuer {
     calls: AtomicUsize,
     requests: Mutex<Vec<HolderBoundRequestSpec>>,
     evidence: Mutex<Vec<Evidence>>,
+    /// The Token Status List reference every credential carries, as a
+    /// status-enabled Evidence deployment writes it into the signed payload.
+    status: Option<Value>,
+    issued: Mutex<Vec<String>>,
 }
 
 impl FixtureIssuer {
@@ -216,7 +220,18 @@ impl FixtureIssuer {
             calls: AtomicUsize::new(0),
             requests: Mutex::new(Vec::new()),
             evidence: Mutex::new(Vec::new()),
+            status: None,
+            issued: Mutex::new(Vec::new()),
         }
+    }
+
+    fn with_status(mut self, status: Value) -> Self {
+        self.status = Some(status);
+        self
+    }
+
+    fn issued_credentials(&self) -> Vec<String> {
+        self.issued.lock().expect("issued lock").clone()
     }
 
     fn call_count(&self) -> usize {
@@ -245,14 +260,19 @@ impl FixtureIssuer {
         let mut credentials = Vec::with_capacity(holder_keys.len());
         for (index, holder_key) in holder_keys.iter().enumerate() {
             let evidence = holder_bound_evidence(index, holder_key);
-            let input = issuance_input(&evidence, Some(holder_key), &BTreeMap::new())
+            let mut input = issuance_input(&evidence, Some(holder_key), &BTreeMap::new())
                 .expect("holder-bound Evidence maps to SD-JWT VC");
+            input.status = self.status.clone();
             let credential = signer
                 .issue(input)
                 .await
                 .expect("the fixture Evidence credential signs")
                 .jwt;
             self.evidence.lock().expect("evidence lock").push(evidence);
+            self.issued
+                .lock()
+                .expect("issued lock")
+                .push(credential.clone());
             credentials.push(credential);
         }
         credentials
@@ -372,8 +392,12 @@ fn canonical_tempdir() -> tempfile::TempDir {
 }
 
 fn deployment(definitions: Value) -> (tempfile::TempDir, Arc<FixtureIssuer>, TestServer) {
+    deployment_with(FixtureIssuer::new(definitions))
+}
+
+fn deployment_with(issuer: FixtureIssuer) -> (tempfile::TempDir, Arc<FixtureIssuer>, TestServer) {
     let directory = canonical_tempdir();
-    let issuer = Arc::new(FixtureIssuer::new(definitions));
+    let issuer = Arc::new(issuer);
     let service = Arc::new(DeliveryService::with_halves(
         write_config(directory.path()),
         Arc::new(FixtureAuthorizer),
@@ -1268,6 +1292,43 @@ async fn a_client_that_ignores_display_metadata_still_collects_and_presents() {
 
 async fn collect_and_present(document: Value) -> Value {
     let (_directory, issuer, server) = deployment(document);
+    let (metadata, credentials, first) = collect(&server, &issuer).await;
+
+    // The adapter only delivered the credential. A separate relying party now
+    // proves holder possession and verifies the issuer signature, disclosures,
+    // holder confirmation, and complete Evidence expectations independently.
+    let credential = &credentials[0];
+    assert_signed_by_the_provider_not_the_delivery_host(credential);
+    verify_presentation(credential, &first, &issuer, &relying_policy(&first));
+    metadata
+}
+
+#[tokio::test]
+async fn a_status_bearing_credential_is_delivered_with_its_status_unchanged() {
+    let status = json!({
+        "status_list": {
+            "idx": 4711,
+            "uri": "https://provider.example.org/status/v1/lists/fixture-list"
+        }
+    });
+    let (_directory, issuer, server) =
+        deployment_with(FixtureIssuer::new(definitions()).with_status(status.clone()));
+    let (_metadata, credentials, _first) = collect(&server, &issuer).await;
+
+    // The adapter neither strips, rewrites nor re-signs the reference: each
+    // delivered credential is the exact string the issuer signed, and its
+    // signed payload still names the list on the issuer's own origin.
+    assert_eq!(credentials, issuer.issued_credentials());
+    for credential in &credentials {
+        assert_signed_by_the_provider_not_the_delivery_host(credential);
+        assert_eq!(signed_payload(credential)["status"], status);
+    }
+}
+
+/// Run the pinned client's discovery, token, nonce and plural credential
+/// requests, and return the issuer metadata, the delivered credentials and
+/// the holder key of the first one.
+async fn collect(server: &TestServer, issuer: &FixtureIssuer) -> (Value, Vec<String>, FixtureKey) {
     let profile = profile();
 
     let metadata = server.get(ISSUER_METADATA_PATH).await;
@@ -1303,14 +1364,13 @@ async fn collect_and_present(document: Value) -> Value {
     );
     let token_path = endpoint_path(&authorization, "token_endpoint");
 
-    let token = access_token(&server, &token_path).await;
-    let c_nonce = nonce(&server, &nonce_path).await;
+    let token = access_token(server, &token_path).await;
+    let c_nonce = nonce(server, &nonce_path).await;
     let first = FixtureKey::generate();
     let second = FixtureKey::generate();
-    let relying_policy = relying_policy(&first);
     let now = Utc::now().timestamp();
     let response = credential_request(
-        &server,
+        server,
         &credential_path,
         &token,
         vec![
@@ -1340,22 +1400,20 @@ async fn collect_and_present(document: Value) -> Value {
             .is_some_and(|kid| kid.starts_with("did:jwk:") && kid.ends_with("#0"))
     }));
 
-    // The adapter only delivered the credential. A separate relying party now
-    // proves holder possession and verifies the issuer signature, disclosures,
-    // holder confirmation, and complete Evidence expectations independently.
-    let credential = credentials[0]["credential"]
-        .as_str()
-        .expect("the first credential is text");
-    assert_signed_by_the_provider_not_the_delivery_host(credential);
-    verify_presentation(credential, &first, &issuer, &relying_policy);
-    metadata
+    let credentials = credentials
+        .iter()
+        .map(|entry| {
+            entry["credential"]
+                .as_str()
+                .expect("each credential is text")
+                .to_owned()
+        })
+        .collect();
+    (metadata, credentials, first)
 }
 
-/// The adapter delivers the credential unchanged, so its signed `iss` stays
-/// the Evidence `providedBy`, not the delivery host's credential issuer. A
-/// status list a credential names must sit on the origin of this `iss`, so the
-/// delivery host can never name the list a relying party fetches.
-fn assert_signed_by_the_provider_not_the_delivery_host(credential: &str) {
+/// The issuer-signed JWT payload of one SD-JWT VC.
+fn signed_payload(credential: &str) -> Value {
     let issuer_jwt = credential
         .split('~')
         .next()
@@ -1364,12 +1422,20 @@ fn assert_signed_by_the_provider_not_the_delivery_host(credential: &str) {
         .split('.')
         .nth(1)
         .expect("the issuer-signed JWT has a payload");
-    let payload: Value = serde_json::from_slice(
+    serde_json::from_slice(
         &URL_SAFE_NO_PAD
             .decode(payload)
             .expect("the payload is base64url"),
     )
-    .expect("the payload is JSON");
+    .expect("the payload is JSON")
+}
+
+/// The adapter delivers the credential unchanged, so its signed `iss` stays
+/// the Evidence `providedBy`, not the delivery host's credential issuer. A
+/// status list a credential names must sit on the origin of this `iss`, so the
+/// delivery host can never name the list a relying party fetches.
+fn assert_signed_by_the_provider_not_the_delivery_host(credential: &str) {
+    let payload = signed_payload(credential);
     let provided_by: Value = serde_json::from_str(DEFINITIONS).expect("the definitions are JSON");
     assert_eq!(payload["iss"], provided_by["providedBy"]);
     assert_ne!(payload["iss"], CREDENTIAL_ISSUER);
