@@ -20,7 +20,6 @@ use axum::http::StatusCode;
 use registry_breg::api::{VerifiedClaimValue, VerifiedRequestClaims};
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::parse_project_json;
-use registry_breg::model::CompiledActionInventory;
 use registry_breg::postgres::ExpectedRegistryIdentity;
 use registry_breg::CompiledRegistry;
 use registry_breg_client::{
@@ -208,16 +207,12 @@ fn assert_same_revisions(original: &CompiledRegistry, candidate: &CompiledRegist
     }
 }
 
-/// Seal `actions` in the published archive under the earlier release's
-/// revision string.
-fn archive_earlier(actions: &'static [&'static str]) -> impl FnOnce(&mut CompiledActionInventory) {
-    move |inventory| {
-        for action in &mut inventory.actions {
-            if actions.contains(&action.id.as_str()) {
-                action.definition_revision = EARLIER_REVISION.into();
-            }
-        }
-    }
+/// Serve and seal `actions` under the earlier release's revision string.
+fn earlier(actions: &'static [&'static str]) -> Option<proposal_activation::Earlier<'static>> {
+    Some(proposal_activation::Earlier {
+        revision: EARLIER_REVISION,
+        actions,
+    })
 }
 
 async fn create_target(http: &client_http::ClientHttp, name: &str) -> String {
@@ -972,13 +967,13 @@ async fn stale_carry() -> StaleCarry {
     let (fixture, published) = proposal_activation::start_over_published_package(
         &source,
         claims(),
-        archive_earlier(&["correct-name"]),
+        |mutations| mutations,
+        earlier(&["correct-name"]),
     )
     .await;
     let (record, submitted) = submitted(&fixture.http, "correct-name", "stale").await;
-    freeze_under(&fixture, submitted.id(), EARLIER_REVISION).await;
     let a2_source = permission_only(&source);
-    assert_same_revisions(&fixture.registry, &compile(&a2_source));
+    assert_same_revisions(&compile(&source), &compile(&a2_source));
     let (a2_package, a2) = proposal_activation::activate_successor_over_verified_predecessor(
         &fixture,
         &fixture.registry,
@@ -1175,12 +1170,11 @@ async fn the_runtime_role_cannot_write_the_ledger_or_carry_by_context_alone() {
     let (fixture, published) = proposal_activation::start_over_published_package(
         &source,
         claims(),
-        archive_earlier(&["correct-name"]),
+        |mutations| mutations,
+        earlier(&["correct-name"]),
     )
     .await;
     let (carried_record, carried) = submitted(&fixture.http, "correct-name", "carried").await;
-    freeze_under(&fixture, carried.id(), EARLIER_REVISION).await;
-    let (uncarried_record, uncarried) = submitted(&fixture.http, "correct-name", "uncarried").await;
     let (package, a2) = proposal_activation::activate_successor_over_verified_predecessor(
         &fixture,
         &fixture.registry,
@@ -1193,8 +1187,15 @@ async fn the_runtime_role_cannot_write_the_ledger_or_carry_by_context_alone() {
         carry_rows(&fixture, carried.id(), &a2.activation_id).await,
         1
     );
-    // Move the second submission off the current revision after activation:
+    // Submit the second under A2's revision and move it off that revision:
     // no activation carried it and nothing blocked it.
+    let successor = client_http::ClientHttp::start(
+        registry_breg::api::router(successor_service(&fixture, package.registry(), &a2)),
+        claims(),
+    )
+    .await;
+    let (uncarried_record, uncarried) = submitted(&successor, "correct-name", "uncarried").await;
+    drop(successor);
     freeze_under(&fixture, uncarried.id(), EARLIER_REVISION).await;
     assert_eq!(all_carry_rows(&fixture, uncarried.id()).await, 0);
     assert_eq!(stored_state(&fixture, uncarried.id()).await.2, None);
@@ -1247,14 +1248,12 @@ async fn the_system_actor_applies_a_carried_submission_and_the_policy_binds_its_
     let (fixture, published) = proposal_activation::start_over_published_package(
         &source,
         claims(),
-        archive_earlier(&["correct-name"]),
+        |mutations| mutations,
+        earlier(&["correct-name"]),
     )
     .await;
     let (applied_record, applied) = submitted(&fixture.http, "correct-name", "system").await;
     let (tampered_record, tampered) = submitted(&fixture.http, "correct-name", "tampered").await;
-    for id in [applied.id(), tampered.id()] {
-        freeze_under(&fixture, id, EARLIER_REVISION).await;
-    }
     let (package, a2) = proposal_activation::activate_successor_over_verified_predecessor(
         &fixture,
         &fixture.registry,
@@ -1359,8 +1358,13 @@ async fn the_system_actor_applies_a_carried_submission_and_the_policy_binds_its_
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn activation_relabels_only_unblocked_drafts_on_unchanged_actions() {
     let source = registry_source(false);
-    let (fixture, published) =
-        proposal_activation::start_over_published_package(&source, claims(), |_| {}).await;
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
     let draft = |action: &'static str, name: &'static str| {
         let http = &fixture.http;
         async move {
@@ -1454,202 +1458,6 @@ async fn outcome(
     (state, revision, blocked, rows)
 }
 
-/// The project bytes a package captures and their Production compilation,
-/// as the shared activation support captures them.
-fn production_source(source: &Value) -> (Vec<u8>, CompiledRegistry) {
-    let mut source = source.clone();
-    source["package"] = json!({"sourceRevision":"0".repeat(40)});
-    let source_bytes = serde_json::to_vec(&source).unwrap();
-    let project = parse_project_json(&source_bytes).expect("package source parses");
-    let compiled = compile_project(&project, &[], CompileProfile::Production)
-        .expect("package source satisfies production package requirements");
-    (source_bytes, compiled)
-}
-
-fn canonical(value: &impl serde::Serialize) -> Vec<u8> {
-    registry_platform_canonical_json::canonicalize_json(&serde_json::to_value(value).unwrap())
-        .unwrap()
-}
-
-fn sha256(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    format!(
-        "sha256:{}",
-        Sha256::digest(bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    )
-}
-
-/// Prepare an Action-metadata successor whose manifest names `prior` as its
-/// predecessor model, with the reviewed descriptor the shared activation
-/// support writes for one.
-fn prepare_successor(
-    prior: &registry_breg::package::CompiledRegistryMigrationBaseline,
-    current: &ExpectedRegistryIdentity,
-    source: &Value,
-    fingerprint: &str,
-) -> registry_breg::package::PreparedPackage {
-    use registry_breg::migration_plan::{
-        MigrationRehearsalReceipt, ReviewedChangeCover, ReviewedMigrationDescriptor,
-        ReviewedMigrationFile, ReviewedMigrationRecovery, ReviewedMigrationSource,
-    };
-    use registry_breg::package::{
-        compiled_registry_change_set_from_baseline, prepare_package, CompiledRegistryChangeClass,
-        PackageBuildRequest, PackageMigrationPlanInput, PackageSourceFile,
-    };
-    let (source_bytes, compiled) = production_source(source);
-    let changes =
-        compiled_registry_change_set_from_baseline(prior, &compiled, &current.package_digest);
-    assert!(
-        changes.migration_plan.is_none(),
-        "this fixture changes only Action metadata"
-    );
-    let base = "modules/core/migrations/action-contract";
-    let descriptor = ReviewedMigrationDescriptor {
-        id: "action-contract".into(),
-        change_class: CompiledRegistryChangeClass::AccessOrDisclosureChange,
-        covers: changes
-            .changes
-            .iter()
-            .filter(|change| change.class != CompiledRegistryChangeClass::CompatibleAdditive)
-            .map(ReviewedChangeCover::from)
-            .collect(),
-        recovery: ReviewedMigrationRecovery::ExactTargetResume,
-        lock_timeout_ms: 2000,
-        statement_timeout_ms: 10000,
-        steps: vec![],
-        pre_assertions: vec![],
-        post_assertions: vec![],
-        rehearsal_receipt_path: format!("{base}/rehearsal.json"),
-        backup_binding_path: None,
-        history: None,
-    };
-    let bytes = canonical(&descriptor);
-    let receipt = MigrationRehearsalReceipt {
-        prior_package_digest: current.package_digest.clone(),
-        prior_schema_fingerprint: current.schema_fingerprint.clone(),
-        plan_sha256: sha256(&bytes),
-        sql_sha256: vec![],
-        assertion_sha256: vec![],
-        fixture_inventory: vec![],
-        postgres_major: 17,
-        row_assertions: vec![],
-        final_schema_fingerprint: fingerprint.into(),
-    };
-    let journeys = json!({"apiVersion":"id.registrystack.org/formats/breg/journeys/v1","kind":"BRegJourneys",
-        "journeys":[{"id":"list-targets","steps":[{"id":"list","recordType":"target","accessProfile":"clerk",
-            "claims":{"principal":"fixture","scopes":["proposal:manage"],"purpose":"registry-administration","directClaims":{"jurisdiction":"zone-a"}},
-            "request":{"type":"list"},"expect":{"outcome":"success","status":200,"count":0}}]}]});
-    prepare_package(PackageBuildRequest {
-        from_package_digest: Some(current.package_digest.clone()),
-        compiler_source_revision: "0".repeat(40),
-        schema_fingerprint: fingerprint.into(),
-        project: PackageSourceFile {
-            path: "source/registry.yaml".into(),
-            bytes: source_bytes,
-        },
-        modules: vec![],
-        fixture_journeys: PackageSourceFile {
-            path: "tests/journeys.yaml".into(),
-            bytes: serde_json::to_vec(&journeys).unwrap(),
-        },
-        migration_plan: PackageMigrationPlanInput::ReviewedSuccessorFromBaseline {
-            prior_baseline: Box::new(prior.clone()),
-            prior_schema_fingerprint: current.schema_fingerprint.clone(),
-            migrations: vec![ReviewedMigrationSource {
-                module_id: "core".into(),
-                descriptor: ReviewedMigrationFile {
-                    path: format!("{base}/descriptor.json"),
-                    bytes,
-                },
-                files: vec![ReviewedMigrationFile {
-                    path: descriptor.rehearsal_receipt_path,
-                    bytes: canonical(&receipt),
-                }],
-            }],
-        },
-    })
-    .expect("canonical successor package prepares")
-}
-
-/// Publish the Action-metadata successor over the verified archive and load
-/// it, without activating it. The successor's fingerprint is measured the way
-/// the shared activation support measures it, in a rehearsal that rolls back.
-/// The directory lives as long as the answer.
-async fn publish_over_archive(
-    fixture: &client_http::ClientFixture,
-    archive: &registry_breg::package::VerifiedPredecessorPackage,
-    source: &Value,
-) -> (registry_breg::package::VerifiedPackage, tempfile::TempDir) {
-    use registry_breg::generated_ddl::DdlStatementKind;
-    use registry_breg::postgres::{
-        managed_schema_fingerprint, reconcile_compiled_runtime_acl_for_test, ExpectedManagedCatalog,
-    };
-    let prior = archive.migration_baseline();
-    let current = &fixture.identity;
-    let candidate = prepare_successor(prior, current, source, &current.schema_fingerprint);
-    let (mut migration, task) = fixture.database.connect_migration().await;
-    let tx = migration.transaction().await.unwrap();
-    for view in &fixture.registry.ddl().views {
-        tx.batch_execute(&format!(
-            "DROP VIEW \"{}\".\"{}\" RESTRICT",
-            view.schema, view.name
-        ))
-        .await
-        .unwrap();
-    }
-    for statement in &candidate.manifest().migration_plan.statements {
-        if statement.kind != DdlStatementKind::View {
-            tx.batch_execute(&statement.sql)
-                .await
-                .expect("compiler successor DDL rehearses");
-        }
-    }
-    for statement in candidate
-        .registry()
-        .ddl()
-        .statements
-        .iter()
-        .filter(|statement| statement.kind == DdlStatementKind::View)
-    {
-        tx.batch_execute(&statement.sql).await.unwrap();
-    }
-    reconcile_compiled_runtime_acl_for_test(
-        &tx,
-        candidate.registry(),
-        &fixture.database.runtime_role,
-    )
-    .await
-    .unwrap();
-    let fingerprint = managed_schema_fingerprint(
-        &tx,
-        &fixture.database.runtime_role,
-        &ExpectedManagedCatalog::compiled(candidate.registry()),
-    )
-    .await
-    .unwrap();
-    tx.rollback().await.unwrap();
-    drop(migration);
-    task.abort();
-    let prepared = prepare_successor(prior, current, source, &fingerprint);
-    let directory = tempfile::Builder::new()
-        .prefix("breg-carry-ledger-")
-        .tempdir()
-        .unwrap();
-    let root = directory.path().canonicalize().unwrap().join("package");
-    prepared.publish_to_directory(&root).unwrap();
-    let package = registry_breg::package::load_package(
-        &root,
-        &registry_breg::package::PackageLoadContext {
-            posture: registry_platform_config::Posture::Production,
-        },
-    )
-    .unwrap();
-    (package, directory)
-}
-
 fn apply_request<'a>(
     fixture: &'a client_http::ClientFixture,
     package: &'a registry_breg::package::VerifiedPackage,
@@ -1719,11 +1527,11 @@ async fn reconcile_scenario() -> ReconcileScenario {
     let (fixture, published) = proposal_activation::start_over_published_package(
         &source,
         claims(),
-        archive_earlier(&["correct-name"]),
+        |mutations| mutations,
+        earlier(&["correct-name"]),
     )
     .await;
     let (_, carried) = submitted(&fixture.http, "correct-name", "carried").await;
-    freeze_under(&fixture, carried.id(), EARLIER_REVISION).await;
     let (_, blocked) = submitted(&fixture.http, "correct-note", "blocked").await;
     let record = create_target(&fixture.http, "draft").await;
     let draft = start(&fixture.http, "correct-note", &record, "draft").await;
@@ -1759,8 +1567,14 @@ async fn scenario_outcomes(
 async fn applied_outcomes() -> Outcomes {
     let scenario = reconcile_scenario().await;
     let archive = scenario.published.predecessor();
-    let (package, _directory) =
-        publish_over_archive(&scenario.fixture, &archive, &scenario.candidate).await;
+    let (package, _published) = proposal_activation::publish_successor(
+        &scenario.fixture,
+        &scenario.fixture.registry,
+        &scenario.fixture.identity,
+        archive.migration_baseline(),
+        &scenario.candidate,
+    )
+    .await;
     let active = registry_breg::migration::apply_verified_package(apply_request(
         &scenario.fixture,
         &package,
@@ -1795,7 +1609,14 @@ async fn reconcile_completes_an_activation_with_the_carry_rows_and_blocks_of_an_
     let scenario = reconcile_scenario().await;
     let fixture = &scenario.fixture;
     let archive = scenario.published.predecessor();
-    let (package, _directory) = publish_over_archive(fixture, &archive, &scenario.candidate).await;
+    let (package, _published) = proposal_activation::publish_successor(
+        fixture,
+        &fixture.registry,
+        &fixture.identity,
+        archive.migration_baseline(),
+        &scenario.candidate,
+    )
+    .await;
     let draft_path = format!("/v1/proposals/{}", scenario.draft.id());
     let (status, headers, observed) =
         clerk_request(fixture.service(), "GET", &draft_path, &[], None).await;
@@ -1939,7 +1760,8 @@ async fn the_row_policy_and_the_runtime_agree_on_carried_and_uncarried_submissio
     let (fixture, published) = proposal_activation::start_over_published_package(
         &source,
         claims(),
-        archive_earlier(&["correct-name", "correct-note"]),
+        |mutations| mutations,
+        earlier(&["correct-name", "correct-note"]),
     )
     .await;
     let initial = client_http::ClientHttp::start(
@@ -1954,18 +1776,10 @@ async fn the_row_policy_and_the_runtime_agree_on_carried_and_uncarried_submissio
     .await;
     let mut cases = Vec::new();
     for action in ["correct-name", "correct-note"] {
-        for carried in [true, false] {
-            let name = format!("{action}-{carried}");
-            let (record, proposal) = submitted(&initial, action, &name).await;
-            cases.push((action, carried, record, proposal.id().to_owned()));
-        }
+        let (record, proposal) = submitted(&initial, action, &format!("{action}-true")).await;
+        cases.push((action, true, record, proposal.id().to_owned()));
     }
     drop(initial);
-    for (_, carried, _, id) in &cases {
-        if *carried {
-            freeze_under(&fixture, id, EARLIER_REVISION).await;
-        }
-    }
     let (package, a2) = proposal_activation::activate_successor_over_verified_predecessor(
         &fixture,
         &fixture.registry,
@@ -1975,8 +1789,23 @@ async fn the_row_policy_and_the_runtime_agree_on_carried_and_uncarried_submissio
     )
     .await;
     let registry = package.registry();
-    // Move the other submissions off the current revision after activation:
-    // no activation carried them and nothing blocked them.
+    // Submit the others under A2's revisions and move them off those
+    // revisions: no activation carried them and nothing blocked them.
+    let successor = client_http::ClientHttp::start(
+        registry_breg::api::router(successor_service_with(
+            &fixture,
+            registry,
+            &a2,
+            with_undecided_review,
+        )),
+        claims(),
+    )
+    .await;
+    for action in ["correct-name", "correct-note"] {
+        let (record, proposal) = submitted(&successor, action, &format!("{action}-false")).await;
+        cases.push((action, false, record, proposal.id().to_owned()));
+    }
+    drop(successor);
     for (_, carried, _, id) in &cases {
         if !*carried {
             freeze_under(&fixture, id, EARLIER_REVISION).await;
