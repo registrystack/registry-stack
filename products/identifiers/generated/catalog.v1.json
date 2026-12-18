@@ -7645,11 +7645,11 @@
       "description": "Evidence version 2 relying-procedure verification policy schemas for credentials that carry a status reference, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/holder-bound-verification-policy-v2.schema.yaml",
-        "sha256": "76f5132f0a12a03a073e5a791789e0a05a63a17d7c8218432702801e12c4f9e8"
+        "sha256": "1a29c16627a30797c2fddac56ad03e8fbff80ae516a23a1c698d61c03fc95820"
       },
       "artifact": {
         "path": "products/evidence/contracts/holder-bound-verification-policy-v2.schema.yaml",
-        "sha256": "76f5132f0a12a03a073e5a791789e0a05a63a17d7c8218432702801e12c4f9e8",
+        "sha256": "1a29c16627a30797c2fddac56ad03e8fbff80ae516a23a1c698d61c03fc95820",
         "mediaType": "application/yaml"
       }
     },
@@ -7735,11 +7735,11 @@
       "description": "Evidence frozen Version 1 contract and configuration schemas, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/runtime.schema.yaml",
-        "sha256": "b86e182028f53d403becf546f0be67ab9be5a9bfc48a17ca67a447d66b0746e8"
+        "sha256": "dc523b8be9183582fbf738d88171a9ebcb7671086620e64cc3ee57cdaa711fd3"
       },
       "artifact": {
         "path": "products/evidence/contracts/runtime.schema.yaml",
-        "sha256": "b86e182028f53d403becf546f0be67ab9be5a9bfc48a17ca67a447d66b0746e8",
+        "sha256": "dc523b8be9183582fbf738d88171a9ebcb7671086620e64cc3ee57cdaa711fd3",
         "mediaType": "application/yaml"
       }
     },
@@ -7843,11 +7843,11 @@
       "description": "Evidence version 2 relying-procedure verification policy schemas for credentials that carry a status reference, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/verification-policy-v2.schema.yaml",
-        "sha256": "b65040d33f90c622c15e3b53d6174b6920353178d3b614432e9bda149f157352"
+        "sha256": "3d59de19fa119381d3db56c2355ff365f8e3ee4f80ca1962886bbd08a1db291f"
       },
       "artifact": {
         "path": "products/evidence/contracts/verification-policy-v2.schema.yaml",
-        "sha256": "b65040d33f90c622c15e3b53d6174b6920353178d3b614432e9bda149f157352",
+        "sha256": "3d59de19fa119381d3db56c2355ff365f8e3ee4f80ca1962886bbd08a1db291f",
         "mediaType": "application/yaml"
       }
     },
