@@ -107,6 +107,22 @@ async fn a_claim_whose_commit_acknowledgment_is_lost_is_read_back_as_committed()
     assert_eq!(task_revision(&f, task).await, 2);
     claim_pair(&f.audit.entries()[written..], true);
 }
+/// A committed status counts only with the event row the claim wrote. After
+/// a failover to a standby that never received the `COMMIT`, the promoted
+/// server can report the reused transaction id committed; deleting the event
+/// row before the read-back stands in for that server.
+#[tokio::test]
+async fn a_claim_whose_event_row_is_missing_at_read_back_is_unfinished() {
+    let f = Fixture::new(project_value(false, false)).await;
+    let request = f.create("claim-lost-event").await;
+    let task = f.task(request.request_id).await;
+    let written = f.audit.entries().len();
+    f.audit.lose_next_commit_acknowledgment();
+    f.audit
+        .run_before_next_read_back("DELETE FROM casework_review_history WHERE kind='task-claimed'");
+    assert!(claim(&f.service, task, "claim-lost-event").await.is_err());
+    claim_pair(&f.audit.entries()[written..], false);
+}
 #[tokio::test]
 async fn a_claim_refused_at_commit_is_read_back_as_not_committed() {
     let f = Fixture::new(project_value(false, false)).await;
@@ -215,8 +231,11 @@ async fn background_clock_canceled_during_commit_still_appends_committed_respons
     assert_eq!(f.service.process_due_review_clocks(100).await.unwrap(), 0);
     assert_eq!(f.audit.entries().len(), written + 3);
 }
+/// Retention erases rows and writes none of its own, so a commit whose caller
+/// was canceled has no stored event to confirm it: its response is appended
+/// unfinished, though the erasure itself took effect.
 #[tokio::test]
-async fn background_retention_canceled_during_commit_still_appends_committed_response() {
+async fn background_retention_canceled_during_commit_appends_an_unfinished_response() {
     let f = Fixture::new(project_value(false, false)).await;
     let (request, _) = expired_review(&f, "retention-canceled-commit").await;
     delay_commits(&f, "casework_review_requests").await;
@@ -231,7 +250,7 @@ async fn background_retention_canceled_during_commit_still_appends_committed_res
         entries[0]["record"]["event"],
         "casework.review-retention-erased"
     );
-    assert!(entries[0]["record"].get("outcome").is_none());
+    assert_eq!(entries[0]["record"]["outcome"], "unfinished");
     let context: Value =
         f.db.query_one(
             "SELECT context FROM casework_review_requests WHERE request_id=$1",
