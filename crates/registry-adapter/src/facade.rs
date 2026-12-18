@@ -2086,10 +2086,16 @@ async fn answer(
                 failed: outcome == TerminalOutcome::Failed,
             }
         }
-        WriteResolution::Accepted { response } => Finished::Replay {
-            response,
-            failed: false,
-        },
+        WriteResolution::Accepted { response } => {
+            // The replayed 202 is the acceptance custody holds, so the
+            // exchange answers `accepted` as a replayed completion answers
+            // `completed`; without an event it would read `unfinished`.
+            events.push((journal_event("exchangeAccepted", None), SystemTime::now()));
+            Finished::Replay {
+                response,
+                failed: false,
+            }
+        }
         WriteResolution::Conflict
         | WriteResolution::ResponseExpired
         | WriteResolution::UnsupportedIncomplete
