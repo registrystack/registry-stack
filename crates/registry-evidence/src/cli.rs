@@ -142,6 +142,36 @@ pub struct StatusChangeArgs {
     pub reason: String,
 }
 
+/// The inputs of a person's decision on what one reconciliation run left.
+#[derive(Debug, clap::Args)]
+pub struct StatusRunArgs {
+    /// Runtime configuration file.
+    #[arg(long = "runtime-config", value_name = "FILE")]
+    pub runtime_config: PathBuf,
+    #[arg(
+        long = "posture",
+        value_name = "POSTURE",
+        help = "Declared posture: development or production. Unset means production."
+    )]
+    pub posture: Option<String>,
+    /// The run, by the extract digest its report printed, as
+    /// `sha256:<64 lower-case hex>`.
+    #[arg(long, value_name = "DIGEST")]
+    pub run: String,
+    /// The operator's change or incident record identifier, such as
+    /// OPS-1042. Required; only its keyed reference is stored and audited.
+    #[arg(long, value_name = "REFERENCE")]
+    pub operator_reference: Option<String>,
+    /// The case this decision belongs to, 1 to 256 bytes. Required; only
+    /// its keyed reference is stored.
+    #[arg(long, value_name = "REFERENCE")]
+    pub case_reference: Option<String>,
+    /// The closed reason category: a lower-case letter, then up to 63
+    /// lower-case letters, digits or hyphens.
+    #[arg(long, value_name = "CATEGORY")]
+    pub reason: String,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum CredentialStatusCommand {
     /// Suspend status entries.
@@ -178,6 +208,47 @@ pub enum CredentialStatusCommand {
         #[arg(long, value_name = "NAME=VALUE", requires = "requirement")]
         selector: Vec<String>,
     },
+    /// Reconcile one requirement's entries with a complete source extract.
+    ///
+    /// The extract is read and checked whole before anything changes. A
+    /// record mapped to suspended or revoked suspends the subject's valid
+    /// entries; an entry whose subject has no record is suspended; a record
+    /// mapped to valid lifts nothing. A run never revokes and never
+    /// reinstates. If the run would suspend more than the mapping's
+    /// `maximumChangePercent` of live entries, it changes nothing, prints the
+    /// extract digest and exits 3; rerun with `--accept-guard` and that
+    /// digest to apply. The extract file is removed when the command ends,
+    /// whatever the outcome. Exits 0 when applied, 1 when refused or
+    /// failed, 2 on a usage error, 3 on a guard stop.
+    Reconcile {
+        /// Runtime configuration file.
+        #[arg(long = "runtime-config", value_name = "FILE")]
+        runtime_config: PathBuf,
+        #[arg(
+            long = "posture",
+            value_name = "POSTURE",
+            help = "Declared posture: development or production. Unset means production."
+        )]
+        posture: Option<String>,
+        /// The handle of the requirement whose source-change mapping the
+        /// extract serves.
+        #[arg(long, value_name = "HANDLE")]
+        requirement: String,
+        /// The extract file, JSON Lines. It is removed when the command
+        /// ends.
+        #[arg(long, value_name = "FILE")]
+        extract: PathBuf,
+        /// The digest a guard stop printed, as `sha256:<64 lower-case hex>`,
+        /// to apply that same extract.
+        #[arg(long = "accept-guard", value_name = "DIGEST")]
+        accept_guard: Option<String>,
+    },
+    /// Revoke the entries one reconciliation run suspended because their
+    /// source says revoked, where they are still suspended by that run.
+    ConfirmRevokedRun(StatusRunArgs),
+    /// Reinstate the entries one reconciliation run suspended because their
+    /// subject was absent, where they are still suspended by that run.
+    ReinstateRun(StatusRunArgs),
 }
 
 impl CredentialStatusCommand {
@@ -186,7 +257,18 @@ impl CredentialStatusCommand {
     pub fn posture(&self) -> &Option<String> {
         match self {
             Self::Suspend(args) | Self::Revoke(args) | Self::Reinstate(args) => &args.posture,
-            Self::Pending { posture, .. } => posture,
+            Self::Pending { posture, .. } | Self::Reconcile { posture, .. } => posture,
+            Self::ConfirmRevokedRun(args) | Self::ReinstateRun(args) => &args.posture,
+        }
+    }
+
+    /// The extract a `reconcile` command names: removed when the command
+    /// ends, whatever the outcome.
+    #[must_use]
+    pub fn extract(&self) -> Option<&PathBuf> {
+        match self {
+            Self::Reconcile { extract, .. } => Some(extract),
+            _ => None,
         }
     }
 }

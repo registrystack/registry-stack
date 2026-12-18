@@ -725,7 +725,7 @@ fn a_superseded_mapping_version_applies_no_hook() {
         let ledger = runtime.credential_status().expect("the ledger is open");
         ledger
             .ledger()
-            .register_mapping_version(ledger.reserved(), MappingVersion::new(2).unwrap())
+            .register_mapping_version(ledger.reserved(), MappingVersion::new(2).unwrap(), &[])
             .await
             .expect("a newer mapping registers");
         let hook = Hook::record(3, "patched", canary_values(json!("withdrawn")));

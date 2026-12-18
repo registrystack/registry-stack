@@ -50,6 +50,11 @@ The normative source set is:
 - `status-audit-event.schema.yaml`: the closed audit record of a status
   allocation, transition, pending reinstatement, or approval, which names an
   entry only by a keyed reference;
+- `status-reconciliation-extract.yaml`: the JSON Lines file a source writes
+  for a reconciliation run, its limits, and what a run does with it;
+- `status-reconciliation-run-audit-event.schema.yaml`: the closed audit
+  record of one reconciliation run, which names the extract by its digest and
+  holds only counts;
 - `verification-policy.schema.yaml`: the closed relying-procedure policy
   document consumed by the offline `evidence verify` command, including
   required and optional output rules, its frozen command surface, exit codes,

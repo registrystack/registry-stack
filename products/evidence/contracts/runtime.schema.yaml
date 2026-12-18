@@ -455,7 +455,10 @@ properties:
           past what the sources last confirmed. Each list's `exp` is the earlier of `iat`
           plus `listLifetimeSeconds` and that observation plus this bound. Once the bound has
           passed, no list is signed again and readiness reports `credentialStatus: stale`.
-          Without a recorded observation there is no cap. Defaults to 36.
+          A requirement that declares `sourceChanges` starts its observation clock when the
+          process registers its mapping version, so a deployment whose reconciliation never
+          runs goes stale once this bound passes. Only a deployment whose requirements map no
+          source changes has no cap. Defaults to 36.
         type: integer
         minimum: 1
         maximum: 720

@@ -416,6 +416,9 @@ impl StatusLedger {
                 Ok(TransitionOutcome::Refused(Refusal::RaisePendingReinstatement)) => {
                     report.refuse("pending-reinstatement");
                 }
+                Ok(TransitionOutcome::Refused(Refusal::RevocationByReconciliation)) => {
+                    report.refuse("not-revocable");
+                }
                 Ok(TransitionOutcome::StaleRevision | TransitionOutcome::StaleSource) => {
                     report.refuse("stale");
                 }
@@ -532,6 +535,7 @@ pub(crate) fn status_audit_event(
             ChangeOutcome::Stale => StatusAuditOutcome::Stale,
             ChangeOutcome::RefusedTerminal => StatusAuditOutcome::RefusedTerminal,
             ChangeOutcome::RefusedReinstatement => StatusAuditOutcome::RefusedReinstatement,
+            ChangeOutcome::RefusedRevocation => StatusAuditOutcome::RefusedUnauthorized,
         },
     );
     record.requirement = Some(change.requirement_id.to_owned());

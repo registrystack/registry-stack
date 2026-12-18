@@ -37,7 +37,7 @@ use crate::config::{
 use crate::status::{
     CredentialStatus, EntryStatus, MappingVersion, Observation, ObservationOutcome, Provenance,
     ProvenanceText, ReasonCategory, Refusal, SourceRevision, SourceTime, StatusError,
-    StatusSubject, TransitionOutcome, TransitionRequest,
+    StatusSubject, TransitionCause, TransitionOutcome, TransitionRequest,
 };
 
 /// The reason category of a mapped status change.
@@ -125,12 +125,142 @@ struct HookSource {
     keys: DeliveryKeys,
 }
 
-/// One requirement's mapping, with the lookup it names subjects under.
-struct RequirementMapping {
-    requirement_id: String,
+/// One requirement's mapping, with the lookup it names subjects under. Hook
+/// intake and the reconciliation run read source values through it alike.
+#[derive(Debug)]
+pub struct RequirementMapping {
+    pub requirement_id: String,
+    pub handle: String,
     selector_profile_id: String,
     selector_profile: SelectorProfile,
-    mapping: SourceChangeMapping,
+    pub mapping: SourceChangeMapping,
+}
+
+impl RequirementMapping {
+    /// A requirement's mapping under the one lookup its subject role names.
+    #[must_use]
+    pub fn new(
+        requirement_id: &str,
+        handle: &str,
+        selector_profile_id: &str,
+        selector_profile: SelectorProfile,
+        mapping: SourceChangeMapping,
+    ) -> Self {
+        Self {
+            requirement_id: requirement_id.to_owned(),
+            handle: handle.to_owned(),
+            selector_profile_id: selector_profile_id.to_owned(),
+            selector_profile,
+            mapping,
+        }
+    }
+
+    /// The mapping of the requirement with `handle`, if it maps source
+    /// changes.
+    #[must_use]
+    pub fn for_handle(bundle: &EvidenceConfig, handle: &str) -> Option<Self> {
+        Self::all(bundle)
+            .into_iter()
+            .find(|mapping| mapping.handle == handle)
+    }
+
+    /// Every requirement of `bundle` that maps source changes.
+    #[must_use]
+    pub fn all(bundle: &EvidenceConfig) -> Vec<Self> {
+        bundle
+            .requirements
+            .iter()
+            .filter_map(|requirement| {
+                let mapping = requirement
+                    .credential_status
+                    .as_ref()?
+                    .source_changes
+                    .as_ref()?;
+                // Bundle validation proved one subject role with one lookup.
+                let selector_profile_id = requirement
+                    .subject_roles
+                    .first()?
+                    .selector_profiles
+                    .first()?;
+                Some(Self {
+                    requirement_id: requirement.id.clone(),
+                    handle: requirement.handle.clone(),
+                    selector_profile_id: selector_profile_id.clone(),
+                    selector_profile: bundle.selector_profiles.get(selector_profile_id)?.clone(),
+                    mapping: mapping.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// The subject a record's source values name, and the status they map
+    /// to, or why they change nothing. `tombstone` suspends whatever the
+    /// record's last status said.
+    pub fn read(
+        &self,
+        values: &Map<String, Value>,
+        tombstone: bool,
+    ) -> Result<(StatusSubject, EntryStatus), IgnoredChange> {
+        let mut projection = Map::new();
+        for (field, source_field) in self.mapping.fields.iter() {
+            match values.get(source_field.as_str()) {
+                None | Some(Value::Null) => return Err(IgnoredChange::SelectorMissing),
+                Some(value) => {
+                    projection.insert(field.to_owned(), value.clone());
+                }
+            }
+        }
+        let subject = StatusSubject::from_json_projection(
+            &self.selector_profile_id,
+            &self.selector_profile,
+            &projection,
+        )
+        .map_err(|_| IgnoredChange::SelectorInvalid)?;
+        if tombstone {
+            return Ok((subject, EntryStatus::Suspended));
+        }
+        let mapped = match values.get(self.mapping.status_field.as_str()) {
+            None | Some(Value::Null) => return Err(IgnoredChange::StatusMissing),
+            Some(Value::String(value)) => self.mapping.status_values.get(value),
+            Some(_) => None,
+        };
+        let status = match mapped.ok_or(IgnoredChange::StatusUnmapped)? {
+            MappedStatus::Valid => EntryStatus::Valid,
+            MappedStatus::Suspended => EntryStatus::Suspended,
+            MappedStatus::Revoked => EntryStatus::Invalid,
+        };
+        Ok((subject, status))
+    }
+}
+
+/// The identifiers of the requirements of `bundle` that map source changes:
+/// the staleness clock blocks their mapping registration starts.
+#[must_use]
+pub fn mapped_requirements(bundle: &EvidenceConfig) -> Vec<&str> {
+    bundle
+        .requirements
+        .iter()
+        .filter(|requirement| {
+            requirement
+                .credential_status
+                .as_ref()
+                .is_some_and(|status| status.source_changes.is_some())
+        })
+        .map(|requirement| requirement.id.as_str())
+        .collect()
+}
+
+/// The mapping version a process on `bundle` presents: the highest
+/// `mappingVersion` the bundle declares, so raising any mapping above every
+/// other one supersedes processes still running the earlier bundle. `None`
+/// when no requirement maps source changes.
+#[must_use]
+pub fn bundle_mapping_version(bundle: &EvidenceConfig) -> Option<MappingVersion> {
+    RequirementMapping::all(bundle)
+        .iter()
+        .map(|mapping| mapping.mapping.mapping_version.get())
+        .max()
+        .and_then(|version| MappingVersion::new(version).ok())
 }
 
 /// The source-change intake of one process.
@@ -162,41 +292,12 @@ struct RecordChange<'a> {
 }
 
 impl SourceChangeIntake {
-    /// The intake for `bundle`'s mappings under the resolved hook keys.
-    ///
-    /// The process's mapping version is the highest `mappingVersion` the
-    /// bundle declares, so raising any mapping above every other one
-    /// supersedes processes still running the earlier bundle.
+    /// The intake for `bundle`'s mappings under the resolved hook keys, at
+    /// the bundle's mapping version.
     #[must_use]
     pub fn new(bundle: &EvidenceConfig, hook_keys: Vec<(ExternalId, DeliveryKeys)>) -> Self {
-        let mappings = bundle
-            .requirements
-            .iter()
-            .filter_map(|requirement| {
-                let mapping = requirement
-                    .credential_status
-                    .as_ref()?
-                    .source_changes
-                    .as_ref()?;
-                // Bundle validation proved one subject role with one lookup.
-                let selector_profile_id = requirement
-                    .subject_roles
-                    .first()?
-                    .selector_profiles
-                    .first()?;
-                Some(RequirementMapping {
-                    requirement_id: requirement.id.clone(),
-                    selector_profile_id: selector_profile_id.clone(),
-                    selector_profile: bundle.selector_profiles.get(selector_profile_id)?.clone(),
-                    mapping: mapping.clone(),
-                })
-            })
-            .collect::<Vec<_>>();
-        let mapping_version = mappings
-            .iter()
-            .map(|mapping| mapping.mapping.mapping_version.get())
-            .max()
-            .and_then(|version| MappingVersion::new(version).ok());
+        let mappings = RequirementMapping::all(bundle);
+        let mapping_version = bundle_mapping_version(bundle);
         Self {
             sources: hook_keys
                 .into_iter()
@@ -380,48 +481,10 @@ impl SourceChangeIntake {
         values: &Map<String, Value>,
         tombstone: bool,
     ) -> Option<(StatusSubject, EntryStatus)> {
-        let mut projection = Map::new();
-        for (field, source_field) in mapping.mapping.fields.iter() {
-            match values.get(source_field.as_str()) {
-                None | Some(Value::Null) => {
-                    self.ignore(IgnoredChange::SelectorMissing);
-                    return None;
-                }
-                Some(value) => {
-                    projection.insert(field.to_owned(), value.clone());
-                }
-            }
-        }
-        let Ok(subject) = StatusSubject::from_json_projection(
-            &mapping.selector_profile_id,
-            &mapping.selector_profile,
-            &projection,
-        ) else {
-            self.ignore(IgnoredChange::SelectorInvalid);
-            return None;
-        };
-        // A tombstone suspends whatever the record's last status said.
-        if tombstone {
-            return Some((subject, EntryStatus::Suspended));
-        }
-        let mapped = match values.get(mapping.mapping.status_field.as_str()) {
-            None | Some(Value::Null) => {
-                self.ignore(IgnoredChange::StatusMissing);
-                return None;
-            }
-            Some(Value::String(value)) => mapping.mapping.status_values.get(value),
-            Some(_) => None,
-        };
-        let Some(mapped) = mapped else {
-            self.ignore(IgnoredChange::StatusUnmapped);
-            return None;
-        };
-        let status = match mapped {
-            MappedStatus::Valid => EntryStatus::Valid,
-            MappedStatus::Suspended => EntryStatus::Suspended,
-            MappedStatus::Revoked => EntryStatus::Invalid,
-        };
-        Some((subject, status))
+        mapping
+            .read(values, tombstone)
+            .map_err(|reason| self.ignore(reason))
+            .ok()
     }
 
     /// Record the observation, then apply the status to every live entry of
@@ -497,7 +560,8 @@ impl SourceChangeIntake {
             };
             let outcome = ledger
                 .apply_transition_recorded(pool, &request, |outcome| {
-                    let record = self.audit_record(
+                    let record = transition_audit_record(
+                        self.assurance_profile,
                         entry_reference,
                         &mapping.requirement_id,
                         &request,
@@ -518,44 +582,6 @@ impl SourceChangeIntake {
         }
         Ok(changed)
     }
-
-    fn audit_record(
-        &self,
-        entry_reference: String,
-        requirement_id: &str,
-        request: &TransitionRequest,
-        outcome: TransitionOutcome,
-    ) -> EvidenceStatusAuditRecord {
-        let (audit_outcome, from) = match outcome {
-            TransitionOutcome::Applied { from, .. } => (StatusAuditOutcome::Applied, Some(from)),
-            TransitionOutcome::Unchanged(_) => (StatusAuditOutcome::Unchanged, None),
-            TransitionOutcome::StaleRevision | TransitionOutcome::StaleSource => {
-                (StatusAuditOutcome::Stale, None)
-            }
-            TransitionOutcome::Refused(Refusal::Terminal) => {
-                (StatusAuditOutcome::RefusedTerminal, None)
-            }
-            TransitionOutcome::Refused(Refusal::RaisePendingReinstatement) => {
-                (StatusAuditOutcome::RefusedReinstatement, None)
-            }
-        };
-        let mut record = EvidenceStatusAuditRecord::transition(
-            self.assurance_profile,
-            entry_reference,
-            StatusAuditCause::Hook,
-            audit_outcome,
-        );
-        record.requirement = Some(requirement_id.to_owned());
-        record.from = from.map(audit_status);
-        record.to = Some(audit_status(request.to));
-        record.reason_category = Some(request.reason.as_str().to_owned());
-        record.source_revision = request.provenance.revision().map(SourceRevision::get);
-        record.mapping_version = request
-            .provenance
-            .mapping_version()
-            .map(MappingVersion::get);
-        record
-    }
 }
 
 /// What every transition of one delivery carries.
@@ -566,6 +592,54 @@ struct Delivery {
     source: ProvenanceText,
     captured_at: chrono::DateTime<chrono::Utc>,
     mapping_version: MappingVersion,
+}
+
+/// The status audit record of one hook or reconciliation transition, under
+/// the cause its provenance names.
+pub(crate) fn transition_audit_record(
+    assurance_profile: AssuranceProfile,
+    entry_reference: String,
+    requirement_id: &str,
+    request: &TransitionRequest,
+    outcome: TransitionOutcome,
+) -> EvidenceStatusAuditRecord {
+    let (audit_outcome, from) = match outcome {
+        TransitionOutcome::Applied { from, .. } => (StatusAuditOutcome::Applied, Some(from)),
+        TransitionOutcome::Unchanged(_) => (StatusAuditOutcome::Unchanged, None),
+        TransitionOutcome::StaleRevision | TransitionOutcome::StaleSource => {
+            (StatusAuditOutcome::Stale, None)
+        }
+        TransitionOutcome::Refused(Refusal::Terminal) => {
+            (StatusAuditOutcome::RefusedTerminal, None)
+        }
+        TransitionOutcome::Refused(Refusal::RaisePendingReinstatement) => {
+            (StatusAuditOutcome::RefusedReinstatement, None)
+        }
+        TransitionOutcome::Refused(Refusal::RevocationByReconciliation) => {
+            (StatusAuditOutcome::RefusedUnauthorized, None)
+        }
+    };
+    let cause = match request.provenance.cause() {
+        TransitionCause::Hook => StatusAuditCause::Hook,
+        TransitionCause::Operator => StatusAuditCause::Operator,
+        TransitionCause::Reconciliation => StatusAuditCause::Reconciliation,
+    };
+    let mut record = EvidenceStatusAuditRecord::transition(
+        assurance_profile,
+        entry_reference,
+        cause,
+        audit_outcome,
+    );
+    record.requirement = Some(requirement_id.to_owned());
+    record.from = from.map(audit_status);
+    record.to = Some(audit_status(request.to));
+    record.reason_category = Some(request.reason.as_str().to_owned());
+    record.source_revision = request.provenance.revision().map(SourceRevision::get);
+    record.mapping_version = request
+        .provenance
+        .mapping_version()
+        .map(MappingVersion::get);
+    record
 }
 
 const fn audit_status(status: EntryStatus) -> StatusAuditStatus {

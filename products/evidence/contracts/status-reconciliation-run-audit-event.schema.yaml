@@ -1,0 +1,79 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+$id: https://registrystack.org/schemas/evidence/status-reconciliation-run-audit-event-v1.json
+title: Evidence credential status reconciliation run audit event Version 1
+description: >-
+  One audit record per reconciliation run (status-reconciliation-extract.yaml),
+  carried in the `record` member of the shared platform audit envelope under
+  schema `registry.evidence.audit.status-reconciliation-run/v1`. It names the
+  extract by its SHA-256 digest and counts what the run did. Each transition the
+  run causes has its own status audit record (status-audit-event.schema.yaml).
+  The record holds no selector value, record identifier, pseudonym or entry
+  reference.
+type: object
+additionalProperties: false
+required:
+  - assuranceProfile
+  - eventId
+  - occurredAt
+  - cause
+  - requirement
+  - outcome
+  - counts
+properties:
+  assuranceProfile: {enum: [local, production, evidence-grade]}
+  eventId: {type: string, format: uri, maxLength: 512}
+  occurredAt: {type: string, format: date-time}
+  cause: {const: reconciliation}
+  requirement:
+    description: The requirement whose mapping the extract serves.
+    type: string
+    format: uri
+    maxLength: 512
+  runId:
+    description: The run's identifier, carried by every transition row the run writes.
+    type: string
+    pattern: '^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  extractDigest:
+    description: The SHA-256 digest of the whole extract file, absent when the file could not be read to its end.
+    type: string
+    pattern: '^sha256:[a-f0-9]{64}$'
+  extractId:
+    description: The extract identifier the header carries, absent when the header was not read.
+    type: string
+    pattern: '^[A-Za-z0-9._-]{1,128}$'
+  outcome:
+    description: >-
+      `applied`: the run changed what the extract called for. `guard-stopped`:
+      the run would have suspended more than the mapping's share of live
+      entries and changed nothing. `refused`: the extract was refused and
+      nothing changed. `failed`: the ledger or the audit failed part way, and
+      the changes made before the failure stand; a rerun of the same extract
+      completes them.
+    enum: [applied, guard-stopped, refused, failed]
+  refusal:
+    description: The closed reason of a refused extract. Present exactly when `outcome` is `refused`.
+    type: string
+    pattern: '^[a-z][a-z0-9-]{0,63}$'
+  counts:
+    type: object
+    additionalProperties: false
+    required: [recordsRead, matched, ignored, suspended, sourceSaysRevoked, validForSuspended, absent, staleOrEqual]
+    properties:
+      recordsRead: {$ref: '#/$defs/count'}
+      matched: {$ref: '#/$defs/count'}
+      ignored:
+        type: object
+        additionalProperties: false
+        properties:
+          selector-missing: {$ref: '#/$defs/count'}
+          selector-invalid: {$ref: '#/$defs/count'}
+          status-missing: {$ref: '#/$defs/count'}
+          status-unmapped: {$ref: '#/$defs/count'}
+          unmatched: {$ref: '#/$defs/count'}
+      suspended: {$ref: '#/$defs/count'}
+      sourceSaysRevoked: {$ref: '#/$defs/count'}
+      validForSuspended: {$ref: '#/$defs/count'}
+      absent: {$ref: '#/$defs/count'}
+      staleOrEqual: {$ref: '#/$defs/count'}
+$defs:
+  count: {type: integer, minimum: 0, maximum: 18446744073709551615}

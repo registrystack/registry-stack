@@ -932,6 +932,37 @@ enum StatusCommandRequest {
         StatusChangeInputs,
     ),
     Pending(Option<StatusTargetInput>),
+    Reconcile {
+        requirement: String,
+        extract: std::path::PathBuf,
+        accept_guard: Option<[u8; 32]>,
+    },
+    Run(
+        registry_evidence::status_reconciliation::RunDecision,
+        [u8; 32],
+        StatusChangeInputs,
+    ),
+}
+
+/// What a command does once the bundle that names its targets is loaded.
+enum StatusPlan {
+    Pending(Option<registry_evidence::status::StatusTarget>),
+    Change(
+        registry_evidence::status::OperatorAction,
+        StatusChangeInputs,
+        registry_evidence::status::StatusTarget,
+    ),
+    Reconcile {
+        mapping: registry_evidence::status_source_changes::RequirementMapping,
+        mapping_version: registry_evidence::status::MappingVersion,
+        extract: std::path::PathBuf,
+        accept_guard: Option<[u8; 32]>,
+    },
+    Run(
+        registry_evidence::status_reconciliation::RunDecision,
+        [u8; 32],
+        StatusChangeInputs,
+    ),
 }
 
 /// A target as written: an entry is parsed at once, a subject waits for the
@@ -973,7 +1004,8 @@ fn credential_status_request(
     command: registry_evidence::cli::CredentialStatusCommand,
 ) -> Result<(std::path::PathBuf, StatusCommandRequest), String> {
     use registry_evidence::cli::CredentialStatusCommand;
-    use registry_evidence::status::{CaseReference, OperatorAction, ReasonCategory};
+    use registry_evidence::status::OperatorAction;
+    use registry_evidence::status_reconciliation::{parse_digest, RunDecision};
     let (action, args) = match command {
         CredentialStatusCommand::Pending {
             runtime_config,
@@ -985,29 +1017,46 @@ fn credential_status_request(
             let target = status_target_input(entry, requirement, selector)?;
             return Ok((runtime_config, StatusCommandRequest::Pending(target)));
         }
+        CredentialStatusCommand::Reconcile {
+            runtime_config,
+            requirement,
+            extract,
+            accept_guard,
+            ..
+        } => {
+            let accept_guard = accept_guard
+                .map(|value| {
+                    parse_digest(&value).ok_or_else(|| {
+                        "--accept-guard must be sha256: and 64 lower-case hex".to_owned()
+                    })
+                })
+                .transpose()?;
+            return Ok((
+                runtime_config,
+                StatusCommandRequest::Reconcile {
+                    requirement,
+                    extract,
+                    accept_guard,
+                },
+            ));
+        }
+        CredentialStatusCommand::ConfirmRevokedRun(args) => {
+            return run_request(RunDecision::ConfirmRevoked, "confirm-revoked-run", args);
+        }
+        CredentialStatusCommand::ReinstateRun(args) => {
+            return run_request(RunDecision::ReinstateAbsent, "reinstate-run", args);
+        }
         CredentialStatusCommand::Suspend(args) => (OperatorAction::Suspend, args),
         CredentialStatusCommand::Revoke(args) => (OperatorAction::Revoke, args),
         CredentialStatusCommand::Reinstate(args) => (OperatorAction::Reinstate, args),
     };
     let verb = action.as_str();
-    let operator_reference = args
-        .operator_reference
-        .ok_or_else(|| format!("{verb} requires --operator-reference"))?;
-    let operator_reference =
-        registry_platform_audit::operator_reason::OperatorReference::parse(operator_reference)
-            .map_err(|_| {
-                registry_evidence::status::OPERATOR_REFERENCE_GRAMMAR_MESSAGE.to_owned()
-            })?;
-    let case_reference = args
-        .case_reference
-        .ok_or_else(|| format!("{verb} requires --case-reference"))?;
-    let case_reference = CaseReference::new(&case_reference).map_err(|_| {
-        "--case-reference must be 1 to 256 bytes with no control characters".to_owned()
-    })?;
-    let reason = ReasonCategory::new(&args.reason).map_err(|_| {
-        "--reason must be a lower-case letter, then up to 63 lower-case letters, digits or hyphens"
-            .to_owned()
-    })?;
+    let inputs = change_inputs(
+        verb,
+        args.operator_reference,
+        args.case_reference,
+        &args.reason,
+    )?;
     let target = status_target_input(
         args.target.entry,
         args.target.requirement,
@@ -1016,16 +1065,59 @@ fn credential_status_request(
     .ok_or_else(|| format!("{verb} requires --entry, or --requirement with --selector"))?;
     Ok((
         args.runtime_config,
-        StatusCommandRequest::Change(
-            action,
-            target,
-            StatusChangeInputs {
-                operator_reference,
-                case_reference,
-                reason,
-            },
-        ),
+        StatusCommandRequest::Change(action, target, inputs),
     ))
+}
+
+/// Check a run decision's inputs.
+fn run_request(
+    decision: registry_evidence::status_reconciliation::RunDecision,
+    verb: &str,
+    args: registry_evidence::cli::StatusRunArgs,
+) -> Result<(std::path::PathBuf, StatusCommandRequest), String> {
+    let run = registry_evidence::status_reconciliation::parse_digest(&args.run)
+        .ok_or_else(|| "--run must be sha256: and 64 lower-case hex".to_owned())?;
+    let inputs = change_inputs(
+        verb,
+        args.operator_reference,
+        args.case_reference,
+        &args.reason,
+    )?;
+    Ok((
+        args.runtime_config,
+        StatusCommandRequest::Run(decision, run, inputs),
+    ))
+}
+
+/// The person, case and reason every change and run decision names.
+fn change_inputs(
+    verb: &str,
+    operator_reference: Option<String>,
+    case_reference: Option<String>,
+    reason: &str,
+) -> Result<StatusChangeInputs, String> {
+    use registry_evidence::status::{CaseReference, ReasonCategory};
+    let operator_reference =
+        operator_reference.ok_or_else(|| format!("{verb} requires --operator-reference"))?;
+    let operator_reference =
+        registry_platform_audit::operator_reason::OperatorReference::parse(operator_reference)
+            .map_err(|_| {
+                registry_evidence::status::OPERATOR_REFERENCE_GRAMMAR_MESSAGE.to_owned()
+            })?;
+    let case_reference =
+        case_reference.ok_or_else(|| format!("{verb} requires --case-reference"))?;
+    let case_reference = CaseReference::new(&case_reference).map_err(|_| {
+        "--case-reference must be 1 to 256 bytes with no control characters".to_owned()
+    })?;
+    let reason = ReasonCategory::new(reason).map_err(|_| {
+        "--reason must be a lower-case letter, then up to 63 lower-case letters, digits or hyphens"
+            .to_owned()
+    })?;
+    Ok(StatusChangeInputs {
+        operator_reference,
+        case_reference,
+        reason,
+    })
 }
 
 /// Run one `evidence credential-status` command against the deployment's
@@ -1039,7 +1131,28 @@ async fn run_credential_status(
     command: registry_evidence::cli::CredentialStatusCommand,
     declared: DeclaredPosture,
 ) -> Result<ExitCode, CommandError> {
+    let extract = command.extract().cloned();
+    let result = run_credential_status_command(command, declared).await;
+    // A reconcile run removes its extract itself; this removes it on every
+    // earlier exit too, so the file never outlives the command.
+    if let Some(extract) = extract {
+        match std::fs::remove_file(&extract) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                eprintln!("evidence: the extract file could not be removed");
+            }
+            _ => {}
+        }
+    }
+    result
+}
+
+async fn run_credential_status_command(
+    command: registry_evidence::cli::CredentialStatusCommand,
+    declared: DeclaredPosture,
+) -> Result<ExitCode, CommandError> {
     use registry_evidence::status::{OperatorActor, OperatorChange, StatusTarget};
+    use registry_evidence::status_reconciliation::{decide_run, reconcile, ReconcileRequest};
+    use registry_evidence::status_source_changes::{bundle_mapping_version, RequirementMapping};
     let (runtime_config, request) = match credential_status_request(command) {
         Ok(request) => request,
         Err(message) => {
@@ -1087,17 +1200,40 @@ async fn run_credential_status(
             selectors,
         } => StatusTarget::subject(&bundle.config, &requirement, &selectors),
     };
-    let request = match request {
+    let plan = match request {
         StatusCommandRequest::Change(action, target, inputs) => {
-            subject_target(target).map(|target| (Some((action, inputs)), Some(target)))
+            subject_target(target).map(|target| StatusPlan::Change(action, inputs, target))
         }
         StatusCommandRequest::Pending(target) => target
             .map(subject_target)
             .transpose()
-            .map(|target| (None, target)),
+            .map(StatusPlan::Pending),
+        StatusCommandRequest::Reconcile {
+            requirement,
+            extract,
+            accept_guard,
+        } => {
+            let mapping = RequirementMapping::for_handle(&bundle.config, &requirement);
+            let mapping_version = bundle_mapping_version(&bundle.config);
+            let (Some(mapping), Some(mapping_version)) = (mapping, mapping_version) else {
+                eprintln!(
+                    "evidence: --requirement names no requirement with a credentialStatus.sourceChanges mapping"
+                );
+                return Ok(ExitCode::from(2));
+            };
+            Ok(StatusPlan::Reconcile {
+                mapping,
+                mapping_version,
+                extract,
+                accept_guard,
+            })
+        }
+        StatusCommandRequest::Run(decision, run, inputs) => {
+            Ok(StatusPlan::Run(decision, run, inputs))
+        }
     };
-    let (change, target) = match request {
-        Ok(request) => request,
+    let plan = match plan {
+        Ok(plan) => plan,
         Err(error) => {
             eprintln!("evidence: {error}");
             return Ok(ExitCode::from(2));
@@ -1152,39 +1288,42 @@ async fn run_credential_status(
         }
     };
 
-    let rendered = match change {
-        None => match status.pending_report(target.as_ref()).await {
-            Ok(report) => serde_json::to_string(&report).map(|text| (text, true)),
+    let audit = if matches!(plan, StatusPlan::Pending(_)) {
+        None
+    } else {
+        install_logging(activation_log_filter());
+        let destination = runtime.audit.destination().ok().and_then(|destination| {
+            destination
+                .for_process(CREDENTIAL_STATUS_AUDIT_PROCESS)
+                .ok()
+        });
+        let audit = match destination {
+            Some(destination) => registry_evidence::audit::EvidenceAuditLog::initialize(
+                destination,
+                audit_key.expose_secret().to_vec(),
+                bundle.config.audit.hash_key_version.get(),
+                declared.posture,
+            )
+            .await
+            .ok(),
+            None => None,
+        };
+        let Some(audit) = audit else {
+            eprintln!("evidence: the credential status audit destination is unavailable");
+            return Ok(ExitCode::from(3));
+        };
+        Some(audit)
+    };
+    let profile = bundle.config.assurance_profile;
+    let rendered = match (plan, audit.as_ref()) {
+        (StatusPlan::Pending(target), _) => match status.pending_report(target.as_ref()).await {
+            Ok(report) => serde_json::to_string(&report).map(|text| (text, ExitCode::SUCCESS)),
             Err(error) => {
                 eprintln!("evidence: the pending reinstatements could not be read: {error}");
                 return Ok(ExitCode::from(3));
             }
         },
-        Some((action, inputs)) => {
-            let Some(target) = target else {
-                return Ok(ExitCode::from(2));
-            };
-            install_logging(activation_log_filter());
-            let destination = runtime.audit.destination().ok().and_then(|destination| {
-                destination
-                    .for_process(CREDENTIAL_STATUS_AUDIT_PROCESS)
-                    .ok()
-            });
-            let audit = match destination {
-                Some(destination) => registry_evidence::audit::EvidenceAuditLog::initialize(
-                    destination,
-                    audit_key.expose_secret().to_vec(),
-                    bundle.config.audit.hash_key_version.get(),
-                    declared.posture,
-                )
-                .await
-                .ok(),
-                None => None,
-            };
-            let Some(audit) = audit else {
-                eprintln!("evidence: the credential status audit destination is unavailable");
-                return Ok(ExitCode::from(3));
-            };
+        (StatusPlan::Change(action, inputs, target), Some(audit)) => {
             let change = OperatorChange {
                 action,
                 target,
@@ -1194,13 +1333,10 @@ async fn run_credential_status(
                 case_reference: inputs.case_reference,
                 reason: inputs.reason,
             };
-            match status
-                .apply_operator_change(&audit, bundle.config.assurance_profile, &change)
-                .await
-            {
+            match status.apply_operator_change(audit, profile, &change).await {
                 Ok(report) => {
-                    let succeeded = report.succeeded();
-                    serde_json::to_string(&report).map(|text| (text, succeeded))
+                    let code = operator_exit(report.succeeded());
+                    serde_json::to_string(&report).map(|text| (text, code))
                 }
                 Err(error) => {
                     eprintln!("evidence: the credential status change did not complete: {error}");
@@ -1208,8 +1344,62 @@ async fn run_credential_status(
                 }
             }
         }
+        (
+            StatusPlan::Reconcile {
+                mapping,
+                mapping_version,
+                extract,
+                accept_guard,
+            },
+            Some(audit),
+        ) => {
+            let request = ReconcileRequest {
+                mapping: &mapping,
+                mapping_version,
+                extract: &extract,
+                accept_guard,
+            };
+            match reconcile(status.ledger(), status.reserved(), audit, profile, &request).await {
+                Ok(report) => {
+                    let code = ExitCode::from(report.exit_code());
+                    serde_json::to_string(&report).map(|text| (text, code))
+                }
+                Err(error) => {
+                    eprintln!("evidence: the reconciliation run record was not audited: {error}");
+                    return Ok(ExitCode::FAILURE);
+                }
+            }
+        }
+        (StatusPlan::Run(decision, run, inputs), Some(audit)) => {
+            let actor = OperatorActor::Stated {
+                operator_reference: inputs.operator_reference,
+            };
+            match decide_run(
+                status.ledger(),
+                status.reserved(),
+                audit,
+                profile,
+                &run,
+                decision,
+                &actor,
+                &inputs.case_reference,
+                &inputs.reason,
+            )
+            .await
+            {
+                Ok(report) => {
+                    let code = operator_exit(report.succeeded());
+                    serde_json::to_string(&report).map(|text| (text, code))
+                }
+                Err(error) => {
+                    eprintln!("evidence: the run decision did not complete: {error}");
+                    return Ok(ExitCode::from(3));
+                }
+            }
+        }
+        (_, None) => return Ok(ExitCode::from(3)),
     };
-    let Ok((text, succeeded)) = rendered else {
+    let Ok((text, code)) = rendered else {
         eprintln!("evidence: the credential status report could not be written");
         return Ok(ExitCode::from(3));
     };
@@ -1217,11 +1407,15 @@ async fn run_credential_status(
         eprintln!("evidence: the credential status report could not be written");
         return Ok(ExitCode::from(3));
     }
-    Ok(if succeeded {
+    Ok(code)
+}
+
+const fn operator_exit(succeeded: bool) -> ExitCode {
+    if succeeded {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
-    })
+    }
 }
 
 fn run_runtime_status(

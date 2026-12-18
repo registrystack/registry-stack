@@ -898,10 +898,13 @@ async fn open_credential_status<A>(
     })
 }
 
-/// Build the source-change intake when the ledger is open and the runtime
-/// file names a hook source, and register its mapping version with the
-/// ledger. A superseded registration still starts: the ledger refuses every
-/// hook this process presents until it restarts on the current bundle.
+/// Register the bundle's source-change mapping version with the ledger when
+/// the ledger is open and any requirement maps source changes, which also
+/// starts each such requirement's staleness clock, so a deployment whose
+/// reconciliation never runs goes stale. Then build the source-change intake
+/// when the runtime file names a hook source. A superseded registration
+/// still starts: the ledger refuses every hook this process presents until
+/// it restarts on the current bundle.
 async fn open_source_changes<A>(
     startup: &mut Startup<A>,
     credential_status: Option<&Arc<CredentialStatus>>,
@@ -910,14 +913,12 @@ async fn open_source_changes<A>(
     let Some(status) = credential_status else {
         return Ok(None);
     };
-    if hook_keys.is_empty() {
-        return Ok(None);
-    }
-    let intake = SourceChangeIntake::new(&startup.kernel.bundle().config, hook_keys);
-    if let Some(version) = intake.mapping_version() {
+    let bundle = &startup.kernel.bundle().config;
+    let mapped = crate::status_source_changes::mapped_requirements(bundle);
+    if let Some(version) = crate::status_source_changes::bundle_mapping_version(bundle) {
         let registration = status
             .ledger()
-            .register_mapping_version(status.reserved(), version)
+            .register_mapping_version(status.reserved(), version, &mapped)
             .await
             .map_err(|error| {
                 RuntimeInitializationError::CredentialStatusUnavailable(status_unavailable_cause(
@@ -932,7 +933,10 @@ async fn open_source_changes<A>(
             );
         }
     }
-    Ok(Some(Arc::new(intake)))
+    if hook_keys.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Arc::new(SourceChangeIntake::new(bundle, hook_keys))))
 }
 
 /// The closed text of a status database failure that lies with the

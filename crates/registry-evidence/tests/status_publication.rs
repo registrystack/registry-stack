@@ -336,3 +336,88 @@ async fn the_staleness_clock_caps_exp_and_stops_publication_once_the_bound_passe
         "the earlier token stays until its own exp"
     );
 }
+
+#[tokio::test]
+async fn a_mapping_whose_reconciliation_never_runs_goes_stale_after_the_bound() {
+    let test = ledger().await;
+    let references = allocate_for(
+        &test,
+        &subject("person-never-reconciled"),
+        http_read(now()),
+        CredentialMembers::Unbound { count: 1 },
+    )
+    .await;
+    let publisher = publisher(&test);
+    let signer = signer().await;
+
+    // Registering a mapping version that declares source changes starts
+    // that mapping's clock, though no reconciliation run ever moves it.
+    let registered = now();
+    test.ledger
+        .register_mapping_version(
+            &test.reserved,
+            status_support::mapping_version(1),
+            &[MAPPING_BLOCK],
+        )
+        .await
+        .unwrap();
+    let started = test
+        .ledger
+        .oldest_source_observation(&test.reserved)
+        .await
+        .unwrap()
+        .expect("registration starts the clock")
+        .instant();
+    assert!((started - registered).num_seconds().abs() <= 5);
+
+    // A later registration does not restart it.
+    test.ledger
+        .register_mapping_version(
+            &test.reserved,
+            status_support::mapping_version(1),
+            &[MAPPING_BLOCK],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        test.ledger
+            .oldest_source_observation(&test.reserved)
+            .await
+            .unwrap()
+            .unwrap()
+            .instant(),
+        started
+    );
+
+    // Within the bound, a list signed once the list lifetime would outrun
+    // the bound is capped at registration plus the bound.
+    let later = registered + TimeDelta::hours(20);
+    publisher.publish_all(&signer, later).await.unwrap();
+    assert_eq!(
+        exp_of(&token(&publisher, &references[0], later)),
+        started.timestamp() + BOUND_HOURS * 3600,
+        "exp is capped by the registration's clock"
+    );
+    assert!(!publisher.is_stale(later));
+    let past_bound = started + TimeDelta::hours(BOUND_HOURS) + TimeDelta::seconds(1);
+    let report = publisher.publish_all(&signer, past_bound).await.unwrap();
+    assert_eq!((report.published, report.stale), (0, 1), "{report:?}");
+    assert!(publisher.is_stale(past_bound));
+    assert!(publisher.observation_age_seconds(past_bound).unwrap() >= 36 * 3600);
+}
+
+#[tokio::test]
+async fn a_registration_without_source_changes_starts_no_clock() {
+    let test = ledger().await;
+    test.ledger
+        .register_mapping_version(&test.reserved, status_support::mapping_version(1), &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        test.ledger
+            .oldest_source_observation(&test.reserved)
+            .await
+            .unwrap(),
+        None
+    );
+}

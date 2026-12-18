@@ -185,8 +185,10 @@ impl StatusLedger {
     }
 
     /// The oldest last successful source observation the staleness clock
-    /// holds, across every mapping block it holds. `None` while the clock is
-    /// empty, so a deployment without reconciliation has no staleness cap.
+    /// holds, across every mapping block it holds. A requirement that maps
+    /// source changes starts its clock when its mapping version is
+    /// registered; `None` while the clock is empty, so a deployment whose
+    /// requirements map no source changes has no staleness cap.
     pub async fn oldest_source_observation(
         &self,
         pool: &ReservedPool,

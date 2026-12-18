@@ -51,6 +51,17 @@ pub const PUBLIC_CHECK_AUDIT_SCHEMA: &str = "registry.evidence.audit.public-chec
 /// Envelope schema of one credential status record
 /// (`status-audit-event.schema.yaml`).
 pub const STATUS_AUDIT_SCHEMA: &str = "registry.evidence.audit.status/v1";
+/// Envelope schema of one reconciliation run record
+/// (`status-reconciliation-run-audit-event.schema.yaml`).
+pub const STATUS_RUN_AUDIT_SCHEMA: &str = "registry.evidence.audit.status-reconciliation-run/v1";
+/// The closed reasons a reconciliation run counts a record as ignored.
+pub const STATUS_RUN_IGNORED_REASONS: [&str; 5] = [
+    "selector-missing",
+    "selector-invalid",
+    "status-missing",
+    "status-unmapped",
+    "unmatched",
+];
 /// The one reason every public-check record carries: the active authority's
 /// `publicCheck` activation, not a caller's grant, admitted the check.
 const PUBLIC_CHECK_AUDIT_REASON: &str = "public-check.activated";
@@ -1439,6 +1450,105 @@ impl EvidenceStatusAuditRecord {
     }
 }
 
+/// How a reconciliation run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StatusRunOutcome {
+    /// The run changed what the extract called for.
+    Applied,
+    /// The run would have suspended more than the mapping's share of live
+    /// entries, and changed nothing.
+    GuardStopped,
+    /// The extract was refused, and nothing changed.
+    Refused,
+    /// The ledger or the audit failed part way; changes made before the
+    /// failure stand.
+    Failed,
+}
+
+/// What one reconciliation run counted. It holds no value from the extract.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StatusRunCounts {
+    /// Record lines read.
+    pub records_read: u64,
+    /// Records that matched a live entry.
+    pub matched: u64,
+    /// Records that changed nothing, by closed reason
+    /// ([`STATUS_RUN_IGNORED_REASONS`]).
+    pub ignored: BTreeMap<String, u64>,
+    /// Entries the run moved from valid to suspended.
+    pub suspended: u64,
+    /// Entries whose source says revoked, which the run suspends and an
+    /// operator may confirm.
+    pub source_says_revoked: u64,
+    /// Suspended entries whose source says valid, which wait in the pending
+    /// list for an operator.
+    pub valid_for_suspended: u64,
+    /// Entries whose subject has no record in the extract.
+    pub absent: u64,
+    /// Records and entries whose revision was not newer than what the
+    /// ledger already reflects.
+    pub stale_or_equal: u64,
+}
+
+/// One reconciliation run record, written when the run ends.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EvidenceStatusRunAuditRecord {
+    pub assurance_profile: AssuranceProfile,
+    pub event_id: String,
+    pub occurred_at: String,
+    pub cause: StatusAuditCause,
+    pub requirement: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extract_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extract_id: Option<String>,
+    pub outcome: StatusRunOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
+    pub counts: StatusRunCounts,
+}
+
+impl EvidenceStatusRunAuditRecord {
+    /// The contract's rules a typed record can still break.
+    pub fn validate(&self) -> Result<(), EvidenceAuditError> {
+        let valid = valid_uri(&self.event_id)
+            && self.cause == StatusAuditCause::Reconciliation
+            && valid_uri(&self.requirement)
+            && self.run_id.as_deref().is_none_or(|run| {
+                run.strip_prefix("urn:uuid:")
+                    .and_then(|uuid| uuid::Uuid::parse_str(uuid).ok())
+                    .is_some_and(|uuid| run == format!("urn:uuid:{uuid}"))
+            })
+            && self.extract_digest.as_deref().is_none_or(valid_revision)
+            && self.extract_id.as_deref().is_none_or(|id| {
+                (1..=128).contains(&id.len())
+                    && id.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+                    })
+            })
+            && (self.outcome == StatusRunOutcome::Refused) == self.refusal.is_some()
+            && self
+                .refusal
+                .as_deref()
+                .is_none_or(|reason| valid_local_name(reason, 64) && !reason.contains(['.', '_']))
+            && self
+                .counts
+                .ignored
+                .keys()
+                .all(|reason| STATUS_RUN_IGNORED_REASONS.contains(&reason.as_str()));
+        if valid {
+            Ok(())
+        } else {
+            Err(EvidenceAuditError::InvalidEvent)
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum EvidenceAuditError {
     #[error("audit configuration is invalid")]
@@ -1768,6 +1878,21 @@ impl EvidenceAuditLog {
         record.validate()?;
         self.write(
             STATUS_AUDIT_SCHEMA,
+            EntryPhase::Response,
+            &record.event_id,
+            record,
+        )
+        .await
+    }
+
+    /// Append one reconciliation run record, correlated by its own event id.
+    pub async fn append_status_run(
+        &self,
+        record: &EvidenceStatusRunAuditRecord,
+    ) -> Result<(), EvidenceAuditError> {
+        record.validate()?;
+        self.write(
+            STATUS_RUN_AUDIT_SCHEMA,
             EntryPhase::Response,
             &record.event_id,
             record,
@@ -2149,6 +2274,17 @@ impl LocalAuditCollector {
             // operation view checks it and shows nothing of it.
             STATUS_AUDIT_SCHEMA => {
                 let record: EvidenceStatusAuditRecord =
+                    serde_json::from_value(entry.record).map_err(|_| invalid_audit_data())?;
+                if entry.phase != EntryPhase::Response
+                    || entry.correlation != record.event_id
+                    || record.validate().is_err()
+                {
+                    return Err(invalid_audit_data());
+                }
+                Ok(())
+            }
+            STATUS_RUN_AUDIT_SCHEMA => {
+                let record: EvidenceStatusRunAuditRecord =
                     serde_json::from_value(entry.record).map_err(|_| invalid_audit_data())?;
                 if entry.phase != EntryPhase::Response
                     || entry.correlation != record.event_id

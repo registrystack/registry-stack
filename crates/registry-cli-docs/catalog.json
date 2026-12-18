@@ -20492,6 +20492,222 @@
                 }
               ],
               "subcommands": []
+            },
+            {
+              "name": "reconcile",
+              "invocation": "evidence credential-status reconcile",
+              "about": "Reconcile one requirement's entries with a complete source extract",
+              "long_about": "Reconcile one requirement's entries with a complete source extract. The extract is read and checked whole before anything changes. A record mapped to suspended or revoked suspends the subject's valid entries; an entry whose subject has no record is suspended; a record mapped to valid lifts nothing. A run never revokes and never reinstates. If the run would suspend more than the mapping's `maximumChangePercent` of live entries, it changes nothing, prints the extract digest and exits 3; rerun with `--accept-guard` and that digest to apply. The extract file is removed when the command ends, whatever the outcome. Exits 0 when applied, 1 when refused or failed, 2 on a usage error, 3 on a guard stop.",
+              "usage": "evidence credential-status reconcile [OPTIONS] --runtime-config <FILE> --requirement <HANDLE> --extract <FILE>",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--runtime-config <FILE>",
+                  "description": "Runtime configuration file",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production.",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--requirement <HANDLE>",
+                  "description": "The handle of the requirement whose source-change mapping the extract serves",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--extract <FILE>",
+                  "description": "The extract file, JSON Lines. It is removed when the command ends",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--accept-guard <DIGEST>",
+                  "description": "The digest a guard stop printed, as `sha256:<64 lower-case hex>`, to apply that same extract",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help (see a summary with '-h')",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            },
+            {
+              "name": "confirm-revoked-run",
+              "invocation": "evidence credential-status confirm-revoked-run",
+              "about": "Revoke the entries one reconciliation run suspended because their source says revoked, where they are still suspended by that run",
+              "long_about": null,
+              "usage": "evidence credential-status confirm-revoked-run [OPTIONS] --runtime-config <FILE> --run <DIGEST> --reason <CATEGORY>",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--runtime-config <FILE>",
+                  "description": "Runtime configuration file",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production.",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--run <DIGEST>",
+                  "description": "The run, by the extract digest its report printed, as `sha256:<64 lower-case hex>`",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--operator-reference <REFERENCE>",
+                  "description": "The operator's change or incident record identifier, such as OPS-1042. Required; only its keyed reference is stored and audited",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--case-reference <REFERENCE>",
+                  "description": "The case this decision belongs to, 1 to 256 bytes. Required; only its keyed reference is stored",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--reason <CATEGORY>",
+                  "description": "The closed reason category: a lower-case letter, then up to 63 lower-case letters, digits or hyphens",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            },
+            {
+              "name": "reinstate-run",
+              "invocation": "evidence credential-status reinstate-run",
+              "about": "Reinstate the entries one reconciliation run suspended because their subject was absent, where they are still suspended by that run",
+              "long_about": null,
+              "usage": "evidence credential-status reinstate-run [OPTIONS] --runtime-config <FILE> --run <DIGEST> --reason <CATEGORY>",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--runtime-config <FILE>",
+                  "description": "Runtime configuration file",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production.",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--run <DIGEST>",
+                  "description": "The run, by the extract digest its report printed, as `sha256:<64 lower-case hex>`",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--operator-reference <REFERENCE>",
+                  "description": "The operator's change or incident record identifier, such as OPS-1042. Required; only its keyed reference is stored and audited",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--case-reference <REFERENCE>",
+                  "description": "The case this decision belongs to, 1 to 256 bytes. Required; only its keyed reference is stored",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--reason <CATEGORY>",
+                  "description": "The closed reason category: a lower-case letter, then up to 63 lower-case letters, digits or hyphens",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
             }
           ]
         },

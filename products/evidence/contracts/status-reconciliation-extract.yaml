@@ -1,0 +1,147 @@
+contract: registry.evidence.status-reconciliation-extract/v1
+status: draft
+status_rule: >-
+  Draft until a source writes it, Evidence reads it in a reconciliation run,
+  and every negative test named below resolves through
+  security-test-traceability.yaml.
+summary: >-
+  The file a source registry writes so Evidence can compare its credential
+  status ledger with the source's current state and repair what a dropped hook
+  left behind. One extract serves one requirement's status mapping and covers
+  every current record of the source record type that mapping names, with no
+  filter: each record with the selector fields Evidence keys, the one status
+  field the mapping reads, and the record's revision. Evidence ignores a line
+  that matches no ledger entry. The format is source neutral. Evidence never asks
+  the source for it over the network; the deployment delivers the file.
+format:
+  media_type: application/vnd.registrystack.evidence.status-extract+jsonl
+  encoding: UTF-8 JSON Lines, one JSON object per line, LF line ends, no blank lines
+  maximum_bytes: 2147483648
+  maximum_records: 10000000
+  maximum_line_bytes: 65536
+  tested_size: >-
+    Read line by line, holding one line at a time. The reader's test reads,
+    checks, maps and keys a generated 1,000,000-record extract of 126 MB; in a
+    debug build it took about 14 seconds and the whole test process peaked
+    near 7 MiB resident. A run also keeps the pseudonyms, mapped status and
+    revision of each record that matches a live entry, so its memory grows
+    with the requirement's live entries, not with the file.
+  layout:
+    - one header line
+    - zero or more record lines
+    - one trailer line, which is the last line of the file
+  completeness: >-
+    A file without its trailer, with a trailer whose `recordCount` differs from
+    the number of record lines, or with anything after the trailer is
+    incomplete. Evidence refuses an incomplete extract as a whole and changes
+    nothing. It refuses as well a file over `maximum_bytes`, with more than
+    `maximum_records` record lines, or with a line longer than
+    `maximum_line_bytes` counting its LF.
+header:
+  required: [kind, schema, extractId, publisher, mapping, publishedAt]
+  members:
+    kind: {const: header}
+    schema: {const: registry.evidence.status-reconciliation-extract/v1}
+    extractId:
+      type: string
+      rule: 1 to 128 characters of `[A-Za-z0-9._-]`, unique per extract the publisher writes
+    publisher:
+      type: string
+      rule: >-
+        The source identity, an absolute URI, equal to the publisher the
+        Evidence deployment configured for this mapping. A different publisher
+        is refused.
+    mapping:
+      type: string
+      rule: >-
+        The handle of the Evidence requirement whose `credentialStatus`
+        source-change mapping this extract serves. One extract serves one
+        requirement.
+    publishedAt:
+      type: string
+      rule: >-
+        RFC 3339 at zero offset: the instant the source's state was read. Every
+        record reflects the source at this instant or later. Evidence stores it
+        in the staleness clock and nowhere else, and refuses an extract whose
+        publishedAt is later than the run's instant plus the ledger's clock-skew
+        allowance.
+record:
+  required: [kind, revision, projection]
+  members:
+    kind: {const: record}
+    revision:
+      type: integer
+      rule: >-
+        The record's revision, 1 to 9223372036854775807: the same per-record
+        revision the source's change hooks carry, increasing with every change
+        to the record. A source that serves it as a decimal string writes it
+        here as an integer. Two events may carry the same revision. Evidence
+        applies a record only when its revision is strictly newer than the
+        last revision applied to the entry, so an old extract never undoes a
+        newer hook and an equal revision changes nothing.
+    projection:
+      type: object
+      rule: >-
+        Exactly the source fields the mapping names (the source field behind
+        each selector field, and the status field), keyed by the same field
+        identifiers and holding the same values a change hook's projected
+        values carry. A line with any other member is refused, and the run
+        with it; a line missing a field is counted as a missing value. The source does not normalise values;
+        Evidence maps the identifiers to its selector profile and applies the
+        profile's normalisation when it reads, as it does for hooks. A field
+        the source holds encrypted is refused by the writer before it reads
+        anything, as hooks refuse it. A null value is written as null, as a
+        hook carries it: a line whose selector field is null cannot be keyed
+        and changes nothing, a null status value is unmapped and changes
+        nothing, and both are counted in the run report. A null never
+        suspends, revokes or reinstates.
+  uniqueness: >-
+    Evidence refuses the run as a whole, changing nothing, when two lines match
+    the same ledger entry.
+trailer:
+  required: [kind, recordCount]
+  members:
+    kind: {const: trailer}
+    recordCount:
+      type: integer
+      rule: The number of record lines, 0 to 10000000
+what_evidence_does:
+  read: >-
+    Evidence reads the extract with bounded streaming, validates the header
+    against the mapping, keys each record's selector fields with the current
+    status pseudonym key as soon as the line is read, and keeps only the
+    pseudonym, the mapped status and the revision. It writes no selector value
+    anywhere, and its logs and audit name no value from the file.
+  digest: The SHA-256 digest of the whole file is recorded with every transition the run causes.
+  absent_record: >-
+    An entry whose subject has no record in a complete extract is absent. A
+    record the source removed (a tombstone) is absent from every later
+    extract. Absence suspends a valid entry and leaves a suspended one
+    suspended. It never revokes, and a revoked entry stays revoked: absence
+    never moves it to suspended or valid.
+  revision_without_hook: >-
+    A record whose revision is newer than the last revision Evidence applied
+    to the entry, when no hook carried it, is reported as a missed change and
+    repaired.
+  guard: >-
+    A run that would change more than the mapping's stated share of entries
+    stops before changing anything and waits for an operator decision.
+who_may_read:
+  rule: >-
+    The extract holds the selector values of every current record of the
+    source record type, so it is as sensitive as the register itself. Only the
+    writer, a client of the source under the source's own access decision, and
+    the Evidence process that reconciles may read it.
+  delivery: >-
+    The deployment moves the file from the source to storage only the Evidence
+    process user can read (owner-only permissions), never through a public or
+    shared location, and removes it after the run. The writer writes the
+    minimum: only the selector fields and the status field, never other record
+    fields.
+  retention: Evidence keeps no copy. The ledger keeps pseudonyms, statuses, revisions and the file digest only.
+negative_tests:
+  - sec-status-extract-incomplete-refused
+  - sec-status-extract-no-values-retained
+  - sec-status-extract-stale-revision-ignored
+  - sec-status-extract-duplicate-entry-refused
+  - sec-status-extract-absence-never-unrevokes

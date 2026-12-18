@@ -9183,6 +9183,91 @@ fn each_credential_status_change_refuses_without_an_operator_and_a_case_referenc
 }
 
 #[test]
+fn each_run_decision_refuses_without_an_operator_and_a_case_reference() {
+    // The refusals come before the runtime file is read, so the file need
+    // not exist and no database is touched.
+    let runtime = Path::new("/nonexistent/runtime.yaml");
+    let run = format!("sha256:{}", "a".repeat(64));
+    for verb in ["confirm-revoked-run", "reinstate-run"] {
+        for (arguments, message) in [
+            (
+                vec![
+                    "--run",
+                    run.as_str(),
+                    "--case-reference",
+                    "CASE-1",
+                    "--reason",
+                    "reviewed",
+                ],
+                format!("evidence: {verb} requires --operator-reference\n"),
+            ),
+            (
+                vec![
+                    "--run",
+                    run.as_str(),
+                    "--operator-reference",
+                    "OPS-1042",
+                    "--reason",
+                    "reviewed",
+                ],
+                format!("evidence: {verb} requires --case-reference\n"),
+            ),
+            (
+                vec![
+                    "--run",
+                    "a-run",
+                    "--operator-reference",
+                    "OPS-1042",
+                    "--case-reference",
+                    "CASE-1",
+                    "--reason",
+                    "reviewed",
+                ],
+                "evidence: --run must be sha256: and 64 lower-case hex\n".to_owned(),
+            ),
+        ] {
+            let output = invoke_credential_status(runtime, verb, &arguments);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(2), "{verb}: {stderr}");
+            assert_eq!(stderr, message);
+        }
+    }
+}
+
+#[test]
+fn a_reconcile_command_removes_its_extract_on_every_early_exit() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = Path::new("/nonexistent/runtime.yaml");
+    for (arguments, code, message) in [
+        (
+            vec!["--accept-guard", "not-a-digest"],
+            2,
+            "evidence: --accept-guard must be sha256: and 64 lower-case hex\n",
+        ),
+        (
+            vec![],
+            3,
+            "evidence: runtime configuration is unavailable\n",
+        ),
+    ] {
+        let extract = directory.path().join("extract.jsonl");
+        fs::write(&extract, "{\"kind\":\"header\"}\n").unwrap();
+        let mut full = vec![
+            "--requirement",
+            "practice-permit",
+            "--extract",
+            extract.to_str().unwrap(),
+        ];
+        full.extend(arguments);
+        let output = invoke_credential_status(runtime, "reconcile", &full);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(code), "{stderr}");
+        assert_eq!(stderr, message);
+        assert!(!extract.exists(), "the extract outlived the command");
+    }
+}
+
+#[test]
 fn a_list_identifier_may_begin_with_a_hyphen() {
     // List identifiers are base64url, so one in four begins with `-`; the
     // flag takes it as a value, not as another flag.
@@ -9376,57 +9461,7 @@ mod credential_status_commands {
 
         // Two credentials issued to the subject, keyed as the deployment
         // keys them.
-        let config =
-            EvidenceConfig::parse_yaml(&fs::read(deployment.path("bundle/evidence.yaml")).unwrap())
-                .unwrap();
-        let StatusTarget::Subject { subjects, .. } =
-            StatusTarget::subject(&config, "adult-status", &selectors()).unwrap()
-        else {
-            panic!("a subject target");
-        };
-        let subject: StatusSubject = subjects[0].clone();
-        let entries = runtime.block_on(async {
-            let ledger = StatusLedger::new(LedgerConfig {
-                schema: SchemaName::new(DEFAULT_SCHEMA).unwrap(),
-                public_origin: "https://evidence.invalid".to_owned(),
-                list_policy: ListPolicy::new(std::time::Duration::from_secs(86_400)).unwrap(),
-                pseudonym_keys: PseudonymKeyRing::new(ring(
-                    "status-pseudonym-key-32-bytes-minimum-value",
-                )),
-                holder_digest_keys: HolderDigestKeyRing::new(ring(
-                    "status-holder-digest-key-32-bytes-minimum-value",
-                )),
-                clock_skew: DEFAULT_CLOCK_SKEW,
-            })
-            .unwrap();
-            let issuance = IssuancePool::new(pool(&url, 2));
-            let issued_at = chrono::Utc::now();
-            let mut transaction = ledger
-                .begin(&issuance, std::time::Duration::from_secs(20))
-                .await
-                .unwrap();
-            let references = transaction
-                .allocate(
-                    &AllocationFields {
-                        requirement_id: REQUIREMENT_URI,
-                        subject: &subject,
-                        issued_at,
-                        not_after: issued_at + chrono::TimeDelta::days(30),
-                        source_read: SourceRead::Http {
-                            request_time: issued_at,
-                        },
-                    },
-                    CredentialMembers::Unbound { count: 2 },
-                )
-                .await
-                .unwrap();
-            transaction.commit().await.unwrap();
-            drop(ReservedPool::new(pool(&url, 1)));
-            references
-                .iter()
-                .map(|reference| format!("{}/{}", reference.list_id(), reference.idx()))
-                .collect::<Vec<_>>()
-        });
+        let entries = allocate(&runtime, &deployment, &url, chrono::Utc::now());
 
         let mut change = |subcommand: &str, target: &[&str]| {
             let mut arguments = target.to_vec();
@@ -9593,6 +9628,229 @@ mod credential_status_commands {
                 for form in [canary.to_owned(), canary.to_lowercase(), hex.clone()] {
                     assert!(!text.contains(&form), "{place} holds {canary}");
                 }
+            }
+        }
+    }
+
+    /// Allocate two unbound entries of adult-status for the canary subject,
+    /// keyed as the deployment keys them, read from the source at
+    /// `source_read`, and name them as `<list-id>/<index>`.
+    fn allocate(
+        runtime: &tokio::runtime::Runtime,
+        deployment: &Deployment,
+        url: &str,
+        source_read: chrono::DateTime<chrono::Utc>,
+    ) -> Vec<String> {
+        let config =
+            EvidenceConfig::parse_yaml(&fs::read(deployment.path("bundle/evidence.yaml")).unwrap())
+                .unwrap();
+        let StatusTarget::Subject { subjects, .. } =
+            StatusTarget::subject(&config, "adult-status", &selectors()).unwrap()
+        else {
+            panic!("a subject target");
+        };
+        let subject: StatusSubject = subjects[0].clone();
+        runtime.block_on(async {
+            let ledger = StatusLedger::new(LedgerConfig {
+                schema: SchemaName::new(DEFAULT_SCHEMA).unwrap(),
+                public_origin: "https://evidence.invalid".to_owned(),
+                list_policy: ListPolicy::new(std::time::Duration::from_secs(86_400)).unwrap(),
+                pseudonym_keys: PseudonymKeyRing::new(ring(
+                    "status-pseudonym-key-32-bytes-minimum-value",
+                )),
+                holder_digest_keys: HolderDigestKeyRing::new(ring(
+                    "status-holder-digest-key-32-bytes-minimum-value",
+                )),
+                clock_skew: DEFAULT_CLOCK_SKEW,
+            })
+            .unwrap();
+            let issuance = IssuancePool::new(pool(url, 2));
+            let issued_at = chrono::Utc::now();
+            let mut transaction = ledger
+                .begin(&issuance, std::time::Duration::from_secs(20))
+                .await
+                .unwrap();
+            let references = transaction
+                .allocate(
+                    &AllocationFields {
+                        requirement_id: REQUIREMENT_URI,
+                        subject: &subject,
+                        issued_at,
+                        not_after: issued_at + chrono::TimeDelta::days(30),
+                        source_read: SourceRead::Http {
+                            request_time: source_read,
+                        },
+                    },
+                    CredentialMembers::Unbound { count: 2 },
+                )
+                .await
+                .unwrap();
+            transaction.commit().await.unwrap();
+            drop(ReservedPool::new(pool(url, 1)));
+            references
+                .iter()
+                .map(|reference| format!("{}/{}", reference.list_id(), reference.idx()))
+                .collect::<Vec<_>>()
+        })
+    }
+
+    /// One credential status command, answering its exit code and report.
+    type CommandRun<'a> = dyn FnMut(&str, &[&str]) -> (Option<i32>, Value) + 'a;
+
+    #[test]
+    fn a_reconcile_run_and_its_decision_through_the_evidence_binary() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let url = runtime.block_on(fresh_database());
+        let deployment = stage_credential_status_deployment();
+        declare_source_changes(&deployment);
+        deployment.append(
+            "runtime.yaml",
+            "  hookSources:
+    - publisher: https://registry.example.org
+      hmacSha256KeyRef: secret:file/status-hook-key
+",
+        );
+        deployment.write_secret("status-hook-key", "status-hook-key-32-bytes-minimum-value!");
+        deployment.replace(
+            "runtime.yaml",
+            "    migrationUrlRef: secret:file/status-migration-url\n",
+            "    migrationUrlRef: secret:file/status-migration-url\n    transport: loopback-plaintext\n",
+        );
+        for member in ["status-runtime-url", "status-migration-url"] {
+            deployment.write_secret(member, &url);
+        }
+        let mut outputs = Vec::new();
+        let mut run = |subcommand: &str, arguments: &[&str]| {
+            deployment.seal();
+            let output =
+                invoke_credential_status(&deployment.path("runtime.yaml"), subcommand, arguments);
+            deployment.unseal();
+            let parsed = report(&output);
+            let code = output.status.code();
+            outputs.push(output);
+            (code, parsed)
+        };
+        assert_eq!(run("pending", &[]).0, Some(0), "the ledger migrates");
+        allocate(
+            &runtime,
+            &deployment,
+            &url,
+            chrono::Utc::now() - chrono::TimeDelta::hours(2),
+        );
+
+        let extract_text = [
+            json!({
+                "kind": "header",
+                "schema": "registry.evidence.status-reconciliation-extract/v1",
+                "extractId": "cli-run-1",
+                "publisher": "https://registry.example.org",
+                "mapping": "adult-status",
+                "publishedAt": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+            }),
+            json!({"kind": "record", "revision": 2, "projection": {
+                "givenName": GIVEN_NAME,
+                "familyName": FAMILY_NAME,
+                "birthDate": BIRTH_DATE,
+                "status": "withdrawn"
+            }}),
+            json!({"kind": "trailer", "recordCount": 1}),
+        ]
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect::<String>();
+        let extract = deployment.root.path().join("extract.jsonl");
+        let reconcile = |run: &mut CommandRun<'_>, accept: Option<&str>| {
+            fs::write(&extract, &extract_text).unwrap();
+            let mut arguments = vec![
+                "--requirement",
+                "adult-status",
+                "--extract",
+                extract.to_str().unwrap(),
+            ];
+            if let Some(accept) = accept {
+                arguments.extend(["--accept-guard", accept]);
+            }
+            let answer = run("reconcile", &arguments);
+            assert!(!extract.exists(), "the extract outlived the command");
+            answer
+        };
+
+        // Two of two live entries is past the default 5 percent guard.
+        let (code, stopped) = reconcile(&mut run, None);
+        assert_eq!(code, Some(3), "{stopped}");
+        assert_eq!(stopped["outcome"], "guard-stopped");
+        assert_eq!(stopped["guard"]["wouldSuspend"], 2);
+        let digest = stopped["digest"].as_str().unwrap().to_owned();
+
+        let (code, applied) = reconcile(&mut run, Some(&digest));
+        assert_eq!(code, Some(0), "{applied}");
+        assert_eq!(applied["outcome"], "applied");
+        assert_eq!(applied["suspended"], 2);
+        assert_eq!(applied["sourceSaysRevoked"], 2);
+        assert_eq!(applied["publisherNotified"], false);
+        assert_eq!(applied["extractRemoved"], true);
+
+        let decision = run(
+            "confirm-revoked-run",
+            &[
+                "--run",
+                &digest,
+                "--operator-reference",
+                OPERATOR,
+                "--case-reference",
+                CASE,
+                "--reason",
+                "source-confirmed",
+            ],
+        );
+        assert_eq!(
+            decision,
+            (
+                Some(0),
+                json!({"action": "revoke", "matched": 2, "changed": 2, "unchanged": 0, "refused": {}})
+            )
+        );
+
+        let (statuses, causes) = runtime.block_on(async {
+            let client = inspector(&url).await;
+            let statuses: Vec<i16> = client
+                .query("SELECT status FROM evidence_status.allocations", &[])
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
+            let causes: Vec<String> = client
+                .query(
+                    "SELECT cause || ':' || reason_category || ':' || to_status::text \
+                     FROM evidence_status.transitions ORDER BY occurred_at, cause",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
+            (statuses, causes)
+        });
+        assert_eq!(statuses, [1, 1], "both revoked by the person's decision");
+        assert_eq!(
+            causes,
+            [
+                "reconciliation:source-revoked:2",
+                "reconciliation:source-revoked:2",
+                "operator:source-confirmed:1",
+                "operator:source-confirmed:1",
+            ]
+        );
+        for output in &outputs {
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            for canary in [GIVEN_NAME, FAMILY_NAME, BIRTH_DATE, OPERATOR, CASE] {
+                assert!(!text.contains(canary), "an output holds {canary}");
             }
         }
     }
