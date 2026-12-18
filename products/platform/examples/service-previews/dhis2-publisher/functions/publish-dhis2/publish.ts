@@ -123,6 +123,28 @@ class Run {
   }
 
   /**
+   * The newest final version of a period that BReg has not withdrawn, from one
+   * read of `/releases/{period}?status=final`. Headers are listed newest first
+   * across pages, so the newest final on one page need not be the period's.
+   */
+  async latestFinal(period: string): Promise<number> {
+    try {
+      const { data } = await this.#births.call('statistics.births.read-latest-release', {
+        path: { period }, query: { status: 'final' }, signal: this.#ctx.signal,
+      })
+      const release = (data as { release?: { period?: unknown; version?: unknown; status?: unknown } }).release
+      if (release?.period !== period || release.status !== 'final' || !Number.isSafeInteger(release.version)) {
+        throw new Attention('release-state-uncertain')
+      }
+      return release.version as number
+    } catch (error) {
+      // A 404 says no final is left to deliver; it never deletes anything either.
+      if (error instanceof RegistryError && error.kind === 'refused' && !error.outcomeUnknown) throw new Attention('release-state-uncertain')
+      throw error
+    }
+  }
+
+  /**
    * Brings one period of DHIS2 to the desired values. A value is the
    * publisher's to change only while DHIS2 holds it as the publisher's account
    * stored it and as a receipt records it. Anything else stops the period.
@@ -245,11 +267,13 @@ class Run {
     const finals = headers.filter(header => header.status === 'final' && header.withdrawal === undefined)
     const newest = finals.reduce<ReleaseHeader | undefined>((best, header) => !best || header.version > best.version ? header : best, undefined)
     const acted = receipt?.pending?.version ?? (receipt?.state === 'none' ? 0 : receipt?.version ?? 0)
-    if (newest && newest.version > (receipt?.version ?? 0)) {
-      await this.deliver(newest, receipt, entry)
-      return
-    }
-    if (newest && receipt?.pending?.version === newest.version) {
+    if (newest && (newest.version > (receipt?.version ?? 0) || receipt?.pending?.version === newest.version)) {
+      // A newer final listed on an earlier page supersedes this one; the scan
+      // delivers it when it reaches that page again.
+      if (await this.latestFinal(period) > newest.version) {
+        this.record(period, newest.version, 'superseded')
+        return
+      }
       await this.deliver(newest, receipt, entry)
       return
     }

@@ -119,6 +119,37 @@ function refusal(status, code) {
 }
 
 /**
+ * One page of release headers as BReg lists them: period descending, then
+ * version descending, after the last header of the previous page, with a next
+ * cursor only when more follow (list_releases in
+ * crates/registry-breg/src/postgres/statistics.rs). BReg's cursor is an opaque
+ * signed token; this one is opaque to the function too.
+ */
+export function releasePage(releases, limit, cursor) {
+  const after = cursor === undefined || cursor === null ? null : JSON.parse(Buffer.from(cursor, 'base64url').toString())
+  const before = (header, mark) => header.period < mark.period || (header.period === mark.period && header.version < mark.version)
+  const sorted = [...releases.values()].filter(entry => !entry.lost).map(entry => entry.header)
+    .sort((a, b) => b.period.localeCompare(a.period) || b.version - a.version)
+    .filter(header => after === null || before(header, after))
+  const items = sorted.slice(0, limit)
+  const last = items.at(-1)
+  const nextCursor = sorted.length > limit
+    ? Buffer.from(JSON.stringify({ period: last.period, version: last.version })).toString('base64url') : null
+  return { items, nextCursor }
+}
+
+/**
+ * The newest final version of a period that is not withdrawn, as BReg's
+ * `GET /releases/{period}?status=final` reads it (read_version in
+ * crates/registry-breg/src/postgres/statistics.rs); none answers 404.
+ */
+export function latestFinal(releases, period) {
+  return [...releases.values()]
+    .filter(entry => entry.header.period === period && entry.header.status === 'final' && !entry.withdrawn && !entry.lost)
+    .sort((a, b) => b.header.version - a.header.version)[0]
+}
+
+/**
  * The generated `births` service client as a function sees it, over releases
  * the test publishes, corrects and withdraws. Calls are recorded.
  */
@@ -143,19 +174,23 @@ export function bregDouble() {
       unavailable = value
     },
   }
-  const headers = () => [...releases.values()].map(entry => entry.header)
-    .sort((a, b) => a.period.localeCompare(b.period) || a.version - b.version)
   const client = {
     async statistics_births_list_releasesPage(options, cursor) {
       calls.push(['list-releases', options.query.limit, cursor ?? null])
       if (unavailable) throw refusal(503, 'service.unavailable')
-      const start = Number(cursor ?? 0)
-      const items = headers().slice(start, start + options.query.limit)
-      const next = start + options.query.limit < headers().length ? String(start + options.query.limit) : null
-      return { items: structuredClone(items), nextCursor: next }
+      const items = releasePage(releases, options.query.limit, cursor)
+      return { items: structuredClone(items.items), nextCursor: items.nextCursor }
     },
     async call(operation, values) {
       const { period, version } = values.path
+      if (operation === 'statistics.births.read-latest-release') {
+        calls.push([operation, period, values.query?.status ?? null])
+        if (values.query?.status !== 'final') throw new Error('unexpected status selection')
+        if (unavailable) throw refusal(503, 'service.unavailable')
+        const entry = latestFinal(releases, period)
+        if (!entry) throw refusal(404, 'resource.not-found')
+        return { data: structuredClone(entry.document), headers: new Headers() }
+      }
       calls.push([operation, period, version])
       if (operation !== 'statistics.births.read-release-version') throw new Error('unexpected operation')
       if (unavailable) throw refusal(503, 'service.unavailable')

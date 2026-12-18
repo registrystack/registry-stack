@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fakeContext, memoryStore } from '@registrystack/client/functions/testing'
 import { bregDouble, dhis2Double, ids, key, origin, testMapping } from './doubles.mjs'
-import { publish } from './publish.ts'
+import { budget, publish } from './publish.ts'
 
 // One publisher deployment: a BReg double, a DHIS2 double and one store that
 // outlives each run, as the service store does.
@@ -226,6 +226,30 @@ test('a stale header never sends a version older than the one delivered', async 
   assert.equal(dhis2.current(key('2026-03', 'north', 'female')), '15')
 })
 
+test('a superseded final on a later page is never delivered to a period with no confirmed receipt', async t => {
+  const saved = { ...budget }
+  t.after(() => Object.assign(budget, saved))
+  Object.assign(budget, { pageSize: 2, pages: 1 })
+  const { breg, dhis2, run } = deployment()
+  // BReg lists newest first: [2026-04 v1, 2026-03 v3] then [2026-03 v2, 2026-03 v1].
+  breg.release.publish('2026-03', 1)
+  breg.release.publish('2026-03', 2, { cells: { 'north,female': 15 } })
+  breg.release.publish('2026-03', 3, { cells: { 'north,female': 20 } })
+  breg.release.publish('2026-04', 1)
+  // March is locked in DHIS2 for the first run, so its newest final is not
+  // delivered there, yet the run passes the page.
+  dhis2.locked.add('202603')
+  const first = await run()
+  assert.deepEqual(outcomes(first.body), [['2026-04', 1, 'delivered'], ['2026-03', 3, 'attention', 'dry-run-refused']])
+  dhis2.locked.clear()
+  const second = await run()
+  assert.deepEqual(outcomes(second.body), [['2026-03', 2, 'superseded']])
+  assert.equal(dhis2.current(key('2026-03', 'north', 'female')), undefined)
+  const third = await run()
+  assert.deepEqual(outcomes(third.body), [['2026-03', 3, 'delivered']])
+  assert.equal(dhis2.current(key('2026-03', 'north', 'female')), '20')
+})
+
 test('a value someone changed in DHIS2 stops a correction without overwriting or deleting', async () => {
   const { breg, dhis2, run } = deployment()
   breg.release.publish('2026-03', 1)
@@ -341,7 +365,8 @@ test('each run is bounded and resumes from its saved position', async () => {
   assert.equal(first.body.periods.length, 12)
   const second = await run()
   assert.equal(second.body.status, 'complete')
-  assert.deepEqual(second.body.periods.map(entry => entry.period), months.slice(12))
+  // BReg lists the newest periods first, so the second run reaches the oldest.
+  assert.deepEqual(second.body.periods.map(entry => entry.period), months.slice(0, 3).reverse())
   assert.equal(new Set(dhis2.imports().map(({ body }) => body.dataValues[0].period)).size, 15)
 })
 

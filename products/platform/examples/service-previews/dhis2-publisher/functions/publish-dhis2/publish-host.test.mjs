@@ -14,7 +14,7 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { memoryStore } from '@registrystack/client/functions/testing'
-import { dhis2Double, key, releaseDocument, releaseHeader, testMapping } from './doubles.mjs'
+import { dhis2Double, key, latestFinal, releaseDocument, releaseHeader, releasePage, testMapping } from './doubles.mjs'
 
 const example = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
 const clientPackage = dirname(dirname(fileURLToPath(import.meta.resolve('@registrystack/client/core'))))
@@ -61,6 +61,10 @@ function statisticsContract() {
           pageInfo: { type: 'object', additionalProperties: false, required: ['hasMore', 'nextCursor'],
             properties: { hasMore: { type: 'boolean' }, nextCursor: { type: ['string', 'null'] } } },
         } } } } }, ...refusals }),
+      '/v1/statistics/births/releases/{period}': operation('read-latest-release', [
+        { in: 'path', name: 'period', required: true, schema: { type: 'string', maxLength: 10 } },
+        { in: 'query', name: 'status', required: false, schema: { type: 'string', enum: ['final'] } },
+      ], { 200: { description: 'Latest released version', content: { 'application/json': { schema: document } } }, ...refusals }),
       '/v1/statistics/births/releases/{period}/versions/{version}': operation('read-release-version', [
         { in: 'path', name: 'period', required: true, schema: { type: 'string', maxLength: 10 } },
         { in: 'path', name: 'version', required: true, schema: { type: 'integer', format: 'int64', minimum: 1 } },
@@ -152,12 +156,16 @@ async function statisticsBreg() {
       return
     }
     if (url.pathname === base + '/releases') {
-      const all = [...releases.values()].map(entry => entry.header)
-      const start = Number(url.searchParams.get('cursor') ?? 0)
-      const limit = Number(url.searchParams.get('limit') ?? 50)
-      const next = start + limit < all.length ? String(start + limit) : null
+      const page = releasePage(releases, Number(url.searchParams.get('limit') ?? 50), url.searchParams.get('cursor'))
       response.writeHead(200, { 'content-type': 'application/json' })
-        .end(JSON.stringify({ items: all.slice(start, start + limit), pageInfo: { hasMore: next !== null, nextCursor: next } }))
+        .end(JSON.stringify({ items: page.items, pageInfo: { hasMore: page.nextCursor !== null, nextCursor: page.nextCursor } }))
+      return
+    }
+    const latest = /^\/v1\/statistics\/births\/releases\/([0-9-]+)$/u.exec(url.pathname)
+    if (latest) {
+      const entry = url.searchParams.get('status') === 'final' ? latestFinal(releases, latest[1]) : undefined
+      if (!entry) problem(404, 'resource.not-found')
+      else response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(entry.document))
       return
     }
     const match = /^\/v1\/statistics\/births\/releases\/([0-9-]+)\/versions\/([0-9]+)$/u.exec(url.pathname)
@@ -268,7 +276,7 @@ test('the built publisher reads releases through its service pass and delivers a
     assert.deepEqual([method, accessProfile, authorization], ['GET', profile, credential])
   }
   assert.deepEqual([...new Set(breg.calls.map(([, path]) => path))].sort(), [
-    '/v1/statistics/births/releases', '/v1/statistics/births/releases/2026-03/versions/1',
+    '/v1/statistics/births/releases', '/v1/statistics/births/releases/2026-03', '/v1/statistics/births/releases/2026-03/versions/1',
   ])
 
   breg.withdraw('2026-03', 1)
