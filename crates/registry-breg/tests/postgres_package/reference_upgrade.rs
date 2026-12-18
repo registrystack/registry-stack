@@ -1015,6 +1015,7 @@ pub(super) fn reference_review_source(
             .filter(|change| change.class != CompiledRegistryChangeClass::CompatibleAdditive)
             .map(ReviewedChangeCover::from)
             .collect(),
+        in_flight: Vec::new(),
         recovery: ReviewedMigrationRecovery::ExactTargetResume,
         history: None,
         lock_timeout_ms: 1_000,

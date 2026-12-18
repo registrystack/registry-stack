@@ -18,6 +18,9 @@ use std::time::{Duration, Instant};
 use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use registry_breg::compiler::module_digest_with_assets;
 use registry_breg::contract::{FieldTypeSource, ModuleAssetSource, ModuleLockSource};
+use registry_breg::migration_plan::in_flight::{
+    classify_in_flight, review_authority_absent_warning, InFlightDecision,
+};
 use registry_breg::migration_plan::{ReviewedMigrationError, ReviewedMigrationRecovery};
 use registry_breg::package::{
     inspect_package_integrity_with_verified_envelope, load_predecessor_rehearsal_baseline,
@@ -2668,10 +2671,16 @@ struct MigrationDraftSuccessReport {
     directory: String,
     change_class: registry_breg::package::CompiledRegistryChangeClass,
     covers: Vec<registry_breg::migration_plan::ReviewedChangeCover>,
+    /// Proposal Actions whose `inFlight` mode the descriptor leaves for the
+    /// author to choose.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    in_flight_to_choose: Vec<String>,
     plan_digest: String,
     prior_package_digest: String,
     final_schema_fingerprint: String,
     postgres_major: u16,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    diagnostics: Vec<registry_platform_yaml::Diagnostic>,
 }
 
 #[derive(Serialize)]
@@ -7385,7 +7394,7 @@ fn capture_candidate(
     let selected_project = canonicalize_project_path(&args.project).map_err(&capture_failure)?;
     let source = capture_resolved_project_source(&selected_project).map_err(capture_failure)?;
     let compiled = compile_captured_project(&source, ProfileArg::Production, command)?;
-    let posture_diagnostics = if check_project_posture {
+    let mut posture_diagnostics = if check_project_posture {
         let declared = posture;
         if declared.posture == Posture::Production {
             refuse_deployment_identity(&source, command)?;
@@ -7478,6 +7487,23 @@ fn capture_candidate(
                 baseline.migration_baseline(),
                 &compiled,
                 baseline.package_digest(),
+            );
+            // Authoring sees only the predecessor's review authority, so an
+            // absent one is a warning; activation decides on frozen data.
+            posture_diagnostics.extend(
+                classify_in_flight(
+                    baseline.migration_baseline(),
+                    &compiled,
+                    &changes.changes,
+                    &[],
+                )
+                .into_iter()
+                .filter_map(|(action, decision)| match decision {
+                    InFlightDecision::BlockReviewAuthorityAbsent { authority } => {
+                        Some(review_authority_absent_warning(&action, &authority))
+                    }
+                    _ => None,
+                }),
             );
             let unsupported = rendered_changes(&changes.changes, |change| {
                 change.class == CompiledRegistryChangeClass::Unsupported
@@ -7610,6 +7636,10 @@ fn reviewed_plan_refusal(error: PackageError, reviewed_changes: &str) -> (&'stat
         PackageError::ReviewedMigration(ReviewedMigrationError::BlindIndexWrite { .. }) => {
             "migration.review.blind-index-write-refused"
         }
+        // Refusals are ordered by Action; the first names the code.
+        PackageError::ReviewedMigration(ReviewedMigrationError::InFlight { refusals }) => refusals
+            .first()
+            .map_or("migration.review.refused", |(_, refusal)| refusal.code()),
         _ => "migration.review.refused",
     };
     let message = match error {
@@ -7625,6 +7655,11 @@ fn reviewed_plan_refusal(error: PackageError, reviewed_changes: &str) -> (&'stat
                 "no reviewed descriptor claims these changes: {unclaimed}. Add each one to the `covers` list of the descriptor that handles it, or add a descriptor for it. An access or disclosure change runs no SQL and still needs a claim, so the reviewer sees it"
             )
         }
+        PackageError::ReviewedMigration(ReviewedMigrationError::InFlight { refusals }) => refusals
+            .iter()
+            .map(|(action, refusal)| refusal.message(action))
+            .collect::<Vec<_>>()
+            .join(". "),
         PackageError::ReviewedMigration(ReviewedMigrationError::BlindIndexWrite {
             entity_id,
             field_id,
@@ -9191,6 +9226,8 @@ fn migration_draft(
         directory: drafted.directory,
         change_class: registry_breg::package::CompiledRegistryChangeClass::AccessOrDisclosureChange,
         covers: drafted.covers,
+        in_flight_to_choose: drafted.in_flight_to_choose,
+        diagnostics: drafted.warnings,
         plan_digest: drafted.plan_digest,
         prior_package_digest: drafted.prior_package_digest,
         final_schema_fingerprint: drafted.final_schema_fingerprint,
@@ -16283,6 +16320,20 @@ fn write_migration_draft_human(
             format!("{} at {target}", change_code_name(cover.code)),
         )]);
     }
+    for action in &report.in_flight_to_choose {
+        lines.pairs(&[(
+            "choose inFlight",
+            format!(
+                "{action}: replace choose-carry-or-supersede with carry or supersede before test and package"
+            ),
+        )]);
+    }
+    for diagnostic in &report.diagnostics {
+        lines.pairs(&[(
+            "warning",
+            format!("{}: {}", diagnostic.code, diagnostic.message),
+        )]);
+    }
     stdout.write_all(lines.finish().as_bytes())
 }
 
@@ -17645,6 +17696,22 @@ mod tests {
         );
         assert_eq!(code, "migration.review.coverage-refused");
         assert!(message.contains("asset.secret FieldLookupChanged"));
+        let (code, message) = reviewed_plan_refusal(
+            PackageError::ReviewedMigration(ReviewedMigrationError::InFlight {
+                refusals: vec![(
+                    "correct-name".to_owned(),
+                    registry_breg::migration_plan::in_flight::InFlightRefusal::StatementRequired {
+                        changes: vec![
+                            registry_breg::migration_plan::in_flight::InFlightChange::Review,
+                        ],
+                    },
+                )],
+            }),
+            "correct-name ActionChanged",
+        );
+        assert_eq!(code, "breg.migration.in-flight-statement-required");
+        assert!(message.contains("`correct-name`"), "{message}");
+        assert!(message.contains("`inFlight: supersede`"), "{message}");
         let (code, message) = reviewed_plan_refusal(
             PackageError::ReviewedMigration(ReviewedMigrationError::Unclaimed {
                 changes: vec![registry_breg::package::CompiledRegistryChange {

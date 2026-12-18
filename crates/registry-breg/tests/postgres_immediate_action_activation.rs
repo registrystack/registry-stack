@@ -961,6 +961,7 @@ fn metadata_only_source(
         id: "action-policy".to_owned(),
         change_class: registry_breg::package::CompiledRegistryChangeClass::AccessOrDisclosureChange,
         covers,
+        in_flight: Vec::new(),
         recovery: ReviewedMigrationRecovery::ExactTargetResume,
         history: None,
         lock_timeout_ms: 10_000,

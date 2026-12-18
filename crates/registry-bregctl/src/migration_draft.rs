@@ -16,15 +16,17 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use registry_breg::migration_plan::in_flight::{
+    classify_in_flight, review_authority_absent_warning, InFlightDecision, InFlightRefusal,
+};
 use registry_breg::migration_plan::{
     covers_are_metadata_only, read_migration_descriptor, read_rehearsal_receipt,
-    MigrationRehearsalReceipt, ReviewedChangeCover, ReviewedMigrationDescriptor,
-    ReviewedMigrationRecovery,
+    rehearsed_plan_digest, InFlightMode, InFlightStatement, MigrationRehearsalReceipt,
+    ReviewedChangeCover, ReviewedMigrationDescriptor, ReviewedMigrationRecovery,
 };
 use registry_breg::package::{CompiledRegistryChange, CompiledRegistryChangeClass};
 use registry_platform_canonical_json::canonicalize_json;
 use registry_platform_yaml::LocalId;
-use sha2::{Digest, Sha256};
 
 use crate::safe_path::{SafeDir, SafeEntry, SafePathError};
 use crate::{
@@ -55,6 +57,10 @@ pub(crate) struct DraftRequest<'a> {
 pub(crate) struct Drafted {
     pub directory: String,
     pub covers: Vec<ReviewedChangeCover>,
+    /// Proposal Actions whose `inFlight` mode the author must choose.
+    pub in_flight_to_choose: Vec<String>,
+    /// Authoring warnings about open Proposals activation would block.
+    pub warnings: Vec<registry_platform_yaml::Diagnostic>,
     pub plan_digest: String,
     pub prior_package_digest: String,
     pub final_schema_fingerprint: String,
@@ -141,6 +147,12 @@ pub(crate) fn run(
         baseline.package_digest(),
     );
     let covers = plan_covers(&changes.changes).map_err(|refusal| cover_failure(&refusal))?;
+    let (in_flight, warnings) = in_flight_placeholders(classify_in_flight(
+        baseline.migration_baseline(),
+        &compiled,
+        &changes.changes,
+        &[],
+    ));
 
     // A fresh install of the same project measures the fingerprint and
     // PostgreSQL major the receipt records, the way `test --fingerprint-only`
@@ -178,6 +190,7 @@ pub(crate) fn run(
         &module,
         &id,
         &covers,
+        &in_flight,
         &Measured {
             prior_package_digest: baseline.package_digest(),
             prior_schema_fingerprint: baseline.schema_fingerprint(),
@@ -199,6 +212,11 @@ pub(crate) fn run(
     Ok(Drafted {
         directory: relative_directory(&module, &id),
         covers,
+        in_flight_to_choose: in_flight
+            .iter()
+            .map(|statement| statement.action.clone())
+            .collect(),
+        warnings,
         plan_digest: documents.plan_digest,
         prior_package_digest: baseline.package_digest().to_owned(),
         final_schema_fingerprint: measurement.schema_fingerprint,
@@ -269,6 +287,35 @@ fn plan_covers(
         .collect())
 }
 
+/// One placeholder statement for every Proposal Action whose change needs a
+/// statement, so the author chooses each mode and none is assumed, and the
+/// warnings for Actions activation would block.
+fn in_flight_placeholders(
+    decisions: std::collections::BTreeMap<String, InFlightDecision>,
+) -> (
+    Vec<InFlightStatement>,
+    Vec<registry_platform_yaml::Diagnostic>,
+) {
+    let mut statements = Vec::new();
+    let mut warnings = Vec::new();
+    for (action, decision) in decisions {
+        match decision {
+            InFlightDecision::Refused(InFlightRefusal::StatementRequired { .. }) => {
+                statements.push(InFlightStatement {
+                    action,
+                    mode: InFlightMode::ChooseCarryOrSupersede,
+                    revisions: None,
+                });
+            }
+            InFlightDecision::BlockReviewAuthorityAbsent { authority } => {
+                warnings.push(review_authority_absent_warning(&action, &authority));
+            }
+            _ => {}
+        }
+    }
+    (statements, warnings)
+}
+
 fn cover_failure(refusal: &CoverRefusal) -> FailureReport {
     match refusal {
         CoverRefusal::NothingToReview => candidate_failure(
@@ -306,6 +353,7 @@ fn build_documents(
     module: &str,
     id: &str,
     covers: &[ReviewedChangeCover],
+    in_flight: &[InFlightStatement],
     measured: &Measured<'_>,
 ) -> Result<Documents, String> {
     let directory = relative_directory(module, id);
@@ -313,6 +361,7 @@ fn build_documents(
         id: id.to_owned(),
         change_class: CompiledRegistryChangeClass::AccessOrDisclosureChange,
         covers: covers.to_vec(),
+        in_flight: in_flight.to_vec(),
         recovery: ReviewedMigrationRecovery::ExactTargetResume,
         lock_timeout_ms: LOCK_TIMEOUT_MILLISECONDS,
         statement_timeout_ms: STATEMENT_TIMEOUT_MILLISECONDS,
@@ -324,7 +373,11 @@ fn build_documents(
         history: None,
     };
     let descriptor_bytes = canonical_bytes(&descriptor)?;
-    let plan_digest = sha256_digest(&descriptor_bytes);
+    let plan_digest = rehearsed_plan_digest(
+        serde_json::to_value(&descriptor)
+            .map_err(|_| "the drafted document does not serialize".to_owned())?,
+    )
+    .map_err(|_| "the drafted document does not canonicalize".to_owned())?;
     let receipt = MigrationRehearsalReceipt {
         prior_package_digest: measured.prior_package_digest.to_owned(),
         prior_schema_fingerprint: measured.prior_schema_fingerprint.to_owned(),
@@ -354,16 +407,6 @@ fn canonical_bytes(document: &impl serde::Serialize) -> Result<Vec<u8>, String> 
     let value = serde_json::to_value(document)
         .map_err(|_| "the drafted document does not serialize".to_owned())?;
     canonicalize_json(&value).map_err(|_| "the drafted document does not canonicalize".to_owned())
-}
-
-fn sha256_digest(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut text = String::with_capacity(71);
-    text.push_str("sha256:");
-    for byte in digest {
-        text.push_str(&format!("{byte:02x}"));
-    }
-    text
 }
 
 /// The migration directory's path under `output`, checked before anything is
@@ -497,6 +540,15 @@ mod tests {
     const FINAL_FINGERPRINT: &str =
         "sha256:3333333333333333333333333333333333333333333333333333333333333333";
 
+    fn sha256_digest(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        let mut text = String::from("sha256:");
+        for byte in Sha256::digest(bytes) {
+            text.push_str(&format!("{byte:02x}"));
+        }
+        text
+    }
+
     fn change(
         class: CompiledRegistryChangeClass,
         code: CompiledRegistryChangeCode,
@@ -575,7 +627,7 @@ mod tests {
     fn descriptor_bytes_are_canonical_and_the_receipt_binds_their_digest() {
         let covers = plan_covers(&[access_change("alpha")]).expect("draftable");
         let documents =
-            build_documents("core", "widen", &covers, &measured()).expect("documents build");
+            build_documents("core", "widen", &covers, &[], &measured()).expect("documents build");
 
         let descriptor: serde_json::Value =
             serde_json::from_slice(&documents.descriptor).expect("descriptor is JSON");
@@ -608,10 +660,45 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_writes_an_unchosen_in_flight_placeholder_the_receipt_does_not_bind() {
+        let covers = plan_covers(&[access_change("alpha")]).expect("draftable");
+        let placeholder = [InFlightStatement {
+            action: "correct-name".to_owned(),
+            mode: InFlightMode::ChooseCarryOrSupersede,
+            revisions: None,
+        }];
+        let documents = build_documents("core", "widen", &covers, &placeholder, &measured())
+            .expect("documents build");
+        let mut descriptor: serde_json::Value =
+            serde_json::from_slice(&documents.descriptor).expect("descriptor is JSON");
+        assert_eq!(
+            descriptor["inFlight"],
+            serde_json::json!([{"action": "correct-name", "mode": "choose-carry-or-supersede"}])
+        );
+        // Choosing the mode after the rehearsal keeps the receipt valid.
+        descriptor["inFlight"][0]["mode"] = serde_json::json!("carry");
+        assert_eq!(
+            rehearsed_plan_digest(descriptor.clone()).expect("digests"),
+            documents.plan_digest
+        );
+        descriptor
+            .as_object_mut()
+            .expect("descriptor is an object")
+            .remove("inFlight");
+        assert_eq!(
+            documents.plan_digest,
+            sha256_digest(&canonicalize_json(&descriptor).expect("canonicalizes")),
+            "the receipt binds the descriptor without its statement"
+        );
+    }
+
+    #[test]
     fn a_draft_is_deterministic() {
         let covers = plan_covers(&[access_change("alpha")]).expect("draftable");
-        let first = build_documents("core", "widen", &covers, &measured()).expect("first builds");
-        let second = build_documents("core", "widen", &covers, &measured()).expect("second builds");
+        let first =
+            build_documents("core", "widen", &covers, &[], &measured()).expect("first builds");
+        let second =
+            build_documents("core", "widen", &covers, &[], &measured()).expect("second builds");
         assert_eq!(first.descriptor, second.descriptor);
         assert_eq!(first.receipt, second.receipt);
     }

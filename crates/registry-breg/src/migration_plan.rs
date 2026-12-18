@@ -42,6 +42,8 @@ use crate::package::{
     CompiledRegistryChangeTarget,
 };
 
+pub mod in_flight;
+
 #[cfg(feature = "tooling")]
 const MAX_DESCRIPTOR_BYTES: usize = 1024 * 1024;
 #[cfg(feature = "tooling")]
@@ -349,6 +351,18 @@ mod members {
         Digest::deserialize(deserializer).map(Digest::into_string)
     }
 
+    pub(super) fn optional_unique_digests<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Vec<String>>, D::Error> {
+        registry_platform_yaml::UniqueList::<Digest>::deserialize(deserializer).map(|list| {
+            Some(
+                list.into_iter()
+                    .map(Digest::into_string)
+                    .collect::<Vec<_>>(),
+            )
+        })
+    }
+
     pub(super) fn unique_ids<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
     where
         D: Deserializer<'de>,
@@ -428,6 +442,11 @@ pub struct ReviewedMigrationDescriptor {
     #[cfg_attr(feature = "schema", schemars(with = "ReviewedMigrationChangeClass"))]
     pub change_class: CompiledRegistryChangeClass,
     pub covers: Vec<ReviewedChangeCover>,
+    /// What the successor does with open Proposals on each Action whose
+    /// authority over submitted work changes. Absent when no covered change
+    /// needs a statement.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub in_flight: Vec<InFlightStatement>,
     pub recovery: ReviewedMigrationRecovery,
     /// The document member `lockTimeoutMilliseconds`.
     #[serde(
@@ -565,6 +584,46 @@ impl From<&CompiledRegistryChange> for ReviewedChangeCover {
             target: change.target.clone(),
         }
     }
+}
+
+/// One reviewed statement about the open Proposals on one Action.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct InFlightStatement {
+    #[serde(deserialize_with = "members::local_id")]
+    #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
+    pub action: String,
+    pub mode: InFlightMode,
+    /// With `supersede`, the frozen Action revisions it ends. Without it,
+    /// `supersede` ends every open Proposal on the Action.
+    #[serde(
+        default,
+        deserialize_with = "members::optional_unique_digests",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            with = "Option<registry_platform_yaml::UniqueList<registry_platform_yaml::Digest>>"
+        )
+    )]
+    pub revisions: Option<Vec<String>>,
+}
+
+/// What a successor does with the open Proposals on an Action.
+/// `choose-carry-or-supersede` is the placeholder `bregctl migration draft`
+/// writes; every check refuses it until the author picks a mode.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum InFlightMode {
+    /// Keep open Proposals and decide them under the new rule.
+    Carry,
+    /// End open Proposals with the operator cancel.
+    Supersede,
+    /// No mode chosen yet.
+    ChooseCarryOrSupersede,
 }
 
 /// How an interrupted activation of the reviewed plan is recovered.
@@ -1046,6 +1105,8 @@ pub(crate) struct PreparedReviewedMigrationPlan {
     pub descriptor_paths: Vec<String>,
     pub files: BTreeMap<String, Vec<u8>>,
     pub statement_count: usize,
+    /// Every descriptor's `inFlight` statements, one per Action.
+    pub in_flight: Vec<InFlightStatement>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1085,6 +1146,28 @@ pub enum ReviewedMigrationError {
         "the reviewed migration cannot write the blind-index column of field `{field_id}` on Record type `{entity_id}`; only the engine derives its digests"
     )]
     BlindIndexWrite { entity_id: String, field_id: String },
+    /// The `inFlight` statements do not match the Proposal Actions whose
+    /// authority over submitted work changes, each refusal keyed by Action.
+    #[error("the reviewed migration's in-flight statements are refused for {} Action(s)", refusals.len())]
+    InFlight {
+        refusals: Vec<(String, in_flight::InFlightRefusal)>,
+    },
+}
+
+/// The `planDigest` a rehearsal receipt binds for a descriptor's JSON. The
+/// receipt binds the canonical JSON, so reformatting the authored file never
+/// invalidates its rehearsal. `inFlight` is left out: it decides what
+/// activation does with open Proposals, not the plan the rehearsal ran, so
+/// the author can choose it after `bregctl migration draft` measured the
+/// plan.
+#[cfg(feature = "tooling")]
+pub fn rehearsed_plan_digest(
+    mut descriptor: serde_json::Value,
+) -> Result<String, registry_platform_canonical_json::JcsError> {
+    if let Some(members) = descriptor.as_object_mut() {
+        members.remove("inFlight");
+    }
+    Ok(digest(&canonicalize_json(&descriptor)?))
 }
 
 #[cfg(feature = "tooling")]
@@ -1131,15 +1214,25 @@ pub(crate) fn prepare_reviewed_migration_plan(
         }
     }
     let validated = validate_reviewed_migration_plan(&descriptor_paths, &files, bindings)?;
+    let mut in_flight = Vec::new();
+    let mut stated = BTreeSet::new();
     for (source, migration) in sources.iter().zip(validated.migrations()) {
         if source.module_id != migration.module_id {
             return Err(ReviewedMigrationError::Descriptor);
+        }
+        for statement in &migration.descriptor.in_flight {
+            // One statement per Action across the whole plan.
+            if !stated.insert(statement.action.clone()) {
+                return Err(ReviewedMigrationError::Descriptor);
+            }
+            in_flight.push(statement.clone());
         }
     }
     Ok(PreparedReviewedMigrationPlan {
         descriptor_paths,
         files,
         statement_count: validated.statement_count(),
+        in_flight,
     })
 }
 
@@ -1197,12 +1290,8 @@ pub(crate) fn validate_reviewed_migration_plan(
                 &Expect::one(&MIGRATION_DESCRIPTOR_FORMAT),
             )
             .map_err(|_| ReviewedMigrationError::Descriptor)?;
-        // The receipt binds the descriptor's canonical JSON, so reformatting
-        // the authored file never invalidates its rehearsal.
-        let plan_digest = digest(
-            &canonicalize_json(&decoded.document.to_json_value())
-                .map_err(|_| ReviewedMigrationError::Descriptor)?,
-        );
+        let plan_digest = rehearsed_plan_digest(decoded.document.to_json_value())
+            .map_err(|_| ReviewedMigrationError::Descriptor)?;
         if !migration_id_collision_diagnostics(&decoded.value, &decoded.document).is_empty() {
             return Err(ReviewedMigrationError::Descriptor);
         }
@@ -1627,6 +1716,18 @@ pub fn check_migration_descriptor(
             None
         }
     };
+    for (index, statement) in descriptor.in_flight.iter().enumerate() {
+        if statement.mode == InFlightMode::ChooseCarryOrSupersede {
+            diagnostics.push(document.diagnostic_at_value(
+                Severity::Error,
+                "breg.migration.in-flight-mode-unchosen",
+                &format!("/inFlight/{index}/mode"),
+                "the `inFlight` mode is the placeholder `bregctl migration draft` writes",
+                "Choose `carry` to keep open Proposals under the new rule, or `supersede` to \
+                 end them with the operator cancel.",
+            ));
+        }
+    }
     for problem in descriptor_problems(&descriptor, base.as_deref()) {
         diagnostics.push(diagnostic_near(
             document,
@@ -1670,6 +1771,51 @@ struct DescriptorProblem {
     pointer: String,
     message: String,
     action: &'static str,
+}
+
+/// Every reason the `inFlight` statements are refused on their own: an
+/// empty list, a second statement for one Action, and `revisions` with
+/// anything but `supersede`. The unchosen draft placeholder is refused by
+/// [`check_migration_descriptor`] and by the package's classification,
+/// which names the change it must decide.
+#[cfg(feature = "tooling")]
+fn in_flight_shape_problems(statements: &[InFlightStatement]) -> Vec<DescriptorProblem> {
+    let mut problems = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (index, statement) in statements.iter().enumerate() {
+        if !seen.insert(statement.action.as_str()) {
+            problems.push(DescriptorProblem {
+                code: "breg.migration.in-flight-duplicate-action",
+                pointer: format!("/inFlight/{index}/action"),
+                message: "`inFlight` already has a statement for this Action".to_owned(),
+                action: "Keep one statement per Action.",
+            });
+        }
+        if statement.revisions.is_some() && statement.mode != InFlightMode::Supersede {
+            problems.push(DescriptorProblem {
+                code: "breg.migration.in-flight-revisions-without-supersede",
+                pointer: format!("/inFlight/{index}/revisions"),
+                message: "`revisions` names the frozen Action revisions a `supersede` ends, so \
+                          it is accepted with `mode: supersede` only"
+                    .to_owned(),
+                action: "Remove `revisions`, or state `mode: supersede`.",
+            });
+        }
+        if statement
+            .revisions
+            .as_ref()
+            .is_some_and(|revisions| revisions.is_empty())
+        {
+            problems.push(DescriptorProblem {
+                code: "breg.migration.in-flight-revisions-empty",
+                pointer: format!("/inFlight/{index}/revisions"),
+                message: "`revisions` names at least one frozen Action revision".to_owned(),
+                action: "Name the revisions to end, or remove `revisions` to end every open \
+                         Proposal on the Action.",
+            });
+        }
+    }
+    problems
 }
 
 /// Every reason the descriptor's own content is refused. With `base`, the
@@ -1727,6 +1873,14 @@ fn descriptor_problems(
             "/covers".to_owned(),
             "`covers` must be sorted and name each change once".to_owned(),
             "Sort the covers by code and then target, and remove repeats.",
+        );
+    }
+    for problem in in_flight_shape_problems(&descriptor.in_flight) {
+        refuse(
+            problem.code,
+            problem.pointer,
+            problem.message,
+            problem.action,
         );
     }
     if descriptor.steps.is_empty() && !metadata_only {

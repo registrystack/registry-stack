@@ -72,6 +72,7 @@ impl ReviewFixture {
             id: "read-label".into(),
             change_class: CompiledRegistryChangeClass::AccessOrDisclosureChange,
             covers,
+            in_flight: Vec::new(),
             recovery: ReviewedMigrationRecovery::ExactTargetResume,
             history: None,
             lock_timeout_ms: 1000,
