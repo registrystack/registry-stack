@@ -6481,15 +6481,22 @@ async fn a_records_swap_refuses_to_move_an_occupied_resource_between_pools() {
 }
 
 #[tokio::test]
-async fn a_records_swap_whose_acknowledgment_was_lost_is_read_back() {
+async fn a_records_swap_whose_acknowledgment_was_lost_is_unacknowledged() {
     let fx = fixture().await;
 
-    // A swap that took effect is answered as committed once read back.
+    // A swap writes no row of its own, so one that took effect cannot be
+    // told from a later swap: it is reported unacknowledged, never refused,
+    // and the operator reruns it.
     fx.store.lose_next_commit_acknowledgment();
-    fx.store
+    let error = fx
+        .store
         .replace_facts(SCHEDULING_ID, &records_without(&["station-2"]))
         .await
-        .expect("a swap read back as committed commits");
+        .expect_err("a swap that moved the revision is of unknown outcome");
+    assert!(
+        matches!(error, StoreError::Unacknowledged),
+        "the moved revision is reported as unacknowledged: {error}"
+    );
     let (standing, _) = fx.store.facts().await.expect("the records are readable");
     assert_eq!(
         standing.pool("two-counter").map(|pool| pool.members.len()),
@@ -12009,6 +12016,70 @@ async fn a_commitment_whose_outcome_cannot_be_read_back_is_recorded_unfinished()
 
     let (status, replayed) = fx
         .post("/v1/appointments", &fx.agent, "unknown-commit", body)
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{replayed}");
+}
+
+/// SCHEDULING-SEC-14: an unacknowledged commit is answered committed only on
+/// the attempt row it wrote, never on its transaction id alone. After a
+/// failover to a standby that never received the `COMMIT`, the promoted
+/// server can report the same id committed for another transaction; deleting
+/// the attempt before the read-back stands in for that server.
+#[tokio::test]
+async fn a_commitment_whose_attempt_is_missing_at_read_back_is_not_answered_committed() {
+    let fx = fixture().await;
+    let slot = first_slot(&fx, OFFERING, 300, 440).await;
+    let body = json!({"hold": null, "admission": admission(&fx, OFFERING, slot)});
+    let before = fx.capture.entries().len();
+    fx.store.lose_next_commit_acknowledgment();
+    fx.store
+        .interleave_before_next_read_back("DELETE FROM scheduling_attempts", Duration::ZERO);
+    let (status, problem) = fx
+        .post("/v1/appointments", &fx.agent, "lost-commit", body)
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{problem}");
+    let appended = fx.capture.entries().split_off(before);
+    assert!(
+        !appended
+            .iter()
+            .any(|entry| entry["record"]["outcome"] == "allowed"),
+        "a commit without its attempt row is never answered allowed: {appended:?}"
+    );
+}
+
+/// SCHEDULING-SEC-14: a read-back that cannot take its lock within the bound
+/// leaves the outcome unknown, so the commitment is recorded unfinished even
+/// though it took effect, and a retry under the same key replays it.
+#[tokio::test]
+async fn a_commitment_read_back_that_cannot_take_its_lock_is_recorded_unfinished() {
+    let fx = fixture().await;
+    let slot = first_slot(&fx, OFFERING, 300, 440).await;
+    let body = json!({"hold": null, "admission": admission(&fx, OFFERING, slot)});
+    let before = fx.capture.entries().len();
+    fx.store.lose_next_commit_acknowledgment();
+    let hold = Duration::from_secs(3);
+    fx.store.interleave_before_next_read_back(
+        "LOCK TABLE scheduling_attempts IN ACCESS EXCLUSIVE MODE",
+        hold,
+    );
+    let (status, problem) = fx
+        .post(
+            "/v1/appointments",
+            &fx.agent,
+            "locked-read-back",
+            body.clone(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{problem}");
+    let response = one_unfinished_response(
+        &fx.capture.entries().split_off(before),
+        "commitment.unfinished",
+    );
+    assert_eq!(response["operation"], "appointment.create");
+
+    tokio::time::sleep(hold).await;
+    let (status, replayed) = fx
+        .post("/v1/appointments", &fx.agent, "locked-read-back", body)
         .await;
     assert_eq!(status, StatusCode::CREATED, "{replayed}");
 }

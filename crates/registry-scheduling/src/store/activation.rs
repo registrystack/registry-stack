@@ -21,7 +21,7 @@ use uuid::Uuid;
 use super::{
     check_policy_publication, current_schema_in, lock_publication, mark_allocation_writer,
     publish_policy, refuse_combined_conflicts, refuse_pre_1_0_schema, PolicyPublication,
-    PostgresStore, StoreError, ACTIVATION_POSTURE_MIGRATION, MIGRATION_LOCK_KEY,
+    PostgresStore, StoreError, Witness, ACTIVATION_POSTURE_MIGRATION, MIGRATION_LOCK_KEY,
     SCHEDULING_MIGRATION, SCHEMA_VERSIONS,
 };
 
@@ -495,7 +495,8 @@ impl PostgresStore {
         .map_err(platform_error)?;
         // The activation takes every supply anchor, so its commit is read
         // back like a records swap when its acknowledgment is lost.
-        self.commit_publication(transaction).await?;
+        self.commit_publication(transaction, Witness::Activation(request.activation_id))
+            .await?;
         Ok(ActivationOutcome {
             activation,
             schema_versions_applied,

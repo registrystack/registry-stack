@@ -11,7 +11,7 @@ use crate::attendance::AttendanceObservation;
 
 use super::{
     check_grant_current, replay_stored_attempt, AttemptState, CapacityStatements, ClaimState,
-    CommitError, CommitOutcome, Commitment, PostgresStore, ReplayOutcome, StoreError,
+    CommitError, CommitOutcome, Commitment, PostgresStore, ReplayOutcome, StoreError, Witness,
 };
 
 const ATTENDANCE_WRITER_SETTING: &str = "registry_scheduling.attendance_writer";
@@ -138,9 +138,10 @@ impl PostgresStore {
                 .capture_attendance(&transaction, &observation, commitment.policy_revision)
                 .await?;
         }
+        let attempt_id = Uuid::new_v4();
         transaction
             .insert_attempt(
-                Uuid::new_v4(),
+                attempt_id,
                 &commitment,
                 &scope,
                 AttemptState::Completed,
@@ -149,7 +150,8 @@ impl PostgresStore {
                     .map_err(|_| StoreError::Corrupt)?,
             )
             .await?;
-        self.commit_capacity(transaction, Some(&commitment)).await?;
+        self.commit_capacity(transaction, Some(&commitment), Witness::Attempt(attempt_id))
+            .await?;
         Ok(CommitOutcome::Attendance(observation))
     }
 

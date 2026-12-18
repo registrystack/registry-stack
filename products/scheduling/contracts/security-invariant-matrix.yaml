@@ -279,11 +279,17 @@ invariants:
       replaced under it, or its idempotency key was refused as reused or
       expired, writes one response entry with the outcome unfinished and a
       closed reason, and never an authorization verdict. A capacity commit
-      that is not acknowledged is read back by its transaction identifier on
-      a separate connection that mutates nothing: one that took effect is
-      answered and recorded as committed, one that rolled back is recorded
-      commitment.failed, and one whose status cannot be read is recorded
-      commitment.unfinished, never failed. One that returns or is canceled
+      the server refused at ERROR severity rolled back. Any other that is not
+      acknowledged is read back on a separate connection that mutates nothing,
+      by the row only that writer wrote, never by its transaction identifier,
+      which a server promoted after failover can reuse: after a bounded wait
+      for the lock the commit held, a commitment whose attempt row (an
+      activation whose ledger row) is present is answered and recorded as
+      committed, one whose row is absent is recorded commitment.failed, and
+      one whose lock wait times out or whose row cannot be read is recorded
+      commitment.unfinished, never failed. A records swap writes no row of its
+      own, so it is never read back: a lost acknowledgment is reported
+      unacknowledged. One that returns or is canceled
       before it answers writes the commitment.unfinished response when its
       request handle is dropped. The match that selects between them is exhaustive,
       so a new outcome states its side. A replayed receipt, including one a
