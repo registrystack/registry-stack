@@ -217,6 +217,7 @@ Each [listed collection](../../configure/run-a-project-with-rstack-dev/#keep-sta
 `get` returns the value, version and optional `expiresAt` date, or `null` for a missing or expired entry.
 Pass the `next` cursor from `list` as `after` to continue in UTF-8 byte order.
 `StoreError` from `@registrystack/client/functions` carries `store.invalid-key`, `store.invalid-value`, `store.too-large` or `store.unavailable`.
+A value is at most 65,536 bytes of JSON text (`store.too-large`) and nests at most 100 levels of arrays and objects (`store.invalid-value`), checked before anything is sent, so every store refuses the same values.
 To test expiry or share state between handler calls, pass the same `memoryStore({ now })` as `store` to each `fakeContext` from `@registrystack/client/functions/testing`.
 
 {/* Evidence: clients/typescript/functions/store.ts StoreError, StoreCollection, storeCollection, memoryStore;
