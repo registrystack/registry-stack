@@ -1101,18 +1101,46 @@ impl<S: DeliverySeams> DeliveryWorker<S> {
     }
 
     /// Run until the shutdown watch closes or carries `true`.
-    pub async fn run(self, mut shutdown: watch::Receiver<bool>) {
+    pub async fn run(self, shutdown: watch::Receiver<bool>) {
         let service = self.service;
-        loop {
-            if *shutdown.borrow() {
-                return;
-            }
-            match service.deliver_once().await {
-                Ok(_) => service.seams().iteration_succeeded(),
-                Err(_) => service
+        run_poll_loop(
+            shutdown,
+            || service.deliver_once(),
+            || service.seams().iteration_succeeded(),
+            || {
+                service
                     .seams()
-                    .operational_event(DeliveryOperationalEvent::IterationFailed),
+                    .operational_event(DeliveryOperationalEvent::IterationFailed);
+            },
+        )
+        .await;
+    }
+}
+
+async fn run_poll_loop<F, Fut>(
+    mut shutdown: watch::Receiver<bool>,
+    mut deliver_once: F,
+    mut on_success: impl FnMut(),
+    mut on_failure: impl FnMut(),
+) where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<DeliveryOutcome, DeliveryError>>,
+{
+    loop {
+        if *shutdown.borrow() {
+            return;
+        }
+        let should_sleep = match deliver_once().await {
+            Ok(outcome) => {
+                on_success();
+                outcome == DeliveryOutcome::Idle
             }
+            Err(_) => {
+                on_failure();
+                true
+            }
+        };
+        if should_sleep {
             tokio::select! {
                 changed = shutdown.changed() => {
                     if changed.is_err() || *shutdown.borrow() {
@@ -2432,6 +2460,103 @@ mod tests {
                 )),
             "a failure before the claim transaction emits no transition code"
         );
+    }
+
+    #[tokio::test]
+    async fn worker_loop_drains_deliverable_work_without_poll_sleep() {
+        let outcomes = Arc::new(Mutex::new(std::collections::VecDeque::from([
+            Ok(DeliveryOutcome::Delivered),
+            Ok(DeliveryOutcome::RetryScheduled),
+            Ok(DeliveryOutcome::DeadLettered),
+            Ok(DeliveryOutcome::Delivered),
+            Ok(DeliveryOutcome::Delivered),
+            Ok(DeliveryOutcome::Idle),
+        ])));
+        let successes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let failures = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+        let started = Instant::now();
+        let outcomes_ref = Arc::clone(&outcomes);
+        let successes_ref = Arc::clone(&successes);
+        let failures_ref = Arc::clone(&failures);
+        run_poll_loop(
+            shutdown_rx,
+            || {
+                let outcome = outcomes_ref
+                    .lock()
+                    .expect("outcomes lock")
+                    .pop_front()
+                    .unwrap_or(Ok(DeliveryOutcome::Idle));
+                let tx = shutdown_tx.clone();
+                async move {
+                    if outcome == Ok(DeliveryOutcome::Idle) {
+                        let _ = tx.send(true);
+                    }
+                    outcome
+                }
+            },
+            || {
+                successes_ref.fetch_add(1, Ordering::Relaxed);
+            },
+            || {
+                failures_ref.fetch_add(1, Ordering::Relaxed);
+            },
+        )
+        .await;
+        let elapsed = started.elapsed();
+
+        assert_eq!(successes.load(Ordering::Relaxed), 6);
+        assert_eq!(failures.load(Ordering::Relaxed), 0);
+        assert!(
+            elapsed < WORKER_POLL_INTERVAL,
+            "5 back-to-back deliverable outcomes drained in {elapsed:?}, expected < {WORKER_POLL_INTERVAL:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn worker_loop_sleeps_poll_interval_after_idle_and_error() {
+        for first_outcome in [Ok(DeliveryOutcome::Idle), Err(DeliveryError::Unavailable)] {
+            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let second_call = Arc::new(tokio::sync::Notify::new());
+            let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+            let calls_ref = Arc::clone(&calls);
+            let second_ref = Arc::clone(&second_call);
+            let handle = tokio::spawn(run_poll_loop(
+                shutdown_rx,
+                move || {
+                    let index = calls_ref.fetch_add(1, Ordering::SeqCst);
+                    let second = Arc::clone(&second_ref);
+                    async move {
+                        if index == 0 {
+                            first_outcome
+                        } else {
+                            second.notify_one();
+                            Ok(DeliveryOutcome::Idle)
+                        }
+                    }
+                },
+                || {},
+                || {},
+            ));
+
+            // Immediately after Idle or Err, the worker must wait WORKER_POLL_INTERVAL
+            // rather than hot-spinning.
+            assert!(
+                tokio::time::timeout(WORKER_POLL_INTERVAL / 2, second_call.notified())
+                    .await
+                    .is_err(),
+                "worker must sleep after {first_outcome:?} before polling again"
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+            tokio::time::timeout(WORKER_POLL_INTERVAL * 2, second_call.notified())
+                .await
+                .expect("worker polls again after WORKER_POLL_INTERVAL");
+            shutdown_tx.send(true).expect("shutdown receiver alive");
+            handle.await.expect("worker loop joins");
+        }
     }
     #[test]
     fn default_proposal_replay_policy_preserves_existing_product_behavior() {

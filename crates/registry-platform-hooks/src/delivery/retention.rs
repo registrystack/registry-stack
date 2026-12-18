@@ -7,6 +7,7 @@ use registry_platform_dispatch::postgres::{
     prune_terminal, JobKey, JobTable, RetentionError, MAX_PRUNE_BATCH,
 };
 use tokio_postgres::Transaction;
+use uuid::Uuid;
 
 /// Return the shared SQL `WHERE` eligibility expression for terminal delivery
 /// metadata pruning against a cutoff expression.
@@ -61,6 +62,24 @@ pub fn terminal_delivery_eligibility(cutoff: &str) -> String {
 /// Returns [`RetentionError::Identifier`] for an invalid schema, and the
 /// value-free database cause (its SQLSTATE, never a row value or message) for
 /// a failed statement. The caller must roll back its transaction on error.
+fn delete_deliveries_sql(schema: &str) -> String {
+    format!(
+        "DELETE FROM {schema}.registry_webhook_deliveries AS delivery
+         USING unnest($1::uuid[], $2::text[]) AS target(event_id, compiled_delivery_id)
+         WHERE delivery.event_id = target.event_id
+           AND delivery.compiled_delivery_id = target.compiled_delivery_id"
+    )
+}
+
+fn delete_unreferenced_outbox_sql(schema: &str) -> String {
+    format!(
+        "DELETE FROM {schema}.registry_outbox AS outbox
+         WHERE outbox.event_id = ANY($1::uuid[])
+           AND NOT EXISTS (SELECT 1 FROM {schema}.registry_webhook_deliveries AS delivery
+                           WHERE delivery.event_id = outbox.event_id)"
+    )
+}
+
 pub async fn prune_terminal_deliveries(
     transaction: &Transaction<'_>,
     schema: &str,
@@ -92,22 +111,27 @@ pub async fn prune_terminal_deliveries(
         .map(|row| JobKey::new(row.get(0), row.get::<_, String>(1)))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| RetentionError::Identifier)?;
-    let deleted = prune_terminal(transaction, &table, &keys, before).await?;
-    for key in &deleted {
-        transaction.execute(&format!(
-            "DELETE FROM {schema}.registry_webhook_deliveries WHERE event_id=$1 AND compiled_delivery_id=$2"
-        ), &[&key.id(), &key.part()]).await?;
-        transaction
-            .execute(
-                &format!(
-                    "DELETE FROM {schema}.registry_outbox AS outbox WHERE event_id=$1
-             AND NOT EXISTS (SELECT 1 FROM {schema}.registry_webhook_deliveries AS delivery
-                             WHERE delivery.event_id=outbox.event_id)"
-                ),
-                &[&key.id()],
-            )
-            .await?;
+    if keys.is_empty() {
+        return Ok(0);
     }
+    let deleted = prune_terminal(transaction, &table, &keys, before).await?;
+    if deleted.is_empty() {
+        return Ok(0);
+    }
+    let event_ids: Vec<Uuid> = deleted.iter().map(JobKey::id).collect();
+    let delivery_ids: Vec<&str> = deleted.iter().map(JobKey::part).collect();
+    transaction
+        .execute(&delete_deliveries_sql(schema), &[&event_ids, &delivery_ids])
+        .await?;
+    let mut unique_event_ids = event_ids;
+    unique_event_ids.sort_unstable();
+    unique_event_ids.dedup();
+    transaction
+        .execute(
+            &delete_unreferenced_outbox_sql(schema),
+            &[&unique_event_ids],
+        )
+        .await?;
     Ok(deleted.len() as u64)
 }
 
@@ -424,6 +448,18 @@ mod tests {
             assert!(!predicate.contains(other));
             assert!(!predicate.contains("delivered_at"));
         }
+    }
+
+    #[test]
+    fn set_based_retention_delete_statements_qualify_schema_and_use_array_parameters() {
+        let deliveries = super::delete_deliveries_sql("registry_internal");
+        assert!(deliveries.contains("DELETE FROM registry_internal.registry_webhook_deliveries"));
+        assert!(deliveries.contains("USING unnest($1::uuid[], $2::text[])"));
+        let outbox = super::delete_unreferenced_outbox_sql("registry_internal");
+        assert!(outbox.contains("DELETE FROM registry_internal.registry_outbox AS outbox"));
+        assert!(outbox.contains("outbox.event_id = ANY($1::uuid[])"));
+        assert!(outbox
+            .contains("NOT EXISTS (SELECT 1 FROM registry_internal.registry_webhook_deliveries"));
     }
 
     #[tokio::test]
