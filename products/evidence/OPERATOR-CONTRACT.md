@@ -61,7 +61,12 @@ tombstone only suspends and no source change reinstates. The
 `evidence credential-status` commands let a stated operator suspend, revoke or
 reinstate, recording only keyed operator and case references. The identity is
 stated, not verified, so access to the runtime file, its secrets and the status
-database login is access to these commands. A reconciliation run
+database login is access to these commands. The operator routes under
+`/v1/operator/credential-status/` make the same single-entry changes for a
+person through a client listed in `credentialStatus.operatorClients`, under
+the verified subject. Evidence checks no per-route scope there, so a listed
+client must be one the identity provider grants only to the people allowed
+to change status. A reconciliation run
 (`evidence credential-status reconcile`) compares one requirement's entries
 with a complete extract the deployment delivers, only suspends, stops at the
 mapping's `maximumChangePercent` guard, removes the extract on every exit, and

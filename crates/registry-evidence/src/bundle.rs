@@ -4206,6 +4206,34 @@ fn credential_status_binding_findings(
             "Add the publisher with its hmacSha256KeyRef to credentialStatus.hookSources in the runtime file, or remove sourceChanges from the requirement.",
         );
     }
+    for (index, client) in status.operator_clients.iter().enumerate() {
+        let declared_human = bundle
+            .authentication
+            .oidc
+            .issuers
+            .iter()
+            .any(|(_, issuer)| {
+                issuer
+                    .core
+                    .client_actor_kinds
+                    .as_ref()
+                    .is_some_and(|kinds| {
+                        kinds.get().0.get(client)
+                            == Some(&registry_platform_config::DeclaredActorKind::Human)
+                    })
+            });
+        if declared_human {
+            continue;
+        }
+        find(
+            "evidence.runtime.status-operator-not-human",
+            format!("/credentialStatus/operatorClients/{index}"),
+            invalid_artifact(
+                "an operator client must be declared human in the clientActorKinds of an issuer that admits it",
+            ),
+            "Declare the client human under clientActorKinds of the issuer that admits it in the bundle, or remove it from operatorClients.",
+        );
+    }
 }
 
 /// Prove the configured file provider's root before opening runtime secrets.

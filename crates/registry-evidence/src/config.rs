@@ -2873,10 +2873,18 @@ pub struct CredentialStatusRuntimeConfig {
     /// mounted and only operators change status.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hook_sources: Vec<HookSourceConfig>,
+    /// The OAuth clients admitted to the credential status operator routes.
+    /// Each must be declared human by an issuer that admits it, so only a
+    /// person reaches them. Empty, the operator routes are not mounted.
+    #[serde(default, skip_serializing_if = "<[ExternalId]>::is_empty")]
+    pub operator_clients: UniqueList<ExternalId>,
 }
 
 /// The most publishers one `credentialStatus.hookSources` list names.
 pub const MAXIMUM_HOOK_SOURCES: usize = 16;
+
+/// The most clients `credentialStatus.operatorClients` names.
+pub const MAXIMUM_OPERATOR_CLIENTS: usize = 16;
 
 /// One publisher of signed source changes and the Standard Webhooks keys it
 /// signs with.
@@ -3035,6 +3043,14 @@ impl CredentialStatusRuntimeConfig {
                 "/credentialStatus/hookSources",
                 ConfigError::Invalid("credentialStatus.hookSources names at most 16 publishers"),
                 "List at most 16 publishers under hookSources.",
+            ));
+        }
+        if self.operator_clients.len() > MAXIMUM_OPERATOR_CLIENTS {
+            findings.push(RuntimeFinding::at_key(
+                RUNTIME_CREDENTIAL_STATUS_CODE,
+                "/credentialStatus/operatorClients",
+                ConfigError::Invalid("credentialStatus.operatorClients names at most 16 clients"),
+                "List at most 16 operator clients.",
             ));
         }
         for (index, source) in self.hook_sources.iter().enumerate() {

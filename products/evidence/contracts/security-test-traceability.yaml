@@ -1043,3 +1043,9 @@ entries:
       - {file: crates/registry-evidence/tests/status_reconciliation.rs, name: run_decisions_act_only_on_entries_the_run_left_suspended}
       - {file: crates/registry-evidence/tests/status_operator.rs, name: reconciliation_reaches_neither_valid_nor_revoked_from_any_state}
       - {file: crates/registry-evidence/src/status/transition.rs, name: reconciliation_never_revokes}
+  - id: sec-status-operator-routes-admit-people
+    tests:
+      - {file: crates/registry-evidence/src/status_operator_routes.rs, name: a_client_is_admitted_only_from_the_issuer_that_declares_it_human}
+      - {file: crates/registry-evidence/src/status_operator_route_tests.rs, name: only_a_person_through_a_listed_operator_client_is_admitted}
+      - {file: crates/registry-evidence/src/status_operator_route_tests.rs, name: without_operator_clients_the_routes_are_unknown}
+      - {file: crates/registry-evidence/tests/cli.rs, name: an_operator_client_must_be_declared_human}

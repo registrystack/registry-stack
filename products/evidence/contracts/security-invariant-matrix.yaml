@@ -528,4 +528,8 @@ cross_cutting:
     threat: A reconciliation run, by absence or by a mapped value, revokes an entry or moves a revoked or suspended entry back to valid.
     enforcement: The transition table refuses reconciliation provenance any move to valid or to revoked from every state. A run suspends a valid entry for a record mapped to suspended or revoked, or for an absent subject; a record mapped to valid records an observation for the pending list and lifts nothing. Revoked entries are not live and a run never reads them. Only a person's run decision, through the operator layer with an operator and a case reference, confirms a revocation or reinstates an absence.
     negative_test: sec-status-extract-absence-never-unrevokes
+  status_operator_routes_admit_people:
+    threat: A service, an agent, or a person through an unlisted client changes a credential's status over HTTP, or a client admitted by one issuer is reached through a token from another issuer that claims the same client and a human kind.
+    enforcement: The operator routes are mounted only when credentialStatus.operatorClients lists a client, and startup and check refuse a listed client that no issuer's clientActorKinds declares human. Each request verifies the bearer, then admits it only when its settled actor kind is human and its client is listed and declared human by the issuer that verified it; any other caller is refused with evidence.denied after one authorization refusal record, before the ledger is read. The verified subject, never a stated reference, is the operator the ledger and the audit record.
+    negative_test: sec-status-operator-routes-admit-people
 fixture_index: ../fixtures/conformance/coverage-matrix.yaml

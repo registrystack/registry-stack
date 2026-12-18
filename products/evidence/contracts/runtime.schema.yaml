@@ -474,6 +474,17 @@ properties:
         maxItems: 16
         items:
           $ref: '#/$defs/HookSource'
+      operatorClients:
+        description: >-
+          The OAuth clients admitted to the credential status operator routes under
+          `/v1/operator/credential-status/`. Each must be declared `human` in the
+          `clientActorKinds` of an issuer that admits it; startup and `check` refuse the
+          deployment otherwise. Absent or empty, the routes are not mounted.
+        type: array
+        maxItems: 16
+        uniqueItems: true
+        items:
+          $ref: '#/$defs/ExternalId'
   outboundTls:
     description: >-
       Groups outbound TLS trust for calls to configured sources; it can add private certificate

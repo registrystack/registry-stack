@@ -7735,11 +7735,11 @@
       "description": "Evidence frozen Version 1 contract and configuration schemas, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/runtime.schema.yaml",
-        "sha256": "deb87c773249e47f789d96f0fc160a9486b01ff5617c3278b62cfda4c0652a55"
+        "sha256": "b86e182028f53d403becf546f0be67ab9be5a9bfc48a17ca67a447d66b0746e8"
       },
       "artifact": {
         "path": "products/evidence/contracts/runtime.schema.yaml",
-        "sha256": "deb87c773249e47f789d96f0fc160a9486b01ff5617c3278b62cfda4c0652a55",
+        "sha256": "b86e182028f53d403becf546f0be67ab9be5a9bfc48a17ca67a447d66b0746e8",
         "mediaType": "application/yaml"
       }
     },

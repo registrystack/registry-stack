@@ -253,14 +253,20 @@ fn build_app_with_tracker_at(
             post(source_change).fallback(source_change_method_not_allowed),
         );
     }
-    let routes = routes
+    // The operator routes exist only while the runtime file lists operator
+    // clients and the ledger is open. Unmounted, their paths are unknown.
+    let operator_routes = crate::status_operator_routes::status_operator_routes(&state.runtime);
+    let mut routes = routes
         .fallback(unknown_route)
         .method_not_allowed_fallback(unknown_route)
-        .with_state(state)
-        .layer(from_fn_with_state(
-            authentication_challenge,
-            attach_authentication_challenge,
-        ));
+        .with_state(state);
+    if let Some(operator_routes) = operator_routes {
+        routes = routes.merge(operator_routes);
+    }
+    let routes = routes.layer(from_fn_with_state(
+        authentication_challenge,
+        attach_authentication_challenge,
+    ));
     let metrics = Arc::new(
         Metrics::new(rate_limiter, source_diagnostics)
             .with_declared_scope(declared_scope)
@@ -1278,7 +1284,7 @@ struct JwtVcIssuerMetadata<'a> {
     jwks_uri: String,
 }
 
-async fn unknown_route(request: Request<Body>) -> Response {
+pub(crate) async fn unknown_route(request: Request<Body>) -> Response {
     problem_response(
         PlainCode::ResourceNotFound,
         "unknown-route",
@@ -1364,7 +1370,7 @@ fn parse_evidence_request_batch(bytes: &[u8]) -> Result<EvidenceRequestBatch, Pl
 /// repeated, unreadable or misshapen one is a malformed credential. A value too
 /// short to carry the scheme is misshapen only when it is the start of
 /// `Bearer`, and otherwise names some other scheme.
-fn bearer_token(headers: &HeaderMap) -> Result<&str, FailedCheck> {
+pub(crate) fn bearer_token(headers: &HeaderMap) -> Result<&str, FailedCheck> {
     let mut values = headers.get_all(AUTHORIZATION).iter();
     let value = values.next().ok_or(FailedCheck::CredentialMissing)?;
     if values.next().is_some() {
@@ -1428,7 +1434,10 @@ fn remaining(limit: Duration, started: Instant) -> Option<Duration> {
     limit.checked_sub(started.elapsed())
 }
 
-fn runtime_failure_response(failure: RuntimeFailure, operation: &OperationId) -> Response {
+pub(crate) fn runtime_failure_response(
+    failure: RuntimeFailure,
+    operation: &OperationId,
+) -> Response {
     let mut response = answer(failure.kind, failure.category(), operation);
     if let Some(scope) = failure.declared_scope {
         response.extensions_mut().insert(scope);
@@ -1484,7 +1493,7 @@ pub(crate) fn problem_response(
 /// The check rides in the response extensions with the code and category. The
 /// observation layer counts and logs it. Only the development layer can add it
 /// to the public problem body.
-fn refusal_response(
+pub(crate) fn refusal_response(
     code: RefusalCode,
     category: &'static str,
     check: FailedCheck,
