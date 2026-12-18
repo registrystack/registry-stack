@@ -203,6 +203,9 @@ An Action is unchanged when this release computes the same definition revision f
 Open Proposals on an unchanged Action keep their state across the activation, even when an earlier release stored a different revision string for them, and a draft takes the current revision.
 Activating a package that changes an Action marks its open submitted Proposals `package-changed`, closes their queued or blocked application jobs, and withdraws their open Reviews in the same transaction.
 The block stays: a later activation never lifts it, even one that restores the Action, so the requester must Rebase and Submit (or Cancel).
+Each Proposal an activation newly blocks advances its revision and emits one `proposal.blocked` lifecycle event with authority kind `system`; a hook without a `transitions` filter receives it.
+`plan` and `apply` refuse with `apply.proposals.event-destination-required` when such a Proposal's Action has a `url` hook that receives `blocked` and the runtime configuration binds no destination for it; nothing changes.
+When the requester cannot act, an operator can end a blocked submitted Proposal with [`bregctl review-recovery cancel-proposal`](../../operate/breg-changes/#cancel-a-blocked-proposal-as-an-operator).
 `plan` and `apply` refuse with `apply.proposals.recovery-required` when the activation would block open Proposals and no access profile holds both Get and Cancel on their Action, or when it removes an Action, or takes it out of Proposal mode, while any of its Proposals are open.
 `bregctl review-recovery resubmit` and `retry-application` refuse Proposals blocked by `package-changed` or `application-refused`.
 Track affected jobs via the `breg_proposal_application_blocked_jobs` metric.
@@ -220,7 +223,9 @@ To stop a submitted Proposal after a mandate ends, a caller with Cancel authorit
 
 {/* Evidence: crates/registry-breg/src/review_store.rs PUBLIC_REFUSAL_CODES, public_refusal_code;
     crates/registry-breg/src/lifecycle.rs proposal_status_and_turn_follow_the_exhaustive_lifecycle_table;
-    crates/registry-breg/src/review_recovery.rs PackageChanged;
+    crates/registry-breg/src/review_recovery.rs PackageChanged, cancel_proposal;
+    crates/registry-breg/src/proposal_retention.rs mark_incompatible_proposals, blocked_event_destinations_bound;
+    crates/registry-breg/tests/postgres_proposal_hooks.rs activation_records_one_blocked_event_that_an_unfiltered_hook_receives;
     crates/registry-breg/src/metrics.rs breg_proposal_application_blocked_jobs;
     crates/registry-breg/src/problem.rs proposal.rejected, proposal.submission-expired, action.guard-failed;
     crates/registry-breg/tests/support/postgres_acting_for.rs real_postgres_acting_for_system_apply_after_the_submitters_membership_expired. */}

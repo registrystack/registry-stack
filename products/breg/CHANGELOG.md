@@ -310,6 +310,22 @@
   actor (`Registry-Acting-For-Actor`) as a keyed reference, added by an
   idempotent upgrade and cleared on erasure. Files uploaded before the
   upgrade have none, so a stating caller no longer counts them as its own.
+- Added: `bregctl review-recovery cancel-proposal` lets an operator end a
+  blocked submitted Proposal from stored state, without caller authority
+  and even after its Action left the package. It withdraws an open Review,
+  closes application jobs, records a `cancelled` event with authority kind
+  `operator` and audits a keyed hash of `--operator-reference`. An
+  unblocked, draft or ended Proposal is refused and nothing changes.
+- Added: activation records one `proposal.blocked` lifecycle event, with
+  authority kind `system`, for each Proposal it newly blocks, and advances
+  its revision. The `transition` enum gains `blocked` and `authorityKind`
+  gains `operator`. Receivers that filter on `transitions` see no change.
+  Hooks without a filter receive `blocked`, and receivers that validate
+  `data` against a copy of the lifecycle schema must refresh that copy.
+- Changed: `plan` and `apply` refuse with
+  `apply.proposals.event-destination-required` when activation would block
+  a Proposal whose Action has a `url` hook receiving `blocked` and the
+  runtime configuration binds no destination for it.
 - BREAKING: `authentication.authorityClaims` and access-profile row claims
   refuse a protocol claim (such as `act`, `scope`, `nonce`, `scp` or `sid`)
   and an issuer-owned claim (`identity`, `registry_approver`,
