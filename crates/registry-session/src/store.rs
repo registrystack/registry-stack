@@ -818,6 +818,26 @@ impl Store {
     /// logged here, once, with no value.
     fn unavailable(&self, tokens: Vec<(String, Vec<RefreshToken>)>) -> StoreError {
         tracing::error!("the session store is unavailable");
+        self.revoke_all_later(tokens)
+    }
+
+    /// A cleanup batch failed while it held `tokens`: they are queued for
+    /// revocation, and the failure is logged here, once, with no value. A
+    /// failure at or after the batch's `deadline` is logged as the batch
+    /// running out of time.
+    fn batch_failed(
+        &self,
+        deadline: tokio::time::Instant,
+        tokens: Vec<(String, Vec<RefreshToken>)>,
+    ) -> StoreError {
+        if tokio::time::Instant::now() < deadline {
+            return self.unavailable(tokens);
+        }
+        tracing::error!("a session store cleanup batch ran out of time");
+        self.revoke_all_later(tokens)
+    }
+
+    fn revoke_all_later(&self, tokens: Vec<(String, Vec<RefreshToken>)>) -> StoreError {
         for (kind, tokens) in tokens {
             self.revoke_later(&kind, tokens);
         }
@@ -1755,6 +1775,20 @@ impl Store {
     }
 }
 
+/// The refresh tokens of `sessions` a call took out of the store, by sign-in
+/// kind.
+fn taken_tokens(sessions: &[postgres::SweptSession]) -> Vec<(String, Vec<RefreshToken>)> {
+    sessions
+        .iter()
+        .map(|session| {
+            (
+                session.payload.kind.clone(),
+                refresh_tokens_of(&session.payload.grants),
+            )
+        })
+        .collect()
+}
+
 /// The PostgreSQL arm of each store call. A call that took rows holding
 /// refresh tokens and then failed queues those tokens before it answers
 /// [`StoreError`]: tokens in hand are never dropped.
@@ -1772,17 +1806,7 @@ impl Store {
     /// The failure of a call that had already taken `sessions` out of the
     /// store: their refresh tokens are queued.
     fn taken_unavailable(&self, sessions: Vec<postgres::SweptSession>) -> StoreError {
-        self.unavailable(
-            sessions
-                .iter()
-                .map(|session| {
-                    (
-                        session.payload.kind.clone(),
-                        refresh_tokens_of(&session.payload.grants),
-                    )
-                })
-                .collect(),
-        )
+        self.unavailable(taken_tokens(&sessions))
     }
 
     /// The sessions a call took out of the store, as the store's own type.
@@ -1877,7 +1901,7 @@ impl Store {
         let first = tokio::time::Instant::now() + postgres::STATEMENT_BOUND;
         let mut client = tokio::time::timeout_at(first, self.connection(postgres))
             .await
-            .map_err(|_| self.unavailable(Vec::new()))??;
+            .map_err(|_| self.batch_failed(first, Vec::new()))??;
         let swept = self.sweep_batches(postgres, &mut client, first).await;
         if swept.is_err() {
             postgres::discard(client);
@@ -1901,10 +1925,12 @@ impl Store {
         let batch = SWEEP_BATCH as usize;
         let mut sign_ins = 0;
         loop {
-            let swept = postgres::sweep_pending_sign_ins(client, keys, SWEEP_BATCH, within())
+            let deadline = within();
+            let swept = postgres::sweep_pending_sign_ins(client, keys, SWEEP_BATCH, deadline)
                 .await
                 .map_err(|error| {
-                    self.unavailable(
+                    self.batch_failed(
+                        deadline,
                         error
                             .payloads
                             .iter()
@@ -1924,9 +1950,10 @@ impl Store {
         }
         let mut sessions = 0;
         loop {
-            let swept = postgres::sweep_sessions(client, keys, self.idle(), SWEEP_BATCH, within())
+            let deadline = within();
+            let swept = postgres::sweep_sessions(client, keys, self.idle(), SWEEP_BATCH, deadline)
                 .await
-                .map_err(|error| self.taken_unavailable(error.sessions))?;
+                .map_err(|error| self.batch_failed(deadline, taken_tokens(&error.sessions)))?;
             let full = swept.sessions.len() + swept.unreadable >= batch;
             let ended = self.taken(swept.sessions, &postgres.read_time());
             sessions += ended.len();
@@ -1935,11 +1962,15 @@ impl Store {
                 break;
             }
         }
-        while postgres::sweep_review_bearers(client, SWEEP_BATCH, within())
-            .await
-            .map_err(|_| self.unavailable(Vec::new()))?
-            >= u64::from(SWEEP_BATCH)
-        {}
+        loop {
+            let deadline = within();
+            let deleted = postgres::sweep_review_bearers(client, SWEEP_BATCH, deadline)
+                .await
+                .map_err(|_| self.batch_failed(deadline, Vec::new()))?;
+            if deleted < u64::from(SWEEP_BATCH) {
+                break;
+            }
+        }
         Ok((sign_ins, sessions))
     }
 

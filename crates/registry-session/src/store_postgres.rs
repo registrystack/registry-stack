@@ -862,6 +862,15 @@ mod tests {
     where
         F: Future<Output = T>,
     {
+        capture_logs("registry_session::store_postgres", future).await
+    }
+
+    /// Runs `future` under a scoped JSON tracing subscriber filtered to
+    /// `target`, a module path and every target it prefixes.
+    async fn capture_logs<F, T>(target: &str, future: F) -> (T, String, Vec<serde_json::Value>)
+    where
+        F: Future<Output = T>,
+    {
         let sink = LogSink::default();
         let writer = sink.clone();
         let subscriber = tracing_subscriber::registry()
@@ -870,10 +879,7 @@ mod tests {
                     .json()
                     .with_writer(move || writer.clone()),
             )
-            .with(
-                Targets::new()
-                    .with_target("registry_session::store_postgres", tracing::Level::TRACE),
-            );
+            .with(Targets::new().with_target(target, tracing::Level::TRACE));
         let output = future.with_subscriber(subscriber).await;
         let raw = ok(
             String::from_utf8(ok(sink.0.lock(), "read log sink").clone()),
@@ -2136,6 +2142,49 @@ mod tests {
         )
         .get(0);
         assert_eq!(left, 0);
+        schema.drop().await;
+    }
+
+    /// A cleanup batch that runs out of time logs that it ran out of time,
+    /// once and with no value, and not the general unavailable line.
+    #[tokio::test]
+    async fn a_cleanup_batch_out_of_time_logs_that_it_ran_out_of_time() {
+        let schema = Scratch::migrated("reap_out_of_time").await;
+        let store = store_over(&schema, None).await;
+        let mut holder = schema.connect().await;
+        let held = ok(
+            guarded(holder.transaction(), "open the holding transaction in time").await,
+            "open the holding transaction",
+        );
+        ok(
+            guarded(
+                held.batch_execute("LOCK TABLE sessions IN ACCESS EXCLUSIVE MODE"),
+                "hold the table in time",
+            )
+            .await,
+            "hold the table",
+        );
+        let (ended, raw, events) = capture_logs(
+            "registry_session::store",
+            guarded(store.reap(), "the reap answers in time"),
+        )
+        .await;
+        assert_eq!(ended, (0, 0));
+        let messages: Vec<&str> = events
+            .iter()
+            .filter(|event| event["target"] == "registry_session::store")
+            .map(|event| event["fields"]["message"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            messages,
+            ["a session store cleanup batch ran out of time"],
+            "{raw}"
+        );
+        assert!(!raw.contains(&schema.name), "{raw}");
+        ok(
+            guarded(held.rollback(), "free the table in time").await,
+            "free the table",
+        );
         schema.drop().await;
     }
 
