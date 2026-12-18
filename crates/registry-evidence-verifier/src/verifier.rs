@@ -63,7 +63,7 @@ const MAXIMUM_SALT_BYTES: usize = 64;
 pub const MINIMUM_ASSERTION_LIFETIME_SECONDS: u64 = 1;
 /// Longest maximum assertion lifetime a policy may state, per the same
 /// contract.
-pub const MAXIMUM_ASSERTION_LIFETIME_SECONDS: u64 = 31_536_000;
+pub const MAXIMUM_ASSERTION_LIFETIME_SECONDS: u64 = 315_360_000;
 /// Largest clock skew tolerance a policy may state, per the same contract.
 /// Omitting the tolerance means zero, which is always inside the bound.
 pub const MAXIMUM_CLOCK_SKEW_SECONDS: u64 = 300;

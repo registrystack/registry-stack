@@ -59,7 +59,7 @@ properties:
   maximumAssertionLifetimeSeconds:
     type: integer
     minimum: 1
-    maximum: 31536000
+    maximum: 315360000
     description: Longest acceptable validUntil minus issuedAt interval.
   revokedKeyIds:
     type: array

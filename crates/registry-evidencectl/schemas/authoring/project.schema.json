@@ -38,7 +38,7 @@
         },
         "credentialStatus": {
           "$ref": "#/$defs/CredentialStatus",
-          "description": "Declares that every SD-JWT VC issued for this definition carries a\nstatus list reference, so its issuer can suspend or revoke it. Written\n`{}`. Requires `sd-jwt-vc` or `sd-jwt-vc-batch` in `representations`."
+          "description": "Declares that every SD-JWT VC issued for this definition carries a\nstatus list reference, so its issuer can suspend or revoke it. Written\n`{}`. `representations` may then list only `sd-jwt-vc` and\n`sd-jwt-vc-batch`: the definition offers no other representation, so\nevery answer it issues can be withdrawn."
         },
         "derive": {
           "$ref": "#/$defs/DerivationCall"
@@ -113,7 +113,7 @@
         },
         "validitySeconds": {
           "format": "uint64",
-          "maximum": 31536000,
+          "maximum": 315360000,
           "minimum": 1,
           "type": "integer"
         }

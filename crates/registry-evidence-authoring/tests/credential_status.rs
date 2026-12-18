@@ -1,6 +1,6 @@
 //! The `credentialStatus` member of an assertion definition: carried into the
-//! bundle requirement, refused without an SD-JWT VC representation, and
-//! required above the long-validity threshold.
+//! bundle requirement, refused unless every representation is an SD-JWT VC,
+//! and required above the long-validity threshold.
 
 use registry_evidence_authoring::{
     compile::{self, CheckedPackRoute},
@@ -33,7 +33,7 @@ fn project_value() -> Value {
             },
             "validitySeconds": 300,
             "subjectBinding": "audience-scoped",
-            "representations": ["signed-jws", "sd-jwt-vc"],
+            "representations": ["sd-jwt-vc"],
             "credentialStatus": {}
         }}
     })
@@ -144,11 +144,29 @@ fn credential_status_without_an_sd_jwt_vc_representation_is_refused_naming_the_f
     );
     assert!(findings[0]
         .message
-        .contains("add sd-jwt-vc or sd-jwt-vc-batch"));
+        .contains("offer only sd-jwt-vc and sd-jwt-vc-batch"));
     assert_eq!(
         findings[0].field.to_json_pointer(),
         format!("/assertionDefinitions/{DEFINITION}/credentialStatus")
     );
+}
+
+#[test]
+fn credential_status_beside_a_representation_that_cannot_be_withdrawn_is_refused() {
+    for other in ["signed-jws", "unsigned-json"] {
+        let project = project_with(|definition| {
+            definition["representations"] = json!([other, "sd-jwt-vc"]);
+        });
+        let findings = project::validate_project(&project);
+        assert_eq!(
+            codes(&findings),
+            ["credential-status-representation"],
+            "{other}: {findings:?}"
+        );
+        assert!(findings[0]
+            .message
+            .contains("offer only sd-jwt-vc and sd-jwt-vc-batch"));
+    }
 }
 
 #[test]
@@ -175,17 +193,59 @@ fn long_validity_needs_credential_status_above_the_threshold_only() {
 }
 
 #[test]
-fn the_long_validity_threshold_does_not_exceed_the_validity_cap() {
-    // Today both are one year, so the rule cannot fire through a project; a
-    // raised cap is a change to MAX_VALIDITY_SECONDS alone.
-    const _: () =
-        assert!(project::LONG_VALIDITY_THRESHOLD_SECONDS <= project::MAX_VALIDITY_SECONDS);
-    let project = project_with(|definition| {
+fn the_validity_cap_is_ten_years_and_the_status_threshold_one_year() {
+    assert_eq!(project::MAX_VALIDITY_SECONDS, 315_360_000);
+    assert_eq!(project::LONG_VALIDITY_THRESHOLD_SECONDS, 31_536_000);
+}
+
+fn without_status(validity_seconds: u64) -> EvidenceProject {
+    project_with(|definition| {
         definition
             .as_object_mut()
             .unwrap()
             .remove("credentialStatus");
-        definition["validitySeconds"] = json!(project::MAX_VALIDITY_SECONDS);
+        definition["validitySeconds"] = json!(validity_seconds);
+    })
+}
+
+#[test]
+fn one_year_of_validity_needs_no_credential_status() {
+    assert!(project::validate_project(&without_status(31_536_000)).is_empty());
+}
+
+#[test]
+fn validity_past_one_year_without_credential_status_is_refused_naming_the_fix() {
+    for seconds in [31_536_001, 315_360_000] {
+        let findings = project::validate_project(&without_status(seconds));
+        assert_eq!(
+            codes(&findings),
+            ["credential-status-long-validity"],
+            "{seconds}: {findings:?}"
+        );
+        assert!(findings[0].message.contains("declare credentialStatus: {}"));
+        assert_eq!(
+            findings[0].field.to_json_pointer(),
+            format!("/assertionDefinitions/{DEFINITION}/validitySeconds")
+        );
+    }
+}
+
+#[test]
+fn ten_years_of_validity_with_credential_status_is_accepted() {
+    let project = project_with(|definition| {
+        definition["validitySeconds"] = json!(315_360_000);
     });
     assert!(project::validate_project(&project).is_empty());
+    let compiled = compile_project(&project).unwrap();
+    assert_eq!(
+        compiled.model["requirements"][0]["validitySeconds"],
+        json!(315_360_000)
+    );
+}
+
+#[test]
+fn validity_past_ten_years_is_refused_by_the_reader() {
+    let mut value = project_value();
+    value["assertionDefinitions"][DEFINITION]["validitySeconds"] = json!(315_360_001);
+    assert!(serde_json::from_value::<EvidenceProject>(value).is_err());
 }

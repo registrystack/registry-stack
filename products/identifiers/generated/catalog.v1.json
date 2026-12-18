@@ -7499,11 +7499,11 @@
       "description": "Evidence frozen Version 1 contract and configuration schemas, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/bundle.schema.yaml",
-        "sha256": "3587f524e844e770e7e23539cc3f1cf9a99bd6e1c6b06e8778a591906885f750"
+        "sha256": "7119ff00129545ace515040dadbb09e960c9d2dfe6e15d87ce743a736be05f3f"
       },
       "artifact": {
         "path": "products/evidence/contracts/bundle.schema.yaml",
-        "sha256": "3587f524e844e770e7e23539cc3f1cf9a99bd6e1c6b06e8778a591906885f750",
+        "sha256": "7119ff00129545ace515040dadbb09e960c9d2dfe6e15d87ce743a736be05f3f",
         "mediaType": "application/yaml"
       }
     },
@@ -7539,7 +7539,7 @@
       },
       "artifact": {
         "path": "products/evidence/generated/client-profile/client-profile.schema.json",
-        "sha256": "fdad2c2932c02034b4597e34a705114f8850bb1ff8f8d25922b3af5cb936c142",
+        "sha256": "4eeb94624e8cff9a23e651c4530b34b13bee4d294c23ebc4a38cbee6b3aa4b89",
         "mediaType": "application/schema+json"
       }
     },
@@ -7589,11 +7589,11 @@
       "description": "Evidence frozen Version 1 contract and configuration schemas, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/holder-bound-verification-policy.schema.yaml",
-        "sha256": "c731a74bea9e4d649dd2e0d074e20a10e617c6ef844ec6f8223fae78b3f0b28d"
+        "sha256": "e614b5326f24326a7f2e563e91ab5eb7e43d83560fbf142ad356787879a011ee"
       },
       "artifact": {
         "path": "products/evidence/contracts/holder-bound-verification-policy.schema.yaml",
-        "sha256": "c731a74bea9e4d649dd2e0d074e20a10e617c6ef844ec6f8223fae78b3f0b28d",
+        "sha256": "e614b5326f24326a7f2e563e91ab5eb7e43d83560fbf142ad356787879a011ee",
         "mediaType": "application/yaml"
       }
     },
@@ -7607,11 +7607,11 @@
       "description": "Evidence version 2 relying-procedure verification policy schemas for credentials that carry a status reference, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/holder-bound-verification-policy-v2.schema.yaml",
-        "sha256": "28ebbd55e83adde1947135421b5b3809e3864ad3fbe3cb09a8037beafd3ac055"
+        "sha256": "76f5132f0a12a03a073e5a791789e0a05a63a17d7c8218432702801e12c4f9e8"
       },
       "artifact": {
         "path": "products/evidence/contracts/holder-bound-verification-policy-v2.schema.yaml",
-        "sha256": "28ebbd55e83adde1947135421b5b3809e3864ad3fbe3cb09a8037beafd3ac055",
+        "sha256": "76f5132f0a12a03a073e5a791789e0a05a63a17d7c8218432702801e12c4f9e8",
         "mediaType": "application/yaml"
       }
     },
@@ -7683,7 +7683,7 @@
       },
       "artifact": {
         "path": "crates/registry-evidencectl/schemas/authoring/project.schema.json",
-        "sha256": "1720baacb164080624a2aa7a315405700435c2cef4c0cd4d5653629839027f45",
+        "sha256": "9d7f0b31eb5eac462bd6a60229d0f316c0800a0cb9ac80df4d915fed01dab588",
         "mediaType": "application/schema+json"
       }
     },
@@ -7697,11 +7697,11 @@
       "description": "Evidence frozen Version 1 contract and configuration schemas, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/runtime.schema.yaml",
-        "sha256": "49e94c8f8f4f0edaf721eaa92705dcf144d8fa60657e6898789aa92cb34beb5b"
+        "sha256": "08488c82e4750419957c22568e79d7232a28f86a9ab0abb1589336687640d1ae"
       },
       "artifact": {
         "path": "products/evidence/contracts/runtime.schema.yaml",
-        "sha256": "49e94c8f8f4f0edaf721eaa92705dcf144d8fa60657e6898789aa92cb34beb5b",
+        "sha256": "08488c82e4750419957c22568e79d7232a28f86a9ab0abb1589336687640d1ae",
         "mediaType": "application/yaml"
       }
     },
@@ -7773,7 +7773,7 @@
       },
       "artifact": {
         "path": "crates/registry-evidencectl/schemas/authoring/target.schema.json",
-        "sha256": "5886ca280533d437774e0121f02c532782fbc2a8e1d5c6dc0043c319d3eb0d9d",
+        "sha256": "cba83311c124bec389ae198589f2ddd3616e4a06c83cd732b72cedc64918b79f",
         "mediaType": "application/schema+json"
       }
     },
@@ -7787,11 +7787,11 @@
       "description": "Evidence frozen Version 1 contract and configuration schemas, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/verification-policy.schema.yaml",
-        "sha256": "d54c2e60d478680238197bd57d5d5baf83975cf6f30a359d0d331d31f333495f"
+        "sha256": "c58691dc7d337e318947c83bc7ad4061b2d4da3d95e15375fa8eff5d44768889"
       },
       "artifact": {
         "path": "products/evidence/contracts/verification-policy.schema.yaml",
-        "sha256": "d54c2e60d478680238197bd57d5d5baf83975cf6f30a359d0d331d31f333495f",
+        "sha256": "c58691dc7d337e318947c83bc7ad4061b2d4da3d95e15375fa8eff5d44768889",
         "mediaType": "application/yaml"
       }
     },
@@ -7805,11 +7805,11 @@
       "description": "Evidence version 2 relying-procedure verification policy schemas for credentials that carry a status reference, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/verification-policy-v2.schema.yaml",
-        "sha256": "5a358f30ce3b226954968a3587416f206dd0b7169fd96d2d5d50923ab4ba3b08"
+        "sha256": "b65040d33f90c622c15e3b53d6174b6920353178d3b614432e9bda149f157352"
       },
       "artifact": {
         "path": "products/evidence/contracts/verification-policy-v2.schema.yaml",
-        "sha256": "5a358f30ce3b226954968a3587416f206dd0b7169fd96d2d5d50923ab4ba3b08",
+        "sha256": "b65040d33f90c622c15e3b53d6174b6920353178d3b614432e9bda149f157352",
         "mediaType": "application/yaml"
       }
     },

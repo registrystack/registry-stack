@@ -231,12 +231,18 @@ pub fn run(
     }
 }
 
+/// The longest assertion lifetime a client profile may accept, in seconds:
+/// the verification-policy contract's `maximumAssertionLifetimeSeconds`
+/// ceiling, ten years.
+const MAXIMUM_ASSERTION_LIFETIME_SECONDS: u64 = 315_360_000;
+
 fn create_profile(args: ProfileCreateArgs) -> Result<ExitCode> {
     validate_new_output(&args.output).context("client profile output is unsafe")?;
     validate_base_url(&args.base_url, args.local_loopback_discovery)?;
     validate_bounded_identifier(&args.client_id, MAX_CLIENT_ID_BYTES, "client identifier")?;
-    if !(1..=31_536_000).contains(&args.maximum_assertion_lifetime_seconds) {
-        bail!("maximum assertion lifetime must be within 1..=31536000 seconds");
+    if !(1..=MAXIMUM_ASSERTION_LIFETIME_SECONDS).contains(&args.maximum_assertion_lifetime_seconds)
+    {
+        bail!("maximum assertion lifetime must be within 1..={MAXIMUM_ASSERTION_LIFETIME_SECONDS} seconds");
     }
     if args.clock_skew_seconds > 300 {
         bail!("clock skew must be within 0..=300 seconds");

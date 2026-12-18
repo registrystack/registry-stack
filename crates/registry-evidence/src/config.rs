@@ -48,10 +48,11 @@ use crate::status::{
 pub const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 pub const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 /// The longest validity window a requirement or the signing ceiling may
-/// declare: one year.
-pub const MAXIMUM_VALIDITY_SECONDS: u64 = 31_536_000;
+/// declare: ten years.
+pub const MAXIMUM_VALIDITY_SECONDS: u64 = 315_360_000;
 /// The longest validity window a requirement may declare without
-/// `credentialStatus`. A credential valid for longer must be revocable.
+/// `credentialStatus`: one year. A credential valid for longer must be
+/// revocable.
 pub const LONG_VALIDITY_THRESHOLD_SECONDS: u64 = 31_536_000;
 /// Writes one tagged union in its documented flat form: the tag member names
 /// the variant and the variant's members follow it. The derived serializer of
@@ -1629,7 +1630,7 @@ impl EvidenceConfig {
                     .as_ref()
                     .unwrap_or(&self.response_formats)
                     .iter()
-                    .any(|format| {
+                    .all(|format| {
                         matches!(
                             format,
                             ResponseFormat::SdJwtVc | ResponseFormat::SdJwtVcBatch
@@ -1637,7 +1638,7 @@ impl EvidenceConfig {
                     })
             {
                 return invalid(
-                    "credentialStatus requires an SD-JWT VC representation: add sd-jwt-vc or sd-jwt-vc-batch to representations, or remove credentialStatus",
+                    "a requirement declaring credentialStatus must offer only sd-jwt-vc and sd-jwt-vc-batch, so every answer it issues can be withdrawn: list only those in representations, or remove credentialStatus",
                 )
                 .at(format!("{at}/credentialStatus"));
             }
@@ -15361,8 +15362,22 @@ outboundTls:
         }
 
         /// The acceptance bundle with its requirement declaring
-        /// `credentialStatus`, offering SD-JWT VC under an HTTPS provider.
+        /// `credentialStatus` and offering only SD-JWT VC, under an HTTPS
+        /// provider.
         fn declaring_document() -> String {
+            declaring_document_valid_for(300)
+        }
+
+        /// [`declaring_document`] with the signing ceiling and the
+        /// requirement both at `validity_seconds`.
+        fn declaring_document_valid_for(validity_seconds: u64) -> String {
+            with_validity(&with_status(&sd_jwt_vc_bundle()), validity_seconds)
+        }
+
+        /// The acceptance bundle under an HTTPS provider, its package
+        /// offering SD-JWT VC beside signed JWS and its requirement offering
+        /// only SD-JWT VC.
+        fn sd_jwt_vc_bundle() -> String {
             let document = edited(
                 acceptance_fixture(),
                 "providerId: urn:example:fixture:provider:evidence",
@@ -15370,13 +15385,36 @@ outboundTls:
             );
             let document = edited(
                 &document,
-                "responseFormats:\n  - signed-jws\n",
-                "responseFormats:\n  - signed-jws\n  - sd-jwt-vc\n",
+                "responseFormats:\n  - signed-jws\nlookups:",
+                "responseFormats:\n  - signed-jws\n  - sd-jwt-vc\nlookups:",
             );
             edited(
                 &document,
                 "    validitySeconds: 300\n",
+                "    validitySeconds: 300\n    representations:\n      - sd-jwt-vc\n",
+            )
+        }
+
+        fn with_status(document: &str) -> String {
+            edited(
+                document,
+                "    validitySeconds: 300\n",
                 "    validitySeconds: 300\n    credentialStatus: {}\n",
+            )
+        }
+
+        /// Sets the signing ceiling and the requirement's validity together,
+        /// so only the long-validity rule decides.
+        fn with_validity(document: &str, validity_seconds: u64) -> String {
+            let document = edited(
+                document,
+                "  maximumAssertionValiditySeconds: 300\n",
+                &format!("  maximumAssertionValiditySeconds: {validity_seconds}\n"),
+            );
+            edited(
+                &document,
+                "    validitySeconds: 300\n",
+                &format!("    validitySeconds: {validity_seconds}\n"),
             )
         }
 
@@ -15387,6 +15425,70 @@ outboundTls:
                 panic!("the bundle rule is reported through the reader");
             };
             (reason, report.diagnostics()[0].path.clone())
+        }
+
+        #[test]
+        fn the_validity_cap_is_ten_years_and_the_status_threshold_one_year() {
+            assert_eq!(MAXIMUM_VALIDITY_SECONDS, 315_360_000);
+            assert_eq!(LONG_VALIDITY_THRESHOLD_SECONDS, 31_536_000);
+        }
+
+        #[test]
+        fn one_year_of_validity_needs_no_credential_status() {
+            let document = with_validity(&sd_jwt_vc_bundle(), 31_536_000);
+            let config = EvidenceConfig::parse_yaml(document.as_bytes()).unwrap();
+            assert!(config.requirements[0].credential_status.is_none());
+        }
+
+        #[test]
+        fn validity_past_one_year_without_credential_status_is_refused_naming_the_fix() {
+            for seconds in [31_536_001, 315_360_000] {
+                let document = with_validity(&sd_jwt_vc_bundle(), seconds);
+                let (reason, path) = bundle_reason_and_path(&document);
+                assert!(reason.contains("declare credentialStatus: {}"), "{reason}");
+                assert_eq!(path, "/requirements/0/validitySeconds", "{seconds}");
+            }
+        }
+
+        #[test]
+        fn ten_years_of_validity_with_credential_status_is_accepted() {
+            let document = declaring_document_valid_for(315_360_000);
+            let config = EvidenceConfig::parse_yaml(document.as_bytes()).unwrap();
+            assert_eq!(config.requirements[0].validity_seconds.get(), 315_360_000);
+            assert!(bundle_contract_validator()
+                .is_valid(&bundle_contract_instance(document.as_bytes())));
+        }
+
+        #[test]
+        fn validity_past_ten_years_is_refused_by_the_reader_and_the_contract() {
+            let document = declaring_document_valid_for(315_360_001);
+            assert!(EvidenceConfig::parse_yaml(document.as_bytes()).is_err());
+            assert!(!bundle_contract_validator()
+                .is_valid(&bundle_contract_instance(document.as_bytes())));
+        }
+
+        #[test]
+        fn credential_status_beside_a_representation_that_cannot_be_withdrawn_is_refused() {
+            // The package offers signed JWS too; without a definition
+            // ceiling the requirement inherits it.
+            let inherited = edited(
+                &declaring_document(),
+                "    representations:\n      - sd-jwt-vc\n",
+                "",
+            );
+            let listed = edited(
+                &declaring_document(),
+                "    representations:\n      - sd-jwt-vc\n",
+                "    representations:\n      - signed-jws\n      - sd-jwt-vc\n",
+            );
+            for document in [inherited, listed] {
+                let (reason, path) = bundle_reason_and_path(&document);
+                assert!(
+                    reason.contains("offer only sd-jwt-vc and sd-jwt-vc-batch"),
+                    "{reason}"
+                );
+                assert_eq!(path, "/requirements/0/credentialStatus");
+            }
         }
 
         #[test]
@@ -15440,7 +15542,7 @@ outboundTls:
             );
             let (reason, path) = bundle_reason_and_path(&document);
             assert!(
-                reason.contains("add sd-jwt-vc or sd-jwt-vc-batch"),
+                reason.contains("offer only sd-jwt-vc and sd-jwt-vc-batch"),
                 "{reason}"
             );
             assert_eq!(path, "/requirements/0/credentialStatus");

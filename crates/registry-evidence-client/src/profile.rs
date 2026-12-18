@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use registry_evidence_verifier::verifier::MAXIMUM_ASSERTION_LIFETIME_SECONDS;
 use registry_platform_crypto::PrivateJwk;
 use registry_platform_httputil::{is_cloud_metadata_ip, normalize_ipv4_mapped, valid_resource_uri};
 use registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES;
@@ -145,7 +146,8 @@ impl EvidenceClientProfile {
             || self.maximum_metadata_cache_seconds == 0
             || self.maximum_metadata_cache_seconds > MAXIMUM_METADATA_CACHE_SECONDS
             || self.verification.maximum_assertion_lifetime_seconds == 0
-            || self.verification.maximum_assertion_lifetime_seconds > 31_536_000
+            || self.verification.maximum_assertion_lifetime_seconds
+                > MAXIMUM_ASSERTION_LIFETIME_SECONDS
             || self.verification.clock_skew_seconds > 300
             || self.oauth.validate().is_err()
         {
@@ -592,7 +594,7 @@ mod tests {
 
         let excessive_lifetime = json.replace(
             "\"verification\":{}",
-            "\"verification\":{\"maximumAssertionLifetimeSeconds\":31536001}",
+            "\"verification\":{\"maximumAssertionLifetimeSeconds\":315360001}",
         );
         let profile: EvidenceClientProfile =
             serde_json::from_str(&excessive_lifetime).expect("profile parses");

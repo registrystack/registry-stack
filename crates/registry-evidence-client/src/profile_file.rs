@@ -13,7 +13,7 @@ use std::{
     path::PathBuf,
 };
 
-use registry_evidence_verifier::AssuranceProfile;
+use registry_evidence_verifier::{verifier::MAXIMUM_ASSERTION_LIFETIME_SECONDS, AssuranceProfile};
 use registry_platform_yaml::{
     tagged_union, ApiVersion, BoundedU64, Decoded, Diagnostic, Digest, Document, EnvelopeRule,
     Expect, ExternalId, FormatSpec, Invalid, Reader, RemovedKey, Report, Severity, UniqueList, Url,
@@ -469,7 +469,8 @@ pub(crate) struct VerificationMember {
     /// The longest validity an accepted assertion may state, in seconds.
     /// Omitted, it is 300.
     #[serde(default)]
-    pub(crate) maximum_assertion_lifetime_seconds: Option<BoundedU64<1, 31_536_000>>,
+    pub(crate) maximum_assertion_lifetime_seconds:
+        Option<BoundedU64<1, MAXIMUM_ASSERTION_LIFETIME_SECONDS>>,
     /// The clock difference tolerated when checking an assertion's times, in
     /// seconds. Omitted, it is 30.
     #[serde(default)]

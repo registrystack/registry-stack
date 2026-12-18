@@ -337,7 +337,7 @@ pub fn finding_action(code: &str) -> &'static str {
         "public-check-existence-disclosure" => "Remove existenceDisclosure or set it to collapse-unresolved.",
         "public-check-code-fact" => "Name a string fact the Source's facts schema declares, and keep it out of the Source's inputs.",
         "public-check-facts-content" => "Keep only `type` on each fact and remove the required list, then check content in the Derivation. For a BReg Source, export it again with `bregctl generate evidence-source --public-check`.",
-        "credential-status-representation" => "Add sd-jwt-vc or sd-jwt-vc-batch to the definition's representations, or remove credentialStatus.",
+        "credential-status-representation" => "List only sd-jwt-vc and sd-jwt-vc-batch in the definition's representations, or remove credentialStatus.",
         "credential-status-long-validity" => "Declare credentialStatus: {} on the definition, or lower validitySeconds to the long-validity threshold or below.",
         "authority-public-check" => "Activate a definition that exists in the project and declares publicCheck.",
         "selector-field-bounds" => "Declare the closed selector field type and its required bounds or codelist reference.",

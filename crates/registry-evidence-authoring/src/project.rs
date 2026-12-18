@@ -16,10 +16,11 @@ use crate::{
     formats::{finding_action, finding_code, finding_diagnostic, AuthoredExpressions},
 };
 
-/// The longest validity window an assertion definition may declare: one year.
-pub const MAX_VALIDITY_SECONDS: u64 = 31_536_000;
+/// The longest validity window an assertion definition may declare: ten years.
+pub const MAX_VALIDITY_SECONDS: u64 = 315_360_000;
 /// The longest validity window a definition may declare without
-/// `credentialStatus`. A credential valid for longer must be revocable.
+/// `credentialStatus`: one year. A credential valid for longer must be
+/// revocable.
 pub const LONG_VALIDITY_THRESHOLD_SECONDS: u64 = 31_536_000;
 pub const MAX_OUTPUTS_PER_ASSERTION: usize = 16;
 
@@ -248,7 +249,9 @@ pub struct AssertionDefinition {
     pub public_check: Option<PublicCheck>,
     /// Declares that every SD-JWT VC issued for this definition carries a
     /// status list reference, so its issuer can suspend or revoke it. Written
-    /// `{}`. Requires `sd-jwt-vc` or `sd-jwt-vc-batch` in `representations`.
+    /// `{}`. `representations` may then list only `sd-jwt-vc` and
+    /// `sd-jwt-vc-batch`: the definition offers no other representation, so
+    /// every answer it issues can be withdrawn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential_status: Option<CredentialStatus>,
 }
@@ -1220,7 +1223,7 @@ fn validate_project_without_id_collisions(project: &EvidenceProject) -> Vec<Find
                 push(at.clone().key("grantCeiling"),"grant-ceiling-bounds","keep each complete ceiling within the retained authority, actor, value-origin and audience bounds");
             }
             if definition.credential_status.is_some()
-                && !definition.representations.iter().any(|representation| {
+                && !definition.representations.iter().all(|representation| {
                     matches!(
                         representation,
                         Representation::SdJwtVc | Representation::SdJwtVcBatch
@@ -1230,7 +1233,7 @@ fn validate_project_without_id_collisions(project: &EvidenceProject) -> Vec<Find
                 push(
                     at.clone().key("credentialStatus"),
                     "credential-status-representation",
-                    "credentialStatus requires an SD-JWT VC representation: add sd-jwt-vc or sd-jwt-vc-batch to representations, or remove credentialStatus",
+                    "a definition declaring credentialStatus must offer only sd-jwt-vc and sd-jwt-vc-batch, so every answer it issues can be withdrawn: list only those in representations, or remove credentialStatus",
                 );
             }
             if definition.credential_status.is_none()

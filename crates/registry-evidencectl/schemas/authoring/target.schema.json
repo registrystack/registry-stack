@@ -1040,7 +1040,7 @@
         "maximumAssertionValiditySeconds": {
           "description": "The longest validity, in seconds, any definition on this target may\nsign an assertion for.",
           "format": "uint64",
-          "maximum": 31536000,
+          "maximum": 315360000,
           "minimum": 1,
           "type": "integer"
         }
