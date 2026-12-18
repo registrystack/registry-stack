@@ -2,7 +2,9 @@
 
 These four synthetic services run independently. Each uses a real BReg and a
 managed development PostgreSQL database. The permit-review service also runs
-a real Casework and Coordinator.
+a real Casework and Coordinator. A fifth example,
+[Publish birth statistics to DHIS2](dhis2-publisher/README.md), is opt-in and
+is not started by the commands below: its README describes how to run it.
 
 Install `rstack`, `breg`, and `bregctl` from the same Registry Stack release.
 Run `rstack install session` to add the session service.
@@ -97,3 +99,15 @@ those components are missing.
 - [Register a business](business-registration/README.md)
 - [Apply for a reviewed permit](permit-review/README.md)
 - [Invite a delegate](delegate-invitation/README.md)
+
+## Add an example
+
+A new example directory needs:
+
+- its deployed Session route inventory in
+  [`route-parity-fixtures.mjs`](../../../../clients/typescript/preview/tests/route-parity-fixtures.mjs).
+  The route parity test lists every example directory and fails when one has
+  no inventory there.
+- an exact npm lock pinned to the client tarball, written by
+  [`prepare-service-preview-locks.mjs`](../../scripts/prepare-service-preview-locks.mjs)
+  as described above.
