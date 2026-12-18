@@ -151,12 +151,71 @@ fn prepare_private_root(root: &Path) -> Result<(), ToolingError> {
     })
 }
 
+/// The YAML 1.1 boolean words the serializer leaves plain. It quotes only a
+/// string a YAML 1.2 reader would take for a boolean, number or null, so
+/// `true` and `TRUE` are quoted already; a YAML 1.1 reader also takes each of
+/// these for a boolean.
+const YAML_1_1_BOOLEANS: [&str; 16] = [
+    "y", "Y", "yes", "Yes", "YES", "n", "N", "no", "No", "NO", "on", "On", "ON", "off", "Off",
+    "OFF",
+];
+
+/// Stands in for a YAML 1.1 boolean word while the serializer runs, so the
+/// text pass in [`yaml_document`] can quote it.
+const QUOTE_MARKER: &str = "registry-thunderid-quote:";
+
 /// Serialize one upstream document as YAML, with the `---` document start the
 /// upstream loader's multi-document files carry.
+///
+/// Each YAML 1.1 boolean word is written single-quoted, as a value or a key,
+/// so a YAML 1.1 reader keeps it a string.
 fn yaml_document(value: &Value) -> Result<String, ToolingError> {
-    serde_norway::to_string(value).map_err(|_| ToolingError::InvalidRender {
-        reason: "a document did not serialize as YAML",
-    })
+    fn mark(word: &str) -> String {
+        if YAML_1_1_BOOLEANS.contains(&word) {
+            format!("{QUOTE_MARKER}{word}")
+        } else {
+            word.to_owned()
+        }
+    }
+    fn marked(value: &Value) -> Value {
+        match value {
+            Value::String(text) => Value::String(mark(text)),
+            Value::Array(items) => Value::Array(items.iter().map(marked).collect()),
+            Value::Object(members) => Value::Object(
+                members
+                    .iter()
+                    .map(|(name, member)| (mark(name), marked(member)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+    if value.to_string().contains(QUOTE_MARKER) {
+        return Err(ToolingError::InvalidRender {
+            reason: "a document holds the YAML quoting marker",
+        });
+    }
+    let rendered =
+        serde_norway::to_string(&marked(value)).map_err(|_| ToolingError::InvalidRender {
+            reason: "a document did not serialize as YAML",
+        })?;
+    // A marked word holds only ASCII letters, so the serializer writes it
+    // plain and single quotes need no escaping. It ends at the first byte
+    // that is not a letter: the end of its line, or the `:` after a key.
+    let mut quoted = String::with_capacity(rendered.len());
+    let mut rest = rendered.as_str();
+    while let Some((before, after)) = rest.split_once(QUOTE_MARKER) {
+        let end = after
+            .find(|character: char| !character.is_ascii_alphabetic())
+            .unwrap_or(after.len());
+        quoted.push_str(before);
+        quoted.push('\'');
+        quoted.push_str(&after[..end]);
+        quoted.push('\'');
+        rest = &after[end..];
+    }
+    quoted.push_str(rest);
+    Ok(quoted)
 }
 
 /// Parse the pinned default `agent_type` document and append this
@@ -1017,6 +1076,39 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ThunderID reads these documents with its own YAML library. Each YAML
+    /// 1.1 boolean word is written quoted, as a value, a list item and a key,
+    /// so a YAML 1.1 reader keeps it a string; YAML 1.2 booleans and numbers
+    /// are quoted by the serializer already, and other words stay plain.
+    #[test]
+    fn yaml_1_1_boolean_words_are_written_quoted() {
+        for word in YAML_1_1_BOOLEANS {
+            let value = yaml_document(&json!({"value": word})).unwrap();
+            assert_eq!(value, format!("value: '{word}'\n"));
+            assert_eq!(serde_yaml_parse(&value).unwrap()["value"], json!(word));
+            let list = yaml_document(&json!({"list": [word, "x"]})).unwrap();
+            assert_eq!(list, format!("list:\n- '{word}'\n- x\n"));
+            let key = yaml_document(&json!({word: word})).unwrap();
+            assert_eq!(key, format!("'{word}': '{word}'\n"));
+        }
+        assert_eq!(
+            yaml_document(&json!({"a": "true", "b": "01", "c": "42", "d": "nope", "e": "No way"}))
+                .unwrap(),
+            "a: 'true'\nb: '01'\nc: '42'\nd: nope\ne: No way\n"
+        );
+    }
+
+    /// A string that already holds the quoting marker is refused rather than
+    /// written with part of it rewritten.
+    #[test]
+    fn a_string_holding_the_quoting_marker_is_refused() {
+        let value = json!({"value": format!("{QUOTE_MARKER}no")});
+        assert!(matches!(
+            yaml_document(&value),
+            Err(ToolingError::InvalidRender { .. })
+        ));
+    }
 
     #[test]
     fn the_pinned_default_agent_schema_is_preserved_and_only_extended() {
