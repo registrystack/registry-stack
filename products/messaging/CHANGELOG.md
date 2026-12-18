@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The Messaging dispatch worker now runs lapsed-lease recovery and
+  undispatched-message expiry sweeps on the shared periodic maintenance cadence
+  (immediately on the first tick, then at most once every 2 seconds across all
+  eight worker lanes) instead of on every claim tick, removing repeated expiry
+  scans from the claim hot path while still expiring due messages past their
+  `expiresAt` inline before sending.
+
 ## 0.60.0
 
 - Before upgrading, update readers that reject unknown fields in

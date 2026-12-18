@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `registry-platform-dispatch` (`DispatchWorker`) and `registry-platform-hooks`
+  (`DeliveryWorker`) now run lapsed-lease recovery and undispatched-job expiry
+  sweeps on a periodic maintenance cadence (immediately on the first tick, then
+  at most once every 2 seconds across all worker lanes, configurable via
+  `with_maintenance_interval`) instead of on every claim transaction. Direct
+  `Dispatcher::claim`, `Dispatcher::dispatch_once`, and
+  `DeliveryService::deliver_once` calls continue to run maintenance by default,
+  and due jobs whose own captured policy has expired are still expired inline
+  without being leased.
 - The webhook `DeliveryWorker` now drains back-to-back deliverable hooks
   without sleeping `WORKER_POLL_INTERVAL` between deliveries, keeping the
   100 ms sleep on idle polls and errors.

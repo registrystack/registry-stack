@@ -23,8 +23,8 @@ mod table;
 mod worker;
 
 pub use dispatcher::{
-    CancelOutcome, Claim, DispatchConfig, DispatchOutcome, Dispatcher, LeasedReadError,
-    LEASE_FINALIZATION_ALLOWANCE,
+    CancelOutcome, Claim, ClaimMaintenance, DispatchConfig, DispatchOutcome, Dispatcher,
+    LeasedReadError, LEASE_FINALIZATION_ALLOWANCE,
 };
 pub use pooled::PooledClient;
 pub use retention::{prune_terminal, RetentionError, MAX_PRUNE_BATCH};
@@ -39,4 +39,4 @@ pub use table::{
     cancel_unattempted, enqueue, JobKey, JobState, JobTable, MAX_JOB_PART_BYTES,
     MAX_TABLE_NAME_BYTES,
 };
-pub use worker::{DispatchWorker, WorkerConfig};
+pub use worker::{DispatchWorker, MaintenanceCadence, WorkerConfig, DEFAULT_MAINTENANCE_INTERVAL};
