@@ -661,6 +661,8 @@ The function receives the request body exactly as sent, and:
 - `ctx.webhook`: `{ eventId, receivedAt, delivery: 'inline' }`. `receivedAt` is a `Date`: the time Session received the delivery.
 - A call key of `webhook:<eventId>`. `ctx.idempotencyKey` and the generated product clients derive write keys from it. They ignore any `Idempotency-Key` the sender sends.
 
+The handler sees the path `/api/webhooks/functions/<id>` under `rstack dev` but `/api/functions/<id>` on the reference host, where Session's gateway rewrites it, so do not build the function's public URL from `request.url`.
+
 #### Make the handler safe to repeat
 
 A sender may deliver the same event more than once, and Session admits every verified copy.
@@ -680,6 +682,8 @@ Give that context to `expectRetrySafe` to check that a repeated delivery gives t
     each_webhook_secret_has_its_scheme_shape_or_session_refuses_to_start;
     crates/registry-session/tests/webhook.rs a_verified_delivery_without_a_pass_slot_is_busy;
     crates/registry-session/src/wire.rs WEBHOOK_CHECK_REQUEST_HEADERS, CALL_WEBHOOK_HEADERS;
+    crates/registry-session/src/gateway.rs WEBHOOK_DOOR_PATTERN;
+    clients/typescript/preview/host.mjs publicRequest;
     crates/registry-session/README.md;
     crates/registry-platform-crypto/src/delivery_signature.rs DELIVERY_TOLERANCE;
     crates/registry-rstack-dev/src/preview.rs check_secrets, a_served_webhook_secret_takes_an_owner_only_file_value_kept_from_the_function;
