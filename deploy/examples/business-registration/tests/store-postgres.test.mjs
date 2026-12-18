@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
+import { createServer, connect as connectTcp } from 'node:net'
 import { after, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import pg from 'pg'
 import { storeCollection } from '../../../../clients/typescript/functions/store.ts'
 import { storeSuite } from '../../../../clients/typescript/tests/store-suite.ts'
-import { STORE_CLEANUP_BATCH, initialiseStore, postgresStore, removeExpiredEntries } from '../store.mjs'
+import {
+  STORE_CLEANUP_BATCH, initialiseStore, postgresStore, removeExpiredEntries, storePoolOptions, storeWaitMs,
+} from '../store.mjs'
 
 // The PostgreSQL store against a disposable database: the shared `ctx.store` suite through the
 // common binding, plus the races and the cleanup batch only a real database shows. Start it on an
@@ -99,4 +102,134 @@ test('cleanup removes expired entries in batches of 1,000 and keeps live ones', 
   assert.ok(passes >= 2)
   const { rows } = await pool.query('SELECT key FROM public.registry_store WHERE collection = $1 ORDER BY key', [name])
   assert.deepEqual(rows.map(row => row.key), ['lasting', 'leased'])
+})
+
+test('the store waits no longer than the shortest deadline of a function that uses it', () => {
+  const item = (timeoutSeconds, store) => ({ limits: { timeoutSeconds }, store })
+  assert.equal(storeWaitMs([item(5, ['leases']), item(2, []), item(30, ['leases', 'cursors'])]), 5000)
+  assert.equal(storeWaitMs([item(1, ['leases'])]), 1000)
+  // A store no function lists still removes expired entries, under the connect bound the host
+  // uses for every database.
+  assert.equal(storeWaitMs([item(5, [])]), 30_000)
+  assert.deepEqual(storePoolOptions(5000), {
+    connectionTimeoutMillis: 5000, query_timeout: 5000, statement_timeout: 5000,
+  })
+})
+
+// Without the store's bounds these calls never end, so each live case below has a timeout.
+// A TCP relay to the test database that can stop forwarding, as a network path or a database
+// that stops answering does: accepted connections and new ones then get no bytes either way.
+async function stallingRelay() {
+  const target = new URL(url)
+  const sockets = new Set()
+  let stalled = false
+  const server = createServer(client => {
+    const upstream = connectTcp(Number(target.port || 5432), target.hostname)
+    const pair = { client, upstream }
+    sockets.add(pair)
+    const forward = (from, to) => from.on('data', chunk => { if (!stalled) to.write(chunk) })
+    forward(client, upstream)
+    forward(upstream, client)
+    const close = () => {
+      sockets.delete(pair)
+      client.destroy()
+      upstream.destroy()
+    }
+    client.on('close', close).on('error', close)
+    upstream.on('close', close).on('error', close)
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  return {
+    port: server.address().port,
+    open: () => sockets.size,
+    stall: () => { stalled = true },
+    recover: () => { stalled = false },
+    close: () => {
+      for (const { client, upstream } of sockets) { client.destroy(); upstream.destroy() }
+      return new Promise(resolve => server.close(resolve))
+    },
+  }
+}
+
+// The host's store pool, with the test database's credentials, through the relay.
+function hostPool(port, waitMs) {
+  const target = new URL(url)
+  const relayed = new pg.Pool({
+    host: '127.0.0.1',
+    port,
+    database: target.pathname.slice(1),
+    user: decodeURIComponent(target.username),
+    password: decodeURIComponent(target.password),
+    max: 2,
+    ...storePoolOptions(waitMs),
+  })
+  relayed.on('error', () => {})
+  return relayed
+}
+
+const elapsed = async work => {
+  const started = performance.now()
+  const outcome = await work().then(value => ({ value }), error => ({ error }))
+  return { ...outcome, ms: performance.now() - started }
+}
+
+test('a delayed query ends within the store deadline and its connection is not reused', { skip, timeout: 20_000 }, async t => {
+  await initialiseStore(pool)
+  const waitMs = 500
+  const relay = await stallingRelay()
+  const relayed = hostPool(relay.port, waitMs)
+  t.after(async () => { await relayed.end(); await relay.close() })
+  const collection = storeCollection(postgresStore(relayed), 'delay-' + randomBytes(8).toString('hex'))
+  await collection.put('kept', 1)
+  const backend = async () => (await relayed.query('SELECT pg_backend_pid() AS pid')).rows[0].pid
+  const first = await backend()
+  assert.equal(relayed.totalCount, 1)
+
+  const slow = await elapsed(() => relayed.query('SELECT pg_sleep(5)'))
+  assert.ok(slow.error, 'The delayed query must fail.')
+  assert.ok(slow.ms < waitMs + 400, `The delayed query took ${Math.round(slow.ms)} ms.`)
+  assert.equal(relayed.totalCount, 0, 'The connection whose query timed out must leave the pool.')
+
+  // Later calls get a connection, a new one, and answer.
+  const answered = await elapsed(() => collection.get('kept'))
+  assert.equal(answered.value?.value, 1)
+  assert.ok(answered.ms < waitMs, `The next call took ${Math.round(answered.ms)} ms.`)
+  assert.notEqual(await backend(), first, 'A new connection must serve the next call.')
+  const gone = Date.now() + 2000
+  const alive = async () => (await pool.query('SELECT 1 FROM pg_stat_activity WHERE pid = $1', [first])).rowCount
+  while (await alive() > 0 && Date.now() < gone) await sleep(20)
+  assert.equal(await alive(), 0, 'The connection whose query timed out must be closed.')
+})
+
+test('a connection that stops answering is destroyed, later calls wait within the deadline, and calls resume after recovery', { skip, timeout: 20_000 }, async t => {
+  await initialiseStore(pool)
+  const waitMs = 500
+  const relay = await stallingRelay()
+  const relayed = hostPool(relay.port, waitMs)
+  t.after(async () => { await relayed.end(); await relay.close() })
+  const collection = storeCollection(postgresStore(relayed), 'stall-' + randomBytes(8).toString('hex'))
+  await Promise.all([collection.put('a', 1), collection.put('b', 2)])
+  assert.equal(relayed.totalCount, 2)
+
+  relay.stall()
+  // Both pooled connections stop answering mid-query, and a third call waits for a slot.
+  const calls = await Promise.all([
+    elapsed(() => collection.get('a')),
+    elapsed(() => collection.get('b')),
+    elapsed(() => collection.get('a')),
+  ])
+  for (const call of calls) {
+    assert.ok(call.error, 'A call through a stalled database must fail.')
+    assert.ok(call.ms < 2 * waitMs + 400, `A stalled call took ${Math.round(call.ms)} ms.`)
+  }
+  // No connection that stopped answering stays in the pool, and the relay sees each one closed.
+  assert.equal(relayed.idleCount, 0)
+  const drained = Date.now() + 2000
+  while (relay.open() > 0 && Date.now() < drained) await sleep(20)
+  assert.equal(relay.open(), 0, 'The host must destroy each connection whose query timed out.')
+
+  relay.recover()
+  const resumed = await elapsed(() => collection.get('b'))
+  assert.equal(resumed.value?.value, 2)
+  assert.ok(resumed.ms < waitMs, `The first call after recovery took ${Math.round(resumed.ms)} ms.`)
 })
