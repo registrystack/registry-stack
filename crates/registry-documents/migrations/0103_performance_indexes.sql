@@ -1,8 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 --
--- Performance indexes for hot Document Store queries.
-
-SET LOCAL lock_timeout = '5s';
+-- Performance indexes for representative document listings and operator
+-- dead-letter job listings.
 
 CREATE INDEX IF NOT EXISTS documents_documents_party_list_idx
     ON documents_documents (party_register, party, created_at, document_id)
