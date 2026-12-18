@@ -4,6 +4,19 @@
 
 - Update Wasmtime LTS to 48.0.12 in the platform executor and BReg handler SDK
   for RUSTSEC-2026-0691, RUSTSEC-2026-0692 and RUSTSEC-2026-0693.
+- BREAKING: `rstack identity` refuses a repeated value in a list claim, such
+  as `review_districts: [north, north]`, with
+  `identity.deployment.duplicate-claim-value` at the later copy. List each
+  value once before upgrading.
+- `rstack identity` refusals of a user or machine client claim now name the
+  claim (`/users/0/claims/review_districts`) and, for a list value, its
+  position. A list given for `ouHandle` or `registry_actor_kind` is refused
+  with `identity.deployment.claim-type` instead of the unknown-unit or
+  unknown-actor-kind code. Machine client claim values are bounded when the
+  deployment is checked.
+- Generated ThunderID resources keep numeric-looking claim values such as
+  `"01"` and `"true"` as strings, with a regression test.
+
 - Session's readiness check and each store cleanup batch wait at most 5
   seconds for PostgreSQL. A connection that stops answering is closed and
   replaced, and Session recovers without a restart. Checks waiting for the
