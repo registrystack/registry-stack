@@ -1,0 +1,96 @@
+{
+  "actionId": "placement-correction-request",
+  "effectDigest": "sha256:8132c8458d75abc89cbaf9303ccc6048a28d5fa7986f0a45b325f691b4cbeb6f",
+  "proposalId": "request-1",
+  "snapshot": {
+    "applicationPolicy": {
+      "mode": "manual"
+    },
+    "applicationPreconditions": {
+      "contract": [
+        {
+          "atLeast": null,
+          "atMost": null,
+          "currentDate": "on-or-after",
+          "field": "valid-through",
+          "input": "guard",
+          "recordType": "asset-placement",
+          "revisionUnchanged": true
+        }
+      ],
+      "inputValues": {
+        "guard": "guard-1",
+        "valid-through": "2026-09-12"
+      },
+      "targets": [
+        {
+          "entityId": "asset-placement",
+          "expectedRevision": 3,
+          "id": "guard",
+          "recordId": "guard-1",
+          "values": {
+            "valid-through": "2026-09-12"
+          }
+        }
+      ]
+    },
+    "combinedSnapshotBytes": 642,
+    "contractFingerprint": "sha256:contract",
+    "effectDigest": "sha256:8132c8458d75abc89cbaf9303ccc6048a28d5fa7986f0a45b325f691b4cbeb6f",
+    "effects": [
+      {
+        "fieldChanges": [
+          {
+            "after": {
+              "kind": "present",
+              "value": "site-b"
+            },
+            "before": {
+              "kind": "present",
+              "value": "site-a"
+            },
+            "field": "site"
+          }
+        ],
+        "id": "patch-placement",
+        "operation": "patch",
+        "target": {
+          "base_revision": 3,
+          "entity_id": "asset-placement",
+          "kind": "existing",
+          "record_id": "placement-1"
+        }
+      }
+    ],
+    "inputRevision": 7,
+    "inputTargets": [],
+    "inputs": {},
+    "originatingPackage": "3b0c7a52-5d1e-4f6a-8b9c-0d1e2f3a4b01",
+    "planningBinding": {
+      "abiIdentifier": "registry.action-plan/v1",
+      "kind": "declarative"
+    },
+    "reviewRequirement": {
+      "authority": "casework-main",
+      "policy": {
+        "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "id": "request-review",
+        "version": "7"
+      },
+      "source": "breg",
+      "type": "required"
+    },
+    "submissionVersion": 1,
+    "submitGuards": [
+      {
+        "basis": "attested",
+        "id": "applicant-identity",
+        "kind": "identity",
+        "label": "Applicant identity",
+        "sourceLabel": "Institutional intake"
+      }
+    ],
+    "submittedAt": "2026-12-18T00:00:00Z",
+    "submittedBy": "submitter"
+  }
+}

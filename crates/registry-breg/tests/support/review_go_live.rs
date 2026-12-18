@@ -789,9 +789,10 @@ async fn late_approval_after_rollback(finish_cancellation: bool, automatic: bool
     let row = fixture.database.admin.query_one(
         "SELECT blocked_reason FROM registry_internal.registry_proposal_state WHERE proposal_id=$1", &[&id],
     ).await.unwrap();
-    assert!(
-        row.get::<_, Option<String>>(0).is_none(),
-        "the restored Action clears the package block"
+    assert_eq!(
+        row.get::<_, Option<String>>(0).as_deref(),
+        Some("package-changed"),
+        "restoring the Action leaves the package block in place"
     );
     let mut client = fixture.pool.get_for_test().await.unwrap();
     let tx = client.transaction().await.unwrap();
@@ -817,6 +818,8 @@ async fn late_approval_after_rollback(finish_cancellation: bool, automatic: bool
         application_jobs(&fixture, id).await.is_empty(),
         "rollback must not revive a withdrawn review even without a prior job"
     );
+    // The block the activation set outlives the rollback, so recovery names
+    // it before the withdrawn round.
     let refusal = recovery(&fixture, rollback.registry(), &rolled_back)
         .resubmit(scope(id))
         .await
@@ -824,7 +827,7 @@ async fn late_approval_after_rollback(finish_cancellation: bool, automatic: bool
     assert!(matches!(
         refusal,
         ReviewRecoveryError::Ineligible {
-            reason: registry_breg::review_recovery::ReviewRecoveryRefusal::Withdrawn,
+            reason: registry_breg::review_recovery::ReviewRecoveryRefusal::PackageChanged,
             ..
         }
     ));
@@ -854,7 +857,7 @@ async fn assert_withdrawn_proposal_readable(
     authority: &Authority,
     id: Uuid,
     automatic: bool,
-    blocked: bool,
+    recover_by_rebase: bool,
 ) {
     use registry_breg_client::{BRegProposalQuery, BRegProposalState, BRegProposalTurn};
     let (http, mutations) =
@@ -884,10 +887,8 @@ async fn assert_withdrawn_proposal_readable(
         .expect("the authorized List must retain the withdrawn Proposal");
     for proposal in [&observed, &listed] {
         assert_eq!(proposal.state(), BRegProposalState::Submitted);
-        assert_eq!(
-            proposal.blocked_reason(),
-            blocked.then_some("package-changed")
-        );
+        // The block outlives a later activation that restores the Action.
+        assert_eq!(proposal.blocked_reason(), Some("package-changed"));
         assert_eq!(
             proposal.turn(),
             Some(BRegProposalTurn::Party),
@@ -917,9 +918,6 @@ async fn assert_withdrawn_proposal_readable(
                 apply["available"], false,
                 "withdrawn approval grants no Apply authority"
             );
-            if !blocked {
-                assert_eq!(apply["reason"], "review-ended");
-            }
         }
     }
     let party_page = http
@@ -1039,7 +1037,7 @@ async fn assert_withdrawn_proposal_readable(
     }
     // Activation recovery rebases and submits for fresh Review; exact rollback
     // recovery cancels. Neither can reuse the retained approval or create an old job.
-    if blocked {
+    if recover_by_rebase {
         let rebase = http
             .client
             .prepare_proposal(
@@ -1959,7 +1957,11 @@ async fn failed_review_stays_withdrawn_after_rollback(accepted: bool) {
     let row = fixture.database.admin.query_one(
         "SELECT blocked_reason FROM registry_internal.registry_proposal_state WHERE proposal_id=$1", &[&id],
     ).await.unwrap();
-    assert!(row.get::<_, Option<String>>(0).is_none());
+    assert_eq!(
+        row.get::<_, Option<String>>(0).as_deref(),
+        Some("package-changed"),
+        "restoring the Action leaves the package block in place"
+    );
     let refusal = recovery(&fixture, rollback.registry(), &rolled_back)
         .resubmit(scope(id))
         .await
@@ -1967,7 +1969,7 @@ async fn failed_review_stays_withdrawn_after_rollback(accepted: bool) {
     assert!(matches!(
         refusal,
         ReviewRecoveryError::Ineligible {
-            reason: registry_breg::review_recovery::ReviewRecoveryRefusal::Withdrawn,
+            reason: registry_breg::review_recovery::ReviewRecoveryRefusal::PackageChanged,
             ..
         }
     ));
@@ -2168,7 +2170,8 @@ async fn activated_automatic_proposal_preserves_requester_recovery(rollback: boo
     );
     assert_eq!(
         proposal.blocked_reason(),
-        (!rollback).then_some("package-changed")
+        Some("package-changed"),
+        "a rollback leaves the package block in place"
     );
     let status = serde_json::to_value(proposal.application_status().unwrap()).unwrap();
     assert_eq!(status["state"], "blocked");

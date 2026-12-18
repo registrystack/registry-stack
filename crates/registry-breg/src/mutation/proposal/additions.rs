@@ -99,7 +99,7 @@ impl MutationTransaction {
                 Some(LinkRefusal::LimitReached)
             } else if let Some(reason) = document.blocked_reason.as_deref() {
                 Some(blocked_link_refusal(reason))
-            } else if document.action_revision != action.definition_revision {
+            } else if document.current_action_revision() != action.definition_revision {
                 Some(LinkRefusal::PackageChanged)
             } else if !matches!(
                 progress,

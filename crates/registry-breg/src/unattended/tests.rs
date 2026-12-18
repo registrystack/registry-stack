@@ -194,22 +194,20 @@ fn an_optional_field_a_proposal_action_writes_needs_a_person() {
 }
 
 #[test]
-fn a_proposal_revision_computed_differently_needs_a_person() {
-    // A rebuild with no change by a release that computes the revision
-    // another way differs only in that digest.
-    let model = |revision: &str| {
-        serde_json::json!({"actionInventory": {"actions": [
-            {"id": "register-contact", "definitionRevision": revision,
-             "execution": {"mode": "proposal", "proposal": {}}},
-            {"id": "update-contact-email", "definitionRevision": revision,
-             "execution": {"mode": "immediate"}}
-        ]}})
-    };
+fn a_proposal_revision_computed_differently_applies_unattended() {
+    // A release that computes the revision another way stored a different
+    // string for the same Action model. Activation measures the Action against
+    // the archived model, finds it unchanged and blocks nothing.
+    let parent = tempfile::tempdir().unwrap();
+    let (active, candidate) = active_and_candidate(parent.path(), MINIMAL, FINGERPRINT, None);
+    let mut earlier = active.migration_baseline().clone();
+    for action in &mut earlier.actions.actions {
+        action.definition_revision =
+            "sha256:0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e".to_owned();
+    }
     let mut reasons = Vec::new();
-    proposal_revision_reasons(&model("sha256:a"), &model("sha256:a"), &mut reasons);
+    proposal_revision_reasons(&earlier, candidate.registry(), &mut reasons);
     assert_eq!(reasons, Vec::new());
-    proposal_revision_reasons(&model("sha256:a"), &model("sha256:b"), &mut reasons);
-    assert_eq!(codes(&reasons), [FROZEN_PROPOSALS_AFFECTED], "{reasons:?}");
 }
 
 /// The minimal example with `field` appended to the contact record type.

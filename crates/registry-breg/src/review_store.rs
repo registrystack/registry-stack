@@ -2937,33 +2937,23 @@ pub const PACKAGE_CHANGED_CANCELLATION_REASON: &str =
     "source package changed the proposal's action; the proposal is blocked until its requester rebases or cancels it";
 
 /// Whether an activation withdrew this submission: it is still the submitted
-/// version, and the active package no longer has its Action at the revision
-/// the submission was frozen under.
+/// version, and activation blocked it because its Action changed.
 async fn package_changed_cancellation(
     client: &tokio_postgres::Client,
-    registry: &crate::model::CompiledRegistry,
     action_id: &str,
     proposal_id: Uuid,
     submission_version: i64,
 ) -> Result<bool, MutationError> {
-    let frozen = client
+    let blocked = client
         .query_opt(
-            "SELECT action_revision FROM registry_internal.registry_proposal_state
+            "SELECT 1 FROM registry_internal.registry_proposal_state
               WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3
-                AND state='submitted'",
+                AND state='submitted' AND blocked_reason='package-changed'",
             &[&action_id, &proposal_id, &submission_version],
         )
         .await
         .map_err(|_| MutationError::Unavailable)?;
-    Ok(frozen.is_some_and(|row| {
-        let frozen: String = row.get(0);
-        registry
-            .actions()
-            .actions
-            .iter()
-            .find(|action| action.id == action_id)
-            .is_none_or(|action| action.definition_revision != frozen)
-    }))
+    Ok(blocked.is_some())
 }
 
 pub async fn run_one_cancellation(
@@ -3006,22 +2996,15 @@ pub async fn run_one_cancellation(
     // The cause is part of the request the authority keys its idempotency on,
     // so each cause has its own key: a retry that finds another cause asks
     // again under a new key, which the authority answers as already terminal.
-    let (key_suffix, reason) = if package_changed_cancellation(
-        client,
-        mutations.registry(),
-        &entity_id,
-        proposal_id,
-        version,
-    )
-    .await?
-    {
-        (
-            "cancel-package-changed",
-            PACKAGE_CHANGED_CANCELLATION_REASON,
-        )
-    } else {
-        ("cancel", WITHDRAWN_CANCELLATION_REASON)
-    };
+    let (key_suffix, reason) =
+        if package_changed_cancellation(client, &entity_id, proposal_id, version).await? {
+            (
+                "cancel-package-changed",
+                PACKAGE_CHANGED_CANCELLATION_REASON,
+            )
+        } else {
+            ("cancel", WITHDRAWN_CANCELLATION_REASON)
+        };
     let key = format!("{}-{key_suffix}", row.get::<_, String>(4));
     let cancellation = registry_review_client::ReviewCancelRequest {
         subject: accepted.subject.clone(),

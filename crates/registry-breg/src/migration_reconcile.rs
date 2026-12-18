@@ -119,6 +119,20 @@ pub enum ReconcileActiveCatalog<'a> {
     VerifiedPredecessor(&'a VerifiedPredecessorPackage),
 }
 
+/// The active model the caller verified from the active package archive, the
+/// only source from which activation may treat a Proposal Action as unchanged.
+fn verified_predecessor_baseline(
+    catalog: ReconcileActiveCatalog<'_>,
+) -> Option<&crate::package::CompiledRegistryMigrationBaseline> {
+    match catalog {
+        ReconcileActiveCatalog::Compiled(_) => None,
+        #[cfg(feature = "tooling")]
+        ReconcileActiveCatalog::VerifiedPredecessor(predecessor) => {
+            Some(predecessor.migration_baseline())
+        }
+    }
+}
+
 /// Expected inventory for a disposable database emulating a v0.51 install.
 #[cfg(all(feature = "postgres-test", feature = "tooling"))]
 #[doc(hidden)]
@@ -570,6 +584,7 @@ async fn reconcile_under_lock(
                 .activate_verified_package(
                     request.target_package.registry(),
                     request.proposal_activation_compatibility_inventory,
+                    verified_predecessor_baseline(request.current_catalog),
                     Some(request.current),
                     predecessor_history_descriptor.as_ref(),
                     target,

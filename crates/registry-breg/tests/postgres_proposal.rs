@@ -7534,6 +7534,7 @@ async fn missing_review_binding_preserves_unrelated_builtin_work_and_fails_revie
 
 #[cfg(feature = "tooling")]
 #[path = "support/proposal_activation.rs"]
+#[allow(dead_code)]
 mod proposal_activation;
 #[cfg(feature = "tooling")]
 #[path = "support/proposal_review_authority.rs"]

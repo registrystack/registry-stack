@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Successor activation preserves one usable public recovery path for pending
 //! Proposals the candidate would block, and asks for none when it blocks none.
+//! An Action the candidate leaves unchanged, measured against the verified
+//! predecessor, blocks nothing even when a release moved its revision string.
 #![cfg(feature = "postgres-test")]
 
 #[path = "support/client_http.rs"]
@@ -311,6 +313,7 @@ async fn successor_recovery_requires_one_profile_with_a_condition_source_and_can
     registry_breg::proposal_retention::guard_successor_activation(
         &fixture.database.admin,
         &get_and_cancel,
+        None,
     )
     .await
     .expect("one profile can recover through Get and Cancel");
@@ -320,6 +323,7 @@ async fn successor_recovery_requires_one_profile_with_a_condition_source_and_can
     registry_breg::proposal_retention::guard_successor_activation(
         &fixture.database.admin,
         &list_and_cancel,
+        None,
     )
     .await
     .expect("one profile can recover through a promoted List condition and Cancel");
@@ -330,6 +334,7 @@ async fn successor_recovery_requires_one_profile_with_a_condition_source_and_can
         registry_breg::proposal_retention::guard_successor_activation(
             &fixture.database.admin,
             &split,
+            None
         )
         .await,
         Err(unrecoverable(1, ProposalRecoveryGap::NoRecoveryGrant)),
@@ -348,9 +353,13 @@ async fn successor_that_keeps_the_action_revision_needs_no_recovery_grant() {
 
     let split = compile(&split_recovery_source(&source));
     assert_same_action_revision(&original, &split);
-    registry_breg::proposal_retention::guard_successor_activation(&fixture.database.admin, &split)
-        .await
-        .expect("a candidate that blocks no open Proposal needs no recovery grant");
+    registry_breg::proposal_retention::guard_successor_activation(
+        &fixture.database.admin,
+        &split,
+        None,
+    )
+    .await
+    .expect("a candidate that blocks no open Proposal needs no recovery grant");
 
     let mut without_cancel = source.clone();
     set_operations(
@@ -362,6 +371,7 @@ async fn successor_that_keeps_the_action_revision_needs_no_recovery_grant() {
     registry_breg::proposal_retention::guard_successor_activation(
         &fixture.database.admin,
         &without_cancel,
+        None,
     )
     .await
     .expect("no profile needs Cancel while every open Proposal keeps its revision");
@@ -387,6 +397,7 @@ async fn successor_without_the_action_of_open_proposals_is_refused() {
         registry_breg::proposal_retention::guard_successor_activation(
             &fixture.database.admin,
             &renamed,
+            None
         )
         .await,
         Err(unrecoverable(1, ProposalRecoveryGap::ActionRemoved)),
@@ -679,6 +690,346 @@ async fn unchanged_action_with_open_proposals_activates_without_a_cancel_grant()
         observed.blocked_reason().is_none(),
         "an unchanged Action leaves its open Proposals unblocked"
     );
+
+    drop(current);
+    fixture.finish().await;
+}
+
+/// A revision string an earlier compiler release could have produced for the
+/// same Action model.
+const EARLIER_REVISION: &str =
+    "sha256:0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e";
+
+/// Rewrite one Proposal as an earlier compiler release would have stored it:
+/// the same input and effects under another Action revision string. A
+/// submission's snapshot names that revision, so its effect digest is
+/// recomputed and verified the way the runtime restores it.
+async fn freeze_under_an_earlier_revision(fixture: &client_http::ClientFixture, id: &str) {
+    use sha2::{Digest, Sha256};
+    let id = uuid::Uuid::parse_str(id).unwrap();
+    let admin = &fixture.database.admin;
+    let row = admin
+        .query_opt(
+            "SELECT p.snapshot FROM registry_internal.registry_proposal_state s
+               JOIN registry_internal.registry_proposal_submissions p
+                 USING(action_id,proposal_id,submission_version)
+              WHERE s.proposal_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    if let Some(row) = row {
+        let mut snapshot: Value = row.get(0);
+        snapshot["contractFingerprint"] = json!(EARLIER_REVISION);
+        let key = registry_breg::proposal_workflow::ProposalKey::new(
+            registry_breg::proposal_workflow::EntityId::new("correct-name").unwrap(),
+            registry_breg::proposal_workflow::RecordId::new(id.to_string()).unwrap(),
+        );
+        let mut digest_input = json!({"schema":"breg.proposal/v1","inputs":snapshot["inputs"],
+            "inputTargets":snapshot["inputTargets"],"proposal":key,
+            "submissionVersion":snapshot["submissionVersion"],"inputRevision":snapshot["inputRevision"],
+            "contractFingerprint":snapshot["contractFingerprint"],"originatingPackage":snapshot["originatingPackage"],
+            "review":snapshot["reviewRequirement"],"application":snapshot["applicationPolicy"],
+            "systemGrantRevision":snapshot["systemGrantRevision"],"planningBinding":snapshot["planningBinding"],
+            "effects":snapshot["effects"]});
+        for member in ["applicationPreconditions", "attachments"] {
+            if let Some(value) = snapshot.get(member) {
+                digest_input[member] = value.clone();
+            }
+        }
+        let bytes = registry_platform_canonical_json::canonicalize_json(&digest_input).unwrap();
+        let digest = format!(
+            "sha256:{}",
+            Sha256::digest(bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        );
+        snapshot["effectDigest"] = json!(digest);
+        let frozen: registry_breg::proposal_workflow::ProposalSnapshot =
+            serde_json::from_value(snapshot.clone()).unwrap();
+        frozen
+            .verify_digest(&key)
+            .expect("the rewritten snapshot restores as the runtime restores it");
+        admin
+            .execute(
+                "UPDATE registry_internal.registry_proposal_submissions
+                    SET contract_fingerprint=$2,effect_digest=$3,snapshot=$4
+                  WHERE proposal_id=$1",
+                &[&id, &EARLIER_REVISION, &digest, &snapshot],
+            )
+            .await
+            .unwrap();
+    }
+    admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_idempotency_links
+                SET action_revision=$2 WHERE proposal_id=$1",
+            &[&id, &EARLIER_REVISION],
+        )
+        .await
+        .unwrap();
+    admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_state SET action_revision=$2
+              WHERE proposal_id=$1",
+            &[&id, &EARLIER_REVISION],
+        )
+        .await
+        .unwrap();
+}
+
+async fn stored_state(
+    fixture: &client_http::ClientFixture,
+    id: &str,
+) -> (String, String, Option<String>) {
+    let row = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT state,action_revision,blocked_reason
+               FROM registry_internal.registry_proposal_state WHERE proposal_id=$1",
+            &[&uuid::Uuid::parse_str(id).unwrap()],
+        )
+        .await
+        .unwrap();
+    (row.get(0), row.get(1), row.get(2))
+}
+
+/// A permission-only successor: the Action model is unchanged, and no profile
+/// may Cancel, so the activation guard would refuse it if it blocked anything.
+fn unchanged_action_without_cancel(source: &Value) -> Value {
+    let mut candidate = source.clone();
+    set_operations(
+        &mut candidate["accessProfiles"]["clerk"],
+        json!(["get", "list", "edit", "submit", "apply"]),
+    );
+    candidate
+}
+
+#[cfg(feature = "tooling")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_release_that_moves_an_unchanged_actions_revision_keeps_its_submission_applicable() {
+    let source = registry_source();
+    let original = compile(&source);
+    let fixture = client_http::ClientFixture::start(original.clone(), claims()).await;
+    let draft = start_proposal(&fixture).await;
+    let submitted = submit_proposal(&fixture, &draft).await;
+    freeze_under_an_earlier_revision(&fixture, submitted.id()).await;
+    let candidate = unchanged_action_without_cancel(&source);
+    assert_same_action_revision(&original, &compile(&candidate));
+    let compiled_candidate = compile(&candidate);
+    assert_eq!(
+        registry_breg::proposal_retention::guard_successor_activation(
+            &fixture.database.admin,
+            &compiled_candidate,
+            None,
+        )
+        .await,
+        Err(unrecoverable(1, ProposalRecoveryGap::NoRecoveryGrant)),
+        "without the verified predecessor the moved revision reads as a change"
+    );
+    let predecessor = registry_breg::package::CompiledRegistryMigrationBaseline::from_compiled(
+        &fixture.identity.package_digest,
+        &fixture.registry,
+    );
+    registry_breg::proposal_retention::guard_successor_activation(
+        &fixture.database.admin,
+        &compiled_candidate,
+        Some(&predecessor),
+    )
+    .await
+    .expect("an unchanged Action blocks nothing, so it needs no Cancel grant");
+
+    let (package, identity) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &candidate,
+    )
+    .await;
+    let carried = |activation: String| {
+        let id = uuid::Uuid::parse_str(submitted.id()).unwrap();
+        let admin = &fixture.database.admin;
+        async move {
+            admin
+                .query_one(
+                    "SELECT count(*) FROM registry_internal.registry_proposal_activation_compatibility
+                      WHERE proposal_id=$1 AND activation_id::text=$2 AND closure_digest IS NULL
+                        AND frozen_action_revision=$3",
+                    &[&id, &activation, &EARLIER_REVISION],
+                )
+                .await
+                .unwrap()
+                .get::<_, i64>(0)
+        }
+    };
+    let (state, revision, blocked) = stored_state(&fixture, submitted.id()).await;
+    assert_eq!(state, "submitted");
+    assert_eq!(
+        revision, EARLIER_REVISION,
+        "frozen work keeps its own revision"
+    );
+    assert_eq!(blocked, None, "an unchanged Action blocks nothing");
+    assert_eq!(
+        carried(identity.activation_id.clone()).await,
+        1,
+        "activation records the carried submission"
+    );
+
+    // A role change activates the same package under a new identity, with no
+    // predecessor archive, and carries the submission again.
+    let identity =
+        proposal_activation::reactivate_for_role_change(&fixture, &package, &identity).await;
+    assert_eq!(stored_state(&fixture, submitted.id()).await.2, None);
+    assert_eq!(carried(identity.activation_id.clone()).await, 1);
+
+    let current = successor_client(&fixture, package.registry().clone(), identity).await;
+    let metadata = current
+        .client
+        .registry_contract(Some("clerk"))
+        .await
+        .unwrap();
+    let get = metadata.value.select_proposal_get("clerk").unwrap();
+    let observed = current
+        .client
+        .get_proposal(&get, submitted.id())
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(observed.state(), BRegProposalState::Submitted);
+    assert!(observed.blocked_reason().is_none());
+    let apply = current
+        .client
+        .prepare_proposal(
+            &observed,
+            "apply",
+            json!({
+                "submissionVersion": observed.submission_version(),
+                "effectDigest": observed.effect_digest().unwrap(),
+            }),
+            &key("carried-apply"),
+        )
+        .unwrap();
+    let applied = current
+        .client
+        .execute_proposal(&apply)
+        .await
+        .expect("the carried submission applies on its original effects")
+        .value;
+    assert_eq!(applied.state(), BRegProposalState::Applied);
+
+    drop(current);
+    fixture.finish().await;
+}
+
+#[cfg(feature = "tooling")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn without_a_verified_predecessor_a_moved_revision_still_blocks() {
+    let source = registry_source();
+    let original = compile(&source);
+    let fixture = client_http::ClientFixture::start(original.clone(), claims()).await;
+    let draft = start_proposal(&fixture).await;
+    let submitted = submit_proposal(&fixture, &draft).await;
+    freeze_under_an_earlier_revision(&fixture, submitted.id()).await;
+    let mut candidate = source.clone();
+    add_profile(&mut candidate, "unrelated-reader", json!(["get"]));
+    assert_same_action_revision(&original, &compile(&candidate));
+
+    // Only the candidate's own copy of the predecessor model is available,
+    // and the package author controls that copy.
+    let _ = proposal_activation::activate_successor(&fixture, &candidate).await;
+    let (state, _, blocked) = stored_state(&fixture, submitted.id()).await;
+    assert_eq!(state, "submitted");
+    assert_eq!(blocked.as_deref(), Some("package-changed"));
+    fixture.finish().await;
+}
+
+#[cfg(feature = "tooling")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_package_block_survives_an_activation_that_restores_the_action() {
+    let source = registry_source();
+    let original = compile(&source);
+    let fixture = client_http::ClientFixture::start(original.clone(), claims()).await;
+    let draft = start_proposal(&fixture).await;
+    let submitted = submit_proposal(&fixture, &draft).await;
+    let changed = changed_action_source(&source);
+    let (changed_package, changed_identity) = proposal_activation::activate_with_compatibility(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &changed,
+        None,
+    )
+    .await;
+    assert_eq!(
+        stored_state(&fixture, submitted.id()).await.2.as_deref(),
+        Some("package-changed")
+    );
+
+    // The Review and jobs were withdrawn when the block was set, so lifting
+    // it would leave a submission nothing can move.
+    let _ = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        changed_package.registry(),
+        &changed_identity,
+        &source,
+    )
+    .await;
+    let (state, revision, blocked) = stored_state(&fixture, submitted.id()).await;
+    assert_eq!(state, "submitted");
+    assert_eq!(revision, original.actions().actions[0].definition_revision);
+    assert_eq!(blocked.as_deref(), Some("package-changed"));
+    fixture.finish().await;
+}
+
+#[cfg(feature = "tooling")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_draft_on_an_unchanged_action_follows_the_current_revision() {
+    let source = registry_source();
+    let original = compile(&source);
+    let fixture = client_http::ClientFixture::start(original.clone(), claims()).await;
+    let draft = start_proposal(&fixture).await;
+    freeze_under_an_earlier_revision(&fixture, draft.id()).await;
+    let candidate = unchanged_action_without_cancel(&source);
+
+    let (package, identity) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &candidate,
+    )
+    .await;
+    let registry = package.registry().clone();
+    let (state, revision, blocked) = stored_state(&fixture, draft.id()).await;
+    assert_eq!(state, "draft");
+    assert_eq!(revision, original.actions().actions[0].definition_revision);
+    assert_eq!(blocked, None);
+
+    let current = successor_client(&fixture, registry, identity).await;
+    let metadata = current
+        .client
+        .registry_contract(Some("clerk"))
+        .await
+        .unwrap();
+    let get = metadata.value.select_proposal_get("clerk").unwrap();
+    let observed = current
+        .client
+        .get_proposal(&get, draft.id())
+        .await
+        .unwrap()
+        .value;
+    let submit = current
+        .client
+        .prepare_proposal(&observed, "submit", json!({}), &key("relabelled-submit"))
+        .unwrap();
+    let submitted = current
+        .client
+        .execute_proposal(&submit)
+        .await
+        .expect("the draft submits under the current Action")
+        .value;
+    assert_eq!(submitted.state(), BRegProposalState::Submitted);
 
     drop(current);
     fixture.finish().await;

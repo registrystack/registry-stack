@@ -380,3 +380,4 @@ traceability:
   - {id: BREG-SEC-313, state: enforced, negativeId: BREG-NEG-313, negativeTest: {path: crates/registry-bregctl/src/status_extract.rs, name: an_encrypted_field_is_refused_before_any_read}}
   - {id: BREG-SEC-314, state: enforced, negativeId: BREG-NEG-314, negativeTest: {path: crates/registry-bregctl/tests/status_extract_postgres.rs, name: the_extract_reads_one_snapshot_of_every_live_record}}
   - {id: BREG-SEC-315, state: enforced, negativeId: BREG-NEG-315, negativeTest: {path: crates/registry-breg/tests/postgres_statistics_http.rs, name: release_hook_deliveries_sign_identifier_only_bytes_and_refuse_callback_answers}}
+  - {id: BREG-SEC-316, state: enforced, negativeId: BREG-NEG-316, negativeTest: {path: crates/registry-breg/tests/postgres_proposal_recovery_permissions.rs, name: without_a_verified_predecessor_a_moved_revision_still_blocks}}

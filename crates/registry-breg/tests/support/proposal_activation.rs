@@ -154,12 +154,78 @@ pub async fn activate_successor(
     (package.registry().clone(), active)
 }
 
+/// Activate a successor with the active model passed as the verified
+/// predecessor, as `bregctl apply` passes the active package archive. Only a
+/// verified predecessor lets activation treat an Action as unchanged.
+pub async fn activate_successor_over_verified_predecessor(
+    fixture: &ClientFixture,
+    prior: &registry_breg::CompiledRegistry,
+    current: &ExpectedRegistryIdentity,
+    source: &Value,
+) -> (
+    registry_breg::package::VerifiedPackage,
+    ExpectedRegistryIdentity,
+) {
+    let predecessor = registry_breg::package::CompiledRegistryMigrationBaseline::from_compiled(
+        &current.package_digest,
+        prior,
+    );
+    activate(fixture, prior, current, source, None, Some(&predecessor)).await
+}
+
+/// Activate the active package again, as a role repair does: the same
+/// package under a new activation identity, with no predecessor supplied.
+/// The repair restores a runtime read grant this helper removes first.
+pub async fn reactivate_for_role_change(
+    fixture: &ClientFixture,
+    package: &registry_breg::package::VerifiedPackage,
+    current: &ExpectedRegistryIdentity,
+) -> ExpectedRegistryIdentity {
+    fixture
+        .database
+        .admin
+        .batch_execute(&format!(
+            "REVOKE SELECT ON registry_internal.registry_proposal_activation_compatibility FROM \"{}\"",
+            fixture.database.runtime_role.as_str()
+        ))
+        .await
+        .unwrap();
+    apply_verified_package(ApplyVerifiedPackageRequest::new(
+        &fixture.database.migration_config,
+        package,
+        ActivationDeployment::new("local", "proposal-role-change", &current.database_id),
+        ApplyPrecondition::RoleChange { current },
+        ApplyRoles::new(
+            &fixture.database.migration_role,
+            &fixture.database.runtime_role,
+        ),
+        ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(10)).unwrap(),
+        fixture.database.activation_audit(),
+    ))
+    .await
+    .expect("a role change activates the active package again")
+}
+
 pub async fn activate_with_compatibility(
     fixture: &ClientFixture,
     prior: &registry_breg::CompiledRegistry,
     current: &ExpectedRegistryIdentity,
     source: &Value,
     authorities: Option<&registry_breg::review_store::ReviewAuthorityRegistry>,
+) -> (
+    registry_breg::package::VerifiedPackage,
+    ExpectedRegistryIdentity,
+) {
+    activate(fixture, prior, current, source, authorities, None).await
+}
+
+async fn activate(
+    fixture: &ClientFixture,
+    prior: &registry_breg::CompiledRegistry,
+    current: &ExpectedRegistryIdentity,
+    source: &Value,
+    authorities: Option<&registry_breg::review_store::ReviewAuthorityRegistry>,
+    predecessor: Option<&registry_breg::package::CompiledRegistryMigrationBaseline>,
 ) -> (
     registry_breg::package::VerifiedPackage,
     ExpectedRegistryIdentity,
@@ -194,6 +260,11 @@ pub async fn activate_with_compatibility(
     );
     let request = if let Some(inventory) = &inventory {
         request.with_proposal_activation_compatibility(inventory)
+    } else {
+        request
+    };
+    let request = if let Some(predecessor) = predecessor {
+        request.with_predecessor_migration_baseline(predecessor)
     } else {
         request
     };

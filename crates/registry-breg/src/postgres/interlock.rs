@@ -2034,10 +2034,12 @@ impl DedicatedApplyConnection {
     /// and the activation commit in one transaction, so a refused activation
     /// leaves the role the ledger still names with every view and grant it
     /// serves with, and the role it would have served with holds nothing.
+    #[allow(clippy::too_many_arguments)] // Proposal carry needs the verified predecessor beside the ledger inputs.
     pub(crate) async fn activate_role_change(
         &mut self,
         registry: &CompiledRegistry,
         compatibility: Option<&crate::proposal_retention::ProposalActivationCompatibilityInventory>,
+        predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
         current: Option<&ExpectedRegistryIdentity>,
         target: &ExpectedRegistryIdentity,
         transition: MaintenanceTransition<'_>,
@@ -2073,8 +2075,15 @@ impl DedicatedApplyConnection {
             &target.activation_id,
         )
         .await?;
-        finish_proposal_activation_in(&transaction, registry, compatibility, current, target)
-            .await?;
+        finish_proposal_activation_in(
+            &transaction,
+            registry,
+            compatibility,
+            predecessor,
+            current,
+            target,
+        )
+        .await?;
         transaction.commit().await?;
         Ok(superseded)
     }
@@ -2321,10 +2330,12 @@ impl DedicatedApplyConnection {
     /// and retention of the exact history descriptor. Answers the record of
     /// every import authority the activation retired, which the caller appends
     /// to the audit once the activation has committed.
+    #[allow(clippy::too_many_arguments)] // Proposal carry needs the verified predecessor beside the ledger inputs.
     pub(crate) async fn activate_verified_package(
         &mut self,
         registry: &CompiledRegistry,
         compatibility: Option<&crate::proposal_retention::ProposalActivationCompatibilityInventory>,
+        predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
         current: Option<&ExpectedRegistryIdentity>,
         predecessor_history_descriptor: Option<&HistorySchemaDescriptor>,
         target: &ExpectedRegistryIdentity,
@@ -2349,8 +2360,15 @@ impl DedicatedApplyConnection {
             &target.activation_id,
         )
         .await?;
-        finish_proposal_activation_in(&transaction, registry, compatibility, current, target)
-            .await?;
+        finish_proposal_activation_in(
+            &transaction,
+            registry,
+            compatibility,
+            predecessor,
+            current,
+            target,
+        )
+        .await?;
         transaction.commit().await?;
         Ok(superseded)
     }
@@ -2872,6 +2890,7 @@ async fn finish_proposal_activation_in(
     transaction: &tokio_postgres::Transaction<'_>,
     registry: &CompiledRegistry,
     compatibility: Option<&crate::proposal_retention::ProposalActivationCompatibilityInventory>,
+    predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
     current: Option<&ExpectedRegistryIdentity>,
     target: &ExpectedRegistryIdentity,
 ) -> Result<()> {
@@ -2889,11 +2908,23 @@ async fn finish_proposal_activation_in(
     } else if compatibility.is_some() {
         return Err(PostgresKernelError::RegistryUnavailable);
     }
+    // Activating the active package again, as a role change does, changes no
+    // Action: the database names the package, so it is its own verified
+    // predecessor.
+    let same_package = current
+        .filter(|current| current.package_digest == target.package_digest)
+        .map(|_| {
+            crate::package::CompiledRegistryMigrationBaseline::from_compiled(
+                &target.package_digest,
+                registry,
+            )
+        });
     crate::proposal_retention::mark_incompatible_proposals(
         transaction,
         registry,
         &target.package_digest,
         &target.activation_id,
+        same_package.as_ref().or(predecessor),
     )
     .await
     .map_err(|_| PostgresKernelError::RegistryUnavailable)?;

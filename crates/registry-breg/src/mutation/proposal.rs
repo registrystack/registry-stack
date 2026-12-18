@@ -677,7 +677,7 @@ impl MutationTransaction {
             if document.header.state != if adding { "submitted" } else { "draft" }
                 || document.blocked_reason.is_some()
                 || document.header.current_proposal_erased
-                || document.action_revision != action.definition_revision
+                || document.current_action_revision() != action.definition_revision
                 || input.expected_etag
                     != Some(self.proposal_etag(&document, input.authority)?.as_str())
             {
@@ -1928,7 +1928,7 @@ impl MutationTransaction {
                             false
                         }
                     } else {
-                        document.action_revision == action.definition_revision
+                        document.current_action_revision() == action.definition_revision
                     };
                     if (document.blocked_reason.is_some()
                         && !(operation == ProposalOperation::Revise
@@ -4490,7 +4490,7 @@ impl MutationTransaction {
             ProposalAuthorityOperation::Lifecycle(
                 ProposalOperation::GetReviewContext | ProposalOperation::GetTaskGrantContext
             )
-        ) && action.definition_revision != document.action_revision
+        ) && action.definition_revision != document.current_action_revision()
         {
             return Err(MutationError::PreconditionFailed);
         }
@@ -4978,7 +4978,7 @@ impl MutationTransaction {
                         && can_change_submission
                         && (document.blocked_reason.is_none()
                             || revisable_application_block(document))
-                        && document.action_revision == action.definition_revision
+                        && document.current_action_revision() == action.definition_revision
                 }
                 ProposalOperation::Rebase => {
                     document.header.state == "draft"
@@ -5000,7 +5000,7 @@ impl MutationTransaction {
                 }
                 ProposalOperation::GetReviewContext => {
                     document.header.state == "submitted"
-                        && document.action_revision == action.definition_revision
+                        && document.current_action_revision() == action.definition_revision
                 }
                 ProposalOperation::GetTaskGrantContext => document.header.state == "submitted",
                 // The review-status read serves any submission whose frozen
@@ -5072,7 +5072,7 @@ impl MutationTransaction {
                 ) {
                     Some(LinkRefusal::ApplicationPending)
                 } else if operation == ProposalOperation::Revise
-                    && document.action_revision != action.definition_revision
+                    && document.current_action_revision() != action.definition_revision
                 {
                     Some(LinkRefusal::PackageChanged)
                 } else if let Some(blocked_reason) = document.blocked_reason.as_deref() {
@@ -6905,6 +6905,7 @@ mod disclosure_tests {
             action_id: action_id.to_owned(),
             proposal_id: Uuid::nil(),
             action_revision: "sha256:action-rev".to_owned(),
+            carried_action_revision: None,
             action_title: None,
             input: None,
             input_targets: Vec::new(),

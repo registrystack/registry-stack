@@ -3157,6 +3157,51 @@ mod source_owned_review_tests {
             .is_none());
     }
 
+    /// The submission schema `breg.proposal/v1` changes only by adding
+    /// default-absent members, so a snapshot frozen by an earlier release
+    /// restores and verifies under every later one. Each release adds its own
+    /// fixture beside the earlier ones. A fixture is never regenerated: the
+    /// pinned file digest fails this test if it is.
+    #[test]
+    fn a_v060_submission_snapshot_restores_with_its_original_digest() {
+        // Produced by the Proposal workflow as released in v0.60.0, with a
+        // required Review, a submit guard and frozen application preconditions.
+        const FIXTURE: &str = include_str!("../tests/fixtures/proposal-snapshot-v060.json");
+        assert_eq!(
+            format!(
+                "sha256:{}",
+                Sha256::digest(FIXTURE.as_bytes())
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>()
+            ),
+            "sha256:6072dba2a6431745b70be11ef97909a3de9a9eebe44d7e907eca7ab5b3155775",
+            "the v0.60.0 fixture is never regenerated; add a fixture for the new release instead"
+        );
+        let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
+        let stored = fixture["snapshot"].clone();
+        let key = ProposalKey::new(
+            entity(fixture["actionId"].as_str().unwrap()),
+            record(fixture["proposalId"].as_str().unwrap()),
+        );
+        let snapshot: ProposalSnapshot = serde_json::from_value(stored.clone()).unwrap();
+        snapshot
+            .validate_restored(&key)
+            .expect("v0.60.0 snapshot restores");
+        snapshot
+            .verify_digest(&key)
+            .expect("v0.60.0 snapshot verifies its original digest");
+        assert_eq!(
+            snapshot.effect_digest().as_str(),
+            fixture["effectDigest"].as_str().unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&snapshot).unwrap(),
+            stored,
+            "restoring keeps every frozen member"
+        );
+    }
+
     #[test]
     fn a_snapshot_without_a_submitted_profile_restores() {
         let submitted = workflow()

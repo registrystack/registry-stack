@@ -124,18 +124,49 @@ pub(crate) async fn install(
              frozen_system_grant_revision text,
              current_action_revision text NOT NULL CHECK (current_action_revision ~ '^sha256:[0-9a-f]{64}$'),
              current_system_grant_revision text,
-             expected_policy jsonb NOT NULL CHECK (jsonb_typeof(expected_policy) = 'object'),
-             accepted_binding jsonb NOT NULL CHECK (jsonb_typeof(accepted_binding) = 'object'),
-             closure_digest text NOT NULL CHECK (closure_digest ~ '^sha256:[0-9a-f]{64}$'),
+             expected_policy jsonb CHECK (jsonb_typeof(expected_policy) = 'object'),
+             accepted_binding jsonb CHECK (jsonb_typeof(accepted_binding) = 'object'),
+             closure_digest text CHECK (closure_digest ~ '^sha256:[0-9a-f]{64}$'),
              from_package_digest text NOT NULL,
              candidate_package_digest text NOT NULL,
              activation_id uuid NOT NULL,
-             proof_observed_at timestamptz NOT NULL,
-             proof_valid_until timestamptz NOT NULL CHECK (proof_valid_until > proof_observed_at),
+             proof_observed_at timestamptz,
+             proof_valid_until timestamptz CHECK (proof_valid_until > proof_observed_at),
              PRIMARY KEY (action_id, proposal_id, submission_version, candidate_package_digest, activation_id),
              FOREIGN KEY (action_id, proposal_id, submission_version)
                  REFERENCES registry_internal.registry_proposal_submissions
          );
+         -- A carry row records that activation found the submission's Action
+         -- unchanged; only a row for an accepted-Review closure holds a proof.
+         DO $proposal_activation_carry$
+         BEGIN
+             IF EXISTS (
+                 SELECT 1 FROM pg_catalog.pg_attribute
+                  WHERE attrelid = 'registry_internal.registry_proposal_activation_compatibility'::regclass
+                    AND attname = 'closure_digest' AND attnotnull
+             ) THEN
+                 ALTER TABLE registry_internal.registry_proposal_activation_compatibility
+                     ALTER COLUMN expected_policy DROP NOT NULL,
+                     ALTER COLUMN accepted_binding DROP NOT NULL,
+                     ALTER COLUMN closure_digest DROP NOT NULL,
+                     ALTER COLUMN proof_observed_at DROP NOT NULL,
+                     ALTER COLUMN proof_valid_until DROP NOT NULL;
+             END IF;
+             IF NOT EXISTS (
+                 SELECT 1 FROM pg_catalog.pg_constraint
+                  WHERE conname = 'registry_proposal_activation_proof_whole'
+                    AND conrelid = 'registry_internal.registry_proposal_activation_compatibility'::regclass
+             ) THEN
+                 ALTER TABLE registry_internal.registry_proposal_activation_compatibility
+                     ADD CONSTRAINT registry_proposal_activation_proof_whole CHECK (
+                         (closure_digest IS NULL) = (expected_policy IS NULL)
+                         AND (closure_digest IS NULL) = (accepted_binding IS NULL)
+                         AND (closure_digest IS NULL) = (proof_observed_at IS NULL)
+                         AND (closure_digest IS NULL) = (proof_valid_until IS NULL)
+                     );
+             END IF;
+         END;
+         $proposal_activation_carry$;
          CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_task_authority (
              action_id text NOT NULL,
              proposal_id uuid NOT NULL,
@@ -654,7 +685,11 @@ pub(crate) const OPEN_ASK_SQL: &str = "p.state='submitted' AND EXISTS (
 pub(crate) struct ProposalDocument {
     pub action_id: String,
     pub proposal_id: Uuid,
+    /// The Action revision the Proposal was started or frozen under.
     pub action_revision: String,
+    /// The Action revision the active activation carried the current
+    /// submission under, when it found the Action unchanged.
+    pub carried_action_revision: Option<String>,
     pub action_title: Option<String>,
     pub input: Option<Map<String, Value>>,
     pub input_targets: Vec<(String, Uuid)>,
@@ -666,6 +701,16 @@ pub(crate) struct ProposalDocument {
     /// When the draft was started, as RFC 3339 UTC text.
     pub created_at: String,
     pub header: ProposalWorkflowHeader,
+}
+
+impl ProposalDocument {
+    /// The Action revision the Proposal answers to under the active package.
+    /// Every gate that asks whether the Action changed compares this one.
+    pub fn current_action_revision(&self) -> &str {
+        self.carried_action_revision
+            .as_deref()
+            .unwrap_or(&self.action_revision)
+    }
 }
 
 /// The lock order is chosen by the caller: observation precedes related reads,
@@ -701,7 +746,18 @@ pub(crate) async fn load_document_with_ask(
         "SELECT action_id, action_revision, action_title, input, blocked_reason, input_targets,
                 to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
                 CASE WHEN $2::bigint=p.workflow_revision THEN $3::boolean ELSE ({OPEN_ASK_SQL}) END,
-                {PARTY_UNREAD_SQL}, p.party_refusal_binding
+                {PARTY_UNREAD_SQL}, p.party_refusal_binding,
+                (SELECT c.current_action_revision
+                   FROM registry_internal.registry_proposal_activation_compatibility c
+                   JOIN registry_internal.registry_proposal_submissions f
+                     USING(action_id,proposal_id,submission_version)
+                   JOIN registry_internal.registry_state active ON active.singleton
+                  WHERE c.action_id=p.action_id AND c.proposal_id=p.proposal_id
+                    AND c.submission_version=p.submission_version AND p.state='submitted'
+                    AND c.frozen_action_revision=p.action_revision
+                    AND c.effect_digest=f.effect_digest AND c.closure_digest IS NULL
+                    AND c.candidate_package_digest=active.active_package_digest
+                    AND c.activation_id=active.active_activation_id)
            FROM registry_internal.registry_proposal_state p WHERE proposal_id=$1{lock}",
         PARTY_UNREAD_SQL = crate::proposal_messages::PARTY_UNREAD_SQL,
         lock = match lock {
@@ -732,6 +788,7 @@ pub(crate) async fn load_document_with_ask(
         action_id,
         proposal_id,
         action_revision: row.get(1),
+        carried_action_revision: row.get(10),
         action_title: row.get(2),
         input,
         blocked_reason: row.get(4),
@@ -1499,6 +1556,9 @@ mod tests {
     async fn install_schema() -> (TestDatabase, Client, tokio::task::JoinHandle<()>) {
         let database = TestDatabase::create(1).await;
         let (migration, migration_task) = database.connect_migration().await;
+        crate::postgres::catalog::install_registry_state_schema(&migration, &database.runtime_role)
+            .await
+            .expect("registry state installs before the Proposal store, as activation does");
         for _ in 0..2 {
             install_mutation_schema(&migration, &database.runtime_role)
                 .await
@@ -1568,6 +1628,77 @@ mod tests {
             .await
             .unwrap();
 
+        migration_task.abort();
+        database.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn install_upgrades_the_activation_ledger_for_carry_rows() {
+        let (database, migration, migration_task) = install_schema().await;
+        // The ledger as v0.60.0 installed it: every row holds a closure proof.
+        migration
+            .batch_execute(
+                "ALTER TABLE registry_internal.registry_proposal_activation_compatibility
+                     DROP CONSTRAINT registry_proposal_activation_proof_whole;
+                 DELETE FROM registry_internal.registry_proposal_activation_compatibility;
+                 ALTER TABLE registry_internal.registry_proposal_activation_compatibility
+                     ALTER COLUMN expected_policy SET NOT NULL,
+                     ALTER COLUMN accepted_binding SET NOT NULL,
+                     ALTER COLUMN closure_digest SET NOT NULL,
+                     ALTER COLUMN proof_observed_at SET NOT NULL,
+                     ALTER COLUMN proof_valid_until SET NOT NULL",
+            )
+            .await
+            .expect("the v0.60.0 ledger shape installs");
+        install_mutation_schema(&migration, &database.runtime_role)
+            .await
+            .expect("the Proposal store upgrades the ledger");
+        let proposal_id = Uuid::new_v4();
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let revision = format!("sha256:{}", "b".repeat(64));
+        migration
+            .batch_execute(&format!(
+                "INSERT INTO registry_internal.registry_proposal_state
+                 (action_id,proposal_id,owner_reference,state,submission_version,
+                  workflow_revision,action_revision)
+                 VALUES ('carried-action','{proposal_id}','owner','submitted',1,1,'{revision}');
+                 INSERT INTO registry_internal.registry_proposal_submissions
+                 (action_id,proposal_id,submission_version,input_revision,
+                  contract_fingerprint,effect_digest,snapshot)
+                 VALUES ('carried-action','{proposal_id}',1,1,'{revision}','{digest}','{{}}')"
+            ))
+            .await
+            .expect("a submitted Proposal installs");
+        let carry = |proof: &str| {
+            format!(
+                "INSERT INTO registry_internal.registry_proposal_activation_compatibility
+                 (action_id,proposal_id,submission_version,effect_digest,frozen_action_revision,
+                  current_action_revision,from_package_digest,candidate_package_digest,
+                  activation_id{proof_columns})
+                 VALUES ('carried-action','{proposal_id}',1,'{digest}','{revision}','{revision}',
+                         'from','candidate',gen_random_uuid(){proof})",
+                proof_columns = if proof.is_empty() {
+                    ""
+                } else {
+                    ",closure_digest"
+                },
+            )
+        };
+        migration
+            .batch_execute(&carry(""))
+            .await
+            .expect("a proof-free carry row is accepted");
+        let error = migration
+            .batch_execute(&carry(&format!(",'{digest}'")))
+            .await
+            .expect_err("a row with part of a closure proof is refused");
+        assert_eq!(
+            error.code(),
+            Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION)
+        );
+        install_mutation_schema(&migration, &database.runtime_role)
+            .await
+            .expect("the upgraded ledger installs again unchanged");
         migration_task.abort();
         database.cleanup().await;
     }
