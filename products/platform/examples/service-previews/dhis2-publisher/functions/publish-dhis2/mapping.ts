@@ -4,7 +4,15 @@
 
 export const total = '_T'
 export const unknown = '_U'
-export const maximumValuesPerPeriod = 1000
+// A period's receipt is one service store entry of at most 65,536 bytes of
+// JSON. One stored value costs at most 76 bytes there: a 54-character target
+// key, a count of up to 16 digits (the largest safe integer) and 6 bytes of
+// quotes, colon and comma. During a correction a receipt holds three value
+// maps at once (delivered, pending and carried forward), so 250 values a
+// period cost at most 3 * 250 * 76 = 57,000 bytes, leaving over 8 KiB for the
+// rest of the receipt. A receipt that still outgrows the entry stops its
+// period as `receipt-too-large`.
+export const maximumValuesPerPeriod = 250
 
 export type Measure = { dataElement: string; categoryOptionCombos: Record<string, string> }
 export type Mapping = {

@@ -15,6 +15,9 @@ import {
 export const budget = { pageSize: 50, pages: 4, periods: 12, rechecks: 12, reserveMs: 60_000 }
 // Longer than the function's 300-second timeout, so a crashed run's lease lapses.
 const leaseSeconds = 360
+// The service store's limit on one entry, in bytes of JSON.
+const storeEntryBytes = 65_536
+const utf8 = new TextEncoder()
 
 type Context = FunctionContext<'publish-dhis2'>
 type Store = Context['store']['receipts']
@@ -103,6 +106,7 @@ class Run {
   }
 
   async #write(period: string, receipt: Receipt, version: string | null): Promise<string> {
+    if (utf8.encode(JSON.stringify(receipt)).length > storeEntryBytes) throw new Attention('receipt-too-large')
     const written = await this.#receipts.put(this.#prefix + period, receipt, version === null ? { ifAbsent: true } : { ifVersion: version })
     // Only one run holds the lease, so a lost condition means the store changed under it.
     if (written === null) throw new Attention('receipt-conflict')

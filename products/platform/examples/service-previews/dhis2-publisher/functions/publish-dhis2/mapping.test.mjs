@@ -27,6 +27,7 @@ test('the mapping refuses unknown members, plain http, colliding identifiers and
     [mapping => { mapping.orgUnits._T = 'OuNation001' }, 'double-counting'],
     [mapping => { mapping.removal.withdrawn = 'delete-all' }, 'mapping-invalid'],
     [mapping => { mapping.limits.valuesPerPeriod = 5000 }, 'mapping-invalid'],
+    [mapping => { mapping.limits.valuesPerPeriod = 251 }, 'mapping-invalid'],
     [mapping => { mapping.grain.totalOnly = ['sex'] }, 'mapping-invalid'],
   ]
   for (const [change, code] of cases) {

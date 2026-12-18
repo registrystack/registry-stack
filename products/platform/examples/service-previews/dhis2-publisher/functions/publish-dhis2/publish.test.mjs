@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fakeContext, memoryStore } from '@registrystack/client/functions/testing'
 import { bregDouble, dhis2Double, ids, key, origin, testMapping } from './doubles.mjs'
+import { maximumValuesPerPeriod } from './mapping.ts'
 import { budget, publish } from './publish.ts'
 
 // One publisher deployment: a BReg double, a DHIS2 double and one store that
@@ -161,6 +162,35 @@ test('a correction over an unconfirmed correction removes a value only the earli
   await run()
   assert.equal(dhis2.current(added), undefined)
   assert.equal(stored(dhis2, '202603'), 5)
+})
+
+test('a receipt holding three full value maps at the most values a period may deliver fits one store entry', () => {
+  // The longest value a count can be is a 16-digit safe integer.
+  const values = Object.fromEntries(Array.from({ length: maximumValuesPerPeriod }, (_, index) =>
+    [[ids.element, '202603', 'Ou' + String(index).padStart(9, '0'), ids.female, ids.aoc].join('|'), String(Number.MAX_SAFE_INTEGER)]))
+  const digest = 'sha256:' + '0'.repeat(64)
+  const receipt = {
+    period: '2026-03', version: Number.MAX_SAFE_INTEGER, contentDigest: digest, state: 'delivered', values,
+    pending: { version: Number.MAX_SAFE_INTEGER, contentDigest: digest, action: 'deliver', values, carried: values },
+  }
+  assert.ok(new TextEncoder().encode(JSON.stringify(receipt)).length < 65_536)
+})
+
+test('a receipt too large for one store entry stops only its period', async () => {
+  const { breg, dhis2, store, run } = deployment()
+  // A receipt written when a period could deliver more values than it now may.
+  const values = Object.fromEntries(Array.from({ length: 1000 }, (_, index) =>
+    [[ids.element, '202603', 'Ou' + String(index).padStart(9, '0'), ids.female, ids.aoc].join('|'), '12345']))
+  await store.put('receipts', prefix + '2026-03', JSON.stringify({
+    period: '2026-03', version: 1, contentDigest: 'sha256:' + '0'.repeat(64), state: 'delivered', values,
+  }), {})
+  breg.release.publish('2026-03', 1)
+  breg.release.publish('2026-03', 2)
+  breg.release.publish('2026-04', 1)
+  const { status, body } = await run()
+  assert.equal(status, 422)
+  assert.deepEqual(outcomes(body), [['2026-04', 1, 'delivered'], ['2026-03', 2, 'attention', 'receipt-too-large']])
+  assert.equal(stored(dhis2, '202603'), 0)
 })
 
 test('a partial conflict is a failure even when DHIS2 imported the rest, and the next run completes it', async () => {
