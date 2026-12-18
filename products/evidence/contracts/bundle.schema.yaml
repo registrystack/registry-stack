@@ -1583,6 +1583,20 @@ $defs:
           entity-reference value form, whose pointer only the audience it was scoped to
           could resolve.
         $ref: '#/$defs/subject-binding-mode'
+      credentialStatus:
+        description: >-
+          Declares that every SD-JWT VC issued for this requirement carries a Token Status
+          List reference, so the credential can be suspended or revoked
+          (status-list-profile.yaml, sd-jwt-vc-profile-v2.yaml, holder-bound-profile-v2.yaml).
+          Written `{}` today. Omitting it keeps the version 1 profiles: no `status` claim
+          and no database. The requirement must list `sd-jwt-vc` or `sd-jwt-vc-batch` in
+          `representations`, because only those serializations carry status; a signed JWS
+          or unsigned answer for the same requirement carries none. The runtime refuses to
+          start unless its own `credentialStatus` block is present. A `validitySeconds`
+          above 31536000 is refused unless this member is present.
+        type: object
+        additionalProperties: false
+        properties: {}
       acquisition:
         description: >-
           Fixes this requirement's complete source-request shape to one call over a single

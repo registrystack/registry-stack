@@ -1,0 +1,30 @@
+contract: registry.evidence.oid4vci-profile/v2
+status: draft
+status_rule: >-
+  Draft until a status-bearing credential is delivered through the service in
+  a test and every negative test named below resolves through
+  security-test-traceability.yaml.
+extends: registry.evidence.oid4vci-profile/v1
+summary: >-
+  OID4VCI delivery of a holder-bound credential whose requirement declares
+  `credentialStatus`. The wire shape of every route, the issuer metadata, the
+  offer, the token and the credential response are those of version 1. The
+  only change is that a delivered credential may carry the `status` claim
+  Evidence signed, which the service passes to the wallet unchanged.
+changes_from_v1:
+  delivered_credential: >-
+    May carry `status` as holder-bound-profile-v2.yaml states. The service
+    never reads, adds, removes or rewrites it, because it never signs and
+    cannot change a signed payload.
+  issuer_metadata: unchanged. The metadata names no status list and advertises no status capability.
+  list_location: >-
+    The list is served by Evidence on the origin of the credential's `iss`
+    (`service.providerId`), never by this service and never on its
+    `credentialIssuer` host.
+prohibitions_kept:
+  - any database, store backend, or persistence across a restart
+  - credential status, revocation, lifecycle, or management operations in this service
+  - serving, caching or proxying a status list
+negative_tests:
+  - sec-oid4vci-service-holds-no-key
+  - sec-oid4vci-delivers-status-unchanged
