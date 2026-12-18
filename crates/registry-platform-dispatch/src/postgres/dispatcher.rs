@@ -439,10 +439,23 @@ impl<S: DispatchStore> Dispatcher<S> {
         }
         let mut committed = Committed::default();
         if maintenance == ClaimMaintenance::Run {
-            self.recover_lapsed_lease(&transaction, &mut committed, context)
-                .await?;
-            self.expire_one(&transaction, &mut committed, context)
-                .await?;
+            const MAX_MAINTENANCE_SWEEP_ITEMS: usize = 64;
+            for _ in 0..MAX_MAINTENANCE_SWEEP_ITEMS {
+                if !self
+                    .recover_lapsed_lease(&transaction, &mut committed, context)
+                    .await?
+                {
+                    break;
+                }
+            }
+            for _ in 0..MAX_MAINTENANCE_SWEEP_ITEMS {
+                if !self
+                    .expire_one(&transaction, &mut committed, context)
+                    .await?
+                {
+                    break;
+                }
+            }
         }
         let row = transaction
             .query_opt(&self.inner.statements.claim, &[])
@@ -1342,7 +1355,7 @@ impl<S: DispatchStore> Dispatcher<S> {
         transaction: &Transaction<'_>,
         committed: &mut Committed<S::Record>,
         context: &S::Context,
-    ) -> Result<(), DispatchError> {
+    ) -> Result<bool, DispatchError> {
         let failure = RowFailure {
             reason: QuarantineReason::RecoveryFailed,
             refusal: Some(TransitionCode::ClaimRecoveryFailed),
@@ -1352,7 +1365,7 @@ impl<S: DispatchStore> Dispatcher<S> {
             .await
             .map_err(|_| self.fail(failure))?;
         let Some(row) = row else {
-            return Ok(());
+            return Ok(false);
         };
         let selected = Selected::read(&row, JobState::Leased).map_err(|_| self.fail(failure))?;
         let recovered = self
@@ -1365,7 +1378,7 @@ impl<S: DispatchStore> Dispatcher<S> {
         if let Some(audit) = recovered {
             committed.transitions.push(audit);
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Recover one lapsed lease this transaction holds locked.
@@ -1447,12 +1460,12 @@ impl<S: DispatchStore> Dispatcher<S> {
         transaction: &Transaction<'_>,
         committed: &mut Committed<S::Record>,
         context: &S::Context,
-    ) -> Result<(), DispatchError> {
+    ) -> Result<bool, DispatchError> {
         let Some((select, update)) = &self.inner.statements.expiry else {
-            return Ok(());
+            return Ok(false);
         };
         let Some(row) = transaction.query_opt(select, &[]).await? else {
-            return Ok(());
+            return Ok(false);
         };
         let from =
             JobState::parse(&row.try_get::<_, String>(4)?).ok_or(DispatchError::Unavailable)?;
@@ -1517,7 +1530,7 @@ impl<S: DispatchStore> Dispatcher<S> {
         if let Some(audit) = expired {
             committed.transitions.push(audit);
         }
-        Ok(())
+        Ok(true)
     }
 
     /// What a job reaching its expiry in `from` becomes: `unknown` when it is

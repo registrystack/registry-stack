@@ -73,10 +73,12 @@ pub const fn migration_lock_timeout_sql() -> &'static str {
 /// Keep these timeouts strictly off migration, package-activation (such as
 /// `CREATE INDEX`), provisioning, retention-sweep, and intentionally
 /// long-running read connections; use [`set_socket_defaults`] alone there.
+/// `lock_timeout` is intentionally not a connection-startup default; set it
+/// transaction-locally (`SET LOCAL lock_timeout`) where a bounded lock wait is
+/// required.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RuntimeSessionTimeouts {
     pub statement_timeout: Option<Duration>,
-    pub lock_timeout: Option<Duration>,
     pub idle_in_transaction_session_timeout: Option<Duration>,
 }
 
@@ -85,7 +87,6 @@ impl RuntimeSessionTimeouts {
     /// deployments that never override connection URL options.
     pub const DEFAULT: Self = Self {
         statement_timeout: Some(DEFAULT_STATEMENT_TIMEOUT),
-        lock_timeout: Some(DEFAULT_LOCK_TIMEOUT),
         idle_in_transaction_session_timeout: Some(DEFAULT_IDLE_IN_TRANSACTION_SESSION_TIMEOUT),
     };
 }
@@ -122,12 +123,14 @@ pub fn set_socket_defaults(postgres: &mut Config) {
 }
 
 /// Apply bounded runtime request-pool session options (`statement_timeout`,
-/// `lock_timeout`, `idle_in_transaction_session_timeout`, server-side TCP
-/// keepalives, and `TimeZone=UTC`) via PostgreSQL startup `options`.
+/// `idle_in_transaction_session_timeout`, server-side TCP keepalives, and
+/// `TimeZone=UTC`) via PostgreSQL startup `options`.
 ///
 /// Any `-c ...` / `--...` options already present on `postgres` are preserved
 /// verbatim, and any parameter key the caller explicitly supplied (matched
-/// ASCII case-insensitively) is never overwritten.
+/// ASCII case-insensitively) is never overwritten. `lock_timeout` is kept out
+/// of startup options and applied transaction-locally via `SET LOCAL` where
+/// needed.
 ///
 /// Do not call this on migration, package-activation, provisioning, retention,
 /// or intentionally long-running read connections; call [`set_socket_defaults`]
@@ -136,7 +139,7 @@ pub fn apply_runtime_session_options(postgres: &mut Config, defaults: RuntimeSes
     let existing = postgres.get_options().map(str::trim).unwrap_or("");
     let present = present_option_keys(existing);
 
-    let mut additions: Vec<String> = Vec::with_capacity(7);
+    let mut additions: Vec<String> = Vec::with_capacity(6);
     let mut push_if_absent = |key: &str, value: String| {
         if !present.contains(&key.to_ascii_lowercase()) {
             additions.push(format!("-c {key}={value}"));
@@ -145,9 +148,6 @@ pub fn apply_runtime_session_options(postgres: &mut Config, defaults: RuntimeSes
 
     if let Some(timeout) = defaults.statement_timeout {
         push_if_absent("statement_timeout", format_pg_timeout(timeout));
-    }
-    if let Some(timeout) = defaults.lock_timeout {
-        push_if_absent("lock_timeout", format_pg_timeout(timeout));
     }
     if let Some(timeout) = defaults.idle_in_transaction_session_timeout {
         push_if_absent(
@@ -1059,7 +1059,7 @@ mod tests {
         assert_eq!(
             config.get_options(),
             Some(
-                "-c statement_timeout=30s -c lock_timeout=5s \
+                "-c statement_timeout=30s \
                  -c idle_in_transaction_session_timeout=30s \
                  -c tcp_keepalives_idle=60 -c tcp_keepalives_interval=10 \
                  -c tcp_keepalives_count=6 -c TimeZone=UTC"
@@ -1070,7 +1070,7 @@ mod tests {
         // `-ckey=val`, `--key=val`, and unrelated options like `search_path`) are
         // preserved verbatim and never overwritten.
         let mut custom = Config::from_str(
-            "options='-c search_path=app -c STATEMENT_TIMEOUT=12s --lock_timeout=2s \
+            "options='-c search_path=app -c STATEMENT_TIMEOUT=12s \
              -ctimezone=Europe/Paris -c tcp_keepalives_idle=90'",
         )
         .unwrap();
@@ -1078,7 +1078,7 @@ mod tests {
         assert_eq!(
             custom.get_options(),
             Some(
-                "-c search_path=app -c STATEMENT_TIMEOUT=12s --lock_timeout=2s \
+                "-c search_path=app -c STATEMENT_TIMEOUT=12s \
                  -ctimezone=Europe/Paris -c tcp_keepalives_idle=90 \
                  -c idle_in_transaction_session_timeout=30s \
                  -c tcp_keepalives_interval=10 -c tcp_keepalives_count=6"
@@ -1091,14 +1091,13 @@ mod tests {
             &mut custom_timeouts,
             super::RuntimeSessionTimeouts {
                 statement_timeout: Some(Duration::from_millis(2_500)),
-                lock_timeout: Some(Duration::from_micros(500)),
-                idle_in_transaction_session_timeout: None,
+                idle_in_transaction_session_timeout: Some(Duration::from_micros(500)),
             },
         );
         assert_eq!(
             custom_timeouts.get_options(),
             Some(
-                "-c statement_timeout=2500ms -c lock_timeout=1ms \
+                "-c statement_timeout=2500ms -c idle_in_transaction_session_timeout=1ms \
                  -c tcp_keepalives_idle=60 -c tcp_keepalives_interval=10 \
                  -c tcp_keepalives_count=6 -c TimeZone=UTC"
             )
@@ -1106,7 +1105,7 @@ mod tests {
 
         // When every default key is already set, options stay byte-identical.
         let mut complete = Config::from_str(
-            "options='-c statement_timeout=0 -c lock_timeout=0 \
+            "options='-c statement_timeout=0 \
              -c idle_in_transaction_session_timeout=0 \
              -c tcp_keepalives_idle=30 -c tcp_keepalives_interval=5 \
              -c tcp_keepalives_count=3 -c TimeZone=UTC'",
@@ -1131,7 +1130,7 @@ mod tests {
         );
         let options = config.get_options().expect("runtime options set");
         assert!(options.contains("-c statement_timeout=30s"));
-        assert!(options.contains("-c lock_timeout=5s"));
+        assert!(!options.contains("lock_timeout"));
         assert!(options.contains("-c idle_in_transaction_session_timeout=30s"));
         assert!(options.contains("-c tcp_keepalives_idle=60"));
         assert!(options.contains("-c TimeZone=UTC"));
