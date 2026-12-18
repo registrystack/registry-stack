@@ -9,6 +9,7 @@ import json
 import shutil
 import tarfile
 import tempfile
+import tomllib
 import unittest
 import zipfile
 from pathlib import Path
@@ -739,6 +740,35 @@ class WebPackageTest(unittest.TestCase):
             write_archive("package/dist/core.js")
             with self.assertRaisesRegex(registry.ClientRegistryError, "invalid web client metadata"):
                 registry.validate_web_npm(directory, version)
+
+    def test_preview_source_directory_matches_the_release_roster(self) -> None:
+        registry = load_module()
+        root = SCRIPT.parents[2]
+        version = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))[
+            "workspace"]["package"]["version"]
+        registry.check_web_npm_preview_directory(root / "clients/typescript/preview", version)
+
+    def test_preview_source_directory_refuses_an_unlisted_or_missing_helper(self) -> None:
+        registry = load_module()
+        version = "0.61.0"
+        with tempfile.TemporaryDirectory() as temporary:
+            preview = Path(temporary)
+            for name in registry.web_npm_preview_files(version):
+                (preview / name).write_text("", encoding="utf-8")
+            (preview / "README.md").write_text("", encoding="utf-8")
+            (preview / "tests").mkdir()
+            registry.check_web_npm_preview_directory(preview, version)
+            (preview / "extra-helper.mjs").write_text("", encoding="utf-8")
+            with self.assertRaisesRegex(
+                registry.ClientRegistryError, r"not in the roster: extra-helper\.mjs;.*not on disk: none"
+            ):
+                registry.check_web_npm_preview_directory(preview, version)
+            (preview / "extra-helper.mjs").unlink()
+            (preview / "migrations.mjs").unlink()
+            with self.assertRaisesRegex(
+                registry.ClientRegistryError, r"not in the roster: none;.*not on disk: migrations\.mjs"
+            ):
+                registry.check_web_npm_preview_directory(preview, version)
 
     def test_preview_release_requires_only_the_shipped_helper_files(self) -> None:
         registry = load_module()

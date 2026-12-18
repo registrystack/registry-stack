@@ -486,6 +486,24 @@ SERVICE_PREVIEW_INPUTS = (
 # reference host's own test pins the same value.
 SHARED_PREVIEW_BUNDLE = "deploy/examples/business-registration/tests/bundle/"
 
+# registry-rstack parses the release manifest these scripts build from the
+# release payload inventory, so a change to them runs its tests.
+RSTACK_RELEASE_MANIFEST_INPUTS = frozenset({
+    "release/scripts/release_candidate.py",
+    "release/scripts/release_roster.py",
+    "release/scripts/rstack_components.py",
+    "release/scripts/rstack_release_manifest.py",
+})
+
+# The release tooling suite pins these rosters, which live outside release/:
+# the web client preview helpers the package ships and the rstack
+# distribution-only binaries.
+RELEASE_TOOL_ROSTER_INPUTS = (
+    "clients/typescript/preview/",
+    "clients/typescript/package.json",
+    "crates/registry-rstack/",
+)
+
 # The TypeScript clients generate from these OpenAPI documents, verify the
 # shared Standard Webhooks vectors, and check the documents against what the
 # clients assume.
@@ -1625,6 +1643,8 @@ def classify(
                 pass
             elif path.startswith(SHARED_PREVIEW_BUNDLE):
                 seeds.add("registry-rstack-dev")
+            elif path in RSTACK_RELEASE_MANIFEST_INPUTS:
+                seeds.add("registry-rstack")
             elif path.startswith(("crates/", "products/")):
                 # A new or moved Rust package must not silently escape the test matrix.
                 force_all = True
@@ -1715,7 +1735,7 @@ def classify(
         or "release_tool" in security_workflow_gates
         or any(is_root_workflow(path) for path in paths)
         or any(
-            path.startswith("release/")
+            path.startswith(("release/", *RELEASE_TOOL_ROSTER_INPUTS))
             or path
             in {
                 # The release helper validates the workspace versions it locks.

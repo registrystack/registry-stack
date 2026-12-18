@@ -5483,6 +5483,41 @@ on:
                 outputs = classify(self.workspace, (workflow.as_posix(),))
                 self.assertTrue(outputs["release_tool"])
 
+    def test_rosters_the_release_tooling_pins_select_its_checks(self) -> None:
+        # The release tooling suite pins the web client preview roster and
+        # the rstack distribution-only list, so a change on that side alone
+        # still runs it.
+        for path in (
+            "clients/typescript/preview/migrations.mjs",
+            "clients/typescript/preview/static-types.json",
+            "clients/typescript/package.json",
+            "crates/registry-rstack/src/model.rs",
+        ):
+            with self.subTest(path=path):
+                outputs = classify(self.workspace, (path,), pull_request=True)
+                self.assertTrue(outputs["release_tool"])
+        unrelated = classify(
+            self.workspace, ("clients/typescript/src/browser.ts",), pull_request=True
+        )
+        self.assertFalse(unrelated["release_tool"])
+
+    def test_release_manifest_inputs_select_the_rstack_parser(self) -> None:
+        # registry-rstack parses the manifest these scripts build.
+        for path in (
+            "release/scripts/release_candidate.py",
+            "release/scripts/release_roster.py",
+            "release/scripts/rstack_components.py",
+            "release/scripts/rstack_release_manifest.py",
+        ):
+            with self.subTest(path=path):
+                outputs = classify(self.workspace, (path,), pull_request=True)
+                self.assertIn("registry-rstack", outputs["rust_packages"])
+                self.assertTrue(outputs["release_tool"])
+        unrelated = classify(
+            self.workspace, ("release/scripts/rehearse-upgrade.py",), pull_request=True
+        )
+        self.assertNotIn("registry-rstack", unrelated["rust_packages"])
+
     def test_third_party_notice_selects_release_packaging_checks(self) -> None:
         outputs = classify(self.workspace, ("THIRD_PARTY_NOTICES",))
 

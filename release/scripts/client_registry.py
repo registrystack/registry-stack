@@ -483,6 +483,54 @@ def web_npm_tarball(version: str) -> str | None:
     return f"{stem}-{version}.tgz"
 
 
+def web_npm_preview_files(version: str) -> frozenset[str]:
+    """Every file the web client ships under `preview/` for `version`.
+
+    The package publishes `preview/*.mjs`, so a helper added on disk without
+    an entry here fails the candidate's web client check.
+    """
+    release = release_version(version)
+    if release < SERVICE_PREVIEW_FIRST_RELEASE:
+        return frozenset()
+    helpers = ("build", "cli", "config", "configure", "gateway", "host", "run")
+    files = set()
+    if release >= SERVICE_PREVIEW_DOORS_FIRST_RELEASE:
+        helpers += ("call-pass", "function-identity", "log", "review-door")
+    if release >= SERVICE_PREVIEW_SESSION_FIRST_RELEASE:
+        helpers += (
+            "application-ui",
+            "dev-ui",
+            "function-child",
+            "function-generation",
+            "session-gateway",
+            "static-files",
+        )
+        files.add("static-types.json")
+    if release >= SERVICE_PREVIEW_STORE_FIRST_RELEASE:
+        helpers += ("migrations",)
+    files.update(f"{name}.mjs" for name in helpers)
+    return frozenset(files)
+
+
+def check_web_npm_preview_directory(preview: Path, version: str) -> None:
+    """Refuse a `preview/` source directory that differs from the roster."""
+    shipped = {
+        path.name for path in preview.iterdir()
+        if path.is_file() and (path.suffix == ".mjs" or path.name == "static-types.json")
+    }
+    expected = web_npm_preview_files(version)
+    unlisted = sorted(shipped - expected)
+    missing = sorted(expected - shipped)
+    if unlisted or missing:
+        raise ClientRegistryError(
+            f"the web client preview files for {version} differ from the release roster"
+            f" (on disk, not in the roster: {', '.join(unlisted) or 'none'};"
+            f" in the roster, not on disk: {', '.join(missing) or 'none'})."
+            " Update web_npm_preview_files in release/scripts/client_registry.py"
+            " with a first-release flag for each added helper."
+        )
+
+
 def validate_web_npm(directory: Path, version: str) -> Path:
     filename = web_npm_tarball(version)
     if filename is None:
@@ -509,23 +557,7 @@ def validate_web_npm(directory: Path, version: str) -> Path:
         "package/registry-generate.js", "package/dist/generate-project.js",
         "package/dist/generate.js", "package/dist/generate-service.js",
     }
-    if preview:
-        helpers = ("build", "cli", "config", "configure", "gateway", "host", "run")
-        if release >= SERVICE_PREVIEW_DOORS_FIRST_RELEASE:
-            helpers += ("call-pass", "function-identity", "log", "review-door")
-        if release >= SERVICE_PREVIEW_SESSION_FIRST_RELEASE:
-            helpers += (
-                "application-ui",
-                "dev-ui",
-                "function-child",
-                "function-generation",
-                "session-gateway",
-                "static-files",
-            )
-            required.add("package/preview/static-types.json")
-        if release >= SERVICE_PREVIEW_STORE_FIRST_RELEASE:
-            helpers += ("migrations",)
-        required.update(f"package/preview/{name}.mjs" for name in helpers)
+    required.update(f"package/preview/{name}" for name in web_npm_preview_files(version))
     if not required.issubset(names) or any(
         not name.startswith("package/dist/") or not name.endswith((".js", ".d.ts"))
         for name in names - required

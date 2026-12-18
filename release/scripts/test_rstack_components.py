@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import json
 import re
+import tomllib
 import unittest
 from unittest import mock
 from pathlib import Path
 
-from release.scripts import release_candidate, rstack_components
+from release.scripts import release_candidate, rstack_components, rstack_release_manifest
 
 
 def payloads(version: str) -> list[dict[str, object]]:
@@ -215,6 +216,20 @@ class ComponentManifestTests(unittest.TestCase):
         ]
         with self.assertRaisesRegex(ValueError, "incomplete documents baseline on linux-arm64"):
             rstack_components.build_component_manifest("0.57.0", without_runtime)
+
+    def test_sample_release_manifest_uses_the_workspace_inventory(self) -> None:
+        root = Path(__file__).resolve().parents[2]
+        version = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))[
+            "workspace"]["package"]["version"]
+        document = rstack_release_manifest.sample_release_manifest(version)
+        inventory = release_candidate._release_payload_inventory(version)
+        self.assertEqual(
+            {(row["name"], row["kind"]) for row in document["payloads"]},
+            set(inventory.items()),
+        )
+        self.assertEqual(document["components"]["release"], f"v{version}")
+        # crates/registry-rstack/tests/release_manifest.rs parses this output
+        # with the rstack validator and selects every component.
 
     def test_rstack_validator_exempts_the_same_distribution_only_binaries(self) -> None:
         model = (
