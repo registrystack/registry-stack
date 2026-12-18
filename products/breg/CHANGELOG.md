@@ -106,7 +106,15 @@
   change's stored idempotency result is present. A change that rolled back, or
   whose outcome cannot be read back within 30 seconds, still answers
   `unfinished`. Fixes #1611.
-
+- BReg pins `TimeZone=UTC` and shared TCP keepalive/user-timeout defaults at
+  PostgreSQL session start, opens already-read-only transactions with
+  `BEGIN READ ONLY` (eliminating a separate `SET TRANSACTION READ ONLY`
+  round trip), and merges the post-lock `registry_state` and timer-protocol
+  identity check into one typed query.
+- Database-backed attachment uploads skip re-sending and re-comparing blob
+  bytes when `INSERT ... ON CONFLICT DO NOTHING` inserts a new row, and
+  `execute_exact_group` batches shared-context reads with `ANY($1)` and
+  bulk `subject_access_log` inserts.
 ## 0.60.0
 
 - Added: `bregctl test --format junit` writes a JUnit XML report.

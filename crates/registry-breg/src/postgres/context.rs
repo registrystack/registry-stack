@@ -2209,9 +2209,9 @@ pub(crate) async fn set_transaction_statement_budget(
         PostgresKernelError::Configuration("statement budget is outside PostgreSQL bounds")
     })?;
     transaction
-        .execute(
+        .execute_typed(
             "SELECT set_config('statement_timeout', $1::text, true)",
-            &[&format!("{budget_millis}ms")],
+            &[(&format!("{budget_millis}ms"), Type::TEXT)],
         )
         .await?;
     Ok(())
@@ -2292,6 +2292,18 @@ pub(crate) async fn begin_registry_read_transaction_with_reason<'a>(
     begin_registry_transaction_inner(client, lock_key, lock_timeout, expected, true, None).await
 }
 
+const SET_LOCK_TIMEOUT: &str = "SELECT set_config('lock_timeout', $1::text, true)";
+const ACQUIRE_REGISTRY_LOCK: &str = "SELECT pg_advisory_xact_lock_shared($1)";
+const VERIFY_REGISTRY_IDENTITY: &str = "SELECT state.package_id, state.database_id,
+                state.active_package_digest, state.active_activation_id::text,
+                state.schema_fingerprint, state.maintenance_status,
+                coalesce(to_jsonb(state) ->> 'posture', 'production'),
+                control.protocol_version
+           FROM registry_internal.registry_state AS state
+           LEFT JOIN registry_internal.registry_record_timer_control AS control
+             ON control.singleton
+          WHERE state.singleton";
+
 async fn begin_registry_transaction_inner<'a>(
     client: &'a mut Client,
     lock_key: RegistryLockKey,
@@ -2307,44 +2319,31 @@ async fn begin_registry_transaction_inner<'a>(
         )
         .into());
     }
-    let transaction = match isolation {
-        Some(level) => {
-            client
-                .build_transaction()
-                .isolation_level(level)
-                .start()
-                .await?
-        }
-        None => client.transaction().await?,
-    };
-    if read_only {
-        transaction
-            .batch_execute("SET TRANSACTION READ ONLY")
-            .await?;
+    let mut builder = client.build_transaction();
+    if let Some(level) = isolation {
+        builder = builder.isolation_level(level);
     }
+    if read_only {
+        builder = builder.read_only(true);
+    }
+    let transaction = builder.start().await?;
     let timeout_millis = i32::try_from(lock_timeout.as_millis()).map_err(|_| {
         PostgresKernelError::Configuration("record lock timeout is outside PostgreSQL bounds")
     })?;
-    // These fixed statements have known parameter types. Sending their parse,
-    // bind and execution together avoids a separate prepare round trip while
-    // every gate still executes in order with fresh transaction-local values.
+    // Session TimeZone=UTC is pinned as a connection-start option on every
+    // ConnectionConfig, so transactions inherit UTC without a per-transaction
+    // set_config round trip. These fixed statements have known parameter types;
+    // sending parse, bind, and execute together avoids a separate prepare round
+    // trip while every gate still executes in order with fresh transaction-local
+    // values.
     transaction
         .execute_typed(
-            "SELECT set_config('lock_timeout', $1::text, true)",
+            SET_LOCK_TIMEOUT,
             &[(&format!("{timeout_millis}ms"), Type::TEXT)],
         )
         .await?;
-    // Date and timestamp casts, ordering and rendering all read the session
-    // time zone. Pin it so a record or history answer never depends on the
-    // deployment's database default.
     transaction
-        .execute_typed("SELECT set_config('TimeZone', 'UTC', true)", &[])
-        .await?;
-    transaction
-        .execute_typed(
-            "SELECT pg_advisory_xact_lock_shared($1)",
-            &[(&lock_key.get(), Type::INT8)],
-        )
+        .execute_typed(ACQUIRE_REGISTRY_LOCK, &[(&lock_key.get(), Type::INT8)])
         .await
         .map_err(|error| {
             RegistryTransactionError::Lock(match error.code().map(|code| code.code()) {
@@ -2363,14 +2362,7 @@ pub(crate) async fn verify_registry_transaction_identity(
     expected: &ExpectedRegistryIdentity,
 ) -> std::result::Result<(), RegistryTransactionError> {
     let state = transaction
-        .query_typed_opt(
-            "SELECT package_id, database_id, active_package_digest,
-                    active_activation_id::text, schema_fingerprint, maintenance_status,
-                    coalesce(to_jsonb(state) ->> 'posture', 'production')
-             FROM registry_internal.registry_state state
-             WHERE singleton",
-            &[],
-        )
+        .query_typed_opt(VERIFY_REGISTRY_IDENTITY, &[])
         .await?
         .ok_or(PostgresKernelError::RegistryUnavailable)?;
     let ready = state.get::<_, String>(5) == "ready"
@@ -2383,8 +2375,10 @@ pub(crate) async fn verify_registry_transaction_identity(
     if !ready {
         return Err(PostgresKernelError::RegistryUnavailable.into());
     }
-    let timer_protocol = super::timer::read_timer_protocol(transaction).await?;
-    if timer_protocol.protocol_version != super::timer::SUPPORTED_TIMER_PROTOCOL_VERSION {
+    let protocol_version = state
+        .get::<_, Option<i32>>(7)
+        .ok_or(PostgresKernelError::RegistryUnavailable)?;
+    if protocol_version != super::timer::SUPPORTED_TIMER_PROTOCOL_VERSION {
         return Err(RegistryTransactionError::TimerProtocolUnsupported);
     }
     Ok(())
@@ -2516,19 +2510,19 @@ async fn install_action_claims(
 ) -> Result<()> {
     let (acting_for, stated_actor) = party_settings(claims.party_binding());
     transaction
-        .execute(
+        .execute_typed(
             INSTALL_CLAIMS,
             &[
-                &claims.principal(),
-                &claims.access_profile(),
-                &claims.purpose().unwrap_or(""),
-                &"[]",
-                &expected.activation_id,
+                (&claims.principal(), Type::TEXT),
+                (&claims.access_profile(), Type::TEXT),
+                (&claims.purpose().unwrap_or(""), Type::TEXT),
+                (&"[]", Type::TEXT),
+                (&expected.activation_id, Type::TEXT),
                 // Gated profiles cannot invoke actions, so no action path
                 // evaluates a consent probe.
-                &"[]",
-                &acting_for,
-                &stated_actor,
+                (&"[]", Type::TEXT),
+                (&acting_for, Type::TEXT),
+                (&stated_actor, Type::TEXT),
             ],
         )
         .await?;

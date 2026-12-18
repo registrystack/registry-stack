@@ -1553,21 +1553,22 @@ pub(crate) struct TimerProtocolState {
     pub(crate) registry_instance_epoch: i64,
 }
 
+const READ_TIMER_PROTOCOL: &str = "SELECT control.protocol_version,control.control_state,
+                    control.control_epoch,control.bound_instance_epoch,state.epoch
+               FROM registry_internal.registry_record_timer_control AS control
+               JOIN registry_internal.registry_state AS state ON state.singleton
+              WHERE control.singleton";
+
 /// Read the timer protocol singleton without taking its mutation lock.
 ///
 /// Every runtime transaction uses this as an admission check, including
 /// transactions whose Record type has no active timer. Mutations take the
 /// control-row lock separately only when they need to stage timer state.
-pub(crate) async fn read_timer_protocol(client: &impl GenericClient) -> Result<TimerProtocolState> {
-    let row = client
-        .query_opt(
-            "SELECT control.protocol_version,control.control_state,
-                    control.control_epoch,control.bound_instance_epoch,state.epoch
-               FROM registry_internal.registry_record_timer_control AS control
-               JOIN registry_internal.registry_state AS state ON state.singleton
-              WHERE control.singleton",
-            &[],
-        )
+pub(crate) async fn read_timer_protocol(
+    transaction: &tokio_postgres::Transaction<'_>,
+) -> Result<TimerProtocolState> {
+    let row = transaction
+        .query_typed_opt(READ_TIMER_PROTOCOL, &[])
         .await?
         .ok_or(PostgresKernelError::RegistryUnavailable)?;
     Ok(TimerProtocolState {
@@ -1649,6 +1650,7 @@ struct ClaimedTimer {
     control_epoch: i64,
     instance_epoch: i64,
     activation_id: uuid::Uuid,
+    attempt_started_at: DateTime<Utc>,
 }
 
 struct StaleTimer {
@@ -1899,12 +1901,7 @@ impl RecordTimerWorker {
         #[cfg(feature = "postgres-test")]
         let authority = authority.with_preflight_barrier(self.preflight_barrier.clone());
         let correlation = crate::correlation::RequestCorrelation::breg_created();
-        let attempt_started_at_sql = self.database_clock_sql("SELECT clock_timestamp()");
-        let attempt_started_at: DateTime<Utc> = client
-            .query_one(attempt_started_at_sql.as_ref(), &[])
-            .await
-            .map_err(|_| crate::mutation::MutationError::Unavailable)?
-            .get(0);
+        let attempt_started_at = claimed.attempt_started_at;
         let execution = crate::mutation::TimerActionExecution {
             authority: &authority,
             correlation: &correlation,
@@ -2404,7 +2401,8 @@ impl RecordTimerWorker {
                   WHERE generation.occurrence_id=candidate.occurrence_id
                  RETURNING generation.record_type,generation.record_id,generation.timer_id,
                            generation.occurrence_id,generation.due_at,generation.not_after,
-                           generation.claimed_activation_id,generation.claim_epoch").as_ref(),
+                           generation.claimed_activation_id,generation.claim_epoch,
+                           generation.updated_at").as_ref(),
                 &[
                     &self.claim_owner_id,
                     &claim_token,
@@ -2430,6 +2428,7 @@ impl RecordTimerWorker {
             control_epoch,
             instance_epoch,
             activation_id: row.get(6),
+            attempt_started_at: row.get(8),
         });
         transaction
             .commit()

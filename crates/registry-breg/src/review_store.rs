@@ -905,13 +905,35 @@ impl ReviewAuthorityRegistry {
         Ok(())
     }
 
+    #[cfg(feature = "postgres-test")]
     async fn run_one(
         &self,
         client: &mut tokio_postgres::Client,
         mutations: &crate::postgres::PostgresRecordMutationService,
     ) -> Result<bool, MutationError> {
+        self.run_one_with_housekeeping(client, mutations, true)
+            .await
+    }
+
+    async fn run_one_after_receipt_maintenance(
+        &self,
+        client: &mut tokio_postgres::Client,
+        mutations: &crate::postgres::PostgresRecordMutationService,
+    ) -> Result<bool, MutationError> {
+        self.run_one_with_housekeeping(client, mutations, false)
+            .await
+    }
+
+    async fn run_one_with_housekeeping(
+        &self,
+        client: &mut tokio_postgres::Client,
+        mutations: &crate::postgres::PostgresRecordMutationService,
+        maintain_receipts: bool,
+    ) -> Result<bool, MutationError> {
         // Both feeds get a turn even when ordinary work completed or failed.
-        let review = self.run_one_review(client, mutations).await;
+        let review = self
+            .run_one_review(client, mutations, maintain_receipts)
+            .await;
         let mut changed = review.as_ref().copied().unwrap_or(false);
         let mut unavailable = review.is_err();
         for authority in self.authorities.values() {
@@ -945,10 +967,13 @@ impl ReviewAuthorityRegistry {
         &self,
         client: &mut tokio_postgres::Client,
         mutations: &crate::postgres::PostgresRecordMutationService,
+        maintain_receipts: bool,
     ) -> Result<bool, MutationError> {
-        let cleanup = maintain_review_receipts(client).await?;
-        if cleanup.worked() {
-            return Ok(true);
+        if maintain_receipts {
+            let cleanup = maintain_review_receipts(client).await?;
+            if cleanup.worked() {
+                return Ok(true);
+            }
         }
         let correlated_completions = correlate_stored_review_completions(client).await?;
         if correlated_completions > 0 {
@@ -1525,7 +1550,10 @@ impl ReviewWorker {
                     } else {
                         match &self.authorities {
                             Some(authorities) => {
-                                match authorities.run_one(&mut client, &self.mutations).await {
+                                match authorities
+                                    .run_one_after_receipt_maintenance(&mut client, &self.mutations)
+                                    .await
+                                {
                                     Ok(worked) => worked,
                                     Err(_) => {
                                         failed = true;
