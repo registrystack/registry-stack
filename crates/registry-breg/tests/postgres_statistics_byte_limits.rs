@@ -33,7 +33,7 @@ use zeroize::Zeroizing;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn authored_multi_period_response_obeys_the_shared_document_byte_limit() {
-    let dimension_ids: Vec<String> = (0..5)
+    let dimension_ids: Vec<String> = (0..7)
         .map(|index| format!("dimension{index}{}", "x".repeat(54)))
         .collect();
     let mut fields: Vec<_> = dimension_ids.iter().map(|id| json!({"id":id,"type":"vocabulary-code","vocabulary":id,"required":true,"classification":"internal"})).collect();
@@ -44,7 +44,7 @@ async fn authored_multi_period_response_obeys_the_shared_document_byte_limit() {
         .map(|id| {
             (
                 id.clone(),
-                json!({"values":["a".repeat(122),"b".repeat(122)]}),
+                json!({"values":["a".repeat(128),"b".repeat(128)]}),
             )
         })
         .collect();
@@ -123,27 +123,47 @@ async fn authored_multi_period_response_obeys_the_shared_document_byte_limit() {
     )
     .unwrap();
     let today = Utc::now().date_naive();
-    for media in ["application/json", "text/csv"] {
-        for (periods, expected) in [(40, StatusCode::OK), (41, StatusCode::BAD_REQUEST)] {
-            let from = today.checked_sub_days(Days::new(periods - 1)).unwrap();
-            let mut request = Request::builder()
-                .uri(format!("/v1/statistics/units-by-category:live?accessProfile=publisher&from={from}&to={today}"))
-                .header("accept", media).body(Body::empty()).unwrap();
-            request.extensions_mut().insert(claims.clone());
-            let response = app.call(request).await.unwrap();
-            let status = response.status();
-            let bytes = to_bytes(response.into_body(), 9 * 1024 * 1024)
-                .await
-                .unwrap();
-            assert_eq!(status, expected, "{periods} {media}: {} bytes", bytes.len());
-            assert!(bytes.len() <= 8 * 1024 * 1024);
-            if expected == StatusCode::BAD_REQUEST {
-                let problem: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-                assert_eq!(problem["code"], "query.invalid");
-                assert!(problem.get("fieldPath").is_none());
-            }
+    let detail_table = dimension_ids.join(".");
+    for (periods, expected) in [(3, StatusCode::OK), (4, StatusCode::BAD_REQUEST)] {
+        let from = today.checked_sub_days(Days::new(periods - 1)).unwrap();
+        let mut request = Request::builder()
+            .uri(format!("/v1/statistics/units-by-category:live?accessProfile=publisher&from={from}&to={today}"))
+            .header("accept", "application/json")
+            .body(Body::empty())
+            .unwrap();
+        request.extensions_mut().insert(claims.clone());
+        let response = app.call(request).await.unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 9 * 1024 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            status,
+            expected,
+            "{periods} application/json: {} bytes",
+            bytes.len()
+        );
+        assert!(bytes.len() <= 8 * 1024 * 1024);
+        if expected == StatusCode::BAD_REQUEST {
+            let problem: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(problem["code"], "query.invalid");
+            assert!(problem.get("fieldPath").is_none());
         }
     }
+    // Single-table CSV stays well under the 8 MiB cap for the same 4-period range.
+    let from = today.checked_sub_days(Days::new(3)).unwrap();
+    let mut csv_request = Request::builder()
+        .uri(format!("/v1/statistics/units-by-category:live?accessProfile=publisher&from={from}&to={today}&table={detail_table}"))
+        .header("accept", "text/csv")
+        .body(Body::empty())
+        .unwrap();
+    csv_request.extensions_mut().insert(claims.clone());
+    let csv_response = app.call(csv_request).await.unwrap();
+    assert_eq!(csv_response.status(), StatusCode::OK);
+    let csv_bytes = to_bytes(csv_response.into_body(), 9 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(csv_bytes.len() <= 8 * 1024 * 1024);
     migration_task.abort();
     drop(app);
     database.cleanup().await;

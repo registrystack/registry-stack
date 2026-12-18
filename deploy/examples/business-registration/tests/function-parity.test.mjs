@@ -1324,8 +1324,8 @@ async function statisticsRead(sides, name, query) {
 }
 
 // What the function must find in a released or exact document: the release, the definition
-// identity, each dimension's codes with BReg's total code, and the bytes BReg sent, as the full
-// BReg response carries them.
+// identity, each dimension's codes, each table with its number of cells, and the bytes BReg sent,
+// as the full BReg response carries them.
 function documentIdentity(bytes) {
   const document = JSON.parse(bytes)
   return {
@@ -1333,8 +1333,8 @@ function documentIdentity(bytes) {
     release: document.release ?? null,
     definitionDigest,
     periods: document.periods.map(period => period.code),
-    dimensions: [{ field: 'district', codes: ['north', 'south', '_T'] }, { field: 'sex', codes: ['f', 'm', '_T'] }],
-    cells: 9,
+    dimensions: [{ field: 'district', codes: ['north', 'south'] }, { field: 'sex', codes: ['f', 'm'] }],
+    tables: [{ id: 'district.sex', cells: 4 }, { id: 'district', cells: 2 }, { id: 'sex', cells: 2 }, { id: '_total', cells: 1 }],
     digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex'),
     reprDigest: 'sha-256=:' + createHash('sha256').update(bytes).digest('base64') + ':',
   }

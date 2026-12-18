@@ -11,6 +11,10 @@ mod postgres_harness;
 #[allow(dead_code)]
 mod source_bytes;
 
+#[path = "support/statistics_tables.rs"]
+#[allow(dead_code)]
+mod statistics_tables;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -168,21 +172,20 @@ async fn a_sum_and_mean_are_served_as_decimal_strings_in_json_and_csv() {
             {"id":"records","type":"count"}
         ])
     );
-    let a_count = &document["cells"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|cell| cell["dimensions"]["category"] == "a" && cell["measure"] == "records")
-        .unwrap()["value"];
+    let a_count = &statistics_tables::cell_in_table(
+        &document,
+        "category",
+        "2025-03",
+        &[("category", "a")],
+        "records",
+    )["value"];
     assert!(a_count.is_u64(), "a count is a JSON integer: {a_count}");
     assert_eq!(
         cell(&document, "2025-03", Some("a"), "amount-sum"),
         json!(["3.50", "exact"])
     );
-    assert!(document["cells"]
-        .as_array()
-        .unwrap()
-        .iter()
+    assert!(statistics_tables::all_cells(&document)
+        .into_iter()
         .filter(|cell| cell["measure"] != "records" && cell["value"] != Value::Null)
         .all(|cell| cell["value"].is_string()));
     // Category b has no quantity: the mean does not apply, nothing is withheld.
@@ -191,13 +194,14 @@ async fn a_sum_and_mean_are_served_as_decimal_strings_in_json_and_csv() {
         json!([Value::Null, "not-applicable"])
     );
 
-    let response = live(&app, "2025-03", "2025-03", Some("text/csv")).await;
+    let response = live_table(&app, "2025-03", "2025-03", "category", Some("text/csv")).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         response.headers()["content-type"],
         "text/csv; charset=utf-8"
     );
     let csv = String::from_utf8(body_bytes(response).await).expect("CSV is UTF-8");
+    assert!(!csv.contains("_T"), "{csv}");
     let lines = csv.lines().collect::<Vec<_>>();
     assert_eq!(
         lines[0],
@@ -616,19 +620,18 @@ fn may(day: u32) -> &'static str {
 
 /// The document cell of one period, dimension code and measure as `[value, status]`.
 fn cell(document: &Value, period: &str, category: Option<&str>, measure: &str) -> Value {
-    let found = document["cells"]
-        .as_array()
-        .expect("cells are an array")
-        .iter()
-        .find(|cell| {
-            cell["period"] == period
-                && cell["measure"] == measure
-                && match category {
-                    Some(code) => cell["dimensions"]["category"] == code,
-                    None => cell["dimensions"] == json!({}),
-                }
-        })
-        .unwrap_or_else(|| panic!("no cell for {period} {category:?} {measure}: {document}"));
+    let found = match category {
+        Some("_T") | None => {
+            statistics_tables::cell_in_table(document, "_total", period, &[], measure)
+        }
+        Some(code) => statistics_tables::cell_in_table(
+            document,
+            "category",
+            period,
+            &[("category", code)],
+            measure,
+        ),
+    };
     json!([found["value"], found["status"]])
 }
 
@@ -806,9 +809,35 @@ async fn seed_records(
 }
 
 async fn live(app: &axum::Router, from: &str, to: &str, accept: Option<&str>) -> Response<Body> {
-    let mut builder = Request::builder().method("GET").uri(format!(
-        "/v1/statistics/records-by-category:live?accessProfile=analyst&from={from}&to={to}"
-    ));
+    live_uri(
+        app,
+        &format!(
+            "/v1/statistics/records-by-category:live?accessProfile=analyst&from={from}&to={to}"
+        ),
+        accept,
+    )
+    .await
+}
+
+async fn live_table(
+    app: &axum::Router,
+    from: &str,
+    to: &str,
+    table: &str,
+    accept: Option<&str>,
+) -> Response<Body> {
+    live_uri(
+        app,
+        &format!(
+            "/v1/statistics/records-by-category:live?accessProfile=analyst&from={from}&to={to}&table={table}"
+        ),
+        accept,
+    )
+    .await
+}
+
+async fn live_uri(app: &axum::Router, uri: &str, accept: Option<&str>) -> Response<Body> {
+    let mut builder = Request::builder().method("GET").uri(uri);
     if let Some(accept) = accept {
         builder = builder.header("accept", accept);
     }
@@ -1070,13 +1099,11 @@ async fn a_dataset_with_a_distinct_count_reports_the_same_sums_and_means_as_with
         task.abort();
         database.cleanup().await;
     }
-    let without_distinct: Vec<&Value> = documents[1]["cells"]
-        .as_array()
-        .unwrap()
-        .iter()
+    let without_distinct: Vec<&Value> = statistics_tables::all_cells(&documents[1])
+        .into_iter()
         .filter(|cell| cell["measure"] != "owners")
         .collect();
-    let baseline: Vec<&Value> = documents[0]["cells"].as_array().unwrap().iter().collect();
+    let baseline: Vec<&Value> = statistics_tables::all_cells(&documents[0]);
     assert!(!baseline.is_empty());
     assert_eq!(baseline, without_distinct);
     assert_eq!(
@@ -1152,7 +1179,7 @@ async fn a_distinct_count_is_read_live_exact_and_released_with_rounding_on_its_o
         .insert(release_claims("statistician"));
     let exact = app.clone().call(request).await.expect("router responds");
     assert_eq!(exact.status(), StatusCode::OK);
-    assert_eq!(body_json(exact).await["cells"], live_document["cells"]);
+    assert_eq!(body_json(exact).await["tables"], live_document["tables"]);
 
     // Release: counts and distinct counts are suppressed and rounded each on
     // its own value.
@@ -1627,7 +1654,7 @@ async fn a_ratio_and_a_percentile_are_read_live_read_exact_and_released_exactly(
         .insert(release_claims("statistician"));
     let exact = app.clone().call(request).await.expect("router responds");
     assert_eq!(exact.status(), StatusCode::OK);
-    assert_eq!(body_json(exact).await["cells"], live_document["cells"]);
+    assert_eq!(body_json(exact).await["tables"], live_document["tables"]);
 
     let published = release_request(
         &app,
@@ -1657,7 +1684,7 @@ async fn a_ratio_and_a_percentile_are_read_live_read_exact_and_released_exactly(
         released["disclosure"],
         json!({"method":"exact-public-values"})
     );
-    assert_eq!(released["cells"], live_document["cells"]);
+    assert_eq!(released["tables"], live_document["tables"]);
 
     // One record or two is stated exactly; a cell with no record has no ratio
     // and no percentile.

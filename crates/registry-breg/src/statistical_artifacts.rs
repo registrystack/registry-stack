@@ -7,7 +7,7 @@ use serde_json::{json, Map, Value};
 
 use crate::model::{CompiledStatisticalDataset, CompiledStatisticalPeriod};
 use crate::problem::ProblemCode;
-use crate::statistics::{TOTAL_CODE, UNKNOWN_CODE};
+use crate::statistics::{DisclosureMethod, STATISTICS_DOCUMENT_FORMAT_V2, UNKNOWN_CODE};
 
 #[cfg(feature = "runtime")]
 pub(crate) fn statistical_dataset_metadata_entry(
@@ -38,9 +38,18 @@ fn dataset_metadata(dataset: &CompiledStatisticalDataset, include_display: bool)
             descriptor
         })
         .collect::<Vec<_>>();
+    let disclosure = match &dataset.disclosure {
+        DisclosureMethod::MinimumCountAndRounding { contributor, .. } => json!({
+            "method": "minimum-count-and-rounding",
+            "contributor": contributor,
+        }),
+        DisclosureMethod::ExactPublicValues => json!({
+            "method": "exact-public-values",
+        }),
+    };
     let mut entry = json!({
         "id": dataset.id,
-        "unit": dataset.unit_entity_id,
+        "unitType": dataset.unit_entity_id,
         "periodKind": period_kind,
         "granularity": granularity,
         "firstPeriod": first_period,
@@ -49,7 +58,6 @@ fn dataset_metadata(dataset: &CompiledStatisticalDataset, include_display: bool)
             if dimension.include_unknown {
                 codes.push(UNKNOWN_CODE.to_owned());
             }
-            codes.push(TOTAL_CODE.to_owned());
             json!({
                 "field": dimension.field,
                 "vocabulary": dimension_vocabulary(dimension),
@@ -57,6 +65,7 @@ fn dataset_metadata(dataset: &CompiledStatisticalDataset, include_display: bool)
             })
         }).collect::<Vec<_>>(),
         "measures": measures,
+        "disclosure": disclosure,
         "definitionDigest": dataset.definition_digest,
     });
     if include_display && !dataset.display.is_empty() {
@@ -198,8 +207,9 @@ pub(crate) fn append_statistics_openapi(
                     "type":"array",
                     "items":{
                         "type":"object","additionalProperties":false,
-                        "required":["cell","reason"],
+                        "required":["table","cell","reason"],
                         "properties":{
+                            "table":{"type":"string","minLength":1},
                             "cell":{"type":"integer","minimum":0},
                             "reason":{"type":"string","enum":["minimum-count","minimum-contributors","dominance","contains-suppressed-sum"]}
                         }
@@ -430,6 +440,7 @@ fn append_batch_read_openapi(
                         "status":{"type":"string","enum":["final"]},
                         "period":{"type":"string","maxLength":10},
                         "version":{"type":"integer","format":"int64","minimum":1},
+                        "table":{"type":"string","minLength":1},
                         "measure":list.clone(),
                         "dimension":{"type":"object","additionalProperties":list}
                     }
@@ -643,20 +654,34 @@ fn read_parameters(
     parameters
 }
 
-/// The cell selection a read takes: `measure` and one `dimension.{field}`
-/// per declared dimension, each a comma-separated list of at most 32 ids or
-/// codes.
+/// The cell selection a read takes: `table`, `measure`, and one
+/// `dimension.{field}` per declared dimension, each a comma-separated list of
+/// at most 32 ids or codes.
 fn with_selection(mut parameters: Vec<Value>, dataset: &CompiledStatisticalDataset) -> Vec<Value> {
     let list = |values: Vec<String>| json!({"type":"string","description":format!("A comma-separated list of at most 32 of: {}.", values.join(", "))});
+    let dim_ids: Vec<String> = dataset
+        .dimensions
+        .iter()
+        .map(|dimension| dimension.field.clone())
+        .collect();
+    let table_ids: Vec<String> = crate::statistics::cube_table_specs(&dim_ids)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    parameters.push(json!({
+        "in":"query","name":"table","required":false,
+        "description":"Keep only this table. Required for text/csv and for any dimension.{field} selection.",
+        "schema":{"type":"string","enum":table_ids},
+    }));
     parameters.push(json!({
         "in":"query","name":"measure","required":false,
-        "description":"Keep only the cells of these measures.",
+        "description":"Keep only the cells of these measures in every table returned.",
         "schema":list(dataset.measures.iter().map(|measure| measure.id().to_owned()).collect()),
     }));
     for domain in crate::statistics::dimension_domains(dataset) {
         parameters.push(json!({
             "in":"query","name":format!("dimension.{}", domain.field),"required":false,
-            "description":"Keep only the cells with one of these codes on this dimension. A dimension not named keeps every code, the total included.",
+            "description":"Keep only the cells with one of these codes on this dimension. Requires table and a dimension of that table.",
             "schema":list(domain.document().codes),
         }));
     }
@@ -795,13 +820,14 @@ fn read_headers(digest: bool) -> Value {
 fn document_schema() -> Value {
     json!({
         "type":"object","additionalProperties":false,
-        "required":["dataset","periods","dimensions","cells"],
+        "required":["format","dataset","periods","dimensions","tables"],
         "properties":{
+            "format":{"const":STATISTICS_DOCUMENT_FORMAT_V2},
             "dataset":{
                 "type":"object","additionalProperties":false,
-                "required":["id","unit","measures","periodKind","granularity","population","definitionDigest"],
+                "required":["id","unitType","measures","periodKind","granularity","population","definitionDigest"],
                 "properties":{
-                    "id":{"type":"string"},"unit":{"type":"string"},
+                    "id":{"type":"string"},"unitType":{"type":"string"},
                     "measures":{
                         "type":"array","minItems":1,
                         "items":{"oneOf":[
@@ -894,7 +920,18 @@ fn document_schema() -> Value {
                 }
             },
             "dimensions":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["field","vocabulary","codes"],"properties":{"field":{"type":"string"},"vocabulary":{"type":"string"},"codes":{"type":"array","items":{"type":"string"}}}}},
-            "cells":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["period","dimensions","measure","value","status"],"properties":{"period":{"type":"string"},"dimensions":{"type":"object","additionalProperties":{"type":"string"}},"measure":{"type":"string","pattern":"^[a-z][a-z0-9_-]{0,63}$"},"value":{"oneOf":[{"type":"integer","minimum":0},{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"},{"type":"null"}]},"status":{"type":"string","enum":["exact","suppressed","rounded","not-applicable"]}}}},
+            "tables":{
+                "type":"array","minItems":1,
+                "items":{
+                    "type":"object","additionalProperties":false,
+                    "required":["id","dimensions","cells"],
+                    "properties":{
+                        "id":{"type":"string","minLength":1},
+                        "dimensions":{"type":"array","items":{"type":"string"}},
+                        "cells":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["period","dimensions","measure","value","status"],"properties":{"period":{"type":"string"},"dimensions":{"type":"object","additionalProperties":{"type":"string"}},"measure":{"type":"string","pattern":"^[a-z][a-z0-9_-]{0,63}$"},"value":{"oneOf":[{"type":"integer","minimum":0},{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"},{"type":"null"}]},"status":{"type":"string","enum":["exact","suppressed","rounded","not-applicable"]}}}}
+                    }
+                }
+            },
             "release":{
                 "type":"object","additionalProperties":false,
                 "required":["period","version","status","snapshot","computedAt","packageDigest"],
@@ -917,7 +954,7 @@ fn document_schema() -> Value {
                 "oneOf":[
                     {
                         "type":"object","additionalProperties":false,
-                        "required":["method","minimumCount","roundingBase","roundingRule","totals"],
+                        "required":["method","minimumCount","roundingBase","roundingRule","totals","contributor"],
                         "properties":{
                             "method":{"const":"minimum-count-and-rounding"},
                             "minimumCount":{"type":"integer","minimum":2},"roundingBase":{"type":"integer","minimum":2},
@@ -941,9 +978,10 @@ fn document_schema() -> Value {
                 ]
             },
             "selection":{
-                "description":"The cell selection the read applied, normalized to declaration order. Present only when the read names measure or dimension.{field}.",
+                "description":"The selection the read applied, normalized to declaration order. Present only when the read names table, measure, or dimension.{field}.",
                 "type":"object","additionalProperties":false,
                 "properties":{
+                    "table":{"type":"string","minLength":1},
                     "measure":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"string"}},
                     "dimension":{
                         "type":"object",

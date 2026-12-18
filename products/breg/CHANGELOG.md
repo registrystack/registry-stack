@@ -30,11 +30,22 @@
   above it, because an activation that times out stays in maintenance until
   the apply is retried. Fixes #3423.
 - Added: `bregctl check` reports an advisory finding (`breg.statistical-dataset.dimension-mutable-stored-field`) when a released statistical dataset uses a stored dimension field that can be overwritten on a mutable Record type, warning that a late publication or correction uses today's value instead of the value on the reference date.
+- BREAKING: every statistics document now carries `format`
+  (`id.registrystack.org/formats/breg/statistics/v2`), groups cells into
+  `tables` without `_T` total rows (the grand total is table `_total`), renames
+  `dataset.unit` to `dataset.unitType` in documents and dataset metadata,
+  states `disclosure.contributor` on every protected release and in dataset
+  metadata, and addresses dry-run `suppressions` by `table` and `cell`.
+  Selecting reads and batch reads accept `table`, `dimension.<field>` and
+  `text/csv` require `table`, an unknown table answers `404`
+  `statistics.table-not-published`, and stored flat documents without `format`
+  continue to verify and serve in the tabled form. Refs #3372, #3359, #3374.
+
 - Changed: statistical release correction and dry run now refuse with `422`
   `statistical-dataset.release-refused` and `refusalCode`
   `code-outside-period-list` (instead of `500`
   `statistical-dataset.domain-violation`) when a Record in that period carries a
-  code added to a dimension after the period's first release. Refs #3373.
+  code outside the list of the period's first release. Refs #3373.
 
 - BREAKING: a statistical dataset's definition digest no longer hashes dimension
   member codes, so adding a value to a vocabulary keeps the active series and

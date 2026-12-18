@@ -178,7 +178,7 @@ async fn publication_uses_null_snapshot_until_erased_history_is_rebaselined() {
     let csv = harness
         .send(
             Method::GET,
-            &exact_path,
+            &format!("{exact_path}&table=administrative-boundary.expiring-soon"),
             Some(&reader),
             &[("accept", "text/csv")],
             Vec::new(),

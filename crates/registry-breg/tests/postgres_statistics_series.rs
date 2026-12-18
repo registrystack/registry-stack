@@ -7,6 +7,9 @@
 #[path = "support/postgres_harness.rs"]
 #[allow(dead_code)]
 mod postgres_harness;
+#[path = "support/statistics_tables.rs"]
+#[allow(dead_code)]
+mod statistics_tables;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -554,22 +557,23 @@ async fn adding_a_code_keeps_the_series_and_records_each_periods_code_list() {
     assert_eq!(series["periods"][0]["version"]["version"], 1);
     assert_eq!(series["periods"][1]["code"], "2025-02");
     assert_eq!(series["periods"][1]["version"]["version"], 1);
-    let p1_districts: Vec<&str> = series["cells"]
-        .as_array()
-        .unwrap()
+    let p1_districts: Vec<&str> = statistics_tables::table_cells(&series, "district")
         .iter()
         .filter(|cell| cell["period"] == "2025-01")
         .map(|cell| cell["dimensions"]["district"].as_str().unwrap())
         .collect();
-    let p2_districts: Vec<&str> = series["cells"]
-        .as_array()
-        .unwrap()
+    let p2_districts: Vec<&str> = statistics_tables::table_cells(&series, "district")
         .iter()
         .filter(|cell| cell["period"] == "2025-02")
         .map(|cell| cell["dimensions"]["district"].as_str().unwrap())
         .collect();
-    assert_eq!(p1_districts, vec!["north", "south", "_T"]);
-    assert_eq!(p2_districts, vec!["north", "south", "east", "_T"]);
+    assert_eq!(p1_districts, vec!["north", "south"]);
+    assert_eq!(p2_districts, vec!["north", "south", "east"]);
+    let total_periods: Vec<&str> = statistics_tables::total_cells(&series)
+        .iter()
+        .map(|cell| cell["period"].as_str().unwrap())
+        .collect();
+    assert_eq!(total_periods, vec!["2025-01", "2025-02"]);
 
     // Both periods appear in the release list under the one active digest.
     let list = fixture
@@ -614,13 +618,10 @@ async fn adding_a_code_keeps_the_series_and_records_each_periods_code_list() {
             .await,
     )
     .await;
-    assert_eq!(
-        p1_doc["dimensions"][0]["codes"],
-        json!(["north", "south", "_T"])
-    );
+    assert_eq!(p1_doc["dimensions"][0]["codes"], json!(["north", "south"]));
     assert_eq!(
         p2_doc["dimensions"][0]["codes"],
-        json!(["north", "south", "east", "_T"])
+        json!(["north", "south", "east"])
     );
 
     fixture.finish().await;
@@ -659,17 +660,18 @@ async fn correction_of_a_period_uses_its_fixed_list_and_rejects_a_unit_with_a_ne
     let preview_doc = body_json(preview).await["document"].clone();
     assert_eq!(
         preview_doc["dimensions"][0]["codes"],
-        json!(["north", "south", "_T"])
+        json!(["north", "south"])
     );
-    let preview_districts: Vec<&str> = preview_doc["cells"]
-        .as_array()
-        .unwrap()
+    let preview_districts: Vec<&str> = statistics_tables::table_cells(&preview_doc, "district")
         .iter()
         .map(|cell| cell["dimensions"]["district"].as_str().unwrap())
         .collect();
-    assert_eq!(preview_districts, vec!["north", "south", "_T"]);
-    assert_eq!(preview_doc["cells"][0]["value"], 10);
-    assert_eq!(preview_doc["cells"][2]["value"], 10);
+    assert_eq!(preview_districts, vec!["north", "south"]);
+    assert_eq!(
+        statistics_tables::table_cells(&preview_doc, "district")[0]["value"],
+        10
+    );
+    assert_eq!(statistics_tables::total_cells(&preview_doc)[0]["value"], 10);
 
     // Correction publish of period 1 also uses the short list for cells, totals,
     // dimension metadata, and its stored header code_lists.
@@ -692,17 +694,13 @@ async fn correction_of_a_period_uses_its_fixed_list_and_rejects_a_unit_with_a_ne
             .await,
     )
     .await;
-    assert_eq!(
-        v2_doc["dimensions"][0]["codes"],
-        json!(["north", "south", "_T"])
-    );
-    let v2_districts: Vec<&str> = v2_doc["cells"]
-        .as_array()
-        .unwrap()
+    assert_eq!(v2_doc["dimensions"][0]["codes"], json!(["north", "south"]));
+    let v2_districts: Vec<&str> = statistics_tables::table_cells(&v2_doc, "district")
         .iter()
         .map(|cell| cell["dimensions"]["district"].as_str().unwrap())
         .collect();
-    assert_eq!(v2_districts, vec!["north", "south", "_T"]);
+    assert_eq!(v2_districts, vec!["north", "south"]);
+    assert_eq!(statistics_tables::total_cells(&v2_doc)[0]["value"], 10);
 
     // A unit of period 1 carrying the newer code "east" (added after period 1's
     // first release) is refused on correction and dry run with 422
@@ -725,11 +723,11 @@ async fn correction_of_a_period_uses_its_fixed_list_and_rejects_a_unit_with_a_ne
             "detail must name dimension: {detail}"
         );
         assert!(
-            detail.contains("added after the period's first release"),
+            detail.contains("outside the list of the period's first release"),
             "detail must explain the newer code: {detail}"
         );
         assert!(
-            detail.contains("keeps the code list of its first release"),
+            detail.contains("A period keeps that list."),
             "detail must state the fixed period list rule: {detail}"
         );
         assert!(
@@ -861,10 +859,7 @@ async fn withdrawn_first_release_keeps_code_lists_and_fixes_next_release_of_peri
             .await,
     )
     .await;
-    assert_eq!(
-        v2_doc["dimensions"][0]["codes"],
-        json!(["north", "south", "_T"])
-    );
+    assert_eq!(v2_doc["dimensions"][0]["codes"], json!(["north", "south"]));
 
     fixture.finish().await;
 }

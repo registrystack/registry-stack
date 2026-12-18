@@ -179,6 +179,12 @@
 //! `period-served-by-earlier-series` in the shared OpenAPI Problem schema
 //! likewise move artifact revisions only; DDL digests, membership inventory
 //! bytes, policies, and Action definition fingerprints stay fixed.
+//! The statistical release refusal codes `code-removed-from-list`,
+//! `period-served-by-earlier-series`, and `code-outside-period-list`, the
+//! `statistics.table-not-published` problem code, and the v2 `RegistryMetadata`
+//! statistical dataset schema in the shared OpenAPI document likewise move
+//! artifact revisions only; DDL digests, membership inventory bytes, policies,
+//! and Action definition fingerprints stay fixed.
 
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
@@ -212,7 +218,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/asset-registration-actions/modules/asset-registration-actions-core/module.yaml"
         )),
         ddl_sha256: "1686684e16ddb9356d96eb1c423198c12b86a62a7aad2a77aeca52c87721f777",
-        revision: "sha256:e007e3e8001c90d668cdfab20f6dd61e6ee1c22d2f26d77b47c3413c6e4a963b",
+        revision: "sha256:9fb5f09ed59859ed24e1e8327698a4edeceb920cf182741e71cdc7167a37ecaa",
     },
     Fixture {
         name: "facility-registry-actions",
@@ -223,7 +229,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
         ddl_sha256: "17ef9a0e4055b18060957ba9bc285251dda8b62192ee7c508aaa6b84bca8445d",
-        revision: "sha256:eecdd28f43c52d6eca46def4b96720f696d4589d88bbd1aca583ac3aabcc4f2f",
+        revision: "sha256:0818d03770276d4ea7ec3be8dc9a876b3e831d60049e5d600e03288347021f13",
     },
     Fixture {
         name: "household-contact-actions",
@@ -234,7 +240,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
         ddl_sha256: "b26399ef0490f27519a5779d4f0be202474978cd0d041fb53b73992498e8822d",
-        revision: "sha256:9cd95644e120b55fda95c4faf5b1f7af291efdaeca2bd3129ce324841faedfc7",
+        revision: "sha256:12f911d6eefdd58aaa5a0f2df50b66655fa583537fb2bf2c196774b86e31e3f8",
     },
 ];
 

@@ -7,6 +7,9 @@
 #[path = "support/postgres_harness.rs"]
 #[allow(dead_code)]
 mod postgres_harness;
+#[path = "support/statistics_tables.rs"]
+#[allow(dead_code)]
+mod statistics_tables;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -471,10 +474,8 @@ async fn read_release(app: &axum::Router, dataset: &str, period: &str) -> Value 
     value
 }
 
-fn counts_by_code(document: &Value, dimension: &str) -> BTreeMap<String, u64> {
-    document["cells"]
-        .as_array()
-        .expect("cells are an array")
+fn counts_by_code(document: &Value, dimension: &str) -> (BTreeMap<String, u64>, u64) {
+    let by_code = statistics_tables::table_cells(document, dimension)
         .iter()
         .map(|cell| {
             (
@@ -485,7 +486,11 @@ fn counts_by_code(document: &Value, dimension: &str) -> BTreeMap<String, u64> {
                 cell["value"].as_u64().expect("exact count is an integer"),
             )
         })
-        .collect()
+        .collect();
+    let total = statistics_tables::total_cells(document)[0]["value"]
+        .as_u64()
+        .expect("exact total is an integer");
+    (by_code, total)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -544,12 +549,14 @@ async fn derived_vocabulary_geography_keeps_reference_date_district_and_unknown_
     assert_eq!(jan_v1["periods"][0]["referenceDate"], "2025-01-31");
     assert_eq!(
         counts_by_code(&jan_v1, "district"),
-        BTreeMap::from([
-            ("_T".to_owned(), 2),
-            ("_U".to_owned(), 1),
-            ("district-a".to_owned(), 1),
-            ("district-b".to_owned(), 0),
-        ])
+        (
+            BTreeMap::from([
+                ("_U".to_owned(), 1),
+                ("district-a".to_owned(), 1),
+                ("district-b".to_owned(), 0),
+            ]),
+            2,
+        )
     );
 
     // Move the unit from district-a to district-b effective 2025-02-15.
@@ -585,12 +592,14 @@ async fn derived_vocabulary_geography_keeps_reference_date_district_and_unknown_
     assert_eq!(feb_v1["periods"][0]["referenceDate"], "2025-02-28");
     assert_eq!(
         counts_by_code(&feb_v1, "district"),
-        BTreeMap::from([
-            ("_T".to_owned(), 2),
-            ("_U".to_owned(), 1),
-            ("district-a".to_owned(), 0),
-            ("district-b".to_owned(), 1),
-        ])
+        (
+            BTreeMap::from([
+                ("_U".to_owned(), 1),
+                ("district-a".to_owned(), 0),
+                ("district-b".to_owned(), 1),
+            ]),
+            2,
+        )
     );
 
     // Correction of 2025-01 published AFTER the move still evaluates at
@@ -603,12 +612,14 @@ async fn derived_vocabulary_geography_keeps_reference_date_district_and_unknown_
     assert_eq!(jan_v2["periods"][0]["referenceDate"], "2025-01-31");
     assert_eq!(
         counts_by_code(&jan_v2, "district"),
-        BTreeMap::from([
-            ("_T".to_owned(), 2),
-            ("_U".to_owned(), 1),
-            ("district-a".to_owned(), 1),
-            ("district-b".to_owned(), 0),
-        ])
+        (
+            BTreeMap::from([
+                ("_U".to_owned(), 1),
+                ("district-a".to_owned(), 1),
+                ("district-b".to_owned(), 0),
+            ]),
+            2,
+        )
     );
 
     fixture.finish().await;
@@ -646,11 +657,10 @@ async fn stored_dimension_reads_current_value_on_correction_for_temporal_stock_a
         let v1 = read_release(&fixture.app, dataset, "2025-01").await;
         assert_eq!(
             counts_by_code(&v1, "stored-district"),
-            BTreeMap::from([
-                ("_T".to_owned(), 1),
-                ("district-a".to_owned(), 1),
-                ("district-b".to_owned(), 0),
-            ]),
+            (
+                BTreeMap::from([("district-a".to_owned(), 1), ("district-b".to_owned(), 0),]),
+                1,
+            ),
             "{dataset} v1 before overwrite"
         );
     }
@@ -675,11 +685,10 @@ async fn stored_dimension_reads_current_value_on_correction_for_temporal_stock_a
         let v2 = read_release(&fixture.app, dataset, "2025-01").await;
         assert_eq!(
             counts_by_code(&v2, "stored-district"),
-            BTreeMap::from([
-                ("_T".to_owned(), 1),
-                ("district-a".to_owned(), 0),
-                ("district-b".to_owned(), 1),
-            ]),
+            (
+                BTreeMap::from([("district-a".to_owned(), 0), ("district-b".to_owned(), 1),]),
+                1,
+            ),
             "{dataset} v2 after overwrite reads today's stored value"
         );
     }

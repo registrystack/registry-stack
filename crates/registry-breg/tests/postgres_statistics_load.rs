@@ -175,28 +175,26 @@ async fn million_unit_three_dimension_statistics_measurement() {
     let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
     let live: StatisticsDocument = serde_json::from_slice(&bytes).unwrap();
     let live_elapsed = start.elapsed();
-    let total = live
-        .cells
-        .iter()
-        .find(|cell| cell.dimensions.values().all(|code| code == "_T"))
-        .unwrap();
+    let total = &live.table("_total").unwrap().cells[0];
     assert_eq!(total.value, Some(CellValue::Count(1_000_000)));
-    assert_eq!(live.cells.len(), 75);
+    assert_eq!(live.cell_count(), 75);
     let mut disclosed = live.clone();
     let start = Instant::now();
-    let inputs = vec![CellDisclosureInput::default(); disclosed.cells.len()];
-    apply_protected_disclosure(
-        &mut disclosed.cells,
-        &inputs,
-        &DisclosureMethod::MinimumCountAndRounding {
-            minimum_count: 5,
-            rounding_base: 5,
-            contributor: Contributor::EachRecord,
-        },
-        &[],
-        &std::collections::BTreeSet::new(),
-    )
-    .unwrap();
+    for table in &mut disclosed.tables {
+        let inputs = vec![CellDisclosureInput::default(); table.cells.len()];
+        apply_protected_disclosure(
+            &mut table.cells,
+            &inputs,
+            &DisclosureMethod::MinimumCountAndRounding {
+                minimum_count: 5,
+                rounding_base: 5,
+                contributor: Contributor::EachRecord,
+            },
+            &[],
+            &std::collections::BTreeSet::new(),
+        )
+        .unwrap();
+    }
     let disclosure_elapsed = start.elapsed();
     let start = Instant::now();
     let encoded = canonical_document(&disclosed).unwrap();
@@ -217,7 +215,7 @@ async fn million_unit_three_dimension_statistics_measurement() {
     assert_eq!(response.status(), StatusCode::CREATED);
     println!(
         "statistics_load units=1000000 dimensions=3 cells={} seed_ms={:.3} live_compute_ms={:.3} publication_ms={:.3} disclosure_us={:.3} canonical_encoding_us={:.3} encoded_bytes={}",
-        live.cells.len(),
+        live.cell_count(),
         seed_elapsed.as_secs_f64() * 1000.,
         live_elapsed.as_secs_f64() * 1000.,
         publish_elapsed.as_secs_f64() * 1000.,

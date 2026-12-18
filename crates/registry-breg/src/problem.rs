@@ -111,6 +111,7 @@ pub enum ProblemCode {
     StatisticalDatasetReleaseRefused,
     StatisticalDatasetVersionConflict,
     StatisticalDatasetVersionWithdrawn,
+    StatisticsTableNotPublished,
     UnsupportedMediaType,
     WriteOutsideBoundary,
 }
@@ -179,6 +180,7 @@ impl ProblemCode {
         Self::StatisticalDatasetReleaseRefused,
         Self::StatisticalDatasetVersionConflict,
         Self::StatisticalDatasetVersionWithdrawn,
+        Self::StatisticsTableNotPublished,
         Self::UnsupportedMediaType,
         Self::WriteOutsideBoundary,
     ];
@@ -248,6 +250,7 @@ impl ProblemCode {
         Self::StatisticalDatasetReleaseRefused,
         Self::StatisticalDatasetVersionConflict,
         Self::StatisticalDatasetVersionWithdrawn,
+        Self::StatisticsTableNotPublished,
         Self::UnsupportedMediaType,
         Self::WriteOutsideBoundary,
     ];
@@ -318,6 +321,7 @@ impl ProblemCode {
             Self::StatisticalDatasetReleaseRefused => "statistical-dataset.release-refused",
             Self::StatisticalDatasetVersionConflict => "statistical-dataset.version-conflict",
             Self::StatisticalDatasetVersionWithdrawn => "statistical-dataset.version-withdrawn",
+            Self::StatisticsTableNotPublished => "statistics.table-not-published",
             Self::UnsupportedMediaType => "unsupported.media-type",
             Self::WriteOutsideBoundary => "write.outside-boundary",
         }
@@ -345,7 +349,10 @@ impl ProblemCode {
             | Self::ProfileNotAuthorized
             | Self::ProposalSubjectNotCaller
             | Self::WriteOutsideBoundary => 403,
-            Self::LookupUnresolved | Self::ResourceNotFound | Self::ProposalFormUndeclared => 404,
+            Self::LookupUnresolved
+            | Self::ResourceNotFound
+            | Self::ProposalFormUndeclared
+            | Self::StatisticsTableNotPublished => 404,
             Self::AttachmentSlotWriteOnce
             | Self::AttachmentLimitReached
             | Self::ProposalFormLimitReached
@@ -524,6 +531,9 @@ impl ProblemCode {
             }
             Self::StatisticalDatasetVersionWithdrawn => {
                 "The statistical dataset version was withdrawn."
+            }
+            Self::StatisticsTableNotPublished => {
+                "The statistical dataset does not publish this table."
             }
             Self::UnsupportedMediaType => "The request media type is not supported.",
             Self::WriteOutsideBoundary => {

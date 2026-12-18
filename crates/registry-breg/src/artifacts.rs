@@ -4672,18 +4672,19 @@ fn registry_metadata_statistical_dataset_schema() -> Value {
         "additionalProperties": false,
         "required": [
             "id",
-            "unit",
+            "unitType",
             "periodKind",
             "granularity",
             "firstPeriod",
             "dimensions",
             "measures",
+            "disclosure",
             "definitionDigest",
             "operations"
         ],
         "properties": {
             "id": non_empty_string,
-            "unit": non_empty_string,
+            "unitType": non_empty_string,
             "periodKind": {"type": "string", "enum": ["flow", "stock"]},
             "granularity": {"type": "string", "enum": ["day", "month", "quarter", "year"]},
             "firstPeriod": non_empty_string,
@@ -4728,6 +4729,47 @@ fn registry_metadata_statistical_dataset_schema() -> Value {
                         "display": presentation
                     }
                 }
+            },
+            "disclosure": {
+                "oneOf": [
+                    {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["method", "contributor"],
+                        "properties": {
+                            "method": {"const": "minimum-count-and-rounding"},
+                            "contributor": {
+                                "oneOf": [
+                                    {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "required": ["type", "field"],
+                                        "properties": {
+                                            "type": {"const": "field"},
+                                            "field": non_empty_string
+                                        }
+                                    },
+                                    {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "required": ["type"],
+                                        "properties": {
+                                            "type": {"const": "each-record"}
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["method"],
+                        "properties": {
+                            "method": {"const": "exact-public-values"}
+                        }
+                    }
+                ]
             },
             "definitionDigest": sha256_digest_schema(),
             "operations": {
@@ -10271,12 +10313,13 @@ mod discovery_openapi_tests {
             },
             "statisticalDatasets": [{
                 "id": "counts",
-                "unit": "contact",
+                "unitType": "contact",
                 "periodKind": "flow",
                 "granularity": "month",
                 "firstPeriod": "2025-01",
-                "dimensions": [{"field": "kind", "vocabulary": "boolean", "codes": ["true", "false", "_T"]}],
+                "dimensions": [{"field": "kind", "vocabulary": "boolean", "codes": ["true", "false"]}],
                 "measures": [{"id": "count", "type": "count"}],
+                "disclosure": {"method": "exact-public-values"},
                 "definitionDigest": registry.revision(),
                 "operations": ["list-releases", "read-latest-release", "read-release-version", "read-released-series"]
             }]

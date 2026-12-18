@@ -6,6 +6,9 @@
 #[path = "support/postgres_harness.rs"]
 #[allow(dead_code)]
 mod postgres_harness;
+#[path = "support/statistics_tables.rs"]
+#[allow(dead_code)]
+mod statistics_tables;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -161,20 +164,31 @@ async fn exact(app: &axum::Router, query: &str, accept: Option<&str>) -> Respons
     .await
 }
 
-/// The document cell of one period, dimension code and measure as `[value, status]`.
-fn cell(document: &Value, period: &str, code: &str, measure: &str) -> Value {
-    let found = document["cells"]
-        .as_array()
-        .expect("cells are an array")
+/// The document cell of one period, table, optional dimension code and measure
+/// as `[value, status]`.
+fn cell(document: &Value, period: &str, code: Option<&str>, measure: &str) -> Value {
+    let table_id = if code.is_some() {
+        document["dimensions"][0]["field"]
+            .as_str()
+            .expect("single dimension")
+    } else {
+        "_total"
+    };
+    let found = statistics_tables::table_cells(document, table_id)
         .iter()
         .find(|cell| {
             cell["period"] == period
                 && cell["measure"] == measure
-                && cell["dimensions"]
-                    .as_object()
-                    .is_some_and(|dimensions| dimensions.values().any(|value| value == code))
+                && match code {
+                    Some(code) => cell["dimensions"]
+                        .as_object()
+                        .is_some_and(|dimensions| dimensions.values().any(|value| value == code)),
+                    None => cell["dimensions"]
+                        .as_object()
+                        .is_some_and(|dimensions| dimensions.is_empty()),
+                }
         })
-        .unwrap_or_else(|| panic!("no cell for {period} {code} {measure}: {document}"));
+        .unwrap_or_else(|| panic!("no cell for {period} {code:?} {measure}: {document}"));
     json!([found["value"], found["status"]])
 }
 
@@ -200,32 +214,34 @@ async fn a_profile_without_record_access_reads_exact_values_of_an_ended_period()
     for absent in ["live", "release", "disclosure"] {
         assert!(document.get(absent).is_none(), "{absent}: {document}");
     }
-    assert!(document["cells"]
-        .as_array()
-        .unwrap()
-        .iter()
+    assert!(statistics_tables::all_cells(&document)
+        .into_iter()
         .all(|cell| { matches!(cell["status"].as_str(), Some("exact" | "not-applicable")) }));
     for (code, measure, expected) in [
-        ("a", "records", json!([1, "exact"])),
-        ("a", "amount-sum", json!(["4.00", "exact"])),
-        ("a", "amount-mean", json!(["4.00", "exact"])),
-        ("b", "records", json!([3, "exact"])),
-        ("b", "amount-sum", json!(["9.00", "exact"])),
-        ("b", "amount-mean", json!(["3.00", "exact"])),
-        ("c", "records", json!([0, "exact"])),
-        ("c", "amount-mean", json!([Value::Null, "not-applicable"])),
-        ("_T", "records", json!([4, "exact"])),
-        ("_T", "amount-sum", json!(["13.00", "exact"])),
+        (Some("a"), "records", json!([1, "exact"])),
+        (Some("a"), "amount-sum", json!(["4.00", "exact"])),
+        (Some("a"), "amount-mean", json!(["4.00", "exact"])),
+        (Some("b"), "records", json!([3, "exact"])),
+        (Some("b"), "amount-sum", json!(["9.00", "exact"])),
+        (Some("b"), "amount-mean", json!(["3.00", "exact"])),
+        (Some("c"), "records", json!([0, "exact"])),
+        (
+            Some("c"),
+            "amount-mean",
+            json!([Value::Null, "not-applicable"]),
+        ),
+        (None, "records", json!([4, "exact"])),
+        (None, "amount-sum", json!(["13.00", "exact"])),
     ] {
         assert_eq!(
             cell(&document, "2025-03", code, measure),
             expected,
-            "{code} {measure}"
+            "{code:?} {measure}"
         );
     }
 
     // The values are the visibility of the exactReads profile: the analyst,
-    // who holds read-live, sees the same cells.
+    // who holds read-live, sees the same tables.
     let live = get(
         &app,
         "/v1/statistics/records-by-category:live?accessProfile=analyst&from=2025-03&to=2025-03",
@@ -234,9 +250,14 @@ async fn a_profile_without_record_access_reads_exact_values_of_an_ended_period()
     )
     .await;
     assert_eq!(live.status(), StatusCode::OK);
-    assert_eq!(body_json(live).await["cells"], document["cells"]);
+    assert_eq!(body_json(live).await["tables"], document["tables"]);
 
-    let csv = exact(&app, "&from=2025-03&to=2025-03", Some("text/csv")).await;
+    let csv = exact(
+        &app,
+        "&from=2025-03&to=2025-03&table=category",
+        Some("text/csv"),
+    )
+    .await;
     assert_eq!(csv.status(), StatusCode::OK);
     assert_eq!(csv.headers()["content-type"], "text/csv; charset=utf-8");
     let csv = String::from_utf8(body_bytes(csv).await).expect("CSV is UTF-8");
@@ -361,11 +382,11 @@ async fn an_evaluation_date_dependent_dataset_reads_one_period_at_its_reference_
     let document = body_json(response).await;
     assert_eq!(document["exact"]["evaluatedAt"], "2025-03-31");
     assert_eq!(
-        cell(&document, "2025-03", "a", "records"),
+        cell(&document, "2025-03", Some("a"), "records"),
         json!([2, "exact"])
     );
     assert_eq!(
-        cell(&document, "2025-03", "b", "records"),
+        cell(&document, "2025-03", Some("b"), "records"),
         json!([1, "exact"])
     );
 

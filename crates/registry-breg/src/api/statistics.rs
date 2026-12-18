@@ -21,8 +21,8 @@ use crate::postgres::{
 use crate::problem::ProblemCode;
 use crate::problem_location::STATISTICS_DIMENSION_PARAMETER_PREFIX;
 use crate::statistics::{
-    canonical_document, document_csv, CellFilter, ReadPeriods, ReleaseStatus, StatisticsDocument,
-    WithdrawalReason,
+    canonical_document, document_csv, CellFilter, CellFilterRefusal, ReadPeriods, ReleaseStatus,
+    StatisticsDocument, WithdrawalReason,
 };
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
@@ -363,11 +363,12 @@ impl Options {
                 "status" => "status",
                 "limit" => "limit",
                 "cursor" => "cursor",
+                "table" => "table",
                 "measure" => "measure",
                 _ => return Err("query".to_owned()),
             };
             let allowed = key == "accessProfile"
-                || (key == "measure" && selects)
+                || (matches!(key, "table" | "measure") && selects)
                 || match kind {
                     Kind::Live | Kind::Exact => matches!(key, "from" | "to"),
                     Kind::Series => matches!(key, "from" | "to" | "status"),
@@ -382,15 +383,18 @@ impl Options {
         Ok(result)
     }
     /// The cell selection the query names, read against the dataset.
-    fn cell_filter(&self, dataset: &CompiledStatisticalDataset) -> Result<CellFilter, String> {
+    fn cell_filter(
+        &self,
+        dataset: &CompiledStatisticalDataset,
+    ) -> Result<CellFilter, CellFilterRefusal> {
         CellFilter::for_dataset(
             dataset,
+            self.get("table"),
             self.get("measure"),
             self.dimensions
                 .iter()
                 .map(|(field, value)| (field.as_str(), value.as_str())),
         )
-        .map_err(|refusal| refusal.parameter())
     }
     fn selection(&self) -> Result<StatisticsReleaseSelection, &'static str> {
         match self.get("status") {
@@ -687,14 +691,14 @@ async fn serve(
     };
     let filter = match options.cell_filter(dataset) {
         Ok(filter) => filter,
-        Err(parameter) => {
+        Err(refusal_kind) => {
             return refusal(
                 service,
                 route,
                 claims,
                 Some(context.selected_profile()),
                 correlation,
-                statistics_invalid_query_at(&parameter),
+                cell_filter_problem(refusal_kind),
             )
             .await;
         }
@@ -879,6 +883,7 @@ struct BatchReadItem {
     status: Option<String>,
     period: Option<String>,
     version: Option<u64>,
+    table: Option<String>,
     measure: Option<Vec<String>>,
     dimension: Option<BTreeMap<String, Vec<String>>>,
 }
@@ -896,6 +901,7 @@ struct BatchRead {
     path: HashMap<String, String>,
     from: Option<String>,
     to: Option<String>,
+    table: Option<String>,
     measure: Option<String>,
     dimensions: Vec<(String, String)>,
 }
@@ -956,6 +962,7 @@ impl BatchRead {
             ("from", item.from.as_deref()),
             ("to", item.to.as_deref()),
             ("status", item.status.as_deref()),
+            ("table", item.table.as_deref()),
             ("measure", measure.as_deref()),
         ] {
             if let Some(value) = value {
@@ -985,6 +992,7 @@ impl BatchRead {
             path,
             from: item.from,
             to: item.to,
+            table: item.table,
             measure,
             dimensions,
         })
@@ -1023,6 +1031,7 @@ impl BatchRead {
         }
         let Ok(filter) = CellFilter::for_dataset(
             dataset,
+            self.table.as_deref(),
             self.measure.as_deref(),
             self.dimensions
                 .iter()
@@ -1232,6 +1241,9 @@ async fn execute(
         route.kind,
         Kind::List | Kind::Publish | Kind::DryRun | Kind::Withdraw
     ) && negotiate(headers);
+    if csv && filter.table.is_none() {
+        return Err(statistics_invalid_query_at("table"));
+    }
     let result = match route.kind {
         Kind::Live => backend
             .live(StatisticsLiveRequest {
@@ -1312,7 +1324,7 @@ async fn execute(
             } else {
                 Ok((
                     bytes_response(stored.bytes, "application/json", true),
-                    d.cells.len(),
+                    d.cell_count(),
                 ))
             }
         }
@@ -1529,8 +1541,17 @@ fn selected_response(
     filter: &CellFilter,
     csv: bool,
 ) -> HttpResult {
-    filter.apply(&mut document);
+    filter.apply(&mut document).map_err(cell_filter_problem)?;
     document_response(&document, csv)
+}
+
+fn cell_filter_problem(refusal: CellFilterRefusal) -> Response {
+    match refusal {
+        CellFilterRefusal::TableNotPublished => {
+            statistics_problem(ProblemCode::StatisticsTableNotPublished, None)
+        }
+        other => statistics_invalid_query_at(&other.parameter()),
+    }
 }
 
 #[allow(clippy::result_large_err)] // HTTP errors carry their complete response.
@@ -1557,7 +1578,7 @@ fn document_response(document: &StatisticsDocument, csv: bool) -> HttpResult {
             },
             true,
         ),
-        document.cells.len(),
+        document.cell_count(),
     ))
 }
 fn bytes_response(bytes: Vec<u8>, media: &'static str, digest: bool) -> Response {
@@ -1694,7 +1715,7 @@ fn service_problem(error: StatisticsServiceError) -> Response {
 
 fn code_outside_period_list_detail(dimension: &str) -> String {
     format!(
-        "Dimension `{dimension}` has a Record in this period carrying a code added after the period's first release. A period keeps the code list of its first release."
+        "Dimension `{dimension}` has a Record in this period carrying a code outside the list of the period's first release. A period keeps that list."
     )
 }
 
@@ -1970,7 +1991,7 @@ mod tests {
             Err("limit")
         );
         assert!(Options::parse(Some("status=final"), Kind::Live).is_err());
-        for parameter in ["from", "to", "status"] {
+        for parameter in ["from", "to", "status", "table"] {
             assert!(crate::problem_location::is_query_parameter_location(
                 parameter
             ));
@@ -1979,6 +2000,10 @@ mod tests {
                 StatusCode::BAD_REQUEST
             );
         }
+        assert!(Options::parse(Some("table=district"), Kind::Live).is_ok());
+        assert!(Options::parse(Some("table=district"), Kind::List).is_err());
+        assert!(Options::parse(Some("table="), Kind::Live).is_err());
+        assert!(Options::parse(Some("table=a&table=b"), Kind::Live).is_err());
         assert_eq!(
             statistics_invalid_query_at("query").status(),
             StatusCode::BAD_REQUEST
