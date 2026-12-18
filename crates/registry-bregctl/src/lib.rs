@@ -78,6 +78,7 @@ mod safe_path;
 mod selected_binary;
 mod starters;
 mod statistics_lifecycle;
+mod status_extract;
 mod test_lifecycle;
 mod timer_operator_lifecycle;
 #[cfg(feature = "schema")]
@@ -1486,6 +1487,9 @@ enum DataCommand {
     Import(DataImportArgs),
     /// Export records through the ordinary authenticated list API.
     Export(DataExportArgs),
+    /// Write a status reconciliation extract of one Record type for Evidence.
+    #[command(name = "status-extract")]
+    StatusExtract(DataStatusExtractArgs),
     /// List or cancel retained ingestion runs through their authenticated runtime routes.
     Runs(DataRunsArgs),
 }
@@ -1810,6 +1814,90 @@ struct DataExportArgs {
     /// Stop after this many pages, for bounded operator runs.
     #[arg(long, value_name = "COUNT")]
     max_pages: Option<u64>,
+}
+
+/// The status reconciliation extract reads every current record of one
+/// Record type from one snapshot and writes its selector fields, its status
+/// field, and its revision, in the format Evidence reconciles credential
+/// status against.
+#[derive(Debug, Args)]
+struct DataStatusExtractArgs {
+    #[command(flatten)]
+    posture: PostureArgs,
+    /// Absolute closed package directory used only for deterministic planning.
+    #[arg(long, value_name = "ABSOLUTE_DIRECTORY")]
+    package: PathBuf,
+
+    /// Base Registry Engine base URL. HTTP is accepted only for loopback hosts.
+    #[arg(long, value_name = "URL")]
+    breg_url: String,
+
+    /// File containing one bearer access token and no other credential
+    /// material. It is read again when BReg refuses a page as
+    /// unauthenticated. Give this, or the private-key JWT settings.
+    #[arg(
+        long,
+        value_name = "ABSOLUTE_FILE",
+        conflicts_with_all = ["token_endpoint", "client_id", "issuer", "resource", "scopes", "client_key_file"]
+    )]
+    access_token_file: Option<PathBuf>,
+
+    /// Token endpoint of the issuer, for the private-key JWT client
+    /// credentials exchange. HTTP is accepted only for loopback hosts.
+    #[arg(long, value_name = "URL")]
+    token_endpoint: Option<String>,
+
+    /// Client identifier registered at the issuer.
+    #[arg(long, value_name = "ID")]
+    client_id: Option<String>,
+
+    /// Issuer identifier, used as the client assertion's audience.
+    #[arg(long, value_name = "URI")]
+    issuer: Option<String>,
+
+    /// Resource indicator the token is requested for: the BReg resource.
+    #[arg(long, value_name = "URI")]
+    resource: Option<String>,
+
+    /// Scope to request. Repeat for every scope.
+    #[arg(long = "scope", value_name = "SCOPE")]
+    scopes: Vec<String>,
+
+    /// Absolute, owner-only file holding the client's private JWK.
+    #[arg(long, value_name = "ABSOLUTE_FILE")]
+    client_key_file: Option<PathBuf>,
+
+    /// Compiled Record type identifier. The extract covers every current
+    /// record of the type, with no filter.
+    #[arg(long = "record-type", value_name = "ID")]
+    entity: String,
+
+    /// Compiled export-enabled access profile that reads every record of the
+    /// type through its snapshot route.
+    #[arg(long, value_name = "ID")]
+    profile: String,
+
+    /// Selector field as `<name>=<Record API field>`. Repeat for every field
+    /// of the one unique key the extract is keyed by.
+    #[arg(long = "selector", value_name = "NAME=FIELD", required = true)]
+    selectors: Vec<String>,
+
+    /// Status field as `<name>=<Record API field>`.
+    #[arg(long, value_name = "NAME=FIELD")]
+    status: String,
+
+    /// Absolute URI that identifies this registry as the extract's publisher.
+    #[arg(long, value_name = "ABSOLUTE_URI")]
+    publisher: String,
+
+    /// Handle of the Evidence status mapping the extract serves.
+    #[arg(long, value_name = "HANDLE")]
+    mapping: String,
+
+    /// JSON Lines output file. It must not exist: the file appears, owner-only,
+    /// only once it is complete. A path holding a `..` component is refused.
+    #[arg(long, value_name = "FILE")]
+    output: PathBuf,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, ValueEnum)]
@@ -3327,6 +3415,9 @@ where
             command: DataCommand::Export(args),
         }) => Some(args.posture.flag.as_deref()),
         Command::Data(DataArgs {
+            command: DataCommand::StatusExtract(args),
+        }) => Some(args.posture.flag.as_deref()),
+        Command::Data(DataArgs {
             command: DataCommand::Import(args),
         }) => Some(args.posture.flag.as_deref()),
         Command::Data(DataArgs {
@@ -3803,6 +3894,12 @@ where
             DataCommand::Export(args) => {
                 return match data_export(posture, &args) {
                     Ok(report) => write_data_export_success(&report, format, stdout, stderr),
+                    Err(refusal) => write_refusal(&refusal, format, stdout, stderr),
+                };
+            }
+            DataCommand::StatusExtract(args) => {
+                return match status_extract::command(posture, &args) {
+                    Ok(report) => status_extract::write_success(&report, format, stdout, stderr),
                     Err(refusal) => write_refusal(&refusal, format, stdout, stderr),
                 };
             }

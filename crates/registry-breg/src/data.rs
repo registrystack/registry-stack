@@ -24,11 +24,11 @@ use uuid::Uuid;
 
 use crate::contract::{
     valid_crs84_point, valid_crs84_polygon, valid_decimal_value, valid_structured_value,
-    FieldTypeSource, MutationMode, Operation,
+    ConstraintSource, FieldTypeSource, MutationMode, Operation, UniqueWhenPredicate,
 };
 use crate::model::{
     CompiledEntity, CompiledQueryKind, CompiledRegistry, CompiledRoute, CompiledStoredField,
-    HttpMethod,
+    DisclosureWithhold, HttpMethod,
 };
 
 /// The data import checkpoint apiVersion `bregctl data import` writes.
@@ -1466,6 +1466,296 @@ impl DataExportPlan {
     pub fn requested_fields(&self) -> &[String] {
         &self.requested_fields
     }
+}
+
+/// One member of a status extract projection: the name the extract writes it
+/// under and the Record API field it is read from.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StatusExtractField {
+    pub name: String,
+    pub api_field: String,
+}
+
+/// Why a compiled registry cannot serve a complete status extract under the
+/// named profile. Each refusal names the part of the profile or the binding
+/// that is wrong and carries no record value.
+#[derive(Clone, Debug, Error, Eq, PartialEq)]
+pub enum StatusExtractPlanError {
+    #[error("the Record type is not declared in the package")]
+    UnknownRecordType,
+    #[error("the access profile does not grant the Record type")]
+    UnknownProfile,
+    #[error("two projection members share the name {0}")]
+    DuplicateName(String),
+    #[error("the Record API field {0} is bound more than once")]
+    DuplicateField(String),
+    #[error("the access profile does not declare allowDataExport for the Record type")]
+    ExportNotAllowed,
+    #[error("the access profile does not grant the snapshot operation on the Record type")]
+    SnapshotNotGranted,
+    #[error("the access profile's snapshot read requires search filters, so it cannot read every record")]
+    RequiredFilters,
+    #[error("the access profile reads the Record type under row boundaries")]
+    RowBoundaries,
+    #[error("the access profile reads the Record type under membership boundaries")]
+    MembershipBoundaries,
+    #[error("the access profile reads the Record type under a consent requirement")]
+    ConsentRequirement,
+    #[error("the access profile reads the Record type acting for a party")]
+    ActingFor,
+    #[error("the access profile reads the Record type under a task grant")]
+    TaskGrant,
+    #[error("the disclosure condition {0} can withhold whole records from the access profile")]
+    RecordDisclosureCondition(String),
+    #[error("the disclosure condition {condition} can withhold the field {api_field} from the access profile")]
+    FieldDisclosureCondition {
+        condition: String,
+        api_field: String,
+    },
+    #[error("the Record API field {0} is not a stored field of the Record type")]
+    UnknownField(String),
+    #[error("the access profile cannot read the field {0} in a snapshot")]
+    FieldNotReadable(String),
+    #[error("the selector fields are not exactly one declared unique key of the Record type")]
+    NotAUniqueKey,
+}
+
+/// The compiled facts one status reconciliation extract reads: the whole
+/// Record type through its `:snapshot` route under one export-enabled access
+/// profile that sees every current record, the selector fields that form one
+/// declared unique key, and one status field.
+///
+/// The plan refuses any profile condition that would leave records or fields
+/// out without saying so. A consumer of the extract reads a missing record as
+/// a removed one, so an extract that is silently partial would be wrong rather
+/// than short.
+#[derive(Clone, Eq, PartialEq)]
+pub struct StatusExtractPlan {
+    entity_id: String,
+    profile_id: String,
+    record_route: String,
+    maximum_page_size: u16,
+    selectors: Vec<StatusExtractField>,
+    status: StatusExtractField,
+}
+
+impl fmt::Debug for StatusExtractPlan {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("StatusExtractPlan")
+            .field("selector_count", &self.selectors.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl StatusExtractPlan {
+    /// Check the binding against the compiled registry, reporting every
+    /// refusal it finds rather than the first.
+    pub fn from_compiled(
+        registry: &CompiledRegistry,
+        entity_id: &str,
+        profile_id: &str,
+        selectors: Vec<StatusExtractField>,
+        status: StatusExtractField,
+    ) -> Result<Self, Vec<StatusExtractPlanError>> {
+        let entity = registry
+            .entities()
+            .get(entity_id)
+            .ok_or_else(|| vec![StatusExtractPlanError::UnknownRecordType])?;
+        let profile = entity
+            .access_profiles
+            .get(profile_id)
+            .ok_or_else(|| vec![StatusExtractPlanError::UnknownProfile])?;
+        let mut errors = Vec::new();
+
+        let members = selectors.iter().chain(std::iter::once(&status));
+        let mut names = BTreeSet::new();
+        let mut api_fields = BTreeSet::new();
+        for member in members.clone() {
+            if !names.insert(member.name.as_str()) {
+                errors.push(StatusExtractPlanError::DuplicateName(member.name.clone()));
+            }
+            if !api_fields.insert(member.api_field.as_str()) {
+                errors.push(StatusExtractPlanError::DuplicateField(
+                    member.api_field.clone(),
+                ));
+            }
+        }
+
+        if !profile.allow_data_export {
+            errors.push(StatusExtractPlanError::ExportNotAllowed);
+        }
+        let route = registry.routes().routes.iter().find(|route| {
+            route.entity_id == entity_id
+                && route.operation == Operation::Snapshot
+                && route.method == HttpMethod::Get
+                && route.query_kind == Some(CompiledQueryKind::Snapshot)
+                && route.access_profiles.iter().any(|id| id == profile_id)
+        });
+        let query = route.and_then(|route| {
+            registry.queries().operations.iter().find(|query| {
+                query.entity_id == entity_id
+                    && query.profile_id == profile_id
+                    && query.kind == CompiledQueryKind::Snapshot
+                    && query.route_id == route.id
+            })
+        });
+        let access_matches = registry.access().entries.iter().any(|entry| {
+            entry.entity_id == entity_id
+                && entry.operation == Operation::Snapshot
+                && entry.profile_ids.contains(profile_id)
+        });
+        let snapshot = match query {
+            Some(query) if profile.operations.contains(&Operation::Snapshot) && access_matches => {
+                Some(query)
+            }
+            _ => {
+                errors.push(StatusExtractPlanError::SnapshotNotGranted);
+                None
+            }
+        };
+        if snapshot.is_some_and(|query| !query.required_filters.is_empty()) {
+            errors.push(StatusExtractPlanError::RequiredFilters);
+        }
+        if !profile.row_boundaries.is_empty() {
+            errors.push(StatusExtractPlanError::RowBoundaries);
+        }
+        if !profile.membership_boundaries.is_empty()
+            || entity
+                .membership_boundaries
+                .get(profile_id)
+                .is_some_and(|boundaries| !boundaries.is_empty())
+        {
+            errors.push(StatusExtractPlanError::MembershipBoundaries);
+        }
+        if !profile.require_consent.is_empty()
+            || entity
+                .consent_requirements
+                .get(profile_id)
+                .is_some_and(|requirements| !requirements.is_empty())
+        {
+            errors.push(StatusExtractPlanError::ConsentRequirement);
+        }
+        if profile.acting_for.is_some() {
+            errors.push(StatusExtractPlanError::ActingFor);
+        }
+        if profile.task_grant.is_some() {
+            errors.push(StatusExtractPlanError::TaskGrant);
+        }
+
+        let mut field_ids = BTreeMap::new();
+        for member in members {
+            let Some(field) = stored_field_by_api_name(entity, &member.api_field) else {
+                errors.push(StatusExtractPlanError::UnknownField(
+                    member.api_field.clone(),
+                ));
+                continue;
+            };
+            if snapshot.is_some_and(|query| !query.projection_fields.contains(&field.logical.id)) {
+                errors.push(StatusExtractPlanError::FieldNotReadable(
+                    member.api_field.clone(),
+                ));
+            }
+            field_ids.insert(member.api_field.as_str(), field.logical.id.as_str());
+        }
+
+        for condition in &entity.disclosure_conditions {
+            if condition.exempt_profiles.contains(profile_id) {
+                continue;
+            }
+            match &condition.withhold {
+                DisclosureWithhold::Record | DisclosureWithhold::History => errors.push(
+                    StatusExtractPlanError::RecordDisclosureCondition(condition.id.clone()),
+                ),
+                DisclosureWithhold::Fields(withheld) => {
+                    for (api_field, field_id) in &field_ids {
+                        if withheld.contains(*field_id) {
+                            errors.push(StatusExtractPlanError::FieldDisclosureCondition {
+                                condition: condition.id.clone(),
+                                api_field: (*api_field).to_owned(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        let selector_ids = selectors
+            .iter()
+            .filter_map(|member| field_ids.get(member.api_field.as_str()).copied())
+            .collect::<BTreeSet<_>>();
+        if selector_ids.len() == selectors.len() && !is_unique_key(entity, &selector_ids) {
+            errors.push(StatusExtractPlanError::NotAUniqueKey);
+        }
+
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        let maximum_page_size = snapshot
+            .expect("a plan without a snapshot query was refused above")
+            .max_page_size;
+        Ok(Self {
+            entity_id: entity_id.to_owned(),
+            profile_id: profile_id.to_owned(),
+            record_route: entity.route.clone(),
+            maximum_page_size,
+            selectors,
+            status,
+        })
+    }
+
+    pub fn entity_id(&self) -> &str {
+        &self.entity_id
+    }
+
+    pub fn profile_id(&self) -> &str {
+        &self.profile_id
+    }
+
+    /// The Record type's authored API route, which the `:snapshot` read
+    /// extends.
+    pub fn record_route(&self) -> &str {
+        &self.record_route
+    }
+
+    /// The compiled snapshot page bound for this profile.
+    pub fn maximum_page_size(&self) -> u16 {
+        self.maximum_page_size
+    }
+
+    pub fn selectors(&self) -> &[StatusExtractField] {
+        &self.selectors
+    }
+
+    pub fn status(&self) -> &StatusExtractField {
+        &self.status
+    }
+
+    /// Every Record API field the extract reads, selectors first.
+    pub fn api_fields(&self) -> impl Iterator<Item = &str> {
+        self.selectors
+            .iter()
+            .chain(std::iter::once(&self.status))
+            .map(|member| member.api_field.as_str())
+    }
+}
+
+/// Whether `field_ids` is exactly the field set of one declared unique
+/// constraint that holds over every current record: unconditional, or
+/// conditioned only on the record being active, which every record a snapshot
+/// serves is.
+fn is_unique_key(entity: &CompiledEntity, field_ids: &BTreeSet<&str>) -> bool {
+    entity.constraints.values().any(|constraint| {
+        matches!(
+            constraint,
+            ConstraintSource::Unique { fields, when, .. }
+                if fields.len() == field_ids.len()
+                    && fields.iter().all(|field| field_ids.contains(field.as_str()))
+                    && when.as_ref().is_none_or(|predicates| {
+                        predicates.as_slice() == [UniqueWhenPredicate::ActiveLifecycle {}]
+                    })
+        )
+    })
 }
 
 /// The checkpoint `bregctl data export` keeps beside its output. The shared
