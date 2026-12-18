@@ -261,10 +261,10 @@ fail with `messagingctl.activation.role-mode-weakened`).
 writer are healthy (`503` otherwise). On `SIGTERM`, give the worker time to finish in-flight sends
 so interrupted attempts do not become `unknown`.
 
-To change the active package, stage the new directory on every host, update
-`package.expectedDigest`, stop affected senders if narrowing permissions (preventing duplicate
-resubmissions while in-flight retries fail with 403/422), run `plan` and `apply`, and restart all
-replicas together (old replicas return `503` on `/ready` after `apply`).
+To change the active package, stage the new directory, update `package.expectedDigest`, stop
+affected senders if narrowing permissions (preventing duplicate resubmissions while in-flight
+retries fail with 403/422), run `plan` and `apply`, and restart the replica (until it restarts it
+returns `503` on `/ready`).
 
 {/* Evidence: crates/registry-messaging/src/activation.rs;
     crates/registry-messaging/src/runtime.rs; crates/registry-messaging/src/messages.rs;
@@ -273,8 +273,8 @@ replicas together (old replicas return `503` on `/ready` after `apply`).
 
 ## Operate messages
 
-Each replica runs 8 send lanes (add replicas for higher throughput). List and inspect messages on
-the host without revealing recipient details:
+Run one replica, with 8 send lanes (rate limits are per process, so each added replica enforces
+its own). List and inspect messages on the host without revealing recipient details:
 
 ```sh
 messagingctl messages list --runtime-config /etc/registry-messaging/runtime.yaml
@@ -313,6 +313,7 @@ receives it twice. When you cannot find out, weigh a duplicate against a missed 
 :::
 
 {/* Evidence: crates/registry-messaging/src/messages.rs; crates/registry-messaging/src/dispatch.rs;
+    crates/registry-messaging/src/limits.rs;
     crates/registry-messagingctl/src/lib.rs; crates/registry-messagingctl/src/report.rs. */}
 
 ## Erase expired data on demand
