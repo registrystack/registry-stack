@@ -231,4 +231,3 @@ test('a statistics read with an expired call pass is refused as ended and never 
     [403, '1', 'session.call-ended'])
   assert.deepEqual(forwarded, [['births-register', '/v1/statistics/births/releases/2026-Q1']])
 })
-
