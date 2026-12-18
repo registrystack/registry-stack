@@ -242,10 +242,10 @@ audit:
 
 - `hashKeyRef` names the secret that keys caller references. It is required, and the key is at least 32 bytes.
 - `destination` is `file`, the default, or `stdout`.
-- `path` is the absolute path of the active file. It is required with `file` and refused with `stdout`.
+- `path` is the absolute path of the active file. It is required with `file` and refused with `stdout`. The runtime creates a missing audit directory, owner-only.
 - `rotateBytes` and `retentionDays` default to 100 MiB and 90 days, and are refused with `stdout`. [Audit retention](../../operate/retention-and-persistent-state/#audit-retention) covers rotation, expiry and a stalled `stdout` collector.
 
-`adapterctl check --runtime-config` refuses a block that `adapter serve` would refuse at startup with `adapter.runtime.invalid-audit`, pointing at the member to fix.
+`adapterctl check --runtime-config` refuses a block that `adapter serve` would refuse at startup with `adapter.runtime.invalid-audit`, pointing at the member to fix. `adapter serve` also refuses with that code a `hashKeyRef` it cannot resolve or that holds fewer than 32 bytes, and a `path` it cannot open, naming the member and the fix. Those depend on the host's secrets and files, which `check` does not read.
 
 Each exchange writes a pair of entries under the `adapter-audit/v1` schema, correlated by the exchange ID:
 

@@ -122,18 +122,18 @@ impl FacadeAudit {
         let profile = audit_profile(runtime, resolver)?;
         // The refusal `adapterctl check` reports, worded once for both.
         let destination = runtime.audit.destination().map_err(|error| {
-            ServeError::Configuration(format!(
-                "audit: the destination is refused: {}",
-                registry_adapter_core::audit_destination_finding(&error).message
-            ))
+            let finding = registry_adapter_core::audit_destination_finding(&error);
+            refused(&finding.path, &finding.message, &finding.suggested_action)
         })?;
         let writer = AuditWriter::open(destination, posture)
             .await
             .map_err(|error| {
-                ServeError::Configuration(format!(
-                    "audit: the destination could not be opened: {}",
-                    error.operator_description()
-                ))
+                refused(
+                    "/audit/path",
+                    &error.operator_description(),
+                    "Give the runtime user a directory it can write at audit.path, \
+                     or set audit.destination to stdout.",
+                )
             })?;
         Ok(Self::new(writer, profile, runtime.id.as_str()))
     }
@@ -261,12 +261,32 @@ fn audit_profile(
     runtime: &AdapterRuntimeConfig,
     resolver: &SecretResolver,
 ) -> Result<AuditProfile, ServeError> {
-    let invalid = |what: &str| ServeError::Configuration(format!("audit.hashKeyRef: {what}"));
     let secret = resolver
         .resolve_reference(&runtime.audit.key.hash_key_ref)
-        .map_err(|_| invalid("the reference could not be resolved"))?;
+        .map_err(|error| {
+            refused(
+                "/audit/hashKeyRef",
+                &error.to_string(),
+                error.suggested_action(),
+            )
+        })?;
     AuditProfile::production_from_secret_bytes(Zeroizing::new(secret.expose_secret().to_vec()))
-        .map_err(|_| invalid("the key is shorter than 32 bytes"))
+        .map_err(|_| {
+            refused(
+                "/audit/hashKeyRef",
+                "the key is shorter than 32 bytes",
+                "Store at least 32 random bytes in the secret audit.hashKeyRef names.",
+            )
+        })
+}
+
+/// A startup refusal of the audit block, printed as a configuration
+/// refusal is: its code, the member, what is wrong and the fix.
+fn refused(pointer: &str, message: &str, action: &str) -> ServeError {
+    ServeError::Configuration(format!(
+        "the configuration was refused: error[{}] {pointer}\n  {message}\n  next: {action}",
+        registry_adapter_core::CheckCode::RuntimeInvalidAudit.code()
+    ))
 }
 
 /// The outcome a response entry reports, from the terminal event it holds.
@@ -758,5 +778,100 @@ mod tests {
         assert!(refusals[0].contains("reason=\"invalid-entry\""), "{text}");
         assert!(refusals[1].contains("reason=\"write-failed\""), "{text}");
         assert!(!text.contains("value-7c1"), "{text}");
+    }
+
+    fn audit_runtime(audit: Value) -> AdapterRuntimeConfig {
+        crate::serve::test_runtime(json!({
+            "id": "audit-refusals",
+            "endpoints": [],
+            "listener": {"bind": "127.0.0.1:8080"},
+            "database": {"runtimeUrlRef": "secret:env/DB", "migrationUrlRef": "secret:env/DB"},
+            "oidc": {"issuers": {"staff": {
+                "issuer": "https://staff.example.test",
+                "audience": "api",
+                "allowedClients": ["staff-client"]
+            }}},
+            "allowedPrivateCidrs": ["10.0.0.0/8"],
+            "audit": audit
+        }))
+    }
+
+    async fn open_refusal(audit: Value, resolver: &SecretResolver) -> String {
+        match FacadeAudit::open(&audit_runtime(audit), resolver, Posture::Production).await {
+            Err(ServeError::Configuration(message)) => message,
+            Err(other) => panic!("expected a configuration refusal, got {other}"),
+            Ok(_) => panic!("expected a configuration refusal"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_audit_block_the_runtime_cannot_open_is_refused_with_its_code_and_fix() {
+        use registry_platform_config::SecretProvider;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = tempfile::tempdir().unwrap();
+        let short = root.path().join("short-key");
+        std::fs::write(&short, [7; 16]).unwrap();
+        std::fs::set_permissions(&short, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(root.path().join("full-key"), [7; 32]).unwrap();
+        std::fs::set_permissions(
+            root.path().join("full-key"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        let resolver = SecretResolver::new([SecretProvider::File], root.path()).unwrap();
+        let prefix = "the configuration was refused: error[adapter.runtime.invalid-audit]";
+
+        assert_eq!(
+            open_refusal(
+                json!({"hashKeyRef": "secret:env/AUDIT_KEY", "destination": "stdout"}),
+                &resolver
+            )
+            .await,
+            format!(
+                "{prefix} /audit/hashKeyRef\n  the secret reference uses a disabled provider\n  \
+                 next: Enable the reference's provider under secretProviders in the runtime file."
+            )
+        );
+        assert_eq!(
+            open_refusal(
+                json!({"hashKeyRef": "secret:file/short-key", "destination": "stdout"}),
+                &resolver
+            )
+            .await,
+            format!(
+                "{prefix} /audit/hashKeyRef\n  the key is shorter than 32 bytes\n  \
+                 next: Store at least 32 random bytes in the secret audit.hashKeyRef names."
+            )
+        );
+        // A file where the audit directory should be: the writer cannot
+        // create the directory, so the destination cannot be opened.
+        let blocked = root.path().join("not-a-directory");
+        std::fs::write(&blocked, b"").unwrap();
+        let message = open_refusal(
+            json!({
+                "hashKeyRef": "secret:file/full-key",
+                "path": blocked.join("audit.jsonl").to_str().unwrap()
+            }),
+            &resolver,
+        )
+        .await;
+        assert!(
+            message.starts_with(&format!(
+                "{prefix} /audit/path\n  the audit file could not be opened"
+            )),
+            "{message}"
+        );
+        assert!(
+            message.ends_with(
+                "\n  next: Give the runtime user a directory it can write at audit.path, \
+                 or set audit.destination to stdout."
+            ),
+            "{message}"
+        );
+        assert!(
+            !message.contains(root.path().to_str().unwrap()),
+            "{message}"
+        );
     }
 }

@@ -13,7 +13,10 @@
   durability is the collector's. Callers appear as keyed `hmac-sha256:`
   references, never a subject. `adapterctl check --runtime-config` refuses an
   `audit` block that `adapter serve` would refuse, such as a file destination
-  without `path`, with `adapter.runtime.invalid-audit`.
+  without `path`, with `adapter.runtime.invalid-audit`. `adapter serve`
+  refuses with that code, the member and the fix an audit key it cannot
+  resolve or shorter than 32 bytes, and an audit file it cannot open. It
+  creates a missing audit directory owner-only.
   See [Audit and data minimisation](../../docs/site/src/content/docs/configure/adapter.mdx#audit-and-data-minimisation).
 - The `exchangeCreated` entry's verified `callContext` names the person
   behind a Session call as a keyed `principalPseudonym`, or the service as a
