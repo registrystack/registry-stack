@@ -249,3 +249,97 @@ fn validity_past_ten_years_is_refused_by_the_reader() {
     value["assertionDefinitions"][DEFINITION]["validitySeconds"] = json!(315_360_001);
     assert!(serde_json::from_value::<EvidenceProject>(value).is_err());
 }
+
+fn source_changes() -> Value {
+    json!({
+        "publisher": "https://registry.example.org",
+        "mappingVersion": 2,
+        "recordType": "licence",
+        "fields": {"number": "licence_number"},
+        "statusField": "licence_status",
+        "statusValues": {"active": "valid", "suspended": "suspended", "withdrawn": "revoked"}
+    })
+}
+
+fn project_with_source_changes(edit: impl FnOnce(&mut Value)) -> EvidenceProject {
+    project_with(|definition| {
+        let mut mapping = source_changes();
+        edit(&mut mapping);
+        definition["credentialStatus"] = json!({"sourceChanges": mapping});
+    })
+}
+
+#[test]
+fn a_source_change_mapping_compiles_into_the_bundle_requirement() {
+    let project = project_with_source_changes(|_| {});
+    assert!(project::validate_project(&project).is_empty());
+    let compiled = compile_project(&project).unwrap();
+    assert_eq!(
+        compiled.model["requirements"][0]["credentialStatus"],
+        json!({"sourceChanges": source_changes()})
+    );
+}
+
+#[test]
+fn source_change_fields_must_be_exactly_the_lookup_fields() {
+    for fields in [
+        json!({}),
+        json!({"number": "licence_number", "holder": "holder_name"}),
+        json!({"licence": "licence_number"}),
+    ] {
+        let project = project_with_source_changes(|mapping| mapping["fields"] = fields.clone());
+        let findings = project::validate_project(&project);
+        assert_eq!(
+            codes(&findings),
+            ["credential-status-source-fields"],
+            "{fields}: {findings:?}"
+        );
+        assert_eq!(
+            findings[0].field.to_json_pointer(),
+            format!("/assertionDefinitions/{DEFINITION}/credentialStatus/sourceChanges/fields")
+        );
+    }
+}
+
+#[test]
+fn empty_status_values_are_refused() {
+    let project = project_with_source_changes(|mapping| mapping["statusValues"] = json!({}));
+    assert_eq!(
+        codes(&project::validate_project(&project)),
+        ["credential-status-source-values"]
+    );
+}
+
+#[test]
+fn a_status_outside_the_three_statuses_is_refused() {
+    let mut value = project_value();
+    let mut mapping = source_changes();
+    mapping["statusValues"]["withdrawn"] = json!("expired");
+    value["assertionDefinitions"][DEFINITION]["credentialStatus"] =
+        json!({"sourceChanges": mapping});
+    assert!(serde_json::from_value::<EvidenceProject>(value).is_err());
+}
+
+#[test]
+fn a_publisher_that_is_not_an_absolute_uri_is_refused() {
+    let project =
+        project_with_source_changes(|mapping| mapping["publisher"] = json!("registry example"));
+    assert_eq!(
+        codes(&project::validate_project(&project)),
+        ["credential-status-source-publisher"]
+    );
+}
+
+#[test]
+fn a_definition_with_two_lookups_cannot_map_source_changes() {
+    let mut value = project_value();
+    value["lookups"]["licence-code"] = json!({"maximumAggregateBytes": 32, "fields": {"number": {"type": "string", "minimumBytes": 4, "maximumBytes": 32}}});
+    value["assertionDefinitions"][DEFINITION]["subjects"] =
+        json!([{"role": "licensee", "selectors": ["licence-number", "licence-code"]}]);
+    value["assertionDefinitions"][DEFINITION]["credentialStatus"] =
+        json!({"sourceChanges": source_changes()});
+    let project: EvidenceProject = serde_json::from_value(value).expect("project shape");
+    assert!(
+        codes(&project::validate_project(&project)).contains(&"credential-status-source-subject")
+    );
+}

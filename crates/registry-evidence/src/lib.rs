@@ -42,6 +42,7 @@ pub mod source;
 pub mod source_evidence;
 pub mod source_sqlite;
 pub mod status;
+pub mod status_source_changes;
 pub mod trace;
 pub mod values;
 pub mod verification_policy;

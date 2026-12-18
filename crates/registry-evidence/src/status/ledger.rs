@@ -324,6 +324,7 @@ pub(crate) struct Statements {
     pub(crate) list_ids: String,
     pub(crate) list_entries: String,
     pub(crate) oldest_staleness_clock: String,
+    pub(crate) live_entries: String,
 }
 
 impl Statements {
@@ -466,6 +467,14 @@ impl Statements {
             ),
             oldest_staleness_clock: format!(
                 "SELECT min(last_observed_at) FROM {s}.staleness_clock"
+            ),
+            // Revoked entries are final and expired ones are no longer
+            // relied on, so neither is live.
+            live_entries: format!(
+                "SELECT list_id, idx FROM {s}.allocations \
+                 WHERE requirement_id = $1 AND selector_pseudonym = ANY($2::bytea[]) \
+                   AND status <> 1 AND not_after > statement_timestamp() \
+                 ORDER BY list_id, idx"
             ),
         }
     }

@@ -64,6 +64,7 @@ use crate::{
     public_check::{parse_request as parse_public_check_request, PUBLIC_CHECK_ROUTE},
     runtime::{EvidenceRuntime, RuntimeFailure},
     status::{ServedList, StatusListId},
+    status_source_changes::IntakeAnswer,
     EVIDENCE_JWS_MEDIA_TYPE, EVIDENCE_REQUEST_BATCH_MEDIA_TYPE,
     EVIDENCE_SD_JWT_VC_BATCH_MEDIA_TYPE, EVIDENCE_SD_JWT_VC_MEDIA_TYPE,
     EVIDENCE_UNSIGNED_MEDIA_TYPE,
@@ -81,6 +82,7 @@ const JWT_VC_ISSUER_ROUTE: &str = "/.well-known/jwt-vc-issuer";
 pub(crate) const PROTECTED_RESOURCE_METADATA_ROUTE: &str = "/.well-known/oauth-protected-resource";
 pub(crate) const STATUS_LIST_ROUTE: &str = "/status/v1/lists/{list_id}";
 const STATUS_LIST_PATH_PREFIX: &str = "/status/v1/lists/";
+pub(crate) const SOURCE_CHANGE_ROUTE: &str = "/status/v1/source-changes";
 const STATUS_LIST_MEDIA_TYPE: &str = "application/statuslist+jwt";
 /// The status list route's own budget. The route takes no credential, so its
 /// one limiter key is a fixed label and no caller can add a key.
@@ -92,7 +94,7 @@ const STATUS_LIST_BURST: u32 = 600;
 ///
 /// Operational telemetry labels requests with a member of this set or with a
 /// single fixed unmatched label, so a caller cannot introduce a label value.
-pub(crate) const ROUTE_TEMPLATES: [&str; 12] = [
+pub(crate) const ROUTE_TEMPLATES: [&str; 13] = [
     EVIDENCE_ROUTE,
     EVIDENCE_BATCH_ROUTE,
     DEFINITIONS_ROUTE,
@@ -105,6 +107,7 @@ pub(crate) const ROUTE_TEMPLATES: [&str; 12] = [
     PROTECTED_RESOURCE_METADATA_ROUTE,
     PUBLIC_CHECK_ROUTE,
     STATUS_LIST_ROUTE,
+    SOURCE_CHANGE_ROUTE,
 ];
 
 const JSON_MEDIA_TYPE: &str = "application/json";
@@ -207,6 +210,9 @@ fn build_app_with_tracker_at(
     // attached, which startup does exactly when `credentialStatus` is
     // configured. Unregistered, its path is an unknown route.
     let status_lists = state.runtime.status_lists().cloned();
+    // The source-change route exists only while a hook source is
+    // configured. Unregistered, its path is an unknown route.
+    let source_changes = state.runtime.source_change_intake().cloned();
 
     let mut routes = Router::new()
         .route(EVIDENCE_ROUTE, post(create_evidence))
@@ -241,6 +247,12 @@ fn build_app_with_tracker_at(
                 .fallback(status_list_method_not_allowed),
         );
     }
+    if source_changes.is_some() {
+        routes = routes.route(
+            SOURCE_CHANGE_ROUTE,
+            post(source_change).fallback(source_change_method_not_allowed),
+        );
+    }
     let routes = routes
         .fallback(unknown_route)
         .method_not_allowed_fallback(unknown_route)
@@ -252,7 +264,8 @@ fn build_app_with_tracker_at(
     let metrics = Arc::new(
         Metrics::new(rate_limiter, source_diagnostics)
             .with_declared_scope(declared_scope)
-            .with_status_lists(status_lists),
+            .with_status_lists(status_lists)
+            .with_source_changes(source_changes),
     );
     (
         response_layers(routes, Arc::clone(&metrics), posture),
@@ -1104,6 +1117,66 @@ async fn status_list_method_not_allowed() -> Response {
     response
         .headers_mut()
         .insert(ALLOW, HeaderValue::from_static("GET"));
+    response
+}
+
+/// Signed source changes from a configured hook source. Verification,
+/// mapping and the ledger write are the intake's; this answers 204 for an
+/// applied, unchanged or ignored change, 401 or 400 for a refused delivery,
+/// and 503 when the ledger or the audit could not take it.
+async fn source_change(State(state): State<Arc<ServerState>>, request: Request<Body>) -> Response {
+    let operation = operation_id(request.extensions());
+    let (Some(intake), Some(status)) = (
+        state.runtime.source_change_intake(),
+        state.runtime.credential_status(),
+    ) else {
+        return problem_response(PlainCode::ResourceNotFound, "unknown-route", &operation);
+    };
+    let (parts, body) = request.into_parts();
+    let Ok(body) = axum::body::to_bytes(body, state.maximum_request_bytes).await else {
+        return problem_response(
+            PlainCode::MalformedRequest,
+            "source-change-envelope",
+            &operation,
+        );
+    };
+    let headers = parts
+        .headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_bytes()))
+        .collect::<Vec<_>>();
+    match intake
+        .receive(
+            &headers,
+            &body,
+            std::time::SystemTime::now(),
+            status,
+            state.runtime.audit(),
+        )
+        .await
+    {
+        IntakeAnswer::Accepted => empty_response(StatusCode::NO_CONTENT),
+        IntakeAnswer::Unauthenticated(check) => refusal_response(
+            RefusalCode::AuthenticationFailed,
+            "source-change",
+            check,
+            &operation,
+        ),
+        IntakeAnswer::Malformed(category) => {
+            problem_response(PlainCode::MalformedRequest, category, &operation)
+        }
+        IntakeAnswer::Unavailable => {
+            problem_response(PlainCode::ServiceUnavailable, "source-change", &operation)
+        }
+    }
+}
+
+/// Every method but POST on the source-change route.
+async fn source_change_method_not_allowed() -> Response {
+    let mut response = empty_response(StatusCode::METHOD_NOT_ALLOWED);
+    response
+        .headers_mut()
+        .insert(ALLOW, HeaderValue::from_static("POST"));
     response
 }
 

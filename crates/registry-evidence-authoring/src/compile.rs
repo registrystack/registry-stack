@@ -675,8 +675,8 @@ pub fn compile_with_pack_routes(
             }
             requirement["publicCheck"] = json!(public_check);
         }
-        if definition.credential_status.is_some() {
-            requirement["credentialStatus"] = json!({});
+        if let Some(status) = &definition.credential_status {
+            requirement["credentialStatus"] = json!(status);
         }
         requirements.push(requirement);
     }

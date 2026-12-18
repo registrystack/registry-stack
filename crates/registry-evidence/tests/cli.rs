@@ -8976,6 +8976,80 @@ fn a_requirement_declaring_credential_status_needs_the_runtime_block() {
     assert!(stderr.contains("requirements/adult-status"), "{stderr}");
 }
 
+/// Declare `credentialStatus` with a source-change mapping from
+/// `https://registry.example.org` on the adult-status requirement.
+fn declare_source_changes(deployment: &Deployment) {
+    declare_credential_status(deployment);
+    deployment.replace(
+        "bundle/evidence.yaml",
+        "    credentialStatus: {}\n",
+        "    credentialStatus:
+      sourceChanges:
+        publisher: https://registry.example.org
+        mappingVersion: 1
+        recordType: person
+        fields:
+          given_name: givenName
+          family_name: familyName
+          birth_date: birthDate
+        statusField: status
+        statusValues:
+          withdrawn: revoked
+",
+    );
+}
+
+#[test]
+fn source_changes_need_a_hook_source_for_their_publisher() {
+    let deployment = stage_credential_status_deployment();
+    declare_source_changes(&deployment);
+    let output = deployment.check();
+    let stderr = legacy_diagnostics(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("evidence.runtime.credential-status-hook-source-unbound"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("requirements/adult-status"), "{stderr}");
+    assert!(stderr.contains("/credentialStatus/hookSources"), "{stderr}");
+
+    deployment.append(
+        "runtime.yaml",
+        "  hookSources:
+    - publisher: https://registry.example.org
+      hmacSha256KeyRef: secret:file/status-hook-key
+",
+    );
+    deployment.write_secret("status-hook-key", "status-hook-key-32-bytes-minimum-value!");
+    assert_success(
+        &deployment.check(),
+        "Evidence package ",
+        " passed check (1 requirements)\n",
+    );
+}
+
+#[test]
+fn startup_refuses_a_short_hook_key_naming_its_reference() {
+    let deployment = stage_credential_status_deployment();
+    declare_source_changes(&deployment);
+    deployment.append(
+        "runtime.yaml",
+        "  hookSources:
+    - publisher: https://registry.example.org
+      hmacSha256KeyRef: secret:file/status-hook-key
+",
+    );
+    deployment.write_secret("status-hook-key", "canary-hook-key");
+    let output = deployment.check_with_runtime_dependencies();
+    let stderr = legacy_diagnostics(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("/credentialStatus/hookSources/0/hmacSha256KeyRef"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("canary-hook-key"), "{stderr}");
+}
+
 #[test]
 fn startup_refuses_a_ring_holding_one_key_under_two_versions() {
     let deployment = stage_credential_status_deployment();

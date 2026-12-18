@@ -1009,3 +1009,14 @@ entries:
       - {file: crates/registry-evidence-client/src/status.rs, name: only_an_https_list_on_the_origin_of_iss_is_requested}
       - {file: crates/registry-evidence-client/src/status.rs, name: a_list_on_another_origin_is_never_requested}
       - {file: crates/registry-evidence/tests/cli.rs, name: verify_refuses_a_stored_status_list_over_the_input_bound_before_reading_it}
+  - id: sec-status-source-change-intake
+    tests:
+      - {file: crates/registry-evidence/src/status_source_change_tests.rs, name: a_signed_hook_suspends_a_live_credential_and_the_next_list_shows_it}
+      - {file: crates/registry-evidence/src/status_source_change_tests.rs, name: a_hook_with_an_older_or_equal_revision_changes_nothing}
+      - {file: crates/registry-evidence/src/status_source_change_tests.rs, name: a_hook_during_issuance_is_inherited_by_the_allocation}
+      - {file: crates/registry-evidence/src/status_source_change_tests.rs, name: unauthenticated_or_unrecognised_deliveries_change_nothing}
+      - {file: crates/registry-evidence/src/status_source_change_tests.rs, name: a_tombstone_suspends_and_never_revokes}
+      - {file: crates/registry-evidence/src/status_source_change_tests.rs, name: a_mapped_revoked_revokes_and_no_hook_reinstates}
+      - {file: crates/registry-evidence/src/status_source_change_tests.rs, name: unmapped_missing_or_null_values_change_nothing_and_are_counted}
+      - {file: crates/registry-evidence/src/status_source_change_tests.rs, name: hook_and_operator_revocations_read_differently}
+      - {file: crates/registry-evidence/src/status_source_change_tests.rs, name: a_superseded_mapping_version_applies_no_hook}

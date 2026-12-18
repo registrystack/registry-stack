@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use registry_platform_yaml::{
     duplicate_display_text_diagnostics, local_id_collision_diagnostics, lookalike_local_id_pairs,
-    ApiVersion, AuthoredDisplayText, AuthoredId, BoundedU64, Decoded, Diagnostic, DisplayText,
-    Document, EnvelopeRule, Expect, ExternalId, FormatSpec, LocalId, LocalizedText,
+    ApiVersion, AuthoredDisplayText, AuthoredId, BoundedU32, BoundedU64, Decoded, Diagnostic,
+    DisplayText, Document, EnvelopeRule, Expect, ExternalId, FormatSpec, LocalId, LocalizedText,
     LocalizedTextError, ProjectIdentity, Reader, Refusal, RemovedKey, Report, ScalarHook,
     ScalarSite, Severity, UniqueList, Url,
 };
@@ -256,12 +256,60 @@ pub struct AssertionDefinition {
     pub credential_status: Option<CredentialStatus>,
 }
 
-/// An assertion definition's `credentialStatus` declaration. It has no
-/// members yet.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+/// An assertion definition's `credentialStatus` declaration, written `{}`
+/// when only operators change status.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct CredentialStatus {}
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CredentialStatus {
+    /// How signed record changes from one publisher move the status of this
+    /// definition's credentials. Absent, only operators change status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_changes: Option<SourceChanges>,
+}
+
+/// The source-change mapping of one definition. A record change names the
+/// subject through `fields`, and its `statusField` value maps through
+/// `statusValues`; a value the mapping does not name changes nothing. A
+/// tombstoned record suspends and never revokes, and no source change
+/// reinstates a credential.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SourceChanges {
+    /// The absolute URI the publisher's hooks carry as their source. The
+    /// runtime file's `credentialStatus.hookSources` lists its keys.
+    pub publisher: ExternalId,
+    /// Raised on every change to this mapping.
+    pub mapping_version: BoundedU32<1, 2_147_483_647>,
+    /// The source record type, as the publisher's hooks carry it.
+    pub record_type: ExternalId,
+    /// Every selector field of the definition's lookup, each named by the
+    /// source field that carries it.
+    pub fields: BTreeMap<LocalId, ExternalId>,
+    /// The source field that carries the record's status.
+    pub status_field: ExternalId,
+    /// What each named source status value means: valid, suspended or
+    /// revoked.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend("minProperties" = 1, "maxProperties" = 64))
+    )]
+    pub status_values: BTreeMap<String, SourceStatus>,
+    /// The reconciliation guard, in percent of live entries. Defaults to 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximum_change_percent: Option<BoundedU32<1, 100>>,
+}
+
+/// The credential status a source status value maps to.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum SourceStatus {
+    Valid,
+    Suspended,
+    Revoked,
+}
 
 /// Whether a definition valid for `validity_seconds` needs `credentialStatus`
 /// under `threshold`: a credential valid longer than the threshold must be
@@ -1235,6 +1283,55 @@ fn validate_project_without_id_collisions(project: &EvidenceProject) -> Vec<Find
                     "credential-status-representation",
                     "a definition declaring credentialStatus must offer only sd-jwt-vc and sd-jwt-vc-batch, so every answer it issues can be withdrawn: list only those in representations, or remove credentialStatus",
                 );
+            }
+            if let Some(mapping) = definition
+                .credential_status
+                .as_ref()
+                .and_then(|status| status.source_changes.as_ref())
+            {
+                let at = at.clone().key("credentialStatus").key("sourceChanges");
+                if !absolute_uri(mapping.publisher.as_str()) {
+                    push(
+                        at.clone().key("publisher"),
+                        "credential-status-source-publisher",
+                        "sourceChanges.publisher must be an absolute URI",
+                    );
+                }
+                let profile = match definition.subjects.as_slice() {
+                    [subject] if subject.selectors.len() == 1 => subject
+                        .selectors
+                        .first()
+                        .and_then(|profile| project.selector_profiles.get(profile)),
+                    _ => None,
+                };
+                match profile {
+                    None => push(
+                        at.clone(),
+                        "credential-status-source-subject",
+                        "sourceChanges requires a definition with one subject role and one lookup",
+                    ),
+                    Some(profile) if !profile.fields.keys().eq(mapping.fields.keys()) => push(
+                        at.clone().key("fields"),
+                        "credential-status-source-fields",
+                        "sourceChanges.fields must name exactly the selector fields of the definition's lookup",
+                    ),
+                    Some(_) => {}
+                }
+                if mapping.status_values.is_empty() || mapping.status_values.len() > 64 {
+                    push(
+                        at.clone().key("statusValues"),
+                        "credential-status-source-values",
+                        "sourceChanges.statusValues must name between 1 and 64 source values",
+                    );
+                } else if mapping.status_values.keys().any(|value| {
+                    value.is_empty() || value.len() > 256 || value.chars().any(char::is_control)
+                }) {
+                    push(
+                        at.clone().key("statusValues"),
+                        "credential-status-source-values",
+                        "a sourceChanges.statusValues source value must be 1 to 256 bytes with no control characters",
+                    );
+                }
             }
             if definition.credential_status.is_none()
                 && validity_requires_credential_status(

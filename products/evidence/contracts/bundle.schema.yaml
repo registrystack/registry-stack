@@ -481,6 +481,79 @@ $defs:
     type: string
     format: uri
     maxLength: 512
+  source-change-mapping:
+    description: >-
+      How signed record changes from one publisher move the status of this requirement's
+      credentials. Absent, only operators change status. A record change names the subject
+      through `fields`; its `statusField` value maps through `statusValues`. A value the
+      mapping does not name, and a missing or null value, change nothing. A tombstoned
+      record suspends and never revokes. A mapped `revoked` is the source's own recorded
+      decision and applies. No source change reinstates a suspended credential; only an
+      operator does. The requirement must have one subject role with one lookup, and the
+      runtime file's `credentialStatus.hookSources` must list the publisher.
+    type: object
+    additionalProperties: false
+    required:
+      - publisher
+      - mappingVersion
+      - recordType
+      - fields
+      - statusField
+      - statusValues
+    properties:
+      publisher:
+        description: The absolute URI the publisher's hooks carry as their `source`.
+        $ref: '#/$defs/uri'
+      mappingVersion:
+        description: >-
+          The version of this mapping, raised by the owner on every mapping change. A
+          process running a lower version than another process sharing the status ledger
+          applies no source change.
+        type: integer
+        minimum: 1
+        maximum: 2147483647
+      recordType:
+        description: The source record type, as the publisher's hooks carry it.
+        $ref: '#/$defs/source-identifier'
+      fields:
+        description: >-
+          Every selector field of the requirement's lookup, and no other, each named by
+          the source field that carries it in a record change.
+        type: object
+        minProperties: 1
+        maxProperties: 16
+        additionalProperties:
+          $ref: '#/$defs/source-identifier'
+      statusField:
+        description: The source field that carries the record's status.
+        $ref: '#/$defs/source-identifier'
+      statusValues:
+        description: >-
+          What each named source status value means for the credential: `valid`,
+          `suspended` or `revoked`. Each source value is named once.
+        type: object
+        minProperties: 1
+        maxProperties: 64
+        propertyNames:
+          minLength: 1
+          maxLength: 256
+          pattern: "^[^\\u0000-\\u001F\\u007F-\\u009F]+$"
+        additionalProperties:
+          enum: [valid, suspended, revoked]
+      maximumChangePercent:
+        description: >-
+          The reconciliation guard: the largest share of live entries one reconciliation
+          run may change, in percent. Defaults to 5.
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 5
+  source-identifier:
+    description: An identifier the source issues, written exactly as the source gives it.
+    type: string
+    minLength: 1
+    maxLength: 512
+    pattern: "^[^\\u0000-\\u001F\\u007F-\\u009F]+$"
   response-formats:
     # Closed enabled response formats. Signed flattened JWS is mandatory and
     # remains the default; the unsigned and SD-JWT VC formats must each be
@@ -1597,7 +1670,9 @@ $defs:
           above 31536000 is refused unless this member is present.
         type: object
         additionalProperties: false
-        properties: {}
+        properties:
+          sourceChanges:
+            $ref: '#/$defs/source-change-mapping'
       acquisition:
         description: >-
           Fixes this requirement's complete source-request shape to one call over a single

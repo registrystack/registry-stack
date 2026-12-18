@@ -40,6 +40,9 @@ pub const ACTIVATION_AUDIT_SCHEMA: &str = "evidence-activation-audit/v1";
 const ACTIVATION_EVENT: &str = "evidence.authority-activation";
 /// Envelope schema of one unauthenticated public certificate check.
 pub const PUBLIC_CHECK_AUDIT_SCHEMA: &str = "registry.evidence.audit.public-check/v1";
+/// Envelope schema of one credential status record
+/// (`status-audit-event.schema.yaml`).
+pub const STATUS_AUDIT_SCHEMA: &str = "registry.evidence.audit.status/v1";
 /// The one reason every public-check record carries: the active authority's
 /// `publicCheck` activation, not a caller's grant, admitted the check.
 const PUBLIC_CHECK_AUDIT_REASON: &str = "public-check.activated";
@@ -1302,6 +1305,132 @@ fn valid_pseudonym(value: &str) -> bool {
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
+/// What a credential status record describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StatusAuditEvent {
+    Allocation,
+    Transition,
+    PendingReinstatement,
+    ReinstatementApproval,
+}
+
+/// What asked for a status change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StatusAuditCause {
+    Hook,
+    Operator,
+    Reconciliation,
+}
+
+/// A status as the audit names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StatusAuditStatus {
+    Valid,
+    Suspended,
+    Revoked,
+}
+
+/// How a status request ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StatusAuditOutcome {
+    Applied,
+    Unchanged,
+    Stale,
+    RefusedTerminal,
+    RefusedReinstatement,
+    RefusedUnauthorized,
+    Allocated,
+}
+
+/// One credential status record, written before the change it describes
+/// commits. It names the entry only by a keyed reference, and carries no
+/// selector value, record identifier, holder key or list position.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EvidenceStatusAuditRecord {
+    pub assurance_profile: AssuranceProfile,
+    pub event_id: String,
+    pub occurred_at: String,
+    pub event: StatusAuditEvent,
+    pub entry_reference: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requirement: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<StatusAuditCause>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<StatusAuditStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<StatusAuditStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_revision: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapping_version: Option<u32>,
+    pub outcome: StatusAuditOutcome,
+}
+
+impl EvidenceStatusAuditRecord {
+    /// A transition record with a fresh event id, timestamped now.
+    #[must_use]
+    pub fn transition(
+        assurance_profile: AssuranceProfile,
+        entry_reference: String,
+        cause: StatusAuditCause,
+        outcome: StatusAuditOutcome,
+    ) -> Self {
+        Self {
+            assurance_profile,
+            event_id: format!("urn:ulid:{}", ulid::Ulid::generate()),
+            occurred_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            event: StatusAuditEvent::Transition,
+            entry_reference,
+            requirement: None,
+            cause: Some(cause),
+            from: None,
+            to: None,
+            reason_category: None,
+            operator: None,
+            source_revision: None,
+            mapping_version: None,
+            outcome,
+        }
+    }
+
+    /// The contract's rules a typed record can still break: the reference
+    /// shapes, the cause of every change, the operator reference exactly for
+    /// an operator change or an approval, and positive provenance numbers.
+    pub fn validate(&self) -> Result<(), EvidenceAuditError> {
+        let operator_expected = self.cause == Some(StatusAuditCause::Operator)
+            || self.event == StatusAuditEvent::ReinstatementApproval;
+        let valid = valid_uri(&self.event_id)
+            && valid_pseudonym(&self.entry_reference)
+            && self.requirement.as_deref().is_none_or(valid_uri)
+            && (self.event == StatusAuditEvent::Allocation) == self.cause.is_none()
+            && operator_expected == self.operator.is_some()
+            && self.operator.as_deref().is_none_or(valid_pseudonym)
+            && self
+                .reason_category
+                .as_deref()
+                .is_none_or(|reason| valid_local_name(reason, 64) && !reason.contains(['.', '_']))
+            && self.source_revision.is_none_or(|revision| revision > 0)
+            && self
+                .mapping_version
+                .is_none_or(|version| (1..=2_147_483_647).contains(&version));
+        if valid {
+            Ok(())
+        } else {
+            Err(EvidenceAuditError::InvalidEvent)
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum EvidenceAuditError {
     #[error("audit configuration is invalid")]
@@ -1607,6 +1736,33 @@ impl EvidenceAuditLog {
             &event.operation,
             &event,
             trace_id,
+        )
+        .await
+    }
+
+    /// The keyed reference to one status entry: HMAC-SHA-256 under the
+    /// audit pseudonymization key over the list identifier and the index,
+    /// with the key version.
+    pub fn status_entry_reference(
+        &self,
+        list_id: &str,
+        idx: u32,
+    ) -> Result<String, EvidenceAuditError> {
+        self.pseudonym("evidence-status-entry-v1", list_id, &idx.to_be_bytes())
+    }
+
+    /// Append one credential status record. Its correlation is its own
+    /// event id, so each record stands alone.
+    pub async fn append_status(
+        &self,
+        record: &EvidenceStatusAuditRecord,
+    ) -> Result<(), EvidenceAuditError> {
+        record.validate()?;
+        self.write(
+            STATUS_AUDIT_SCHEMA,
+            EntryPhase::Response,
+            &record.event_id,
+            record,
         )
         .await
     }
@@ -1980,6 +2136,19 @@ impl LocalAuditCollector {
                     return Err(invalid_audit_data());
                 }
                 self.collect_public_check(event)
+            }
+            // A status record belongs to no request operation, so the local
+            // operation view checks it and shows nothing of it.
+            STATUS_AUDIT_SCHEMA => {
+                let record: EvidenceStatusAuditRecord =
+                    serde_json::from_value(entry.record).map_err(|_| invalid_audit_data())?;
+                if entry.phase != EntryPhase::Response
+                    || entry.correlation != record.event_id
+                    || record.validate().is_err()
+                {
+                    return Err(invalid_audit_data());
+                }
+                Ok(())
             }
             _ => Err(invalid_audit_data()),
         }
@@ -3802,6 +3971,83 @@ mod tests {
         let log =
             EvidenceAuditLog::with_writer(writer, MASTER.to_vec(), 1).expect("audit key derives");
         (log, captured)
+    }
+
+    fn status_contract_validator() -> jsonschema::JSONSchema {
+        let schema: serde_norway::Value = serde_norway::from_slice(include_bytes!(
+            "../../../products/evidence/contracts/status-audit-event.schema.yaml"
+        ))
+        .expect("the status audit contract is YAML");
+        let schema = serde_json::to_value(schema).expect("the contract converts to JSON");
+        jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .should_validate_formats(true)
+            .compile(&schema)
+            .expect("the status audit contract compiles")
+    }
+
+    fn hook_transition(log: &EvidenceAuditLog) -> EvidenceStatusAuditRecord {
+        let mut record = EvidenceStatusAuditRecord::transition(
+            AssuranceProfile::Production,
+            log.status_entry_reference("AAAAAAAAAAAAAAAAAAAAAA", 7)
+                .expect("the entry keys"),
+            StatusAuditCause::Hook,
+            StatusAuditOutcome::Applied,
+        );
+        record.requirement = Some("urn:example:requirement:licence:v1".to_owned());
+        record.from = Some(StatusAuditStatus::Valid);
+        record.to = Some(StatusAuditStatus::Suspended);
+        record.reason_category = Some("source-change".to_owned());
+        record.source_revision = Some(4);
+        record.mapping_version = Some(1);
+        record
+    }
+
+    #[tokio::test]
+    async fn a_status_record_is_written_under_its_contract_and_read_back() {
+        let (log, captured) = captured_log();
+        let record = hook_transition(&log);
+        let reference = record.entry_reference.clone();
+        assert_ne!(
+            reference,
+            log.status_entry_reference("AAAAAAAAAAAAAAAAAAAAAA", 8)
+                .unwrap(),
+            "each entry has its own reference"
+        );
+        assert!(!reference.contains("AAAAAAAAAAAAAAAAAAAAAA"));
+        log.append_status(&record)
+            .await
+            .expect("the record is written");
+        let entries = captured.entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["schema"], STATUS_AUDIT_SCHEMA);
+        assert_eq!(entries[0]["phase"], "response");
+        let written = &entries[0]["record"];
+        assert!(status_contract_validator().is_valid(written), "{written}");
+        assert_eq!(
+            serde_json::from_value::<EvidenceStatusAuditRecord>(written.clone()).unwrap(),
+            record
+        );
+    }
+
+    #[tokio::test]
+    async fn a_status_record_that_breaks_its_contract_is_not_written() {
+        let (log, captured) = captured_log();
+        let mut operator_on_hook = hook_transition(&log);
+        operator_on_hook.operator = Some(operator_on_hook.entry_reference.clone());
+        let mut no_cause = hook_transition(&log);
+        no_cause.cause = None;
+        let mut raw_reference = hook_transition(&log);
+        raw_reference.entry_reference = "AAAAAAAAAAAAAAAAAAAAAA:7".to_owned();
+        let mut zero_revision = hook_transition(&log);
+        zero_revision.source_revision = Some(0);
+        for record in [operator_on_hook, no_cause, raw_reference, zero_revision] {
+            assert!(matches!(
+                log.append_status(&record).await,
+                Err(EvidenceAuditError::InvalidEvent)
+            ));
+        }
+        assert!(captured.entries().is_empty());
     }
 
     struct RefusingSink;

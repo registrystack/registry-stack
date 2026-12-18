@@ -374,6 +374,10 @@ pub(crate) struct Metrics {
     /// `evidence_credential_status_observation_age_seconds` gauge, sampled
     /// on every render. `None` when credential status is not configured.
     status_lists: Option<Arc<crate::status::StatusListPublisher>>,
+    /// The source-change intake whose ignored-change counters back
+    /// `evidence_credential_status_source_changes_ignored_total`. `None`
+    /// when no hook source is configured.
+    source_changes: Option<Arc<crate::status_source_changes::SourceChangeIntake>>,
 }
 
 impl Default for Metrics {
@@ -386,6 +390,7 @@ impl Default for Metrics {
             refusals: RefusalRecorder::new("evidence").expect(DECLARATION),
             declared_scope: None,
             status_lists: None,
+            source_changes: None,
         }
     }
 }
@@ -442,6 +447,15 @@ impl Metrics {
         status_lists: Option<Arc<crate::status::StatusListPublisher>>,
     ) -> Self {
         self.status_lists = status_lists;
+        self
+    }
+
+    /// Publish the counts of source changes that changed nothing.
+    pub(crate) fn with_source_changes(
+        mut self,
+        source_changes: Option<Arc<crate::status_source_changes::SourceChangeIntake>>,
+    ) -> Self {
+        self.source_changes = source_changes;
         self
     }
 
@@ -549,6 +563,20 @@ impl Metrics {
                     age,
                 )
                 .expect(DECLARATION);
+            }
+        }
+        if let Some(intake) = &self.source_changes {
+            // One series per closed reason; no label carries a request value.
+            const NAME: &str = "evidence_credential_status_source_changes_ignored_total";
+            out.header(
+                NAME,
+                Some("Authenticated source changes that changed no credential status, by reason."),
+                MetricKind::Counter,
+            )
+            .expect(DECLARATION);
+            for reason in crate::status_source_changes::IgnoredChange::ALL {
+                out.sample(NAME, &[("reason", reason.as_str())], intake.ignored(reason))
+                    .expect(DECLARATION);
             }
         }
         if let Some(source_diagnostics) = &self.source_diagnostics {

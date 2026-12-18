@@ -173,7 +173,13 @@
     },
     "CredentialStatus": {
       "additionalProperties": false,
-      "description": "An assertion definition's `credentialStatus` declaration. It has no\nmembers yet.",
+      "description": "An assertion definition's `credentialStatus` declaration, written `{}`\nwhen only operators change status.",
+      "properties": {
+        "sourceChanges": {
+          "$ref": "#/$defs/SourceChanges",
+          "description": "How signed record changes from one publisher move the status of this\ndefinition's credentials. Absent, only operators change status."
+        }
+      },
       "type": "object"
     },
     "DefinitionDisplay": {
@@ -960,6 +966,66 @@
       ],
       "type": "object"
     },
+    "SourceChanges": {
+      "additionalProperties": false,
+      "description": "The source-change mapping of one definition. A record change names the\nsubject through `fields`, and its `statusField` value maps through\n`statusValues`; a value the mapping does not name changes nothing. A\ntombstoned record suspends and never revokes, and no source change\nreinstates a credential.",
+      "properties": {
+        "fields": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "description": "Every selector field of the definition's lookup, each named by the\nsource field that carries it.",
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "mappingVersion": {
+          "description": "Raised on every change to this mapping.",
+          "format": "uint32",
+          "maximum": 2147483647,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumChangePercent": {
+          "description": "The reconciliation guard, in percent of live entries. Defaults to 5.",
+          "format": "uint32",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "publisher": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "The absolute URI the publisher's hooks carry as their source. The\nruntime file's `credentialStatus.hookSources` lists its keys."
+        },
+        "recordType": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "The source record type, as the publisher's hooks carry it."
+        },
+        "statusField": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "The source field that carries the record's status."
+        },
+        "statusValues": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SourceStatus"
+          },
+          "description": "What each named source status value means: valid, suspended or\nrevoked.",
+          "maxProperties": 64,
+          "minProperties": 1,
+          "type": "object"
+        }
+      },
+      "required": [
+        "publisher",
+        "mappingVersion",
+        "recordType",
+        "fields",
+        "statusField",
+        "statusValues"
+      ],
+      "type": "object"
+    },
     "SourceInput": {
       "additionalProperties": false,
       "properties": {
@@ -1012,6 +1078,15 @@
         "schema"
       ],
       "type": "object"
+    },
+    "SourceStatus": {
+      "description": "The credential status a source status value maps to.",
+      "enum": [
+        "valid",
+        "suspended",
+        "revoked"
+      ],
+      "type": "string"
     },
     "Subject": {
       "additionalProperties": false,

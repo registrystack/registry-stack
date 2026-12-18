@@ -28,18 +28,18 @@ use crate::status::{
 };
 
 const DATABASE_URL_VARIABLE: &str = "EVIDENCE_STATUS_TEST_DATABASE_URL";
-const PROVIDER_ORIGIN: &str = "https://evidence.invalid";
+pub(super) const PROVIDER_ORIGIN: &str = "https://evidence.invalid";
 /// The selector values the requests carry. Distinct enough that a match in
 /// any stored byte is this test's value and nothing else.
-const GIVEN_NAME: &str = "Canaryamina";
-const FAMILY_NAME: &str = "Canarydiallo";
-const BIRTH_DATE: &str = "1990-07-13";
+pub(super) const GIVEN_NAME: &str = "Canaryamina";
+pub(super) const FAMILY_NAME: &str = "Canarydiallo";
+pub(super) const BIRTH_DATE: &str = "1990-07-13";
 /// A record identifier the source answers with beside the facts.
-const RECORD_CANARY: &str = "canary-record-5e90c3b8";
+pub(super) const RECORD_CANARY: &str = "canary-record-5e90c3b8";
 const CONCURRENT_ISSUANCES: usize = 20;
 
 /// A database of the test's own on the disposable server.
-fn status_database_url() -> String {
+pub(super) fn status_database_url() -> String {
     let server = std::env::var(DATABASE_URL_VARIABLE)
         .unwrap_or_else(|_| panic!("{DATABASE_URL_VARIABLE} must name a test database server"));
     let name = format!("evidence_status_e2e_{}", uuid::Uuid::new_v4().simple());
@@ -65,7 +65,7 @@ fn status_database_url() -> String {
 }
 
 /// A plaintext administrator connection to `url`'s database.
-async fn administrator(url: &str) -> tokio_postgres::Client {
+pub(super) async fn administrator(url: &str) -> tokio_postgres::Client {
     let config = tokio_postgres::Config::from_str(url).expect("the database URL parses");
     let (client, connection) = config
         .connect(tokio_postgres::NoTls)
@@ -77,7 +77,7 @@ async fn administrator(url: &str) -> tokio_postgres::Client {
 
 /// The holder-bound batch acceptance deployment with `credentialStatus`
 /// declared on adult-status and the runtime block pointed at `database_url`.
-async fn status_acceptance(database_url: &str) -> PreparedAcceptance {
+pub(super) async fn status_acceptance(database_url: &str) -> PreparedAcceptance {
     let prepared = prepare_acceptance("subject-binding-secret-canary-32-bytes-minimum").await;
     make_writable(&prepared.bundle_root);
     let configuration_path = prepared.bundle_root.join("evidence.yaml");
@@ -150,7 +150,7 @@ async fn status_acceptance(database_url: &str) -> PreparedAcceptance {
 
 /// Answer every adult-status lookup as one match carrying a record
 /// identifier beside the fact.
-async fn mount_canary_source(server: &MockServer) {
+pub(super) async fn mount_canary_source(server: &MockServer) {
     Mock::given(method("POST"))
         .and(path("/v1/facts"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -183,7 +183,7 @@ fn canary_request(holder_keys: Value) -> Value {
 
 /// The raw thumbprints of the first `count` batch holder keys, as base64url
 /// text and as the bytes it encodes.
-fn holder_thumbprints(count: usize) -> Vec<(String, Vec<u8>)> {
+pub(super) fn holder_thumbprints(count: usize) -> Vec<(String, Vec<u8>)> {
     batch_holder_keys(count)
         .as_array()
         .expect("holder keys are an array")
@@ -201,7 +201,7 @@ fn holder_thumbprints(count: usize) -> Vec<(String, Vec<u8>)> {
 }
 
 /// The `status` member of one issued SD-JWT VC.
-fn status_of(credential: &str) -> Value {
+pub(super) fn status_of(credential: &str) -> Value {
     let issued = credential
         .split('~')
         .next()
@@ -215,7 +215,7 @@ fn status_of(credential: &str) -> Value {
 
 /// The ledger entry a status reference names, checked to sit on the
 /// provider origin's list route.
-fn entry_of(status: &Value) -> (StatusEntry, String) {
+pub(super) fn entry_of(status: &Value) -> (StatusEntry, String) {
     let reference = &status["status_list"];
     let uri = reference["uri"].as_str().expect("the reference has a uri");
     let prefix = format!("{PROVIDER_ORIGIN}/status/v1/lists/");
@@ -232,7 +232,7 @@ fn entry_of(status: &Value) -> (StatusEntry, String) {
 
 /// What a relying party reads for `status`: the list fetched from the public
 /// route, checked with the verifier against the provider's key set.
-async fn relying_party_reads(
+pub(super) async fn relying_party_reads(
     http: &TestServer,
     runtime: &EvidenceRuntime,
     status: &Value,
@@ -253,7 +253,7 @@ async fn relying_party_reads(
     )
 }
 
-async fn transition(runtime: &EvidenceRuntime, entry: &StatusEntry, to: EntryStatus) {
+pub(super) async fn transition(runtime: &EvidenceRuntime, entry: &StatusEntry, to: EntryStatus) {
     let status = runtime
         .credential_status()
         .expect("the runtime opened its status ledger");
@@ -280,7 +280,11 @@ async fn transition(runtime: &EvidenceRuntime, entry: &StatusEntry, to: EntrySta
     );
 }
 
-async fn issue(http: &TestServer, accept: &str, holder_keys: Value) -> axum_test::TestResponse {
+pub(super) async fn issue(
+    http: &TestServer,
+    accept: &str,
+    holder_keys: Value,
+) -> axum_test::TestResponse {
     http.post("/v1/evidence")
         .add_header("authorization", format!("Bearer {}", access_token(None)))
         .add_header("accept", accept)
@@ -290,7 +294,7 @@ async fn issue(http: &TestServer, accept: &str, holder_keys: Value) -> axum_test
 
 /// Every row of every ledger table, as PostgreSQL renders it to text: bytea
 /// as hex, timestamps and identifiers as written.
-async fn ledger_text(database_url: &str) -> String {
+pub(super) async fn ledger_text(database_url: &str) -> String {
     let client = administrator(database_url).await;
     let tables = client
         .query(
@@ -317,7 +321,7 @@ async fn ledger_text(database_url: &str) -> String {
 }
 
 /// Fail if any canary this test used appears in `haystack`.
-fn assert_no_canary(place: &str, haystack: &str, thumbprints: &[(String, Vec<u8>)]) {
+pub(super) fn assert_no_canary(place: &str, haystack: &str, thumbprints: &[(String, Vec<u8>)]) {
     let lower = haystack.to_ascii_lowercase();
     for canary in [GIVEN_NAME, FAMILY_NAME, BIRTH_DATE, RECORD_CANARY] {
         assert!(

@@ -56,6 +56,11 @@ pub enum StatusError {
     /// applied. Retrying the request is safe.
     #[error("the status entry changed concurrently; nothing was applied")]
     ConcurrentChange,
+    /// The record a transition writes before it commits, such as its audit
+    /// entry, was not written, so the transition rolled back and nothing
+    /// changed. Retrying the request is safe.
+    #[error("the transition record was not written; nothing was applied")]
+    RecordRefused,
     /// A selector or holder key could not be keyed.
     #[error(transparent)]
     Pseudonym(#[from] PseudonymError),
@@ -72,6 +77,7 @@ impl StatusError {
             Self::Unavailable
                 | Self::Database(_)
                 | Self::ConcurrentChange
+                | Self::RecordRefused
                 | Self::DeadlineExceeded
                 | Self::IndexDrawExhausted
                 | Self::Randomness

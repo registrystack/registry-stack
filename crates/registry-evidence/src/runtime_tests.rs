@@ -16891,3 +16891,7 @@ async fn empty_azp_or_client_id_on_an_unrestricted_issuer_is_a_401_refusal_not_5
 #[cfg(feature = "postgres-test")]
 #[path = "status_issuance_tests.rs"]
 mod status_issuance;
+
+#[cfg(feature = "postgres-test")]
+#[path = "status_source_change_tests.rs"]
+mod status_source_change;
