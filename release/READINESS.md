@@ -1,6 +1,8 @@
 # 1.0 Release Readiness
 
-This document tracks the evidence that Evidence is ready for a stable release.
+This document tracks the evidence that Registry Stack is ready for a stable
+release. 1.0 covers six products, and the product-specific items below so far
+cover only Evidence.
 "Stable" means both the stability promise published at
 [`api-stability.mdx`](../docs/site/src/content/docs/reference/api-stability.mdx)
 and a production security posture suitable for government
@@ -49,9 +51,6 @@ write.
 - [ ] Per-claim evidence recorded (conformance run, test vectors, or interop).
 - [ ] OpenID conformance evidence for supported surfaces. Retired Relay reports
       remain historical evidence only.
-- [ ] OpenCRVS and DHIS2 project-authored integration proof (#72). The prior
-      integration packet was Notary-specific and was retired on 2026-08-03.
-      No current Relay or Evidence interoperability claim replaces it.
 
 ## 4. Adversarial verification
 
@@ -64,10 +63,17 @@ section is about challenging it.
 - [ ] Negative-path test coverage mapped against the attack checklist;
       gaps closed with tests that assert denial and correct audit records.
       Mapping evidence: [`negative-path-coverage-map.md`](notes/negative-path-coverage-map.md).
-- [ ] cargo-fuzz targets for manifest and artifact parsers (#26).
+- [x] cargo-fuzz targets for manifest and artifact parsers (#26). Evidence:
+      [`products/manifest/fuzz`](../products/manifest/fuzz/), run each night by
+      [`nightly-security.yml`](../.github/workflows/nightly-security.yml).
 - [ ] cargo-fuzz targets for token, assertion, and script adapter parse boundaries.
+      Token and assertion evidence:
+      [`products/platform/fuzz`](../products/platform/fuzz/) and
+      [`products/evidence/fuzz`](../products/evidence/fuzz/), run each night by
+      [`nightly-security.yml`](../.github/workflows/nightly-security.yml). No
+      target covers the `registry-platform-script` adapter yet.
 - [ ] Data-minimization leak review across logs, error paths, audit records,
-      and caches (maintainer work; #176 is the known open case).
+      and caches (maintainer work).
 
 ## 5. Independent security audit
 
@@ -84,7 +90,7 @@ publish a signed checksum chain for the exact public inventory
 ([`VERIFY.md`](VERIFY.md)). Scheduled repeatable-build evidence and its 30-day
 OpenSSF claim boundary remain asynchronous 1.0 evidence documented in
 [`REPEATABLE-BUILDS.md`](REPEATABLE-BUILDS.md); open tracking issues: GH#122,
-GH#123, GH#127, GH#128, GH#129.
+GH#129.
 
 - [x] SBOM published per release. Evidence:
       [release workflow](../.github/workflows/release.yml) publishes one
@@ -118,6 +124,13 @@ What 1.0 promises the institutions that run this.
       credential issuance, metrics, the historical Redis replay/nonce path used
       by that release, and anti-rollback monotonic rejection remain outside this
       run).
+      The [upgrade rehearsal](../.github/workflows/release-upgrade-rehearsal.yml)
+      runs on every pull request that changes a release manifest:
+      [`rehearse-upgrade.py`](scripts/rehearse-upgrade.py) writes state with the
+      previous release's verified Evidence, Messaging, BReg, Casework and
+      Scheduling binaries, upgrades it with binaries built from the source, and
+      fails when retained state is no longer served or a row is lost. It
+      exercises the forward path only, not rollback.
       Backup and restore guidance for generated and single-node deployments is
       documented in [`backup-and-restore.mdx` as published at v0.19.0](https://github.com/registrystack/registry-stack/blob/v0.19.0/docs/site/src/content/docs/operate/backup-and-restore.mdx)
       (#226; the page was retired from the published docs with the Relay V1
@@ -145,11 +158,11 @@ What 1.0 promises the institutions that run this.
       and needs a Relay V2 replacement before 1.0). Kubernetes and
       high-availability profiles remain outside the 1.0 deployment profile.
 - [ ] Security-relevant configuration defaults inventoried and reviewed for
-      secure-by-default (#172 and #171 are known open questions). Inventory
+      secure-by-default. Inventory
       evidence: [`security-config-defaults.md`](notes/security-config-defaults.md);
       review decisions remain open.
-- [ ] DoS posture decided: rate-limit backstops (#78, #51) triaged as
-      1.0-blocking or explicitly deferred with rationale.
+- [ ] DoS posture decided: rate-limit backstops for the products that ship
+      today triaged as 1.0-blocking or explicitly deferred with rationale.
 - [ ] Vulnerability disclosure flow behind `SECURITY.md` tested end to end.
 
 ## 8. Data protection posture
