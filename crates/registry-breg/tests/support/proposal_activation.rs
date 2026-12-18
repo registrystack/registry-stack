@@ -109,6 +109,7 @@ fn prepare(
                 })
                 .map(ReviewedChangeCover::from)
                 .collect(),
+            in_flight: Vec::new(),
             recovery: ReviewedMigrationRecovery::ExactTargetResume,
             lock_timeout_ms: 2000,
             statement_timeout_ms: 10000,

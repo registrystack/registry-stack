@@ -1,0 +1,363 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A successor that changes what decides submitted Proposal work states, in
+//! its reviewed migration, what happens to open Proposals. `bregctl test`
+//! and `bregctl package` refuse a missing or unused statement before any
+//! database or receipt is read, and `bregctl check --file` refuses a
+//! malformed one.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use registry_breg::migration_plan::rehearsed_plan_digest;
+use registry_breg::package::{
+    inspect_package_integrity, prepare_package, PackageBuildRequest, PackageMigrationPlanInput,
+    PackageSourceFile,
+};
+use registry_platform_canonical_json::canonicalize_json;
+use serde_json::{json, Value};
+
+const SOURCE_REVISION: &str = "in-flight-source";
+const FINGERPRINT: &str = "sha256:3333333333333333333333333333333333333333333333333333333333333333";
+const BASE: &str = "modules/directory/migrations/repin-review";
+const ACTION: &str = "correct-name";
+const PROJECT: &str = include_str!("../../../products/breg/examples/reviewed-change/registry.yaml");
+const JOURNEYS: &str = r#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: contact-list
+    steps:
+      - id: list-contacts
+        recordType: contact
+        accessProfile: directory-editor
+        claims: {registry_principal: editor, jurisdiction: north}
+        request: {type: list}
+        expect: {outcome: success, status: 200, count: 0}
+"#;
+static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TestDirectory {
+    path: PathBuf,
+}
+
+impl TestDirectory {
+    fn create() -> Self {
+        let path = std::env::current_dir()
+            .expect("current directory is available")
+            .join(format!(
+                "bregctl-in-flight-test-{}-{}",
+                std::process::id(),
+                TEMPORARY_COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
+        fs::create_dir(&path).expect("test directory is created");
+        Self { path }
+    }
+}
+
+impl Drop for TestDirectory {
+    fn drop(&mut self) {
+        if self
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("bregctl-in-flight-test-"))
+            && self.path.exists()
+        {
+            fs::remove_dir_all(&self.path).expect("test directory is removed");
+        }
+    }
+}
+
+fn project(pin: char) -> String {
+    let pinned = PROJECT.replace(
+        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        &format!("sha256:{}", pin.to_string().repeat(64)),
+    );
+    format!("{pinned}\npackage:\n  sourceRevision: {SOURCE_REVISION}\n")
+}
+
+fn write_project(parent: &Path, name: &str, pin: char) -> PathBuf {
+    let root = parent.join(name);
+    fs::create_dir_all(root.join("tests")).expect("project directories create");
+    fs::write(root.join("registry.yaml"), project(pin)).expect("project writes");
+    fs::write(root.join("tests/journeys.yaml"), JOURNEYS).expect("journeys write");
+    root
+}
+
+fn publish_baseline(parent: &Path) -> PathBuf {
+    let prepared = prepare_package(PackageBuildRequest {
+        from_package_digest: None,
+        compiler_source_revision: SOURCE_REVISION.to_owned(),
+        schema_fingerprint:
+            "sha256:2222222222222222222222222222222222222222222222222222222222222222".to_owned(),
+        project: PackageSourceFile {
+            path: "source/registry.yaml".to_owned(),
+            bytes: project('b').into_bytes(),
+        },
+        modules: Vec::new(),
+        fixture_journeys: PackageSourceFile {
+            path: "tests/journeys.yaml".to_owned(),
+            bytes: JOURNEYS.as_bytes().to_vec(),
+        },
+        migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
+    })
+    .expect("baseline package prepares");
+    let package = parent.join("baseline");
+    prepared
+        .publish_to_directory(&package)
+        .expect("baseline package publishes");
+    package
+}
+
+/// A metadata-only reviewed migration that covers the review pin change,
+/// with `in_flight` as its statements, and a receipt bound to it.
+fn write_review(parent: &Path, baseline: &Path, in_flight: Option<Value>) -> PathBuf {
+    let inspected = inspect_package_integrity(baseline).expect("baseline inspects");
+    let mut descriptor = json!({
+        "apiVersion": "id.registrystack.org/formats/breg/migration-descriptor/v1alpha1",
+        "kind": "BRegMigrationDescriptor",
+        "id": "repin-review",
+        "changeClass": "access-or-disclosure-change",
+        "covers": [{"code": "action-changed", "target": {"kind": "action", "memberId": ACTION}}],
+        "recovery": "exact-target-resume",
+        "lockTimeoutMilliseconds": 1000,
+        "statementTimeoutMilliseconds": 60000,
+        "steps": [],
+        "preAssertions": [],
+        "postAssertions": [],
+        "rehearsalReceiptPath": format!("{BASE}/rehearsal.json"),
+    });
+    if let Some(in_flight) = in_flight {
+        descriptor["inFlight"] = in_flight;
+    }
+    let receipt = json!({
+        "apiVersion": "id.registrystack.org/formats/breg/migration-rehearsal-receipt/v1alpha1",
+        "kind": "BRegMigrationRehearsalReceipt",
+        "priorPackageDigest": inspected.package_digest(),
+        "priorSchemaFingerprint": inspected.schema_fingerprint(),
+        "planDigest": rehearsed_plan_digest(descriptor.clone()).expect("plan digests"),
+        "sqlDigests": [],
+        "assertionDigests": [],
+        "fixtureInventory": [],
+        "postgresMajor": 17,
+        "rowAssertions": [],
+        "finalSchemaFingerprint": FINGERPRINT,
+    });
+    let review = parent.join("review");
+    let directory = review.join(BASE);
+    fs::create_dir_all(&directory).expect("review directories create");
+    fs::write(
+        directory.join("descriptor.json"),
+        canonicalize_json(&descriptor).expect("descriptor canonicalizes"),
+    )
+    .expect("descriptor writes");
+    fs::write(
+        directory.join("rehearsal.json"),
+        canonicalize_json(&receipt).expect("receipt canonicalizes"),
+    )
+    .expect("receipt writes");
+    review
+}
+
+fn run(arguments: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_bregctl"))
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .args(arguments)
+        .output()
+        .expect("bregctl starts")
+}
+
+fn path(path: &Path) -> &str {
+    path.to_str().expect("test path is UTF-8")
+}
+
+fn first_diagnostic(output: &Output) -> Value {
+    let report: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("stdout is JSON: {output:?}"));
+    report["diagnostics"][0].clone()
+}
+
+/// `bregctl test` and `bregctl package` over the candidate and review. The
+/// runtime configuration and receipt do not exist, so a refusal that names
+/// the review came before any database or receipt was read.
+fn successor_runs(
+    directory: &Path,
+    candidate: &Path,
+    baseline: &Path,
+    review: &Path,
+) -> [Output; 2] {
+    let absent = directory.join("absent");
+    let test = run(&[
+        "--format",
+        "json",
+        "test",
+        path(candidate),
+        "--baseline-package",
+        path(baseline),
+        "--reviewed-migrations",
+        path(review),
+        "--runtime-config",
+        path(&absent.join("runtime.yaml")),
+        "--credentials",
+        path(&absent.join("credentials.yaml")),
+        "--output",
+        path(&directory.join("receipt.json")),
+    ]);
+    let package = run(&[
+        "--format",
+        "json",
+        "package",
+        path(candidate),
+        "--baseline-package",
+        path(baseline),
+        "--reviewed-migrations",
+        path(review),
+        "--schema-fingerprint",
+        FINGERPRINT,
+        "--test-receipt",
+        path(&absent.join("test-receipt.json")),
+        "--output",
+        path(&directory.join("build")),
+    ]);
+    [test, package]
+}
+
+#[test]
+fn a_review_pin_change_without_a_statement_is_refused_with_both_ways_forward() {
+    let directory = TestDirectory::create();
+    let baseline = publish_baseline(&directory.path);
+    let candidate = write_project(&directory.path, "candidate", 'c');
+    let review = write_review(&directory.path, &baseline, None);
+    for output in successor_runs(&directory.path, &candidate, &baseline, &review) {
+        assert!(!output.status.success(), "{output:?}");
+        let diagnostic = first_diagnostic(&output);
+        assert_eq!(
+            diagnostic["code"], "breg.migration.in-flight-statement-required",
+            "{diagnostic}"
+        );
+        let message = diagnostic["message"].as_str().expect("message is text");
+        assert!(message.contains("`correct-name`"), "{message}");
+        assert!(message.contains("review requirement"), "{message}");
+        assert!(message.contains("`inFlight: carry`"), "{message}");
+        assert!(message.contains("`inFlight: supersede`"), "{message}");
+    }
+    assert!(!directory.path.join("build").exists());
+    assert!(!directory.path.join("receipt.json").exists());
+}
+
+/// The permission-only path: a metadata-only reviewed migration with no
+/// steps carries the statement on its own.
+#[test]
+fn a_metadata_only_review_that_states_the_mode_passes_the_in_flight_check() {
+    for mode in ["carry", "supersede"] {
+        let directory = TestDirectory::create();
+        let baseline = publish_baseline(&directory.path);
+        let candidate = write_project(&directory.path, "candidate", 'c');
+        let review = write_review(
+            &directory.path,
+            &baseline,
+            Some(json!([{"action": ACTION, "mode": mode}])),
+        );
+        for output in successor_runs(&directory.path, &candidate, &baseline, &review) {
+            assert!(!output.status.success(), "the absent inputs still refuse");
+            let code = first_diagnostic(&output)["code"]
+                .as_str()
+                .expect("code is text")
+                .to_owned();
+            assert!(
+                !code.starts_with("breg.migration.") && !code.starts_with("migration.review."),
+                "{mode}: the review passed and a later input refused: {output:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_unchosen_placeholder_is_refused_as_a_missing_statement() {
+    let directory = TestDirectory::create();
+    let baseline = publish_baseline(&directory.path);
+    let candidate = write_project(&directory.path, "candidate", 'c');
+    let review = write_review(
+        &directory.path,
+        &baseline,
+        Some(json!([{"action": ACTION, "mode": "choose-carry-or-supersede"}])),
+    );
+    for output in successor_runs(&directory.path, &candidate, &baseline, &review) {
+        assert_eq!(
+            first_diagnostic(&output)["code"],
+            "breg.migration.in-flight-statement-required",
+            "{output:?}"
+        );
+    }
+}
+
+#[test]
+fn a_statement_for_an_action_with_no_such_change_is_refused_as_unused() {
+    let directory = TestDirectory::create();
+    let baseline = publish_baseline(&directory.path);
+    let candidate = write_project(&directory.path, "candidate", 'c');
+    let review = write_review(
+        &directory.path,
+        &baseline,
+        Some(json!([
+            {"action": ACTION, "mode": "carry"},
+            {"action": "no-such-action", "mode": "supersede"}
+        ])),
+    );
+    for output in successor_runs(&directory.path, &candidate, &baseline, &review) {
+        let diagnostic = first_diagnostic(&output);
+        assert_eq!(
+            diagnostic["code"], "breg.migration.in-flight-statement-unused",
+            "{diagnostic}"
+        );
+        assert!(
+            diagnostic["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("`no-such-action`")),
+            "{diagnostic}"
+        );
+    }
+}
+
+#[test]
+fn check_file_refuses_malformed_in_flight_statements() {
+    let directory = TestDirectory::create();
+    let baseline = publish_baseline(&directory.path);
+    for (statements, code, pointer) in [
+        (
+            json!([
+                {"action": ACTION, "mode": "carry"},
+                {"action": ACTION, "mode": "supersede"}
+            ]),
+            "breg.migration.in-flight-duplicate-action",
+            "/inFlight/1/action",
+        ),
+        (
+            json!([{"action": ACTION, "mode": "carry",
+                "revisions": [format!("sha256:{}", "a".repeat(64))]}]),
+            "breg.migration.in-flight-revisions-without-supersede",
+            "/inFlight/0/revisions",
+        ),
+        (
+            json!([{"action": ACTION, "mode": "choose-carry-or-supersede"}]),
+            "breg.migration.in-flight-mode-unchosen",
+            "/inFlight/0/mode",
+        ),
+    ] {
+        let review = write_review(&directory.path, &baseline, Some(statements));
+        let output = run(&[
+            "--format",
+            "json",
+            "check",
+            "--file",
+            path(&review.join(BASE).join("descriptor.json")),
+        ]);
+        assert!(!output.status.success(), "{code}: {output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains(code), "{code}: {stdout}");
+        assert!(stdout.contains(pointer), "{pointer}: {stdout}");
+        fs::remove_dir_all(&review).expect("review is removed");
+    }
+}

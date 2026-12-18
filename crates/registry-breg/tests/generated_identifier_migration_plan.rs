@@ -348,6 +348,7 @@ fn reviewed_migration(
         id: "activate-generated-identifier".to_owned(),
         change_class: CompiledRegistryChangeClass::DataBackfillRequired,
         covers: vec![ReviewedChangeCover::from(change)],
+        in_flight: Vec::new(),
         recovery: ReviewedMigrationRecovery::ExactTargetResume,
         history: None,
         lock_timeout_ms: 10_000,

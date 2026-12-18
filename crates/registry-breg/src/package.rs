@@ -4110,7 +4110,11 @@ fn reviewed_successor_inputs(
         descriptor_paths,
         files,
         statement_count,
+        in_flight,
     } = reviewed;
+    // Construction only: a package already built is rederived without this
+    // check, so tightening it never refuses a sealed package.
+    refuse_in_flight_statements(baseline, compiled, &change_set.changes, &in_flight)?;
     let plan = reviewed_successor_migration_plan(
         baseline,
         compiled,
@@ -4120,6 +4124,30 @@ fn reviewed_successor_inputs(
     )?;
     validate_migration_plan_bounds(&plan, statement_count)?;
     Ok((plan, files))
+}
+
+#[cfg(feature = "tooling")]
+fn refuse_in_flight_statements(
+    baseline: &CompiledRegistryMigrationBaseline,
+    compiled: &CompiledRegistry,
+    changes: &[CompiledRegistryChange],
+    statements: &[crate::migration_plan::InFlightStatement],
+) -> Result<()> {
+    use crate::migration_plan::in_flight::{classify_in_flight, InFlightDecision};
+    let refusals = classify_in_flight(baseline, compiled, changes, statements)
+        .into_iter()
+        .filter_map(|(action, decision)| match decision {
+            InFlightDecision::Refused(refusal) => Some((action, refusal)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if refusals.is_empty() {
+        Ok(())
+    } else {
+        Err(PackageError::ReviewedMigration(
+            ReviewedMigrationError::InFlight { refusals },
+        ))
+    }
 }
 
 fn package_compiler_assets(
