@@ -25,7 +25,7 @@ Run `doctor` before taking traffic (`breg` logs the same advisories at startup w
 bregctl doctor --runtime-config /etc/breg/runtime.yaml
 ```
 
-Fix every warning (such as `authentication.insecure-http`, `postgres.connections.pool-over-half`, `postgres.autovacuum.off`, or `postgres.track-counts.off`) until only the connection budget remains.
+Fix every warning (such as `postgres.connections.pool-over-half`, `postgres.autovacuum.off`, or `postgres.track-counts.off`) until only the connection budget remains.
 
 Starting settings for a dedicated host (adjust from measured load):
 
