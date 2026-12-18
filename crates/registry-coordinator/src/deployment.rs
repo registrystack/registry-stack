@@ -1094,8 +1094,41 @@ fn extras(namespace: &str) -> Vec<String> {
     .map(|s| format!("{namespace}.{s}"))
     .collect()
 }
+fn store_unavailable() -> CoordinatorError {
+    CoordinatorError::new("store-unavailable", "durable state is unavailable")
+        .suggest("restore database connectivity")
+}
+
+fn is_connection_unavailable(error: &tokio_postgres::Error) -> bool {
+    if error.is_closed() {
+        return true;
+    }
+    match error.code() {
+        None => true,
+        Some(code) => {
+            let class = code.code();
+            class.starts_with("08") || class.starts_with("57") || class == "53300"
+        }
+    }
+}
+
+fn pg_or_fail(error: tokio_postgres::Error, action: &str) -> CoordinatorError {
+    if is_connection_unavailable(&error) {
+        store_unavailable()
+    } else {
+        fail(action)
+    }
+}
+
+fn activation_or_fail(error: activation::Error, action: &str) -> CoordinatorError {
+    match error {
+        activation::Error::Database(pg) => pg_or_fail(pg, action),
+        _ => fail(action),
+    }
+}
+
 async fn check_control_role(client: &impl tokio_postgres::GenericClient, role: &str) -> Result<()> {
-    let row=client.query_one("SELECT has_table_privilege($1,'control','SELECT'),has_table_privilege($1,'control','INSERT,DELETE,TRUNCATE') OR has_column_privilege($1,'control','id','UPDATE') OR has_column_privilege($1,'control','database_id','UPDATE') OR has_column_privilege($1,'control','schema_version','UPDATE') OR has_column_privilege($1,'control','active_flows_digest','UPDATE') OR has_column_privilege($1,'control','active_flows','UPDATE') OR has_column_privilege($1,'control','admission_key_commitment','UPDATE') OR has_column_privilege($1,'control','state_key_commitments','UPDATE'),has_column_privilege($1,'control','restore_hold','UPDATE') AND has_column_privilege($1,'control','admissions_hold','UPDATE')",&[&role]).await.map_err(|_|fail("restore the narrow runtime control grants"))?;
+    let row=client.query_one("SELECT has_table_privilege($1,'control','SELECT'),has_table_privilege($1,'control','INSERT,DELETE,TRUNCATE') OR has_column_privilege($1,'control','id','UPDATE') OR has_column_privilege($1,'control','database_id','UPDATE') OR has_column_privilege($1,'control','schema_version','UPDATE') OR has_column_privilege($1,'control','active_flows_digest','UPDATE') OR has_column_privilege($1,'control','active_flows','UPDATE') OR has_column_privilege($1,'control','admission_key_commitment','UPDATE') OR has_column_privilege($1,'control','state_key_commitments','UPDATE'),has_column_privilege($1,'control','restore_hold','UPDATE') AND has_column_privilege($1,'control','admissions_hold','UPDATE')",&[&role]).await.map_err(|error|pg_or_fail(error,"restore the narrow runtime control grants"))?;
     if !row.get::<_, bool>(0) || row.get::<_, bool>(1) || !row.get::<_, bool>(2) {
         return Err(fail("runtime may update recovery hold columns only; remove immutable control write authority"));
     }
@@ -1132,10 +1165,7 @@ async fn check_deployment(
 ) -> Result<activation::Activation> {
     let d = config(runtime)?;
     // Unreachable is not refused: the service waits this out and checks again.
-    let client = store.client().await.map_err(|_| {
-        CoordinatorError::new("store-unavailable", "durable state is unavailable")
-            .suggest("restore database connectivity")
-    })?;
+    let client = store.client().await.map_err(|_| store_unavailable())?;
     let l = layout()?;
     let checked =
         activation::check_active_package(&*client, &l, &d.database_id, digest, runtime.posture())
@@ -1147,19 +1177,35 @@ async fn check_deployment(
                 return Err(posture_mismatch(recorded, declared).expect("the postures differ"));
             }
             activation::check_active_package(&*client, &l, &d.database_id, digest, recorded)
-                .await.map_err(|_| fail("restore the activation ledger"))?
+                .await
+                .map_err(|error| match error {
+                    activation::ActivePackageError::Activation(err) => {
+                        activation_or_fail(err, "restore the activation ledger")
+                    }
+                    _ => fail("restore the activation ledger"),
+                })?
         }
-        Err(_) => return Err(fail("run coordinatorctl plan/apply with the correct database identity and packages, then restart every service")),
+        Err(activation::ActivePackageError::Activation(err)) => {
+            return Err(activation_or_fail(
+                err,
+                "run coordinatorctl plan/apply with the correct database identity and packages, then restart every service",
+            ));
+        }
+        Err(_) => {
+            return Err(fail(
+                "run coordinatorctl plan/apply with the correct database identity and packages, then restart every service",
+            ));
+        }
     };
     let schema = activation::schema_state(&*client, &l, &[SCHEMA_VERSION])
         .await
-        .map_err(|_| fail("restore the migration ledger"))?;
+        .map_err(|error| activation_or_fail(error, "restore the migration ledger"))?;
     if schema.applied != [SCHEMA_VERSION] || !schema.pending.is_empty() {
         return Err(fail("apply the supported schema version before serving"));
     }
     let role = activation::observe_role(&*client, &l, None, &extras(&runtime.namespace))
         .await
-        .map_err(|_| fail("restore runtime grants"))?
+        .map_err(|error| activation_or_fail(error, "restore runtime grants"))?
         .ok_or_else(|| fail("restore runtime role"))?;
     if role.mode != RoleMode::Split || !role.grants_current {
         return Err(fail(
@@ -1169,7 +1215,7 @@ async fn check_deployment(
     let current: String = client
         .query_one("SELECT current_user::text", &[])
         .await
-        .map_err(|_| fail("observe the runtime role"))?
+        .map_err(|error| pg_or_fail(error, "observe the runtime role"))?
         .get(0);
     if current != d.runtime_role || active.runtime_role.as_deref() != Some(current.as_str()) {
         return Err(fail(
@@ -1188,7 +1234,7 @@ async fn check_deployment(
             &[],
         )
         .await
-        .map_err(|_| fail("restore the protected control row"))?;
+        .map_err(|error| pg_or_fail(error, "restore the protected control row"))?;
     store.verify_registered_custody(
         &custody.get::<_, String>(0),
         &custody.get::<_, String>(1),

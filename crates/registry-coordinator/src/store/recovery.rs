@@ -450,7 +450,12 @@ impl Store {
     pub async fn status_owned(&self, run: Uuid, actor: &Actor) -> Result<RunStatus> {
         self.audited("status", actor, Some(run), None, async {
             let mut client = self.client().await.map_err(unavailable)?;
-            let tx = client.transaction().await.map_err(unavailable)?;
+            let tx = client
+                .build_transaction()
+                .read_only(true)
+                .start()
+                .await
+                .map_err(unavailable)?;
             self.authorize_run(&tx, run, actor).await?;
             let row = tx
                 .query_one(
@@ -459,6 +464,7 @@ impl Store {
                 )
                 .await
                 .map_err(unavailable)?;
+            tx.commit().await.map_err(unavailable)?;
             self.status_from_row(&row)
         })
         .await
@@ -475,7 +481,12 @@ impl Store {
         let flows = Self::run_list_flows(allowed_flows)?;
         self.audited("status", actor, Some(run), None, async {
             let mut client = self.client().await.map_err(unavailable)?;
-            let tx = client.transaction().await.map_err(unavailable)?;
+            let tx = client
+                .build_transaction()
+                .read_only(true)
+                .start()
+                .await
+                .map_err(unavailable)?;
             self.verify_transaction(&tx).await.map_err(unavailable)?;
             let row = tx
                 .query_opt(
@@ -486,8 +497,9 @@ impl Store {
                     &[&run, &self.owner(actor)?, &actor.operator, &flows],
                 )
                 .await
-                .map_err(unavailable)?
-                .ok_or_else(|| refused("run-absent", "run was not found"))?;
+                .map_err(unavailable)?;
+            tx.commit().await.map_err(unavailable)?;
+            let row = row.ok_or_else(|| refused("run-absent", "run was not found"))?;
             self.status_from_row(&row)
         })
         .await
@@ -495,7 +507,12 @@ impl Store {
     pub async fn definition_owned(&self, run: Uuid, actor: &Actor) -> Result<Arc<Definition>> {
         self.audited("definition-read", actor, Some(run), None, async {
             let mut client = self.client().await.map_err(unavailable)?;
-            let tx = client.transaction().await.map_err(unavailable)?;
+            let tx = client
+                .build_transaction()
+                .read_only(true)
+                .start()
+                .await
+                .map_err(unavailable)?;
             self.authorize_run(&tx, run, actor).await?;
             let row = tx
                 .query_one(
@@ -507,6 +524,7 @@ impl Store {
                 )
                 .await
                 .map_err(unavailable)?;
+            tx.commit().await.map_err(unavailable)?;
             let sealed: Option<Value> = row.get(0);
             let snapshot: RunSnapshot = self.open_value(
                 run,
@@ -553,9 +571,10 @@ impl Store {
             let proposal_key=filter.proposal.map(|id|self.proposal_wait_key(id));
             let turn_value=filter.turn.map(ProposalTurn::as_str);
             let mut client=self.client().await.map_err(unavailable)?;
-            let tx=client.transaction().await.map_err(unavailable)?;
+            let tx=client.build_transaction().read_only(true).start().await.map_err(unavailable)?;
             self.verify_transaction(&tx).await.map_err(unavailable)?;
             let rows=tx.query(&format!("{} WHERE (r.owner_hash=$1 OR $2) AND r.workflow_id=ANY($3) AND ($4::text IS NULL OR {}=$4) AND ($5::boolean IS NULL OR ({} IN ('attention','failed'))=$5) AND ($6::timestamptz IS NULL OR (r.admitted_at,r.run_id)<($6,$7)) AND ($9::text IS NULL OR EXISTS(SELECT 1 FROM {3}.completion_waits w WHERE w.run_id=r.run_id AND w.follows_proposal AND w.wait_key=$9)) AND ($10::text IS NULL OR EXISTS(SELECT 1 FROM {3}.completion_waits w WHERE w.run_id=r.run_id AND w.last_observation->>'turn'=$10)) AND ($11::text IS NULL OR r.outcome=$11) ORDER BY r.admitted_at DESC,r.run_id DESC LIMIT $8",self.status_select(),Self::status_state(),Self::status_state(),self.namespace),&[&self.owner(actor)?,&actor.operator,&flows,&state_value,&filter.attention,&after_admitted_at,&after_run_id,&(i64::from(limit)+1),&proposal_key,&turn_value,&filter.outcome]).await.map_err(unavailable)?;
+            tx.commit().await.map_err(unavailable)?;
             let mut runs=rows.iter().map(|r|self.status_from_row(r)).collect::<Result<Vec<_>>>()?;
             let more=runs.len()>limit as usize;
             runs.truncate(limit as usize);
@@ -1032,7 +1051,12 @@ impl Store {
 
     pub async fn doctor(&self) -> Result<DoctorStatus> {
         let mut client = self.client().await.map_err(unavailable)?;
-        let tx = client.transaction().await.map_err(unavailable)?;
+        let tx = client
+            .build_transaction()
+            .read_only(true)
+            .start()
+            .await
+            .map_err(unavailable)?;
         self.verify_transaction(&tx).await.map_err(unavailable)?;
         let row = tx
             .query_one(
@@ -1066,22 +1090,24 @@ impl Store {
             self.namespace), &[]).await.map_err(unavailable)?;
         let (held_run_count, held_runs) =
             self.definition_refused_runs(&tx, HELD_RUNS_LISTED).await?;
+        let restore_review_required = tx
+            .query_one(
+                &format!(
+                    "SELECT count(*) FROM {}.runs WHERE restore_review_required",
+                    self.namespace
+                ),
+                &[],
+            )
+            .await
+            .map_err(unavailable)?
+            .get(0);
+        tx.commit().await.map_err(unavailable)?;
         Ok(DoctorStatus {
             database_id: row.get(0),
             schema_version: row.get(1),
             restore_hold: row.get(2),
             admissions_hold: row.get(3),
-            restore_review_required: tx
-                .query_one(
-                    &format!(
-                        "SELECT count(*) FROM {}.runs WHERE restore_review_required",
-                        self.namespace
-                    ),
-                    &[],
-                )
-                .await
-                .map_err(unavailable)?
-                .get(0),
+            restore_review_required,
             audit_ready: self.security.audit.ready().await,
             states,
             uncertain: counts.get(0),
@@ -1557,60 +1583,67 @@ impl Store {
                 )
                 .await
                 .map_err(unavailable)?;
-            let mut erased = 0;
-            for row in &rows {
-                let run: Uuid = row.get(0);
-                // Same job-then-run order as Dispatch and cancellation. Recheck
-                // eligibility after locking; a stale candidate is never erased.
-                tx.query(
-                    &format!(
-                        "SELECT step FROM {}.jobs WHERE run_id=$1 ORDER BY step FOR UPDATE",
-                        self.namespace
-                    ),
-                    &[&run],
-                )
-                .await
-                .map_err(unavailable)?;
-                let eligible = tx
-                    .query_opt(
-                        &format!(
-                            "SELECT r.run_id FROM {}.runs r WHERE r.run_id=$1 AND {} FOR UPDATE",
-                            self.namespace,
-                            self.retention_eligible_predicate("$2")
-                        ),
-                        &[&run, &before],
-                    )
-                    .await
-                    .map_err(unavailable)?;
-                if eligible.is_none() {
-                    continue;
-                }
-                tx.execute(
-                    &format!(
-                        "UPDATE {}.runs SET snapshot=NULL,input=NULL,outputs=NULL,terminal_output=NULL,payload_erased_at=transaction_timestamp() WHERE run_id=$1",
-                        self.namespace
-                    ),
-                    &[&run],
-                )
-                .await
-                .map_err(unavailable)?;
-                tx.execute(
-                    &format!(
-                        "UPDATE {}.jobs SET command=NULL,hold_detail=NULL WHERE run_id=$1",
-                        self.namespace
-                    ),
-                    &[&run],
-                )
-                .await
-                .map_err(unavailable)?;
-                tx.execute(
-                    &format!("DELETE FROM {}.completion_waits WHERE run_id=$1", self.namespace),
-                    &[&run],
-                )
-                .await
-                .map_err(unavailable)?;
-                erased += 1;
+            let candidates: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
+            if candidates.is_empty() {
+                tx.commit().await.map_err(unavailable)?;
+                return Ok(0);
             }
+            // Same job-then-run order as Dispatch and cancellation, ordered
+            // deterministically across the batch. Recheck eligibility after
+            // locking; a stale candidate is never erased.
+            tx.query(
+                &format!(
+                    "SELECT run_id,step FROM {}.jobs WHERE run_id=ANY($1::uuid[]) ORDER BY run_id,step FOR UPDATE",
+                    self.namespace
+                ),
+                &[&candidates],
+            )
+            .await
+            .map_err(unavailable)?;
+            let eligible_rows = tx
+                .query(
+                    &format!(
+                        "SELECT r.run_id FROM {}.runs r WHERE r.run_id=ANY($1::uuid[]) AND {} ORDER BY r.run_id FOR UPDATE",
+                        self.namespace,
+                        self.retention_eligible_predicate("$2")
+                    ),
+                    &[&candidates, &before],
+                )
+                .await
+                .map_err(unavailable)?;
+            let eligible: Vec<Uuid> = eligible_rows.iter().map(|row| row.get(0)).collect();
+            if eligible.is_empty() {
+                tx.commit().await.map_err(unavailable)?;
+                return Ok(0);
+            }
+            let erased = tx
+                .execute(
+                    &format!(
+                        "UPDATE {}.runs SET snapshot=NULL,input=NULL,outputs=NULL,terminal_output=NULL,payload_erased_at=transaction_timestamp() WHERE run_id=ANY($1::uuid[])",
+                        self.namespace
+                    ),
+                    &[&eligible],
+                )
+                .await
+                .map_err(unavailable)?;
+            tx.execute(
+                &format!(
+                    "UPDATE {}.jobs SET command=NULL,hold_detail=NULL WHERE run_id=ANY($1::uuid[])",
+                    self.namespace
+                ),
+                &[&eligible],
+            )
+            .await
+            .map_err(unavailable)?;
+            tx.execute(
+                &format!(
+                    "DELETE FROM {}.completion_waits WHERE run_id=ANY($1::uuid[])",
+                    self.namespace
+                ),
+                &[&eligible],
+            )
+            .await
+            .map_err(unavailable)?;
             tx.commit().await.map_err(unavailable)?;
             Ok(erased)
         })
@@ -1723,6 +1756,9 @@ mod tests {
             .build()
             .unwrap();
         pool.close();
+        let keys = StateKeys::new(1, BTreeMap::from([(1, [0x11; 32])]), [0x22; 32]).unwrap();
+        let admission_key_marker: Arc<str> =
+            Arc::from(keys.commitment("admission-key-custody", &[namespace.as_bytes()]));
         let store = Store {
             pool,
             database: namespace.into(),
@@ -1732,7 +1768,7 @@ mod tests {
             replay_actor: None,
             security: Arc::new(StoreSecurity {
                 database_id: namespace.into(),
-                keys: StateKeys::new(1, BTreeMap::from([(1, [0x11; 32])]), [0x22; 32]).unwrap(),
+                keys,
                 audit: AuditWriter::from_line_sink_without_posture(Box::new(
                     journal.reopen().unwrap(),
                 )),
@@ -1741,6 +1777,7 @@ mod tests {
                 ))
                 .unwrap(),
             }),
+            admission_key_marker,
             flows_digest: None,
             definitions: Arc::new(DefinitionCache::new(DEFINITION_CACHE_LIMIT)),
             metrics: Arc::default(),

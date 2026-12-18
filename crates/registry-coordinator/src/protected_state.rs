@@ -9,14 +9,20 @@ use registry_platform_crypto::{
 };
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
 use zeroize::Zeroizing;
 
 #[derive(Clone)]
 pub struct StateKeys {
     active: u32,
+    active_version: Arc<str>,
     keys: Arc<BTreeMap<u32, Zeroizing<[u8; 32]>>>,
     admission: Arc<Zeroizing<[u8; 32]>>,
+    cached_custody: Arc<OnceLock<(String, serde_json::Map<String, Value>)>>,
 }
 
 fn invalid() -> CoordinatorError {
@@ -68,18 +74,19 @@ impl StateKeys {
         }
         Ok(Self {
             active,
+            active_version: Arc::from(active.to_string()),
             keys: Arc::new(
                 keys.into_iter()
                     .map(|(v, k)| (v, Zeroizing::new(k)))
                     .collect(),
             ),
             admission: Arc::new(Zeroizing::new(admission_key)),
+            cached_custody: Arc::new(OnceLock::new()),
         })
     }
 
-    pub(crate) fn custody_markers(&self, database: &str) -> Value {
-        let values = self
-            .keys
+    fn compute_custody_markers(&self, database: &str) -> serde_json::Map<String, Value> {
+        self.keys
             .iter()
             .map(|(version, key)| {
                 let mut input = b"registry-coordinator/payload-key-custody/v1".to_vec();
@@ -91,8 +98,22 @@ impl StateKeys {
                     Value::String(hex::encode(hmac_sha256(key.as_ref(), &input))),
                 )
             })
-            .collect::<serde_json::Map<String, Value>>();
-        Value::Object(values)
+            .collect()
+    }
+
+    fn custody_markers_map(&self, database: &str) -> Cow<'_, serde_json::Map<String, Value>> {
+        let (cached_database, cached_markers) = self
+            .cached_custody
+            .get_or_init(|| (database.to_owned(), self.compute_custody_markers(database)));
+        if cached_database == database {
+            Cow::Borrowed(cached_markers)
+        } else {
+            Cow::Owned(self.compute_custody_markers(database))
+        }
+    }
+
+    pub(crate) fn custody_markers(&self, database: &str) -> Value {
+        Value::Object(self.custody_markers_map(database).into_owned())
     }
     pub(crate) fn verify_custody(
         &self,
@@ -104,7 +125,7 @@ impl StateKeys {
             .as_object()
             .filter(|v| !v.is_empty() && v.len() <= 16)
             .ok_or_else(invalid)?;
-        let configured = self.custody_markers(database);
+        let configured = self.custody_markers_map(database);
         for (version, marker) in registered {
             if configured.get(version) != Some(marker) {
                 return Err(CoordinatorError::new(
@@ -115,7 +136,7 @@ impl StateKeys {
             }
         }
         if !allow_new
-            && registered.get(&self.active.to_string()) != configured.get(self.active.to_string())
+            && registered.get(&*self.active_version) != configured.get(&*self.active_version)
         {
             return Err(CoordinatorError::new(
                 "state-key-custody",
@@ -134,7 +155,7 @@ impl StateKeys {
         registered: &Value,
     ) -> Option<UnregisteredVersions> {
         let registered = registered.as_object()?;
-        let configured = self.custody_markers(database);
+        let configured = self.custody_markers_map(database);
         let mut versions = UnregisteredVersions::default();
         for version in self.keys.keys().copied() {
             let key = version.to_string();
@@ -294,5 +315,24 @@ mod tests {
         for unreadable in [Value::Null, json!([]), json!("markers")] {
             assert_eq!(both.unregistered_versions("db", &unreadable), None);
         }
+    }
+
+    #[test]
+    fn cached_custody_markers_borrow_for_bound_database_and_stay_scoped_for_others() {
+        let keys =
+            StateKeys::new(1, BTreeMap::from([(1, [1; 32]), (2, [2; 32])]), [3; 32]).unwrap();
+        let cloned = keys.clone();
+        assert!(matches!(keys.custody_markers_map("db-a"), Cow::Borrowed(_)));
+        assert!(matches!(
+            cloned.custody_markers_map("db-a"),
+            Cow::Borrowed(_)
+        ));
+        assert!(matches!(keys.custody_markers_map("db-b"), Cow::Owned(_)));
+        let markers_a = keys.custody_markers("db-a");
+        let markers_b = keys.custody_markers("db-b");
+        assert_ne!(markers_a, markers_b);
+        assert!(cloned.verify_custody("db-a", &markers_a, false).is_ok());
+        assert!(cloned.verify_custody("db-a", &markers_b, false).is_err());
+        assert!(cloned.verify_custody("db-b", &markers_b, false).is_ok());
     }
 }
