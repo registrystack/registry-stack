@@ -317,7 +317,7 @@
         "maximumAssertionLifetimeSeconds": {
           "description": "The longest validity an accepted assertion may state, in seconds.\nOmitted, it is 300.",
           "format": "uint64",
-          "maximum": 31536000,
+          "maximum": 315360000,
           "minimum": 1,
           "type": "integer"
         }

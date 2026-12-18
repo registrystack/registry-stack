@@ -248,7 +248,7 @@ properties:
           the window a retired public key stays published.
         type: integer
         minimum: 1
-        maximum: 31536000
+        maximum: 315360000
       verifierClockSkewSeconds:
         description: >-
           Skew a relying party applies when checking current validity, and the margin added
@@ -1589,9 +1589,10 @@ $defs:
           List reference, so the credential can be suspended or revoked
           (status-list-profile.yaml, sd-jwt-vc-profile-v2.yaml, holder-bound-profile-v2.yaml).
           Written `{}` today. Omitting it keeps the version 1 profiles: no `status` claim
-          and no database. The requirement must list `sd-jwt-vc` or `sd-jwt-vc-batch` in
-          `representations`, because only those serializations carry status; a signed JWS
-          or unsigned answer for the same requirement carries none. The runtime refuses to
+          and no database. The requirement's `representations` must list only `sd-jwt-vc`
+          and `sd-jwt-vc-batch`, because only those serializations carry status; the
+          requirement offers no other representation, so every answer it issues can be
+          withdrawn. The runtime refuses to
           start unless its own `credentialStatus` block is present. A `validitySeconds`
           above 31536000 is refused unless this member is present.
         type: object
@@ -1696,7 +1697,7 @@ $defs:
           to load if this exceeds `signing.maximumAssertionValiditySeconds`.
         type: integer
         minimum: 1
-        maximum: 31536000
+        maximum: 315360000
       derivation:
         description: >-
           Determines which Rhai script computes the requirement's concept values as `derive/3`,

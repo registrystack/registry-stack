@@ -5690,7 +5690,7 @@ fn verify_rejects_a_policy_document_outside_the_contract_time_bounds() {
         (
             "a lifetime past the contract ceiling",
             "maximumAssertionLifetimeSeconds: 172800",
-            "maximumAssertionLifetimeSeconds: 31536001",
+            "maximumAssertionLifetimeSeconds: 315360001",
         ),
         (
             "a zero lifetime",
@@ -8839,7 +8839,7 @@ fn declare_credential_status(deployment: &Deployment) {
     deployment.replace(
         "bundle/evidence.yaml",
         "    validitySeconds: 300\n",
-        "    validitySeconds: 300\n    credentialStatus: {}\n",
+        "    validitySeconds: 300\n    representations:\n      - sd-jwt-vc\n    credentialStatus: {}\n",
     );
 }
 

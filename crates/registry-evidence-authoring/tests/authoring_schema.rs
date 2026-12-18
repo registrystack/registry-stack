@@ -1820,7 +1820,7 @@ fn target_signing_maximum_is_optional_and_retained_when_stated() {
     .expect("a target without a signing block reads");
     assert!(decoded.value.signing.is_none());
 
-    for seconds in [1_u64, 604_800, 31_536_000] {
+    for seconds in [1_u64, 604_800, 31_536_000, 315_360_000] {
         let mut document = yaml_as_json(NORMALIZED_TARGET);
         document["signing"] = serde_json::json!({"maximumAssertionValiditySeconds": seconds});
         assert!(
@@ -1839,7 +1839,7 @@ fn target_signing_maximum_is_optional_and_retained_when_stated() {
 
 #[test]
 fn target_signing_maximum_is_bounded_like_the_runtime() {
-    for seconds in [0_u64, 31_536_001] {
+    for seconds in [0_u64, 315_360_001] {
         let mut document = yaml_as_json(NORMALIZED_TARGET);
         document["signing"] = serde_json::json!({"maximumAssertionValiditySeconds": seconds});
         assert_target_value_refused(&document, "/signing/maximumAssertionValiditySeconds");

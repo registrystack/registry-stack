@@ -912,12 +912,12 @@ fn validate_shared(spec: &SharedRequestFacts<'_>) -> Result<(), EvidenceClientEr
     // Ties the message below to the constant, so the constant cannot drift
     // from the number the message states.
     const _: () = assert!(MINIMUM_ASSERTION_LIFETIME_SECONDS == 1);
-    const _: () = assert!(MAXIMUM_ASSERTION_LIFETIME_SECONDS == 31_536_000);
+    const _: () = assert!(MAXIMUM_ASSERTION_LIFETIME_SECONDS == 315_360_000);
     if !(MINIMUM_ASSERTION_LIFETIME_SECONDS..=MAXIMUM_ASSERTION_LIFETIME_SECONDS)
         .contains(&spec.maximum_assertion_lifetime_seconds)
     {
         return Err(EvidenceClientError::configuration(
-            "the maximum assertion lifetime must be within 1..=31536000 seconds",
+            "the maximum assertion lifetime must be within 1..=315360000 seconds",
         ));
     }
 
@@ -1643,8 +1643,8 @@ mod tests {
             "a refusal says \"between one and sixteen of them\""
         );
         assert_eq!(
-            MAXIMUM_ASSERTION_LIFETIME_SECONDS, 31_536_000,
-            "a refusal says \"1..=31536000 seconds\""
+            MAXIMUM_ASSERTION_LIFETIME_SECONDS, 315_360_000,
+            "a refusal says \"1..=315360000 seconds\""
         );
         assert_eq!(
             MAXIMUM_CLOCK_SKEW_SECONDS, 300,

@@ -224,6 +224,46 @@ fn profile_creation_enforces_the_sdk_client_identifier_bound() {
 }
 
 #[test]
+fn profile_creation_accepts_an_assertion_lifetime_up_to_ten_years() {
+    let directory = tempfile::tempdir().unwrap();
+    for (seconds, accepted) in [(315_360_000_u64, true), (315_360_001, false)] {
+        let output = directory.path().join(format!("client-{seconds}.json"));
+        let result = command()
+            .args([
+                "client",
+                "profile",
+                "create",
+                "--base-url",
+                "https://evidence.example.test/",
+                "--client-id",
+                "client",
+                "--private-key-file",
+                "key.jwk",
+                "--client-assertion-audience",
+                ISSUER,
+                "--maximum-assertion-lifetime-seconds",
+                &seconds.to_string(),
+                "--output",
+            ])
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.success(), accepted, "lifetime {seconds}");
+        assert_eq!(output.exists(), accepted, "lifetime {seconds}");
+        if accepted {
+            registry_evidence_client::EvidenceClientProfile::from_file(&output)
+                .expect("accepted profile remains usable by the SDK");
+        } else {
+            assert!(
+                String::from_utf8_lossy(&result.stderr).contains("1..=315360000 seconds"),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+    }
+}
+
+#[test]
 fn profile_creation_refuses_invalid_expected_service_identities() {
     let directory = tempfile::tempdir().unwrap();
     for (name, option, value) in [
