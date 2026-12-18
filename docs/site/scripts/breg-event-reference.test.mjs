@@ -90,6 +90,10 @@ test('Proposal payload fields match the closed native schema and omit retired re
   assert.deepEqual(schema.then, { required: ['messageFrom'] });
   assert.deepEqual(schema.else, { not: { required: ['messageFrom'] } });
 
+  const fromBlockedReason = rows.find(([field]) => field === '`fromBlockedReason`');
+  assert.deepEqual(codeValues(fromBlockedReason[typeColumn]), schema.properties.fromBlockedReason.enum);
+  assert.deepEqual(schema.dependentSchemas, { fromBlockedReason: { properties: { transition: { const: 'blocked' } } } });
+
   const recordPayload = tables.find((table) => table.id === 'payload').rows.map((row) => row[0]);
   assert.ok(recordPayload.includes('`recordType`'));
   assert.ok(!recordPayload.includes('`entity`'));
