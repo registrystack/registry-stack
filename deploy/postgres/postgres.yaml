@@ -134,8 +134,6 @@ spec:
             - random_page_cost=1.1
             - -c
             - jit=off
-            - -c
-            - idle_in_transaction_session_timeout=60s
           env:
             - {name: PGDATA, value: /data/pgdata}
             - {name: POSTGRES_PASSWORD_FILE, value: /run/postgres-init/password}

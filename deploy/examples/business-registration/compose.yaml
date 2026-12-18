@@ -274,8 +274,6 @@ services:
       - random_page_cost=1.1
       - -c
       - jit=off
-      - -c
-      - idle_in_transaction_session_timeout=60s
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ${REFERENCE_CONFIG}/postgres:/run/postgres:ro
