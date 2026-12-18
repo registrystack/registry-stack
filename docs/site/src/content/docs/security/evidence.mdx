@@ -180,6 +180,10 @@ A credential from a requirement that declares `credentialStatus` carries a statu
 - **Unavailable is never valid**: the list token is verified with the credential's pinned keys (refusing a revoked `kid`) and must carry `typ` `statuslist+jwt`, `sub` equal to `uri`, `iat` and a current `exp`. Its size is bounded before parsing, and decompression stops at a fixed cap. Any failure leaves the status unavailable. Suspended and revoked are refused under every policy. Unavailable is refused unless the policy states `whenUnavailable: accept`, and the result then says `unavailable`.
 - **Client fetch bounds**: the clients fetch only an HTTPS list on the `iss` origin, with one `GET`, no access token, no redirect, no retry, no cache and at most `maximumListBytes`. The offline `evidence verify` and `verify-presentation` never fetch. They read only a list file the caller passes with `--status-list`.
 - **What a list reveals**: fetching a list tells its host that someone is checking some credential on it, not which one. The list itself shows how many of its entries are suspended or revoked, not whose.
+- **Issuing with status**: each credential's list entry is drawn at random and written in the same database transaction that signs it, so no credential leaves for an entry that was not committed. A ledger, deadline or commit failure answers 503, releases nothing and is audited with the category `credential-status`. A deployment without `credentialStatus` opens no database.
+- **What the ledger keeps**: keyed pseudonyms of the subject's selector values and of the holder key thumbprint, the status, revisions and times. It keeps no selector value, record identifier or raw thumbprint, and the status audit records name entries only by a keyed reference. A test searches every ledger row, the audit journal and the logs of an issuing journey for those values and finds none.
+- **The status database is a new dependency**: whoever can write the `evidence_status` schema can change any credential's status. Grant the runtime role only the tables of that schema, keep the migration role for startup, and restrict access to the database as you restrict the audit journal.
+- **The public list route**: `GET /status/v1/lists/{list-id}` needs no authentication, answers only whole lists, has its own rate limit, and offers no per-credential lookup.
 - **Long-lived credentials and key compromise**: an answer may be valid for up to ten years only when its requirement declares `credentialStatus`. Anything valid for more than one year must be withdrawable. A retired signing key stays published for as long as an answer it signed can be valid, so up to ten years. The same key signs the credentials and the status lists. Whoever holds a compromised key can sign a list that marks a withdrawn credential valid, as well as new credentials. Once the key is in the revoked set and verifiers add it to their revoked key IDs, every credential and list it signed fails verification. Reissue the credentials that are still needed under the new key.
 
 {/* Evidence: products/evidence/contracts/status-list-profile.yaml;
@@ -189,7 +193,10 @@ A credential from a requirement that declares `credentialStatus` carries a statu
     crates/registry-evidence-verifier/src/verifier/status_tests.rs;
     crates/registry-evidence-verifier/tests/status_list_conformance.rs;
     crates/registry-evidence-client/src/status.rs;
-    crates/registry-evidence-oid4vci/tests/inji_interoperability.rs, assert_signed_by_the_provider_not_the_delivery_host. */}
+    crates/registry-evidence-oid4vci/tests/inji_interoperability.rs, assert_signed_by_the_provider_not_the_delivery_host;
+    crates/registry-evidence/src/status_issuance_tests.rs;
+    crates/registry-evidence/src/status/issuance.rs, module documentation;
+    crates/registry-evidence/src/server.rs, status_list. */}
 
 ## Limits a deployment accepts
 
