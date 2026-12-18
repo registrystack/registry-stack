@@ -98,6 +98,10 @@ pub enum ObservationOutcome {
 pub struct SourceObservationTime(DateTime<Utc>);
 
 impl SourceObservationTime {
+    pub(crate) const fn new(instant: DateTime<Utc>) -> Self {
+        Self(instant)
+    }
+
     #[must_use]
     pub const fn instant(&self) -> DateTime<Utc> {
         self.0

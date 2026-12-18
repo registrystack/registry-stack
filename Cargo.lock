@@ -7081,6 +7081,7 @@ dependencies = [
  "http",
  "jsonschema",
  "jsonwebtoken",
+ "miniz_oxide 0.9.1",
  "p256",
  "proptest",
  "rand_core 0.6.4",

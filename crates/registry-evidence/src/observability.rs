@@ -370,6 +370,10 @@ pub(crate) struct Metrics {
     refusals: RefusalRecorder,
     /// The configured values a scope refusal's log line names.
     declared_scope: Option<DeclaredScope>,
+    /// The status list publisher whose staleness clock backs the
+    /// `evidence_credential_status_observation_age_seconds` gauge, sampled
+    /// on every render. `None` when credential status is not configured.
+    status_lists: Option<Arc<crate::status::StatusListPublisher>>,
 }
 
 impl Default for Metrics {
@@ -381,6 +385,7 @@ impl Default for Metrics {
             source_diagnostics: None,
             refusals: RefusalRecorder::new("evidence").expect(DECLARATION),
             declared_scope: None,
+            status_lists: None,
         }
     }
 }
@@ -428,6 +433,15 @@ impl Metrics {
     /// Name the configured values a scope refusal's log line carries.
     pub(crate) fn with_declared_scope(mut self, declared_scope: Option<DeclaredScope>) -> Self {
         self.declared_scope = declared_scope;
+        self
+    }
+
+    /// Publish the age of the status ledger's oldest source observation.
+    pub(crate) fn with_status_lists(
+        mut self,
+        status_lists: Option<Arc<crate::status::StatusListPublisher>>,
+    ) -> Self {
+        self.status_lists = status_lists;
         self
     }
 
@@ -519,6 +533,24 @@ impl Metrics {
         )
         .expect(DECLARATION);
         self.refusals.counter().write(&mut out).expect(DECLARATION);
+        if let Some(publisher) = &self.status_lists {
+            // One unlabeled series, present only while the staleness clock
+            // holds an observation.
+            out.header(
+                "evidence_credential_status_observation_age_seconds",
+                Some("Seconds since the oldest last successful source observation behind the published status lists."),
+                MetricKind::Gauge,
+            )
+            .expect(DECLARATION);
+            if let Some(age) = publisher.observation_age_seconds(chrono::Utc::now()) {
+                out.sample(
+                    "evidence_credential_status_observation_age_seconds",
+                    &[],
+                    age,
+                )
+                .expect(DECLARATION);
+            }
+        }
         if let Some(source_diagnostics) = &self.source_diagnostics {
             source_diagnostics.render(&mut out);
         }

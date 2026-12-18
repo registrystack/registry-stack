@@ -42,6 +42,7 @@ fs2.workspace = true
 http.workspace = true
 jsonschema.workspace = true
 jsonwebtoken.workspace = true
+miniz_oxide.workspace = true
 registry-adapter-core.workspace = true
 registry-adapter-engine = { workspace = true, features = ["sqlite-extract"] }
 registry-evidence-presentation = { workspace = true, optional = true }
@@ -118,6 +119,11 @@ required-features = ["postgres-test"]
 [[test]]
 name = "status_privacy"
 path = "tests/status_privacy.rs"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "status_publication"
+path = "tests/status_publication.rs"
 required-features = ["postgres-test"]
 
 [[bench]]

@@ -2828,6 +2828,9 @@ pub const DEFAULT_LIST_MAXIMUM_AGE_DAYS: u32 = 30;
 pub const DEFAULT_PUBLICATION_INTERVAL_SECONDS: u32 = 300;
 /// The default validity of a published status list.
 pub const DEFAULT_LIST_LIFETIME_SECONDS: u32 = 86_400;
+/// The default time after the oldest last successful source observation at
+/// which a published status list stops being valid.
+pub const DEFAULT_STALENESS_BOUND_HOURS: u32 = 36;
 /// The most earlier versions one status key ring may retain.
 pub const MAXIMUM_RETAINED_STATUS_KEYS: usize = 8;
 pub const RUNTIME_CREDENTIAL_STATUS_CODE: &str = "evidence.runtime.invalid-credential-status";
@@ -2849,6 +2852,8 @@ pub struct CredentialStatusRuntimeConfig {
     pub publication_interval_seconds: BoundedU32<60, 3600>,
     #[serde(default = "default_list_lifetime_seconds")]
     pub list_lifetime_seconds: BoundedU32<120, 604_800>,
+    #[serde(default = "default_staleness_bound_hours")]
+    pub staleness_bound_hours: BoundedU32<1, 720>,
 }
 
 /// One status key ring: the current key, used for every write, and earlier
@@ -2892,6 +2897,11 @@ fn default_publication_interval_seconds() -> BoundedU32<60, 3600> {
 
 fn default_list_lifetime_seconds() -> BoundedU32<120, 604_800> {
     BoundedU32::new(DEFAULT_LIST_LIFETIME_SECONDS).expect("the list lifetime default is in bounds")
+}
+
+fn default_staleness_bound_hours() -> BoundedU32<1, 720> {
+    BoundedU32::new(DEFAULT_STALENESS_BOUND_HOURS)
+        .expect("the staleness bound default is in bounds")
 }
 
 /// The shared database block in the form it is written. The platform block
@@ -15481,6 +15491,7 @@ outboundTls:
             assert_eq!(status.list_maximum_age_days.get(), 30);
             assert_eq!(status.publication_interval_seconds.get(), 300);
             assert_eq!(status.list_lifetime_seconds.get(), 86_400);
+            assert_eq!(status.staleness_bound_hours.get(), 36);
             assert!(!status.plaintext_database());
             assert!(runtime_contract_validator()
                 .is_valid(&bundle_contract_instance(document.as_bytes())));
@@ -15534,6 +15545,29 @@ outboundTls:
                 "{STATUS_BLOCK}  publicationIntervalSeconds: 600\n  listLifetimeSeconds: 1200\n"
             );
             assert!(findings_of(&exact).is_empty());
+        }
+
+        #[test]
+        fn the_staleness_bound_reads_inside_its_range_and_refuses_outside_it() {
+            for hours in [1, 720] {
+                let document =
+                    runtime_with(&format!("{STATUS_BLOCK}  stalenessBoundHours: {hours}\n"));
+                let runtime = RuntimeConfig::parse_yaml(document.as_bytes()).unwrap();
+                let status = runtime.credential_status.as_ref().unwrap();
+                assert_eq!(status.staleness_bound_hours.get(), hours);
+                assert!(runtime_contract_validator()
+                    .is_valid(&bundle_contract_instance(document.as_bytes())));
+            }
+            for hours in [0, 721] {
+                let document =
+                    runtime_with(&format!("{STATUS_BLOCK}  stalenessBoundHours: {hours}\n"));
+                assert!(
+                    RuntimeConfig::parse_yaml(document.as_bytes()).is_err(),
+                    "{hours} is refused"
+                );
+                assert!(!runtime_contract_validator()
+                    .is_valid(&bundle_contract_instance(document.as_bytes())));
+            }
         }
 
         fn findings_of(block: &str) -> Vec<RuntimeFinding> {

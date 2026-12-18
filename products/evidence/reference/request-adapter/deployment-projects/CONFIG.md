@@ -1675,6 +1675,7 @@ credentialStatus.pseudonymKeys.retained[]
 credentialStatus.pseudonymKeys.retained[].keyRef
 credentialStatus.pseudonymKeys.retained[].version
 credentialStatus.publicationIntervalSeconds
+credentialStatus.stalenessBoundHours
 kind
 listener
 listener.bind

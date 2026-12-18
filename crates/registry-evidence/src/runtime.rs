@@ -76,6 +76,7 @@ use crate::{
         ResolvedSubjectScope,
     },
     signing::{EvidenceSigner, EvidenceSigningError},
+    status::{PublicationReport, StatusError, StatusListPublisher},
     EVIDENCE_DEFINITIONS_SCHEMA_V1, EVIDENCE_JWS_MEDIA_TYPE, EVIDENCE_REQUEST_BATCH_MEDIA_TYPE,
     EVIDENCE_REQUEST_BATCH_SCHEMA_V1, EVIDENCE_SD_JWT_VC_BATCH_MEDIA_TYPE,
     EVIDENCE_SD_JWT_VC_MEDIA_TYPE, EVIDENCE_UNSIGNED_ENVELOPE_SCHEMA_V1,
@@ -559,6 +560,10 @@ pub struct EvidenceRuntime {
     subject_binding_secret: ProtectedSecret,
     rate_limiter: Arc<EvidenceRateLimiter>,
     source_diagnostics: Arc<SourceDiagnostics>,
+    /// The status list publisher, attached by the startup that opens the
+    /// status ledger. The public list route and the credential status
+    /// readiness member exist only when it is attached.
+    status_lists: Option<Arc<StatusListPublisher>>,
 }
 
 #[async_trait]
@@ -934,7 +939,40 @@ impl EvidenceRuntime {
             subject_binding_secret: startup.material.subject_binding_secret,
             rate_limiter: Arc::new(startup.rate_limiter),
             source_diagnostics: startup.source_diagnostics,
+            status_lists: None,
         })
+    }
+
+    /// Attach the status list publisher. Startup attaches it exactly when
+    /// the runtime file configures `credentialStatus`.
+    pub fn attach_status_lists(&mut self, publisher: Arc<StatusListPublisher>) {
+        self.status_lists = Some(publisher);
+    }
+
+    /// The attached status list publisher, if any.
+    pub fn status_lists(&self) -> Option<&Arc<StatusListPublisher>> {
+        self.status_lists.as_ref()
+    }
+
+    /// Publish every status list once, signed with this runtime's active
+    /// key. `None` when no publisher is attached.
+    pub async fn publish_status_lists(
+        &self,
+        now: chrono::DateTime<Utc>,
+    ) -> Option<Result<PublicationReport, StatusError>> {
+        let publisher = self.status_lists.as_ref()?;
+        Some(publisher.publish_all(&self.signer, now).await)
+    }
+
+    /// Run the status list publication task until `shutdown` completes.
+    /// Returns at once when no publisher is attached.
+    pub async fn run_status_list_publication<F>(&self, shutdown: F)
+    where
+        F: std::future::Future<Output = ()>,
+    {
+        if let Some(publisher) = &self.status_lists {
+            publisher.run(&self.signer, shutdown).await;
+        }
     }
 
     pub fn bundle(&self) -> &Bundle {

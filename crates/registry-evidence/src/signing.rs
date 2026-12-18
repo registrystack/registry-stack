@@ -3,6 +3,7 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use registry_evidence_verifier::status_list::STATUS_LIST_JWT_TYP;
 use registry_platform_crypto::{
     verify, KeyReadiness, PublicJwk, SigningAlgorithm, SigningError as ProviderSigningError,
     SigningProvider,
@@ -58,6 +59,17 @@ pub enum EvidenceSigningError {
 /// the platform chain policy allows, and one shipped trust anchor.
 pub fn maximum_certificate_chain_length() -> usize {
     usize::from(ChainPolicy::default().max_path_length) + 2
+}
+
+/// The protected header of a Status List Token (status-list-profile.yaml,
+/// token header): `x5c` exactly when the credential signer is certified.
+#[derive(Debug, Serialize)]
+struct StatusListHeader<'a> {
+    alg: &'static str,
+    kid: &'a str,
+    typ: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    x5c: Option<Vec<String>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -286,6 +298,47 @@ impl EvidenceSigner {
                     EvidenceSigningError::Provider(_)
                     | EvidenceSigningError::SdJwtVc(SdJwtError::Signing(_) | SdJwtError::Crypto(_)),
                 ) => O::Signing,
+                Err(_) => O::Serialization,
+            });
+        }
+        result
+    }
+
+    /// Sign one Status List Token as a compact JWS with the active key the
+    /// SD-JWT VC path uses, its `kid`, and its certificate chain as `x5c`
+    /// when one is configured.
+    pub async fn sign_status_list(
+        &self,
+        claims: &crate::status::StatusListClaims,
+    ) -> Result<String, EvidenceSigningError> {
+        let observation = self.metrics.as_ref().map(|metrics| metrics.start());
+        let result = async {
+            let header = serde_json::to_vec(&StatusListHeader {
+                alg: "ES256",
+                kid: self.provider.key_id(),
+                typ: STATUS_LIST_JWT_TYP,
+                x5c: self.certificate_chain(),
+            })
+            .map_err(EvidenceSigningError::HeaderSerialization)?;
+            let payload =
+                serde_json::to_vec(claims).map_err(EvidenceSigningError::PayloadSerialization)?;
+            let signing_input = format!(
+                "{}.{}",
+                URL_SAFE_NO_PAD.encode(header),
+                URL_SAFE_NO_PAD.encode(payload)
+            );
+            let signature = self.provider.sign(signing_input.as_bytes()).await?;
+            Ok(format!(
+                "{signing_input}.{}",
+                URL_SAFE_NO_PAD.encode(signature)
+            ))
+        }
+        .await;
+        if let Some(observation) = observation {
+            use crate::observability::DependencyOutcome as O;
+            observation.complete(match &result {
+                Ok(_) => O::Success,
+                Err(EvidenceSigningError::Provider(_)) => O::Signing,
                 Err(_) => O::Serialization,
             });
         }
@@ -1041,6 +1094,78 @@ mod tests {
                 error.to_string(),
                 "the signing certificate chain is longer than the chain policy allows"
             );
+        }
+
+        fn status_list_claims() -> crate::status::StatusListClaims {
+            crate::status::StatusListClaims {
+                iss: ISSUER.to_owned(),
+                sub: format!("{ISSUER}/status/v1/lists/AAAAAAAAAAAAAAAAAAAAAA"),
+                iat: now(),
+                exp: now() + DAY,
+                ttl: 300,
+                status_list: crate::status::StatusListClaim {
+                    bits: 2,
+                    lst: "eNoDAAAAAAE".to_owned(),
+                },
+            }
+        }
+
+        #[tokio::test]
+        async fn a_status_list_token_carries_the_credential_kid_and_no_x5c_without_a_chain() {
+            let signer = signer().await;
+            let token = signer
+                .sign_status_list(&status_list_claims())
+                .await
+                .expect("the list signs");
+            assert_eq!(
+                header_of(&token),
+                serde_json::json!({"alg": "ES256", "kid": KEY_ID, "typ": "statuslist+jwt"})
+            );
+            let mut segments = token.split('.');
+            let (header, payload, signature) = (
+                segments.next().unwrap(),
+                segments.next().unwrap(),
+                segments.next().unwrap(),
+            );
+            assert!(
+                segments.next().is_none(),
+                "a compact JWS has three segments"
+            );
+            let claims: serde_json::Value =
+                serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap();
+            assert_eq!(claims, serde_json::to_value(status_list_claims()).unwrap());
+            verify(
+                format!("{header}.{payload}").as_bytes(),
+                &URL_SAFE_NO_PAD.decode(signature).unwrap(),
+                &signer.public_jwk(),
+            )
+            .expect("the signature verifies under the credential key");
+        }
+
+        #[tokio::test]
+        async fn a_status_list_token_carries_the_credential_x5c_when_the_signer_is_certified() {
+            let pki = pki(now());
+            let x5c = chain_certifying_the_signer(&pki, ISSUER);
+            let signer = signer()
+                .await
+                .with_certificate_chain(parsed(&x5c), now())
+                .expect("binds");
+            let token = signer
+                .sign_status_list(&status_list_claims())
+                .await
+                .expect("the list signs");
+            assert_eq!(
+                header_of(&token),
+                serde_json::json!({
+                    "alg": "ES256",
+                    "kid": KEY_ID,
+                    "typ": "statuslist+jwt",
+                    "x5c": x5c
+                })
+            );
+            let credential = signer.sign_sd_jwt_vc(input()).await.expect("signs");
+            assert_eq!(header_of(&credential)["x5c"], header_of(&token)["x5c"]);
+            assert_eq!(header_of(&credential)["kid"], header_of(&token)["kid"]);
         }
     }
 }
