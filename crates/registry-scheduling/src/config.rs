@@ -28,8 +28,8 @@ use registry_platform_config::{
 pub use registry_platform_config::{
     AuditKeyConfig, DatabaseConfig, EnvironmentSecretProviderConfig, FileSecretProviderConfig,
     JwksSource, ListenerNetworkExposure, MetricsListenerConfig, OidcIssuerConfig, PackageConfig,
-    PrivateListenerConfig as ListenerConfig, SecretProvidersConfig, TaskGrantStatusConfig,
-    TlsTermination, UrlHookDestinationConfig,
+    PooledDatabaseConfig, PrivateListenerConfig as ListenerConfig, SecretProvidersConfig,
+    TaskGrantStatusConfig, TlsTermination, UrlHookDestinationConfig,
 };
 use registry_platform_httputil::destination::{
     validate_fixed_destination_path, EventDestinationPolicy, EventDestinationRequestTemplate,
@@ -207,7 +207,7 @@ pub struct RuntimeConfig {
     #[serde(default)]
     pub metrics_listener: Option<MetricsListenerConfig>,
     pub secret_providers: SecretProvidersConfig,
-    pub database: DatabaseConfig,
+    pub database: PooledDatabaseConfig,
     pub authentication: AuthenticationConfig,
     /// How a task grant is checked before capacity work: a list of the task
     /// authorities whose fresh grant status every commitment and replay

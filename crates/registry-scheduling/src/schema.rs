@@ -297,9 +297,9 @@ mod tests {
         );
         for property in ["runtimeUrlRef", "migrationUrlRef", "caBundleRef"] {
             assert_eq!(
-                document["$defs"]["DatabaseConfig"]["properties"][property]["$ref"],
+                document["$defs"]["PooledDatabaseConfig"]["properties"][property]["$ref"],
                 "#/$defs/SecretReference",
-                "DatabaseConfig.{property} must be a secret reference"
+                "PooledDatabaseConfig.{property} must be a secret reference"
             );
         }
         for definition in [

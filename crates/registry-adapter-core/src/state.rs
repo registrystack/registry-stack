@@ -14,7 +14,7 @@
 
 use std::fmt;
 
-use registry_platform_config::DatabaseConfig;
+use registry_platform_config::PooledDatabaseConfig;
 
 use crate::profile::AdapterProfile;
 
@@ -39,7 +39,7 @@ impl StateNeeds {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DatabaseUse<'a> {
     /// The deployment keeps state in the declared database.
-    Used(&'a DatabaseConfig),
+    Used(&'a PooledDatabaseConfig),
     /// The deployment keeps no state and declares no database.
     NotDeclared,
     /// The deployment keeps no state, so the declared database is unused.
@@ -49,7 +49,7 @@ pub enum DatabaseUse<'a> {
 impl<'a> DatabaseUse<'a> {
     /// The database the deployment connects to, if any.
     #[must_use]
-    pub const fn used(self) -> Option<&'a DatabaseConfig> {
+    pub const fn used(self) -> Option<&'a PooledDatabaseConfig> {
         match self {
             Self::Used(database) => Some(database),
             Self::NotDeclared | Self::DeclaredUnused => None,
@@ -118,7 +118,7 @@ pub const DATABASE_UNUSED_NOTE: &str = "declared but unused: the project serves 
 /// [`DatabaseRequired`] when the deployment keeps state and declares no
 /// database, naming why it needs one. A served write is named first.
 pub fn database_use(
-    declared: Option<&DatabaseConfig>,
+    declared: Option<&PooledDatabaseConfig>,
     needs: StateNeeds,
 ) -> Result<DatabaseUse<'_>, DatabaseRequired> {
     match (declared, needs.keeps_state()) {
@@ -148,7 +148,7 @@ pub fn serves_write<'a>(
 mod tests {
     use super::*;
 
-    fn database() -> DatabaseConfig {
+    fn database() -> PooledDatabaseConfig {
         serde_json::from_str(
             r#"{"runtimeUrlRef": "secret:env/DB_RUNTIME", "migrationUrlRef": "secret:env/DB_MIGRATION"}"#,
         )

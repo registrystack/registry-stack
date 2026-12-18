@@ -5143,7 +5143,12 @@ async fn the_erasure_status_counts_grace_due_and_dead_lettered() {
     let config =
         RuntimeConfig::load_with_posture(&deployment.runtime, support::TEST_POSTURE).unwrap();
     let secrets = Arc::new(config.secret_resolver().unwrap());
-    let store = PostgresStore::connect_runtime(&config.database, None, &secrets).unwrap();
+    let store = PostgresStore::connect_runtime(
+        &config.database.as_database_config(),
+        config.database.pool.as_ref(),
+        &secrets,
+    )
+    .unwrap();
     assert_eq!(
         erasure_status(&store, Erasure::Paused).await.unwrap(),
         ErasureStatus {

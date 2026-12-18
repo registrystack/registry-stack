@@ -726,7 +726,8 @@ mod tests {
             serde_json::from_str(&documents().unwrap()["runtime.v1alpha1.schema.json"]).unwrap();
         let definitions = runtime["$defs"].as_object().unwrap();
         for embedded in [
-            "DatabaseConfig",
+            "PooledDatabaseConfig",
+            "DatabasePoolConfig",
             "ListenerConfig",
             "AccessTokenType",
             "ScopeClaimName",

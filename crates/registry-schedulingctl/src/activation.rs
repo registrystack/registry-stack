@@ -98,7 +98,7 @@ fn operator_runtime() -> Result<tokio::runtime::Runtime> {
 
 fn connect_runtime(loaded: &Loaded) -> Result<PostgresStore> {
     PostgresStore::connect_runtime(
-        &loaded.config.database,
+        &loaded.config.database.as_database_config(),
         &loaded.resolver,
         loaded.config.development_witness(),
     )
@@ -430,7 +430,7 @@ fn apply_audited(
     let loaded = load(config_path, declared)?;
     let runtime_store = connect_runtime(&loaded)?;
     let store = PostgresStore::connect_migration(
-        &loaded.config.database,
+        &loaded.config.database.as_database_config(),
         &loaded.resolver,
         loaded.config.development_witness(),
     )

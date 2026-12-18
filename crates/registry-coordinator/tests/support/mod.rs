@@ -83,11 +83,12 @@ pub fn config(
             file: Some(FileSecretProviderConfig::new(root.to_path_buf())),
             environment: Some(EnvironmentSecretProviderConfig {}),
         },
-        database: registry_platform_config::DatabaseConfig {
+        database: registry_platform_config::PooledDatabaseConfig {
             runtime_url_ref: "secret:env/COORDINATOR_TEST_DATABASE_URL".into(),
             migration_url_ref: "secret:env/COORDINATOR_TEST_DATABASE_URL".into(),
             ca_bundle_ref: None,
             transport: None,
+            pool: None,
         },
         namespace: format!("coordinator_{}", uuid::Uuid::new_v4().simple()),
         connections: BTreeMap::from([

@@ -116,7 +116,7 @@ pub(crate) fn load(
         migration_url,
         runtime_url,
         ca_pem,
-        transport: provision_transport(&config.database),
+        transport: provision_transport(&config.database.as_database_config()),
         explicit_settings: config.posture_report().explicit_setting_notices(),
     })
 }

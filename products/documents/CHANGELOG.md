@@ -12,7 +12,9 @@
   `documents_versions (document_id)` for the custodian quota sum at
   reservation. The migration runs under a 5-second transaction
   `lock_timeout` and updates every finalized `documents_versions` row inside
-  the `documentsctl apply` transaction. On upgrade, run `documentsctl apply` even if
+  the `documentsctl apply` transaction. The 5 second `lock_timeout` bounds the
+  wait for each lock, not the upgrade; writes to these tables wait while the
+  indexes build, so apply in a quiet window. On upgrade, run `documentsctl apply` even if
   the package digest is unchanged and confirm schema version `104` with
   `documentsctl status` before restarting.
 - The startup verifier binding sweep re-arms and cancels verification jobs in

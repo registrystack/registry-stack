@@ -21,7 +21,7 @@ use registry_platform_audit::{
 };
 use registry_platform_config::{
     AuditKeyConfig, CallContextVerifierConfig, CallerIssuerCore, CallerIssuerEntry, CallerIssuers,
-    ClientList, DatabaseConfig, ListenerConfig, MetricsListenerConfig, RemovedKey,
+    ClientList, ListenerConfig, MetricsListenerConfig, PooledDatabaseConfig, RemovedKey,
     SecretProvidersConfig, REMOVED_DATABASE_TEST_ONLY_PLAINTEXT,
 };
 use registry_platform_yaml::{
@@ -498,7 +498,7 @@ pub struct AdapterRuntimeConfig {
     /// custody, asynchronous and resumable writes, or the payment module. A
     /// project that serves only reads omits it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub database: Option<DatabaseConfig>,
+    pub database: Option<PooledDatabaseConfig>,
     /// The OIDC issuer set that authenticates facade and payment callers.
     /// All entries name the audience the effective contract publishes.
     pub oidc: AdapterOidc,

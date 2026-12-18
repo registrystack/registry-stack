@@ -29,8 +29,8 @@ use registry_platform_config::{
 pub use registry_platform_config::{
     AdmittedClients, AttachmentVerifierConfig, AuditKeyConfig, DatabaseConfig,
     MetricsListenerConfig, ObjectStorageConfig, PackageClients, PackageClientsError, PackageConfig,
-    PrivateListenerConfig as ListenerConfig, SecretProvidersConfig, TlsTermination,
-    UrlHookDestinationConfig,
+    PooledDatabaseConfig, PrivateListenerConfig as ListenerConfig, SecretProvidersConfig,
+    TlsTermination, UrlHookDestinationConfig,
 };
 use registry_platform_hooks::delivery::{
     check_url_hook_destination, check_url_hook_destination_file,
@@ -172,7 +172,7 @@ pub struct RuntimeConfig {
     #[serde(default)]
     pub metrics_listener: Option<MetricsListenerConfig>,
     pub secret_providers: SecretProvidersConfig,
-    pub database: DatabaseConfig,
+    pub database: PooledDatabaseConfig,
     pub authentication: AuthenticationConfig,
     /// Register bindings for the policies that declare representation.
     #[serde(default)]

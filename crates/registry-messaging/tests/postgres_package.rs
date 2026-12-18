@@ -933,10 +933,10 @@ async fn split_role_activation_binds_identity_and_withholds_both_ledgers() {
 
     let secrets = config.secret_resolver().expect("secrets");
     let runtime = PostgresStore::connect_runtime(
-        &config.database,
+        &config.database.as_database_config(),
         &secrets,
         config.development_witness(),
-        None,
+        config.database.pool.as_ref(),
     )
     .expect("runtime store");
     registry_messaging::activation::check_runtime(
@@ -1044,10 +1044,10 @@ async fn startup_names_unreadable_schema_before_reading_migrations() {
         .await
         .expect("split-role apply");
     let runtime = PostgresStore::connect_runtime(
-        &config.database,
+        &config.database.as_database_config(),
         &config.secret_resolver().unwrap(),
         config.development_witness(),
-        None,
+        config.database.pool.as_ref(),
     )
     .expect("runtime store");
     for denial in [
@@ -1180,10 +1180,10 @@ async fn reapplying_the_active_package_over_stale_grants_records_the_repair() {
 
     let secrets = config.secret_resolver().expect("secrets");
     let runtime = PostgresStore::connect_runtime(
-        &config.database,
+        &config.database.as_database_config(),
         &secrets,
         config.development_witness(),
-        None,
+        config.database.pool.as_ref(),
     )
     .expect("runtime store");
     registry_messaging::activation::check_runtime(

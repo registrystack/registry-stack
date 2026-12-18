@@ -24,9 +24,12 @@ pub fn undelivered(config_path: &Path, limit: i64, declared: DeclaredPosture) ->
         fs::canonicalize(config_path).context("resolving the Scheduling runtime configuration")?;
     let config = crate::project::load_runtime_config(&config_path, declared)?;
     let resolver = crate::records::secret_resolver(&config)?;
-    let store =
-        PostgresStore::connect_runtime(&config.database, &resolver, config.development_witness())
-            .context("the Scheduling runtime database configuration is invalid")?;
+    let store = PostgresStore::connect_runtime(
+        &config.database.as_database_config(),
+        &resolver,
+        config.development_witness(),
+    )
+    .context("the Scheduling runtime database configuration is invalid")?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

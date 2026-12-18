@@ -4,9 +4,9 @@
 use crate::{CoordinatorError, Result};
 use registry_breg_client::BRegRecordOptions;
 use registry_platform_config::{
-    DatabaseConfig, DeclaredPosture, DevelopmentWitness, Posture, PostureReport, PostureSource,
-    RemovedKey, RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck, SecretProvider,
-    SecretProvidersConfig, SecretReference, REMOVED_DATABASE_TEST_ONLY_PLAINTEXT,
+    DeclaredPosture, DevelopmentWitness, PooledDatabaseConfig, Posture, PostureReport,
+    PostureSource, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck,
+    SecretProvider, SecretProvidersConfig, SecretReference, REMOVED_DATABASE_TEST_ONLY_PLAINTEXT,
 };
 use registry_platform_httputil::{
     valid_resource_uri, valid_scope_token, validate_requested_scopes, ServiceBaseUrl,
@@ -635,7 +635,7 @@ pub struct RuntimeConfig {
     pub event_sources: BTreeMap<String, crate::event_trigger::EventSourceConfig>,
     pub secret_providers: SecretProvidersConfig,
     #[serde(serialize_with = "serialize_database")]
-    pub database: DatabaseConfig,
+    pub database: PooledDatabaseConfig,
     #[cfg_attr(feature="schema", schemars(extend("pattern"="^coordinator_[a-z0-9_]*$", "maxLength"=60)))]
     pub namespace: String,
     /// Stricter deployment spacing for every product completion observation.
@@ -1974,7 +1974,7 @@ fn refuse_null(schema: &mut serde_json::Value) {
 }
 
 fn serialize_database<S: serde::Serializer>(
-    database: &DatabaseConfig,
+    database: &PooledDatabaseConfig,
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
     use serde::ser::SerializeMap;
@@ -1986,6 +1986,9 @@ fn serialize_database<S: serde::Serializer>(
     }
     if let Some(transport) = &database.transport {
         map.serialize_entry("transport", transport)?;
+    }
+    if let Some(pool) = &database.pool {
+        map.serialize_entry("pool", pool)?;
     }
     map.end()
 }
