@@ -321,7 +321,7 @@ export async function statisticsBreg() {
   }
   const headers = [releaseHeader('2026-Q1', 1), releaseHeader('2026-Q1', 2, { withdrawn: true }), releaseHeader('2026-Q2', 1)]
   const problem = (response, status, code) => response.writeHead(status, { 'content-type': 'application/problem+json' })
-    .end(JSON.stringify({ type: 'https://id.registrystack.org/problems/breg/' + code, title: code, status, code }))
+    .end(JSON.stringify({ type: 'https://id.registrystack.org/problems/registry-breg/' + code.replace('.', '/'), title: code, status, code }))
   const send = (response, body) => response.writeHead(200, {
     'content-type': 'application/json', etag: '"' + createHash('sha256').update(body).digest('hex').slice(0, 16) + '"',
     'repr-digest': 'sha-256=:' + createHash('sha256').update(body).digest('base64') + ':',
@@ -348,8 +348,8 @@ export async function statisticsBreg() {
     const released = new RegExp('^' + base + '/releases/([0-9Q-]+)/versions/([0-9]+)$', 'u').exec(url.pathname)
     if (released) {
       const [, period, version] = released
-      if (period === '2026-Q1' && version === '2') problem(response, 410, 'statistics.release-withdrawn')
-      else if (version !== '1' || !Object.hasOwn(sizes, period)) problem(response, 404, 'statistics.release-not-found')
+      if (period === '2026-Q1' && version === '2') problem(response, 410, 'statistical-dataset.version-withdrawn')
+      else if (version !== '1' || !Object.hasOwn(sizes, period)) problem(response, 404, 'resource.not-found')
       else send(response, documentFor(period, { version: 1 }))
       return
     }
@@ -358,7 +358,7 @@ export async function statisticsBreg() {
       send(response, documentFor(url.searchParams.get('from'), { exact: profile }))
       return
     }
-    problem(response, 404, 'not-found')
+    problem(response, 404, 'resource.not-found')
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   return {
