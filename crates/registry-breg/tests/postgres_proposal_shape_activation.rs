@@ -774,7 +774,7 @@ mod shape_package {
                 }
             }
             let descriptor = ReviewedMigrationDescriptor { id, change_class: change.class,
-                covers: vec![ReviewedChangeCover::from(change)], in_flight: Vec::new(), recovery: ReviewedMigrationRecovery::ExactTargetResume,
+                covers: vec![ReviewedChangeCover::from(change)], open_work: Vec::new(), recovery: ReviewedMigrationRecovery::ExactTargetResume,
                 lock_timeout_ms: 2000, statement_timeout_ms: 10000, steps, pre_assertions: assertions.iter().take(1).cloned().collect(), post_assertions: assertions.iter().skip(1).cloned().collect(),
                 rehearsal_receipt_path: format!("{base}/rehearsal.json"),
                 backup_binding_path: (change.class == CompiledRegistryChangeClass::DestructiveOrIrreversible).then(|| format!("{base}/backup.json")), history: None };

@@ -16,12 +16,12 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use registry_breg::migration_plan::in_flight::{
-    classify_in_flight, review_authority_absent_warning, InFlightDecision, InFlightRefusal,
+use registry_breg::migration_plan::open_work::{
+    classify_open_work, review_authority_absent_warning, OpenWorkDecision, OpenWorkRefusal,
 };
 use registry_breg::migration_plan::{
     covers_are_metadata_only, read_migration_descriptor, read_rehearsal_receipt,
-    rehearsed_plan_digest, InFlightMode, InFlightStatement, MigrationRehearsalReceipt,
+    rehearsed_plan_digest, MigrationRehearsalReceipt, OpenWorkMode, OpenWorkStatement,
     ReviewedChangeCover, ReviewedMigrationDescriptor, ReviewedMigrationRecovery,
 };
 use registry_breg::package::{CompiledRegistryChange, CompiledRegistryChangeClass};
@@ -57,8 +57,8 @@ pub(crate) struct DraftRequest<'a> {
 pub(crate) struct Drafted {
     pub directory: String,
     pub covers: Vec<ReviewedChangeCover>,
-    /// Proposal Actions whose `inFlight` mode the author must choose.
-    pub in_flight_to_choose: Vec<String>,
+    /// Proposal Actions whose `openWork` mode the author must choose.
+    pub open_work_to_choose: Vec<String>,
     /// Authoring warnings about open Proposals activation would block.
     pub warnings: Vec<registry_platform_yaml::Diagnostic>,
     pub plan_digest: String,
@@ -147,7 +147,7 @@ pub(crate) fn run(
         baseline.package_digest(),
     );
     let covers = plan_covers(&changes.changes).map_err(|refusal| cover_failure(&refusal))?;
-    let (in_flight, warnings) = in_flight_placeholders(classify_in_flight(
+    let (open_work, warnings) = open_work_placeholders(classify_open_work(
         baseline.migration_baseline(),
         &compiled,
         &changes.changes,
@@ -190,7 +190,7 @@ pub(crate) fn run(
         &module,
         &id,
         &covers,
-        &in_flight,
+        &open_work,
         &Measured {
             prior_package_digest: baseline.package_digest(),
             prior_schema_fingerprint: baseline.schema_fingerprint(),
@@ -212,7 +212,7 @@ pub(crate) fn run(
     Ok(Drafted {
         directory: relative_directory(&module, &id),
         covers,
-        in_flight_to_choose: in_flight
+        open_work_to_choose: open_work
             .iter()
             .map(|statement| statement.action.clone())
             .collect(),
@@ -290,24 +290,24 @@ fn plan_covers(
 /// One placeholder statement for every Proposal Action whose change needs a
 /// statement, so the author chooses each mode and none is assumed, and the
 /// warnings for Actions activation would block.
-fn in_flight_placeholders(
-    decisions: std::collections::BTreeMap<String, InFlightDecision>,
+fn open_work_placeholders(
+    decisions: std::collections::BTreeMap<String, OpenWorkDecision>,
 ) -> (
-    Vec<InFlightStatement>,
+    Vec<OpenWorkStatement>,
     Vec<registry_platform_yaml::Diagnostic>,
 ) {
     let mut statements = Vec::new();
     let mut warnings = Vec::new();
     for (action, decision) in decisions {
         match decision {
-            InFlightDecision::Refused(InFlightRefusal::StatementRequired { .. }) => {
-                statements.push(InFlightStatement {
+            OpenWorkDecision::Refused(OpenWorkRefusal::StatementRequired { .. }) => {
+                statements.push(OpenWorkStatement {
                     action,
-                    mode: InFlightMode::ChooseCarryOrSupersede,
+                    mode: OpenWorkMode::ChooseContinueOrResubmit,
                     revisions: None,
                 });
             }
-            InFlightDecision::BlockReviewAuthorityAbsent { authority } => {
+            OpenWorkDecision::BlockReviewAuthorityAbsent { authority } => {
                 warnings.push(review_authority_absent_warning(&action, &authority));
             }
             _ => {}
@@ -353,7 +353,7 @@ fn build_documents(
     module: &str,
     id: &str,
     covers: &[ReviewedChangeCover],
-    in_flight: &[InFlightStatement],
+    open_work: &[OpenWorkStatement],
     measured: &Measured<'_>,
 ) -> Result<Documents, String> {
     let directory = relative_directory(module, id);
@@ -361,7 +361,7 @@ fn build_documents(
         id: id.to_owned(),
         change_class: CompiledRegistryChangeClass::AccessOrDisclosureChange,
         covers: covers.to_vec(),
-        in_flight: in_flight.to_vec(),
+        open_work: open_work.to_vec(),
         recovery: ReviewedMigrationRecovery::ExactTargetResume,
         lock_timeout_ms: LOCK_TIMEOUT_MILLISECONDS,
         statement_timeout_ms: STATEMENT_TIMEOUT_MILLISECONDS,
@@ -660,11 +660,11 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_writes_an_unchosen_in_flight_placeholder_the_receipt_does_not_bind() {
+    fn a_draft_writes_an_unchosen_open_work_placeholder_the_receipt_does_not_bind() {
         let covers = plan_covers(&[access_change("alpha")]).expect("draftable");
-        let placeholder = [InFlightStatement {
+        let placeholder = [OpenWorkStatement {
             action: "correct-name".to_owned(),
-            mode: InFlightMode::ChooseCarryOrSupersede,
+            mode: OpenWorkMode::ChooseContinueOrResubmit,
             revisions: None,
         }];
         let documents = build_documents("core", "widen", &covers, &placeholder, &measured())
@@ -672,11 +672,11 @@ mod tests {
         let mut descriptor: serde_json::Value =
             serde_json::from_slice(&documents.descriptor).expect("descriptor is JSON");
         assert_eq!(
-            descriptor["inFlight"],
-            serde_json::json!([{"action": "correct-name", "mode": "choose-carry-or-supersede"}])
+            descriptor["openWork"],
+            serde_json::json!([{"action": "correct-name", "mode": "choose-continue-or-resubmit"}])
         );
         // Choosing the mode after the rehearsal keeps the receipt valid.
-        descriptor["inFlight"][0]["mode"] = serde_json::json!("carry");
+        descriptor["openWork"][0]["mode"] = serde_json::json!("continue");
         assert_eq!(
             rehearsed_plan_digest(descriptor.clone()).expect("digests"),
             documents.plan_digest
@@ -684,7 +684,7 @@ mod tests {
         descriptor
             .as_object_mut()
             .expect("descriptor is an object")
-            .remove("inFlight");
+            .remove("openWork");
         assert_eq!(
             documents.plan_digest,
             sha256_digest(&canonicalize_json(&descriptor).expect("canonicalizes")),

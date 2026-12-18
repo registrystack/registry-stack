@@ -4110,11 +4110,11 @@ fn reviewed_successor_inputs(
         descriptor_paths,
         files,
         statement_count,
-        in_flight,
+        open_work,
     } = reviewed;
     // Construction only: a package already built is rederived without this
     // check, so tightening it never refuses a sealed package.
-    refuse_in_flight_statements(baseline, compiled, &change_set.changes, &in_flight)?;
+    refuse_open_work_statements(baseline, compiled, &change_set.changes, &open_work)?;
     let plan = reviewed_successor_migration_plan(
         baseline,
         compiled,
@@ -4127,17 +4127,17 @@ fn reviewed_successor_inputs(
 }
 
 #[cfg(feature = "tooling")]
-fn refuse_in_flight_statements(
+fn refuse_open_work_statements(
     baseline: &CompiledRegistryMigrationBaseline,
     compiled: &CompiledRegistry,
     changes: &[CompiledRegistryChange],
-    statements: &[crate::migration_plan::InFlightStatement],
+    statements: &[crate::migration_plan::OpenWorkStatement],
 ) -> Result<()> {
-    use crate::migration_plan::in_flight::{classify_in_flight, InFlightDecision};
-    let refusals = classify_in_flight(baseline, compiled, changes, statements)
+    use crate::migration_plan::open_work::{classify_open_work, OpenWorkDecision};
+    let refusals = classify_open_work(baseline, compiled, changes, statements)
         .into_iter()
         .filter_map(|(action, decision)| match decision {
-            InFlightDecision::Refused(refusal) => Some((action, refusal)),
+            OpenWorkDecision::Refused(refusal) => Some((action, refusal)),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -4145,7 +4145,7 @@ fn refuse_in_flight_statements(
         Ok(())
     } else {
         Err(PackageError::ReviewedMigration(
-            ReviewedMigrationError::InFlight { refusals },
+            ReviewedMigrationError::OpenWork { refusals },
         ))
     }
 }

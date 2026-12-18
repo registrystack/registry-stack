@@ -158,27 +158,32 @@
       "pattern": "^sha256:[0-9a-f]{64}$",
       "type": "string"
     },
-    "InFlightMode": {
-      "description": "What a successor does with the open Proposals on an Action.\n`choose-carry-or-supersede` is the placeholder `bregctl migration draft`\nwrites; every check refuses it until the author picks a mode.",
+    "LocalId": {
+      "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
+    "OpenWorkMode": {
+      "description": "What a successor does with the open Proposals on an Action.\n`choose-continue-or-resubmit` is the placeholder `bregctl migration draft`\nwrites; every check refuses it until the author picks a mode.",
       "oneOf": [
         {
-          "const": "carry",
+          "const": "continue",
           "description": "Keep open Proposals and decide them under the new rule.",
           "type": "string"
         },
         {
-          "const": "supersede",
-          "description": "End open Proposals with the operator cancel.",
+          "const": "resubmit",
+          "description": "Block open Proposals so none is decided under the new rule.",
           "type": "string"
         },
         {
-          "const": "choose-carry-or-supersede",
+          "const": "choose-continue-or-resubmit",
           "description": "No mode chosen yet.",
           "type": "string"
         }
       ]
     },
-    "InFlightStatement": {
+    "OpenWorkStatement": {
       "additionalProperties": false,
       "description": "One reviewed statement about the open Proposals on one Action.",
       "properties": {
@@ -186,10 +191,10 @@
           "$ref": "#/$defs/LocalId"
         },
         "mode": {
-          "$ref": "#/$defs/InFlightMode"
+          "$ref": "#/$defs/OpenWorkMode"
         },
         "revisions": {
-          "description": "With `supersede`, the frozen Action revisions it ends. Without it,\n`supersede` ends every open Proposal on the Action.",
+          "description": "With `resubmit`, the frozen Action revisions it blocks. Without it,\n`resubmit` blocks every open Proposal on the Action.",
           "items": {
             "$ref": "#/$defs/Digest"
           },
@@ -202,11 +207,6 @@
         "mode"
       ],
       "type": "object"
-    },
-    "LocalId": {
-      "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
-      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
-      "type": "string"
     },
     "ReviewedChangeCover": {
       "additionalProperties": false,
@@ -509,13 +509,6 @@
     "id": {
       "$ref": "#/$defs/LocalId"
     },
-    "inFlight": {
-      "description": "What the successor does with open Proposals on each Action whose\nauthority over submitted work changes. Absent when no covered change\nneeds a statement.",
-      "items": {
-        "$ref": "#/$defs/InFlightStatement"
-      },
-      "type": "array"
-    },
     "kind": {
       "const": "BRegMigrationDescriptor",
       "description": "The kind of document this file is.",
@@ -527,6 +520,13 @@
       "maximum": 300000,
       "minimum": 1,
       "type": "integer"
+    },
+    "openWork": {
+      "description": "What the successor does with open Proposals on each Action whose\nauthority over submitted work changes. Absent when no covered change\nneeds a statement.",
+      "items": {
+        "$ref": "#/$defs/OpenWorkStatement"
+      },
+      "type": "array"
     },
     "postAssertions": {
       "items": {
