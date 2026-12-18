@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFile, readFile, writeFile } from 'node:fs/promises'
+import { copyFile, readFile, readdir, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
@@ -59,7 +59,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   assert.ok(archive && directory && extra.length === 0 && [archive, directory].every(isAbsolute),
     'Usage: node prepare-service-preview-locks.mjs /absolute/client.tgz /absolute/service-previews')
   const client = await previewClientArchive(archive)
-  for (const name of ['medical-renewal', 'business-registration', 'permit-review', 'delegate-invitation']) {
-    await stagePreviewClient(join(directory, name), client, { pin: true })
+  // Every example with a package.json is a starter, as the lock check scans them.
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    const files = await readdir(join(directory, entry.name))
+    if (files.includes('package.json')) await stagePreviewClient(join(directory, entry.name), client, { pin: true })
   }
 }
