@@ -16,7 +16,7 @@ pub use roots::{pem_root_store, pem_roots, PemRootsError, MAX_PEM_ROOTS_BYTES};
 
 #[cfg(unix)]
 use std::path::PathBuf;
-use std::{borrow::Cow, error::Error as _, net::IpAddr, time::Duration};
+use std::{borrow::Cow, collections::HashSet, error::Error as _, net::IpAddr, time::Duration};
 
 use percent_encoding::percent_decode_str;
 use registry_platform_config::{
@@ -30,6 +30,71 @@ use tokio_postgres::Config;
 /// The port the driver uses for a host when the configuration names none.
 const DEFAULT_PORT: u16 = 5432;
 
+/// Default maximum runtime pool size for services that share a single PostgreSQL
+/// instance without a higher explicit sizing requirement.
+pub const DEFAULT_RUNTIME_POOL_MAX_SIZE: usize = 10;
+
+/// Default TCP connect timeout applied by [`set_socket_defaults`] when the
+/// connection string sets none.
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Default per-statement timeout for bounded runtime request pools.
+pub const DEFAULT_STATEMENT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Default idle-in-transaction timeout for bounded runtime request pools.
+pub const DEFAULT_IDLE_IN_TRANSACTION_SESSION_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Default server-side TCP keepalive idle interval (seconds) for runtime sessions.
+pub const DEFAULT_SERVER_TCP_KEEPALIVES_IDLE_SECS: u32 = 60;
+
+/// Default server-side TCP keepalive probe interval (seconds) for runtime sessions.
+pub const DEFAULT_SERVER_TCP_KEEPALIVES_INTERVAL_SECS: u32 = 10;
+
+/// Default server-side TCP keepalive retry count for runtime sessions.
+pub const DEFAULT_SERVER_TCP_KEEPALIVES_COUNT: u32 = 6;
+
+/// Default transaction-local `lock_timeout` for non-BReg schema migration runners.
+pub const DEFAULT_MIGRATION_LOCK_TIMEOUT: &str = "5s";
+
+/// SQL statement that applies [`DEFAULT_MIGRATION_LOCK_TIMEOUT`] to the current
+/// migration transaction (`SET LOCAL`), without affecting other statements on the
+/// connection.
+#[must_use]
+pub const fn migration_lock_timeout_sql() -> &'static str {
+    "SET LOCAL lock_timeout = '5s'"
+}
+
+/// Session timeout defaults applied to bounded runtime request pools via
+/// [`apply_runtime_session_options`].
+///
+/// `lock_timeout` is intentionally not set at session startup; migrations and
+/// other lock-sensitive transactions set it transaction-locally with
+/// `SET LOCAL` (for example [`migration_lock_timeout_sql`]).
+///
+/// Keep these timeouts strictly off migration, package-activation (such as
+/// `CREATE INDEX`), provisioning, retention-sweep, and intentionally
+/// long-running read connections; use [`set_socket_defaults`] alone there.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RuntimeSessionTimeouts {
+    pub statement_timeout: Option<Duration>,
+    pub idle_in_transaction_session_timeout: Option<Duration>,
+}
+
+impl RuntimeSessionTimeouts {
+    /// Conservative runtime request-pool timeout defaults safe for small
+    /// deployments that never override connection URL options.
+    pub const DEFAULT: Self = Self {
+        statement_timeout: Some(DEFAULT_STATEMENT_TIMEOUT),
+        idle_in_transaction_session_timeout: Some(DEFAULT_IDLE_IN_TRANSACTION_SESSION_TIMEOUT),
+    };
+}
+
+impl Default for RuntimeSessionTimeouts {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// Bound socket waits on a silent or unreachable peer for stores that use the
 /// driver's defaults. Safe for every connection kind (runtime request pools,
 /// migrations, package activation, provisioning, and background sweeps): this
@@ -39,7 +104,7 @@ const DEFAULT_PORT: u16 = 5432;
 /// setting equal to its default. Both receive the store's shorter idle time.
 pub fn set_socket_defaults(postgres: &mut Config) {
     if postgres.get_connect_timeout().is_none() {
-        postgres.connect_timeout(Duration::from_secs(5));
+        postgres.connect_timeout(DEFAULT_CONNECT_TIMEOUT);
     }
     if postgres.get_keepalives_idle() == Config::new().get_keepalives_idle() {
         postgres.keepalives_idle(Duration::from_secs(15));
@@ -53,6 +118,158 @@ pub fn set_socket_defaults(postgres: &mut Config) {
     if postgres.get_tcp_user_timeout().is_none() {
         postgres.tcp_user_timeout(Duration::from_secs(30));
     }
+}
+
+/// Apply bounded runtime request-pool session options (`statement_timeout`,
+/// `idle_in_transaction_session_timeout`, server-side TCP keepalives, and
+/// `TimeZone=UTC`) via PostgreSQL startup `options`. `lock_timeout` stays
+/// transaction-local via `SET LOCAL`.
+///
+/// Any `-c ...` / `--...` options already present on `postgres` are preserved
+/// verbatim, and any parameter key the caller explicitly supplied (matched
+/// ASCII case-insensitively) is never overwritten.
+///
+/// Do not call this on migration, package-activation, provisioning, retention,
+/// or intentionally long-running read connections; call [`set_socket_defaults`]
+/// alone on those connections.
+pub fn apply_runtime_session_options(postgres: &mut Config, defaults: RuntimeSessionTimeouts) {
+    let existing = postgres.get_options().map(str::trim).unwrap_or("");
+    let present = present_option_keys(existing);
+
+    let mut additions: Vec<String> = Vec::with_capacity(6);
+    let mut push_if_absent = |key: &str, value: String| {
+        if !present.contains(&key.to_ascii_lowercase()) {
+            additions.push(format!("-c {key}={value}"));
+        }
+    };
+
+    if let Some(timeout) = defaults.statement_timeout {
+        push_if_absent("statement_timeout", format_pg_timeout(timeout));
+    }
+    if let Some(timeout) = defaults.idle_in_transaction_session_timeout {
+        push_if_absent(
+            "idle_in_transaction_session_timeout",
+            format_pg_timeout(timeout),
+        );
+    }
+    push_if_absent(
+        "tcp_keepalives_idle",
+        DEFAULT_SERVER_TCP_KEEPALIVES_IDLE_SECS.to_string(),
+    );
+    push_if_absent(
+        "tcp_keepalives_interval",
+        DEFAULT_SERVER_TCP_KEEPALIVES_INTERVAL_SECS.to_string(),
+    );
+    push_if_absent(
+        "tcp_keepalives_count",
+        DEFAULT_SERVER_TCP_KEEPALIVES_COUNT.to_string(),
+    );
+    push_if_absent("TimeZone", "UTC".to_owned());
+
+    if additions.is_empty() {
+        return;
+    }
+
+    let combined = if existing.is_empty() {
+        additions.join(" ")
+    } else {
+        format!("{existing} {}", additions.join(" "))
+    };
+    postgres.options(&combined);
+}
+
+/// Convenience helper for bounded runtime request pools: applies
+/// [`set_socket_defaults`] and [`apply_runtime_session_options`] with
+/// [`RuntimeSessionTimeouts::DEFAULT`].
+///
+/// Never call this on migration, package-activation, provisioning, retention,
+/// or intentionally long-running read connections; use [`set_socket_defaults`]
+/// alone there.
+pub fn set_runtime_session_defaults(postgres: &mut Config) {
+    set_socket_defaults(postgres);
+    apply_runtime_session_options(postgres, RuntimeSessionTimeouts::DEFAULT);
+}
+
+fn format_pg_timeout(duration: Duration) -> String {
+    if duration.is_zero() {
+        return "0ms".to_owned();
+    }
+    let millis = duration
+        .as_nanos()
+        .div_ceil(1_000_000)
+        .min(u128::from(i32::MAX as u32));
+    if millis.is_multiple_of(1_000) {
+        format!("{}s", millis / 1_000)
+    } else {
+        format!("{millis}ms")
+    }
+}
+
+/// Collect ASCII-lowercased GUC parameter names already set in a PostgreSQL
+/// startup `options` string (`-c key=value`, `-ckey=value`, or `--key=value`),
+/// tokenizing whitespace and backslash escapes as PostgreSQL's `pg_split_opts`
+/// does.
+fn present_option_keys(options: &str) -> HashSet<String> {
+    let tokens = split_pg_options(options);
+    let mut keys = HashSet::new();
+    let mut index = 0;
+    while index < tokens.len() {
+        let token = &tokens[index];
+        if token == "-c" {
+            if let Some(next) = tokens.get(index + 1) {
+                if let Some((key, _)) = next.split_once('=') {
+                    if !key.is_empty() {
+                        keys.insert(key.to_ascii_lowercase());
+                    }
+                }
+                index += 2;
+                continue;
+            }
+        } else if let Some(rest) = token.strip_prefix("-c") {
+            if let Some((key, _)) = rest.split_once('=') {
+                if !key.is_empty() {
+                    keys.insert(key.to_ascii_lowercase());
+                }
+            }
+        } else if let Some(rest) = token.strip_prefix("--") {
+            if let Some((key, _)) = rest.split_once('=') {
+                if !key.is_empty() {
+                    keys.insert(key.to_ascii_lowercase());
+                }
+            }
+        }
+        index += 1;
+    }
+    keys
+}
+
+fn split_pg_options(input: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut chars = input.chars().peekable();
+    loop {
+        while chars
+            .next_if(|ch| matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c'))
+            .is_some()
+        {}
+        if chars.peek().is_none() {
+            break;
+        }
+        let mut token = String::new();
+        while let Some(ch) = chars.next() {
+            if matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c') {
+                break;
+            }
+            if ch == '\\' {
+                if let Some(escaped) = chars.next() {
+                    token.push(escaped);
+                }
+            } else {
+                token.push(ch);
+            }
+        }
+        tokens.push(token);
+    }
+    tokens
 }
 
 /// Parse a runtime's connection string for the transport it will use.
@@ -667,6 +884,99 @@ mod tests {
         let original = custom.clone();
         super::set_socket_defaults(&mut custom);
         assert_eq!(custom, original);
+    }
+
+    #[test]
+    fn runtime_session_options_apply_defaults_and_preserve_caller_overrides() {
+        use std::time::Duration;
+
+        let mut config = Config::new();
+        super::apply_runtime_session_options(&mut config, super::RuntimeSessionTimeouts::DEFAULT);
+        assert_eq!(
+            config.get_options(),
+            Some(
+                "-c statement_timeout=30s \
+                 -c idle_in_transaction_session_timeout=30s \
+                 -c tcp_keepalives_idle=60 -c tcp_keepalives_interval=10 \
+                 -c tcp_keepalives_count=6 -c TimeZone=UTC"
+            )
+        );
+
+        // Caller-supplied options (including case-insensitive GUC keys, `-c key=val`,
+        // `-ckey=val`, `--key=val`, and unrelated options like `search_path`) are
+        // preserved verbatim and never overwritten.
+        let mut custom = Config::from_str(
+            "options='-c search_path=app -c STATEMENT_TIMEOUT=12s \
+             --idle_in_transaction_session_timeout=9s \
+             -ctimezone=Europe/Paris -c tcp_keepalives_idle=90'",
+        )
+        .unwrap();
+        super::apply_runtime_session_options(&mut custom, super::RuntimeSessionTimeouts::DEFAULT);
+        assert_eq!(
+            custom.get_options(),
+            Some(
+                "-c search_path=app -c STATEMENT_TIMEOUT=12s \
+                 --idle_in_transaction_session_timeout=9s \
+                 -ctimezone=Europe/Paris -c tcp_keepalives_idle=90 \
+                 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=6"
+            )
+        );
+
+        // Sub-second, fractional-millisecond, zero, and omitted timeouts format cleanly.
+        let mut custom_timeouts = Config::new();
+        super::apply_runtime_session_options(
+            &mut custom_timeouts,
+            super::RuntimeSessionTimeouts {
+                statement_timeout: Some(Duration::from_millis(2_500)),
+                idle_in_transaction_session_timeout: Some(Duration::from_micros(500)),
+            },
+        );
+        assert_eq!(
+            custom_timeouts.get_options(),
+            Some(
+                "-c statement_timeout=2500ms -c idle_in_transaction_session_timeout=1ms \
+                 -c tcp_keepalives_idle=60 -c tcp_keepalives_interval=10 \
+                 -c tcp_keepalives_count=6 -c TimeZone=UTC"
+            )
+        );
+
+        // When every default key is already set, options stay byte-identical.
+        let mut complete = Config::from_str(
+            "options='-c statement_timeout=0 \
+             -c idle_in_transaction_session_timeout=0 \
+             -c tcp_keepalives_idle=30 -c tcp_keepalives_interval=5 \
+             -c tcp_keepalives_count=3 -c TimeZone=UTC'",
+        )
+        .unwrap();
+        let before = complete.clone();
+        super::apply_runtime_session_options(&mut complete, super::RuntimeSessionTimeouts::DEFAULT);
+        assert_eq!(complete, before);
+    }
+
+    #[test]
+    fn runtime_session_defaults_combines_socket_and_session_options() {
+        use std::time::Duration;
+
+        let mut config = Config::new();
+        super::set_runtime_session_defaults(&mut config);
+        assert_eq!(config.get_connect_timeout(), Some(&Duration::from_secs(5)));
+        assert_eq!(config.get_keepalives_idle(), Duration::from_secs(15));
+        assert_eq!(
+            config.get_tcp_user_timeout(),
+            Some(&Duration::from_secs(30))
+        );
+        let options = config.get_options().expect("runtime options set");
+        assert!(options.contains("-c statement_timeout=30s"));
+        assert!(!options.contains("lock_timeout"));
+        assert!(options.contains("-c idle_in_transaction_session_timeout=30s"));
+        assert!(options.contains("-c tcp_keepalives_idle=60"));
+        assert!(options.contains("-c TimeZone=UTC"));
+        assert_eq!(super::DEFAULT_RUNTIME_POOL_MAX_SIZE, 10);
+        assert_eq!(super::DEFAULT_MIGRATION_LOCK_TIMEOUT, "5s");
+        assert_eq!(
+            super::migration_lock_timeout_sql(),
+            "SET LOCAL lock_timeout = '5s'"
+        );
     }
 
     #[test]
