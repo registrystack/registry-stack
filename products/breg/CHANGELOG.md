@@ -119,9 +119,11 @@
   `REPEATABLE READ`), and merges the post-lock `registry_state` and
   timer-protocol identity check into one typed query.
 - Database-backed attachment uploads skip re-sending and re-comparing blob
-  bytes when `INSERT ... ON CONFLICT DO NOTHING` inserts a new row, and
-  `execute_exact_group` batches shared-context reads with `ANY($1)` and
-  bulk `subject_access_log` inserts.
+  bytes when `INSERT ... ON CONFLICT DO NOTHING` inserts a new row.
+- External-view queries split single-root and collection root predicates (so
+  single-root lookups bind an exact equality predicate instead of
+  `$p::uuid IS NULL OR ...`) and add JSONB `@>` containment predicates for
+  non-Decimal, non-null exact filters.
 
 ## 0.60.0
 

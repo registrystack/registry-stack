@@ -414,7 +414,10 @@ fn compile(
     )?;
     let require_complete =
         request.filter.is_some() || request.order.is_some() || request.include_count || many;
-    let single_root_one = request.root_id.is_some() && !many;
+    let limit = parameter(
+        &mut parameters,
+        Some((u32::from(request.page_size) + 1).to_string()),
+    );
     let count = if request.include_count {
         "CASE WHEN coverage.complete THEN (SELECT count(*) FROM filtered) ELSE NULL END"
     } else {
@@ -487,82 +490,8 @@ fn compile(
         ),
         (false, None) => "LEFT JOIN registry_internal.registry_external_projection_values AS v ON v.projection_id=c.projection_id AND v.epoch=c.epoch AND v.subject_key=c.subject_key AND v.source_key=c.subject_key AND c.covered".to_owned(),
     };
-    let sql = if single_root_one {
-        // A single-root cardinality-one query matches at most one root and at
-        // most one value row, so it skips the collection paging, window
-        // ordinal, and sort CTEs while keeping identical coverage, expiry,
-        // and label-join semantics.
-        if request.filter.is_none()
-            && request.order.is_none()
-            && request.after.is_none()
-            && !request.include_count
-        {
-            format!(
-                r#"WITH projection_state AS MATERIALIZED (
-            SELECT * FROM registry_internal.registry_external_projection_scopes AS s WHERE {scope}
-        ){label_state}, candidates AS MATERIALIZED (
-            SELECT r.root_id,r.subject_key,s.projection_id,s.epoch,o.kind,o.expires_at,
-                (COALESCE(r.subject_key,'')='' OR COALESCE(o.expires_at>{now}::bigint AND {expected_kind},false)) AS covered
-            FROM ({root_sql}) AS r LEFT JOIN projection_state AS s ON true
-            LEFT JOIN registry_internal.registry_external_projection_snapshots AS o
-                ON o.projection_id=s.projection_id AND o.epoch=s.epoch AND o.subject_key=r.subject_key
-        ), coverage AS MATERIALIZED (
-            SELECT COALESCE(bool_and(covered),true) AND EXISTS (SELECT 1 FROM projection_state) AS complete,
-                count(*)>0 AS root_found,min(expires_at) FILTER (WHERE covered) AS expires_at FROM candidates
-        ), matched AS (
-            SELECT c.root_id,COALESCE(v.source_key,'') AS source_key,
-                CASE WHEN c.covered AND (COALESCE(c.subject_key,'')='' OR c.kind='absent') THEN 'absent' WHEN c.covered THEN 'available' ELSE 'unavailable' END AS availability,
-                CASE WHEN c.covered THEN v.fields ELSE NULL::jsonb END AS data,
-                NULL::text AS sort_key
-            FROM candidates AS c {membership}
-        ), displayed AS (
-            SELECT {label_expiry} AS label_expires_at,
-                jsonb_build_object('root_id',matched.root_id,'source_key',matched.source_key,
-                    'availability',matched.availability,'fields',{selected},'label',{label_value},'sort_value',{sort_value}) AS payload
-            FROM matched {label_join}
-        ) SELECT EXISTS (SELECT 1 FROM projection_state){label_valid},coverage.complete,coverage.root_found,
-            LEAST(coverage.expires_at,(SELECT min(label_expires_at) FROM displayed)),NULL::bigint,
-            COALESCE((SELECT jsonb_agg(payload) FROM displayed),'[]'::jsonb)
-        FROM coverage"#
-            )
-        } else {
-            format!(
-                r#"WITH projection_state AS MATERIALIZED (
-            SELECT * FROM registry_internal.registry_external_projection_scopes AS s WHERE {scope}
-        ){label_state}, candidates AS MATERIALIZED (
-            SELECT r.root_id,r.subject_key,s.projection_id,s.epoch,o.kind,o.expires_at,
-                (COALESCE(r.subject_key,'')='' OR COALESCE(o.expires_at>{now}::bigint AND {expected_kind},false)) AS covered
-            FROM ({root_sql}) AS r LEFT JOIN projection_state AS s ON true
-            LEFT JOIN registry_internal.registry_external_projection_snapshots AS o
-                ON o.projection_id=s.projection_id AND o.epoch=s.epoch AND o.subject_key=r.subject_key
-        ), coverage AS MATERIALIZED (
-            SELECT COALESCE(bool_and(covered),true) AND EXISTS (SELECT 1 FROM projection_state) AS complete,
-                count(*)>0 AS root_found,min(expires_at) FILTER (WHERE covered) AS expires_at FROM candidates
-        ), matched AS (
-            SELECT c.root_id,COALESCE(v.source_key,'') AS source_key,
-                CASE WHEN c.covered AND (COALESCE(c.subject_key,'')='' OR c.kind='absent') THEN 'absent' WHEN c.covered THEN 'available' ELSE 'unavailable' END AS availability,
-                CASE WHEN c.covered THEN v.fields ELSE NULL::jsonb END AS data
-            FROM candidates AS c {membership}
-        ), filtered AS MATERIALIZED (
-            SELECT *,{sort_expression} AS sort_key FROM matched WHERE {filter}
-        ), displayed AS (
-            SELECT {label_expiry} AS label_expires_at,
-                jsonb_build_object('root_id',matched.root_id,'source_key',matched.source_key,
-                    'availability',matched.availability,'fields',{selected},'label',{label_value},'sort_value',{sort_value}) AS payload
-            FROM (SELECT * FROM filtered WHERE {after} AND (NOT {require_complete} OR (SELECT complete FROM coverage))) AS matched {label_join}
-        ) SELECT EXISTS (SELECT 1 FROM projection_state){label_valid},coverage.complete,coverage.root_found,
-            LEAST(coverage.expires_at,(SELECT min(label_expires_at) FROM displayed)),{count},
-            COALESCE((SELECT jsonb_agg(payload) FROM displayed),'[]'::jsonb)
-        FROM coverage"#
-            )
-        }
-    } else {
-        let limit = parameter(
-            &mut parameters,
-            Some((u32::from(request.page_size) + 1).to_string()),
-        );
-        format!(
-            r#"WITH projection_state AS MATERIALIZED (
+    let sql = format!(
+        r#"WITH projection_state AS MATERIALIZED (
             SELECT * FROM registry_internal.registry_external_projection_scopes AS s WHERE {scope}
         ){label_state}, authorized_roots AS MATERIALIZED ({root_sql}),
         candidates AS MATERIALIZED (
@@ -594,8 +523,7 @@ fn compile(
             LEAST(coverage.expires_at,(SELECT min(label_expires_at) FROM displayed)),{count},
             COALESCE((SELECT jsonb_agg(payload ORDER BY ordinal) FROM displayed),'[]'::jsonb)
         FROM coverage"#
-        )
-    };
+    );
     Ok(QueryStatement { sql, parameters })
 }
 
@@ -1028,7 +956,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn single_root_and_collection_queries_split_root_predicate_and_paging_machinery() {
+    fn single_root_and_collection_queries_split_root_predicate() {
         let registry = registry();
         let scope =
             ProjectionScope::new("projection", Uuid::new_v4(), "binding", "grant", 60).unwrap();
@@ -1040,10 +968,11 @@ pub(crate) mod tests {
         assert!(!single_stmt.sql.contains("::uuid IS NULL OR"));
         assert!(single_stmt.sql.contains("=$8::text::uuid) AS linked"));
         assert!(single_stmt.parameters.contains(&Some(root_id.to_string())));
-        assert!(!single_stmt.sql.contains("row_number() OVER"));
-        assert!(!single_stmt.sql.contains("page AS MATERIALIZED"));
-        assert!(!single_stmt.sql.contains("ORDER BY"));
+        assert!(single_stmt
+            .sql
+            .contains("authorized_roots AS MATERIALIZED ("));
         assert!(single_stmt.sql.contains("candidates AS MATERIALIZED ("));
+        assert!(single_stmt.sql.contains("page AS MATERIALIZED ("));
 
         let mut collection = request(&scope, 0);
         collection.after = Some(PageAfter {

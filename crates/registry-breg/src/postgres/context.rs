@@ -3896,4 +3896,12 @@ mod caller_issuer_tests {
             "sha256:ad150d5ebc5f55fed87c38ef2ba803eb13d1d9fc5f44e00a777a94964d6f8bb4"
         );
     }
+
+    #[test]
+    fn activation_fence_pins_lock_timeout_and_utc_transaction_locally() {
+        assert_eq!(
+            super::SET_LOCK_TIMEOUT_AND_UTC,
+            "SELECT set_config('lock_timeout', $1::text, true), set_config('TimeZone', 'UTC', true)"
+        );
+    }
 }
