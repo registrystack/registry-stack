@@ -222,12 +222,27 @@ async fn moving_first_period_forward_hides_old_releases_without_changing_the_def
         .await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
+    // Moving the first period hides the release and leaves its content stored.
+    let stored: Vec<u8> = database
+        .admin
+        .query_one(
+            "SELECT document FROM registry_internal.registry_statistical_release_contents",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(stored, original);
     let withdrawn = call(&mut successor_app, "POST", "/v1/statistics/units-by-category/releases/2025-01/versions/1/withdrawal?accessProfile=publisher", &claims, Some("old-period-withdraw"), Some(r#"{"reason":"computation-error"}"#)).await;
-    assert_eq!(withdrawn.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    // A stored release stays withdrawable when the first period has moved
+    // past it: its content is still stored, and an earlier definition's
+    // release of that period can still be read.
+    assert_eq!(withdrawn.status(), StatusCode::OK);
     let withdrawn: serde_json::Value =
         serde_json::from_slice(&to_bytes(withdrawn.into_body(), 1024 * 1024).await.unwrap())
             .unwrap();
-    assert_eq!(withdrawn["refusalCode"], "before-first-period");
+    assert_eq!(withdrawn["period"], "2025-01");
+    assert!(withdrawn["withdrawal"]["reason"].is_string());
     let retry = call(
         &mut successor_app,
         "POST",
@@ -248,16 +263,15 @@ async fn moving_first_period_forward_hides_old_releases_without_changing_the_def
     let retry: serde_json::Value =
         serde_json::from_slice(&to_bytes(retry.into_body(), 1024 * 1024).await.unwrap()).unwrap();
     assert_eq!(retry["code"], "idempotency.key-reused");
-    let stored: Vec<u8> = database
+    let stored = database
         .admin
-        .query_one(
+        .query(
             "SELECT document FROM registry_internal.registry_statistical_release_contents",
             &[],
         )
         .await
-        .unwrap()
-        .get(0);
-    assert_eq!(stored, original);
+        .unwrap();
+    assert!(stored.is_empty(), "the withdrawal removed the content");
     drop(successor_app);
     migration_task.abort();
     drop(app);

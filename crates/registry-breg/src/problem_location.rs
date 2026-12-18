@@ -27,8 +27,15 @@ pub use crate::query::QUERY_PARAMETERS;
 /// Fixed query locations on the separate statistical dataset surface.
 /// `dimension` stands for a cell selection on a dimension the dataset does not
 /// declare, whose caller-supplied name is not echoed.
-pub const STATISTICS_QUERY_PARAMETERS: &[&str] =
-    &["from", "to", "status", "table", "measure", "dimension"];
+pub const STATISTICS_QUERY_PARAMETERS: &[&str] = &[
+    "from",
+    "to",
+    "status",
+    "table",
+    "measure",
+    "dimension",
+    "definitionDigest",
+];
 
 /// The prefix of a statistical cell selection on one declared dimension,
 /// `dimension.{field}`.

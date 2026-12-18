@@ -600,6 +600,18 @@ pub struct ReleaseVersionHeader {
     pub withdrawal: Option<WithdrawalDocument>,
 }
 
+/// Summary of one dataset definition that has stored releases.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseDefinitionSummary {
+    pub definition_digest: String,
+    pub active: bool,
+    pub first_period: String,
+    pub last_period: String,
+    pub releases: u64,
+    pub withdrawn: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeriodDocument {
@@ -960,6 +972,64 @@ impl CellFilter {
             &dataset.measures,
             &dimension_domains(dataset),
         )
+    }
+
+    /// Read `table`, the comma-separated `measure` value, and each
+    /// `dimension.{field}` value against a stored document's own tables,
+    /// measures, and dimension code lists.
+    pub fn for_document<'a>(
+        document: &StatisticsDocument,
+        table: Option<&str>,
+        measure: Option<&str>,
+        dimensions: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<Self, CellFilterRefusal> {
+        let (table, table_dimensions) = match table {
+            Some(requested) => {
+                let found = document
+                    .tables
+                    .iter()
+                    .find(|candidate| candidate.id == requested)
+                    .ok_or(CellFilterRefusal::TableNotPublished)?;
+                (Some(found.id.clone()), Some(found.dimensions.as_slice()))
+            }
+            None => (None, None),
+        };
+        let measure = measure
+            .map(|value| {
+                let declared = document
+                    .dataset
+                    .measures
+                    .iter()
+                    .map(Measure::id)
+                    .collect::<Vec<_>>();
+                select_listed(value, &declared).ok_or(CellFilterRefusal::Measure)
+            })
+            .transpose()?;
+        let mut dimension = BTreeMap::new();
+        for (field, value) in dimensions {
+            let Some(table_fields) = table_dimensions else {
+                return Err(CellFilterRefusal::UnknownDimension);
+            };
+            if !table_fields.iter().any(|candidate| candidate == field) {
+                return Err(CellFilterRefusal::UnknownDimension);
+            }
+            let doc_dim = document
+                .dimensions
+                .iter()
+                .find(|candidate| candidate.field == field)
+                .ok_or(CellFilterRefusal::UnknownDimension)?;
+            let declared = doc_dim.codes.iter().map(String::as_str).collect::<Vec<_>>();
+            let refused = || CellFilterRefusal::Dimension(doc_dim.field.clone());
+            let selected = select_listed(value, &declared).ok_or_else(refused)?;
+            if dimension.insert(doc_dim.field.clone(), selected).is_some() {
+                return Err(refused());
+            }
+        }
+        Ok(Self {
+            table,
+            measure,
+            dimension,
+        })
     }
 
     /// Read `table`, the comma-separated `measure` value, and each
@@ -1635,6 +1705,17 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         write!(&mut encoded, "{byte:02x}").expect("String writes cannot fail");
     }
     encoded
+}
+
+/// True when `value` has the `sha256:<64 lowercase hex>` wire form.
+#[must_use]
+pub fn is_valid_sha256_digest(value: &str) -> bool {
+    value.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
 }
 
 /// A verified stored statistical release document.
@@ -2952,5 +3033,112 @@ mod table_grouping_tests {
         // Single table `_total`: 2 measures * 1 = 2.
         let total = CellFilter::parse(Some("_total"), None, [], &measures, &domains).unwrap();
         assert_eq!(total.cells_per_period(&measures, &domains), 2);
+    }
+
+    #[test]
+    fn cell_filter_for_document_validates_against_stored_tables_measures_and_dimensions() {
+        let document = StatisticsDocument {
+            format: STATISTICS_DOCUMENT_FORMAT_V2.to_owned(),
+            dataset: DatasetDocument {
+                id: "births".to_owned(),
+                unit_type: "birth".to_owned(),
+                measures: vec![
+                    Measure::Count {
+                        id: "count".to_owned(),
+                    },
+                    Measure::Sum {
+                        id: "legacy-sum".to_owned(),
+                        field: "amount".to_owned(),
+                        scale: 0,
+                    },
+                ],
+                period_kind: PeriodKind::Flow,
+                granularity: PeriodGranularity::Month,
+                population: "active eq true".to_owned(),
+                definition_digest: format!("sha256:{}", "a".repeat(64)),
+            },
+            periods: vec![PeriodDocument::from(&test_period())],
+            dimensions: vec![DimensionDocument {
+                field: "legacy_dim".to_owned(),
+                vocabulary: "legacy_vocab".to_owned(),
+                codes: vec!["x".to_owned(), "y".to_owned(), "_U".to_owned()],
+            }],
+            tables: vec![
+                StatisticsTable {
+                    id: "legacy_dim".to_owned(),
+                    dimensions: vec!["legacy_dim".to_owned()],
+                    cells: Vec::new(),
+                },
+                StatisticsTable {
+                    id: "_total".to_owned(),
+                    dimensions: Vec::new(),
+                    cells: Vec::new(),
+                },
+            ],
+            release: None,
+            live: None,
+            exact: None,
+            disclosure: Some(DisclosureDocument::ExactPublicValues),
+            selection: None,
+        };
+
+        let ok = CellFilter::for_document(
+            &document,
+            Some("legacy_dim"),
+            Some("legacy-sum,count"),
+            [("legacy_dim", "_U,x")],
+        )
+        .expect("document selection succeeds");
+        assert_eq!(ok.table.as_deref(), Some("legacy_dim"));
+        assert_eq!(
+            ok.measure,
+            Some(vec!["count".to_owned(), "legacy-sum".to_owned()])
+        );
+        assert_eq!(
+            ok.dimension["legacy_dim"],
+            vec!["x".to_owned(), "_U".to_owned()]
+        );
+
+        assert_eq!(
+            CellFilter::for_document(&document, Some("other_table"), None, []),
+            Err(CellFilterRefusal::TableNotPublished)
+        );
+        assert_eq!(
+            CellFilter::for_document(&document, None, Some("missing"), []),
+            Err(CellFilterRefusal::Measure)
+        );
+        assert_eq!(
+            CellFilter::for_document(&document, None, None, [("legacy_dim", "x")]),
+            Err(CellFilterRefusal::UnknownDimension)
+        );
+        assert_eq!(
+            CellFilter::for_document(&document, Some("_total"), None, [("legacy_dim", "x")]),
+            Err(CellFilterRefusal::UnknownDimension)
+        );
+        assert_eq!(
+            CellFilter::for_document(&document, Some("legacy_dim"), None, [("legacy_dim", "_T")]),
+            Err(CellFilterRefusal::Dimension("legacy_dim".to_owned()))
+        );
+        let too_many = vec!["x"; MAX_SELECTED_CODES + 1].join(",");
+        assert_eq!(
+            CellFilter::for_document(
+                &document,
+                Some("legacy_dim"),
+                None,
+                [("legacy_dim", too_many.as_str())]
+            ),
+            Err(CellFilterRefusal::Dimension("legacy_dim".to_owned()))
+        );
+
+        assert!(is_valid_sha256_digest(&format!(
+            "sha256:{}",
+            "0123456789abcdef".repeat(4)
+        )));
+        assert!(!is_valid_sha256_digest("sha256:short"));
+        assert!(!is_valid_sha256_digest(&format!(
+            "sha256:{}",
+            "A".repeat(64)
+        )));
+        assert!(!is_valid_sha256_digest(&"0".repeat(64)));
     }
 }

@@ -409,6 +409,7 @@ const statisticsReads = [
   '/v1/statistics/licence-counts:exact',
   '/v1/statistics/licence-counts/releases',
   '/v1/statistics/licence-counts/releases:series',
+  '/v1/statistics/licence-counts/releases:definitions',
   '/v1/statistics/licence-counts/releases/{period}',
   '/v1/statistics/licence-counts/releases/{period}/versions/{version}',
 ]

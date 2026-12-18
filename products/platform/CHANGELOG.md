@@ -79,6 +79,9 @@
   would see deployed. A function's product call whose answer is larger gets
   502 `function.upstream-failed`, whether the function was called by a page
   or by a machine.
+- `rstack dev` preview routes can read the release definitions of a BReg
+  statistical dataset, `{dataset}/releases:definitions`, with the
+  `read-releases` grant. Refs #3373.
 - `rstack identity generate` accepts a function's `store` list, so a
   service that declares a service store can generate its identity.
 - The business registration reference explains a webhook timeout (503

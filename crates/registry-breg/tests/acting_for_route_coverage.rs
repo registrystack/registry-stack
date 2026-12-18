@@ -1895,6 +1895,11 @@ fn not_applicable_routes() -> Vec<(Method, String, Option<Value>)> {
         ),
         (
             Method::GET,
+            "/v1/statistics/facility-counts/releases:definitions".to_owned(),
+            None,
+        ),
+        (
+            Method::GET,
             "/v1/statistics/facility-counts/releases:series".to_owned(),
             None,
         ),

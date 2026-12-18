@@ -242,7 +242,9 @@ fn statistics_read(rest: &str) -> Option<(&str, StatisticsGrant)> {
             (dataset, "exact") => Some((dataset, StatisticsGrant::Exact)),
             _ => None,
         },
-        [dataset, "releases" | "releases:series"] => Some((dataset, StatisticsGrant::Releases)),
+        [dataset, "releases" | "releases:series" | "releases:definitions"] => {
+            Some((dataset, StatisticsGrant::Releases))
+        }
         [dataset, "releases", released] if period(released) => {
             Some((dataset, StatisticsGrant::Releases))
         }
@@ -330,7 +332,7 @@ fn statistics_routes(
                     return plan::refuse(
                         &field,
                         &format!("/v1/statistics/{rest} is not a published BReg statistics read."),
-                        "Use {dataset}:live, {dataset}:exact, {dataset}/releases, {dataset}/releases:series, {dataset}/releases/{period} or {dataset}/releases/{period}/versions/{version} below /v1/statistics/, with the dataset ID written out.",
+                        "Use {dataset}:live, {dataset}:exact, {dataset}/releases, {dataset}/releases:series, {dataset}/releases:definitions, {dataset}/releases/{period} or {dataset}/releases/{period}/versions/{version} below /v1/statistics/, with the dataset ID written out.",
                     );
                 };
                 let Some(readers) = facts.statistical_datasets.get(dataset) else {
@@ -4352,6 +4354,7 @@ functions:
             "/v1/statistics/births:live-cell",
             "/v1/statistics/births/releases",
             "/v1/statistics/births/releases:series",
+            "/v1/statistics/births/releases:definitions",
             "/v1/statistics/births/releases/{period}",
             "/v1/statistics/births/releases/{period}/versions/{version}",
             "/v1/records/permits/{recordId}/revisions/{revision}",
@@ -4481,6 +4484,7 @@ functions:
             "/v1/statistics/births:live",
             "/v1/statistics/births/releases",
             "/v1/statistics/births/releases:series",
+            "/v1/statistics/births/releases:definitions",
             "/v1/statistics/births/releases/{period}",
             "/v1/statistics/births/releases/2026-Q1/versions/{version}",
             "/v1/records/permits/{recordId}"

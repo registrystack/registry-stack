@@ -1789,6 +1789,7 @@ fn generated_artifacts_cover_the_effective_model_metadata_and_seven_routes() {
     assert_eq!(
         dataset["accessProfiles"]["reader"],
         json!([
+            "list-release-definitions",
             "list-releases",
             "read-latest-release",
             "read-release-version",
@@ -1798,6 +1799,7 @@ fn generated_artifacts_cover_the_effective_model_metadata_and_seven_routes() {
     assert_eq!(
         dataset["accessProfiles"]["analyst"],
         json!([
+            "list-release-definitions",
             "list-releases",
             "read-latest-release",
             "read-live",
@@ -1808,6 +1810,7 @@ fn generated_artifacts_cover_the_effective_model_metadata_and_seven_routes() {
     assert_eq!(
         dataset["accessProfiles"]["publisher"],
         json!([
+            "list-release-definitions",
             "list-releases",
             "publish-release",
             "read-latest-release",
@@ -1821,6 +1824,7 @@ fn generated_artifacts_cover_the_effective_model_metadata_and_seven_routes() {
     let expected_operations = BTreeSet::from([
         "read-live",
         "list-releases",
+        "list-release-definitions",
         "read-released-series",
         "read-latest-release",
         "read-release-version",
@@ -1870,6 +1874,7 @@ fn generated_artifacts_cover_the_effective_model_metadata_and_seven_routes() {
         BTreeSet::from([
             "/v1/statistics/records-by-category:live".to_owned(),
             "/v1/statistics/records-by-category/releases".to_owned(),
+            "/v1/statistics/records-by-category/releases:definitions".to_owned(),
             "/v1/statistics/records-by-category/releases:series".to_owned(),
             "/v1/statistics/records-by-category/releases/{period}".to_owned(),
             "/v1/statistics/records-by-category/releases/{period}/versions".to_owned(),
@@ -1878,6 +1883,46 @@ fn generated_artifacts_cover_the_effective_model_metadata_and_seven_routes() {
             "/v1/statistics/records-by-category/releases/{period}/versions/{version}/withdrawal"
                 .to_owned(),
         ])
+    );
+    let defs_op =
+        &openapi["paths"]["/v1/statistics/records-by-category/releases:definitions"]["get"];
+    assert!(defs_op["description"].as_str().unwrap().contains("100"));
+    assert_eq!(
+        defs_op["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/StatisticalReleaseDefinitions"
+    );
+    let has_param = |path: &str, name: &str| {
+        openapi["paths"][path]["get"]["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["in"] == "query" && p["name"] == name)
+    };
+    for path in [
+        "/v1/statistics/records-by-category/releases",
+        "/v1/statistics/records-by-category/releases:series",
+        "/v1/statistics/records-by-category/releases/{period}",
+        "/v1/statistics/records-by-category/releases/{period}/versions/{version}",
+    ] {
+        assert!(
+            has_param(path, "definitionDigest"),
+            "missing definitionDigest on {path}"
+        );
+    }
+    for path in [
+        "/v1/statistics/records-by-category:live",
+        "/v1/statistics/records-by-category/releases:definitions",
+    ] {
+        assert!(
+            !has_param(path, "definitionDigest"),
+            "unexpected definitionDigest on {path}"
+        );
+    }
+    assert!(
+        openapi["components"]["schemas"]["StatisticalBatchReadRequest"]["properties"]["reads"]
+            ["items"]["properties"]
+            .get("definitionDigest")
+            .is_some()
     );
     assert_eq!(
         openapi["paths"]["/v1/statistics/records-by-category/releases:series"]["get"]["parameters"]

@@ -4781,6 +4781,7 @@ fn registry_metadata_statistical_dataset_schema() -> Value {
                         "read-live",
                         "read-exact",
                         "list-releases",
+                        "list-release-definitions",
                         "read-released-series",
                         "read-latest-release",
                         "read-release-version",

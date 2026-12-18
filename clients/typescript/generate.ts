@@ -184,7 +184,7 @@ const bregRoutes = [
   'proposals(?:/review-context|/\\{proposal_id\\}(?:/(?:apply|cancel|edit|rebase|retry|revise|review-context|' +
     'review-status|task-grant-context|submit|submissions/\\{submission_version\\}|attachments/' + record +
     '|additions/(?:' + record + '|\\{addition_id\\})|additional-forms/\\{form_id\\}|asks/\\{ask_id\\}/answer))?)?',
-  'statistics/' + record + '(?::(?:live|exact)|/releases(?::series|/\\{period\\}' +
+  'statistics/' + record + '(?::(?:live|exact)|/releases(?::(?:series|definitions)|/\\{period\\}' +
     '(?:/versions(?::dry-run|/\\{version\\}(?:/withdrawal)?)?)?)?)',
   'statistics:batch-read',
   'external-views/' + record + '/' + record + '/records(?:/\\{root\\}(?:/refresh)?)?',

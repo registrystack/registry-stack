@@ -14,15 +14,16 @@ use crate::cursor::{
 use crate::model::{CompiledStatisticalDataset, HttpMethod};
 use crate::postgres::{
     StatisticsDryRunRequest, StatisticsExactRequest, StatisticsLiveRequest,
-    StatisticsPublishRequest, StatisticsReleaseListCursor, StatisticsReleaseListRequest,
-    StatisticsReleaseRefusal, StatisticsReleaseSelection, StatisticsSeriesRequest,
-    StatisticsServiceError, StatisticsVersionReadRequest, StatisticsWithdrawalRequest,
+    StatisticsPublishRequest, StatisticsReleaseDefinitionsRequest, StatisticsReleaseListCursor,
+    StatisticsReleaseListRequest, StatisticsReleaseRefusal, StatisticsReleaseSelection,
+    StatisticsSeriesRequest, StatisticsServiceError, StatisticsVersionReadRequest,
+    StatisticsWithdrawalRequest,
 };
 use crate::problem::ProblemCode;
 use crate::problem_location::STATISTICS_DIMENSION_PARAMETER_PREFIX;
 use crate::statistics::{
-    canonical_document, document_csv, CellFilter, CellFilterRefusal, ReadPeriods, ReleaseStatus,
-    StatisticsDocument, WithdrawalReason,
+    canonical_document, document_csv, is_valid_sha256_digest, CellFilter, CellFilterRefusal,
+    ReadPeriods, ReleaseStatus, StatisticsDocument, WithdrawalReason,
 };
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
@@ -48,6 +49,7 @@ pub(super) enum Kind {
     Live,
     Exact,
     List,
+    Definitions,
     Series,
     Latest,
     Version,
@@ -61,6 +63,7 @@ impl Kind {
             Self::Live => "read-live",
             Self::Exact => "read-exact",
             Self::List => "list-releases",
+            Self::Definitions => "list-release-definitions",
             Self::Series => "read-released-series",
             Self::Latest => "read-latest-release",
             Self::Version => "read-release-version",
@@ -113,6 +116,7 @@ pub(super) fn routes(service: &HttpService) -> Router<Arc<HttpService>> {
         if dataset.releases.is_some() {
             for (suffix, kind) in [
                 ("/releases", Kind::List),
+                ("/releases:definitions", Kind::Definitions),
                 ("/releases:series", Kind::Series),
                 ("/releases/{period}", Kind::Latest),
                 ("/releases/{period}/versions/{version}", Kind::Version),
@@ -365,10 +369,16 @@ impl Options {
                 "cursor" => "cursor",
                 "table" => "table",
                 "measure" => "measure",
+                "definitionDigest" => "definitionDigest",
                 _ => return Err("query".to_owned()),
             };
             let allowed = key == "accessProfile"
                 || (matches!(key, "table" | "measure") && selects)
+                || (key == "definitionDigest"
+                    && matches!(
+                        kind,
+                        Kind::List | Kind::Series | Kind::Latest | Kind::Version
+                    ))
                 || match kind {
                     Kind::Live | Kind::Exact => matches!(key, "from" | "to"),
                     Kind::Series => matches!(key, "from" | "to" | "status"),
@@ -376,7 +386,11 @@ impl Options {
                     Kind::Latest => key == "status",
                     _ => false,
                 };
-            if !allowed || value.is_empty() || result.values.insert(name, value).is_some() {
+            if !allowed
+                || value.is_empty()
+                || (key == "definitionDigest" && !is_valid_sha256_digest(&value))
+                || result.values.insert(name, value).is_some()
+            {
                 return Err(key.to_owned());
             }
         }
@@ -389,6 +403,21 @@ impl Options {
     ) -> Result<CellFilter, CellFilterRefusal> {
         CellFilter::for_dataset(
             dataset,
+            self.get("table"),
+            self.get("measure"),
+            self.dimensions
+                .iter()
+                .map(|(field, value)| (field.as_str(), value.as_str())),
+        )
+    }
+    /// The cell selection the query names, read against a stored document of an
+    /// earlier definition.
+    fn cell_filter_for_document(
+        &self,
+        document: &StatisticsDocument,
+    ) -> Result<CellFilter, CellFilterRefusal> {
+        CellFilter::for_document(
+            document,
             self.get("table"),
             self.get("measure"),
             self.dimensions
@@ -689,18 +718,25 @@ async fn serve(
             .await;
         }
     };
-    let filter = match options.cell_filter(dataset) {
-        Ok(filter) => filter,
-        Err(refusal_kind) => {
-            return refusal(
-                service,
-                route,
-                claims,
-                Some(context.selected_profile()),
-                correlation,
-                cell_filter_problem(refusal_kind),
-            )
-            .await;
+    let is_earlier_definition = options
+        .get("definitionDigest")
+        .is_some_and(|digest| digest != dataset.definition_digest);
+    let mut filter = if is_earlier_definition {
+        None
+    } else {
+        match options.cell_filter(dataset) {
+            Ok(filter) => Some(filter),
+            Err(refusal_kind) => {
+                return refusal(
+                    service,
+                    route,
+                    claims,
+                    Some(context.selected_profile()),
+                    correlation,
+                    cell_filter_problem(refusal_kind),
+                )
+                .await;
+            }
         }
     };
     let Some(backend) = &service.statistics else {
@@ -743,9 +779,10 @@ async fn serve(
         execute(
             service,
             route,
+            dataset,
             &context,
             &options,
-            &filter,
+            &mut filter,
             period,
             version,
             headers,
@@ -787,9 +824,12 @@ async fn serve(
         "to": options.get("to"),
         "status": options.get("status"),
     });
+    if let Some(definition_digest) = options.get("definitionDigest") {
+        query["definitionDigest"] = json!(definition_digest);
+    }
     // A read without a selection keeps the reference it had before
     // selections existed.
-    if !filter.is_empty() {
+    if let Some(filter) = filter.as_ref().filter(|filter| !filter.is_empty()) {
         query["selection"] = json!(filter);
     }
     let query_reference = service
@@ -878,6 +918,7 @@ struct BatchReadItem {
     dataset: String,
     operation: String,
     access_profile: Option<String>,
+    definition_digest: Option<String>,
     from: Option<String>,
     to: Option<String>,
     status: Option<String>,
@@ -899,6 +940,7 @@ struct BatchRead {
     route: Route,
     raw_query: Option<String>,
     path: HashMap<String, String>,
+    definition_digest: Option<String>,
     from: Option<String>,
     to: Option<String>,
     table: Option<String>,
@@ -920,11 +962,12 @@ impl BatchRead {
         };
         let takes = |member: &str| match kind {
             Kind::Live | Kind::Exact => matches!(member, "from" | "to"),
-            Kind::Series => matches!(member, "from" | "to" | "status"),
-            Kind::Latest => matches!(member, "period" | "status"),
-            _ => matches!(member, "period" | "version"),
+            Kind::Series => matches!(member, "definitionDigest" | "from" | "to" | "status"),
+            Kind::Latest => matches!(member, "definitionDigest" | "period" | "status"),
+            _ => matches!(member, "definitionDigest" | "period" | "version"),
         };
         let members = [
+            ("definitionDigest", item.definition_digest.is_some()),
             ("from", item.from.is_some()),
             ("to", item.to.is_some()),
             ("status", item.status.is_some()),
@@ -959,6 +1002,7 @@ impl BatchRead {
         let mut query = Vec::new();
         for (name, value) in [
             ("accessProfile", item.access_profile.as_deref()),
+            ("definitionDigest", item.definition_digest.as_deref()),
             ("from", item.from.as_deref()),
             ("to", item.to.as_deref()),
             ("status", item.status.as_deref()),
@@ -990,6 +1034,7 @@ impl BatchRead {
             },
             raw_query: (!query.is_empty()).then(|| query.join("&")),
             path,
+            definition_digest: item.definition_digest,
             from: item.from,
             to: item.to,
             table: item.table,
@@ -1017,6 +1062,13 @@ impl BatchRead {
         ) else {
             return 0;
         };
+        if self
+            .definition_digest
+            .as_deref()
+            .is_some_and(|digest| digest != dataset.definition_digest)
+        {
+            return 0;
+        }
         let selected = admission_profile(self.raw_query.as_deref());
         if authorize(
             service,
@@ -1139,6 +1191,7 @@ async fn batch_read(
     let outer = deadline.map(|Extension(deadline)| deadline.0);
     let mut results = Vec::with_capacity(reads.len());
     let mut refused = Vec::new();
+    let mut returned_cells = 0_usize;
     for (index, read) in reads.into_iter().enumerate() {
         let mut answered = None;
         // Each item is its own audited request: a fresh request id under the
@@ -1168,6 +1221,18 @@ async fn batch_read(
         let Ok(body) = serde_json::from_slice::<Value>(&body) else {
             return unavailable();
         };
+        if status.is_success() {
+            let item_cells = body["tables"].as_array().map_or(0, |tables| {
+                tables
+                    .iter()
+                    .filter_map(|table| table["cells"].as_array().map(Vec::len))
+                    .sum()
+            });
+            returned_cells = returned_cells.saturating_add(item_cells);
+            if returned_cells > MAX_BATCH_PREDICTED_CELLS {
+                return refuse(invalid_query()).await;
+            }
+        }
         let mut result = json!({
             "index": index,
             "dataset": read.route.dataset,
@@ -1222,9 +1287,10 @@ type HttpResult = Result<(Response, usize), Response>;
 async fn execute(
     service: &HttpService,
     route: &Route,
+    dataset: &CompiledStatisticalDataset,
     context: &AuthorizedRequestContext,
     options: &Options,
-    filter: &CellFilter,
+    filter: &mut Option<CellFilter>,
     period: Option<&str>,
     version: Option<i64>,
     headers: &HeaderMap,
@@ -1239,25 +1305,29 @@ async fn execute(
     let selection = options.selection().map_err(statistics_invalid_query_at)?;
     let csv = !matches!(
         route.kind,
-        Kind::List | Kind::Publish | Kind::DryRun | Kind::Withdraw
+        Kind::List | Kind::Definitions | Kind::Publish | Kind::DryRun | Kind::Withdraw
     ) && negotiate(headers);
-    if csv && filter.table.is_none() {
+    if csv && options.get("table").is_none() {
         return Err(statistics_invalid_query_at("table"));
     }
     let result = match route.kind {
-        Kind::Live => backend
-            .live(StatisticsLiveRequest {
-                context,
-                dataset_id: &route.dataset,
-                from: options.get("from"),
-                to: options.get("to"),
-                today,
-                deadline,
-            })
-            .await
-            .map_err(service_problem)
-            .and_then(|d| selected_response(d, filter, csv)),
+        Kind::Live => {
+            let active_filter = filter.as_ref().ok_or_else(unavailable)?;
+            backend
+                .live(StatisticsLiveRequest {
+                    context,
+                    dataset_id: &route.dataset,
+                    from: options.get("from"),
+                    to: options.get("to"),
+                    today,
+                    deadline,
+                })
+                .await
+                .map_err(service_problem)
+                .and_then(|d| selected_response(d, active_filter, csv))
+        }
         Kind::Exact => {
+            let active_filter = filter.as_ref().ok_or_else(unavailable)?;
             let from = options
                 .get("from")
                 .ok_or_else(|| statistics_invalid_query_at("from"))?;
@@ -1275,7 +1345,7 @@ async fn execute(
                 })
                 .await
                 .map_err(service_problem)
-                .and_then(|d| selected_response(d, filter, csv))
+                .and_then(|d| selected_response(d, active_filter, csv))
         }
         Kind::Series => {
             let from = options
@@ -1284,19 +1354,29 @@ async fn execute(
             let to = options
                 .get("to")
                 .ok_or_else(|| statistics_invalid_query_at("to"))?;
-            backend
+            let document = backend
                 .read_series(StatisticsSeriesRequest {
                     context,
                     dataset_id: &route.dataset,
                     from,
                     to,
                     selection,
+                    definition_digest: options.get("definitionDigest"),
                     today,
                     deadline,
                 })
                 .await
-                .map_err(service_problem)
-                .and_then(|d| selected_response(d, filter, csv))
+                .map_err(service_problem)?;
+            let resolved_filter = match filter {
+                Some(existing) => existing,
+                None => {
+                    let parsed = options
+                        .cell_filter_for_document(&document)
+                        .map_err(cell_filter_problem)?;
+                    filter.insert(parsed)
+                }
+            };
+            selected_response(document, resolved_filter, csv)
         }
         Kind::Latest | Kind::Version => {
             if route.kind == Kind::Version && version.is_none() {
@@ -1309,6 +1389,7 @@ async fn execute(
                     period_code: period.ok_or_else(|| concealed(FailedCheck::Visibility))?,
                     version,
                     selection,
+                    definition_digest: options.get("definitionDigest"),
                     deadline,
                 })
                 .await
@@ -1319,8 +1400,17 @@ async fn execute(
             });
             let d: StatisticsDocument =
                 serde_json::from_slice(&stored.bytes).map_err(|_| unavailable())?;
-            if csv || !filter.is_empty() {
-                selected_response(d, filter, csv)
+            let resolved_filter = match filter {
+                Some(existing) => existing,
+                None => {
+                    let parsed = options
+                        .cell_filter_for_document(&d)
+                        .map_err(cell_filter_problem)?;
+                    filter.insert(parsed)
+                }
+            };
+            if csv || !resolved_filter.is_empty() {
+                selected_response(d, resolved_filter, csv)
             } else {
                 Ok((
                     bytes_response(stored.bytes, "application/json", true),
@@ -1330,8 +1420,11 @@ async fn execute(
         }
         Kind::List => {
             let limit = options.limit().map_err(statistics_invalid_query_at)?;
-            let binding =
-                listing_binding(service, route, context, limit).map_err(|_| unavailable())?;
+            let definition_digest = options
+                .get("definitionDigest")
+                .unwrap_or(dataset.definition_digest.as_str());
+            let binding = listing_binding(service, route, context, limit, definition_digest)
+                .map_err(|_| unavailable())?;
             let after =
                 if let Some(token) = options.get("cursor") {
                     let continuation = service
@@ -1356,6 +1449,7 @@ async fn execute(
                 .list_releases(StatisticsReleaseListRequest {
                     context,
                     dataset_id: &route.dataset,
+                    definition_digest: options.get("definitionDigest"),
                     after,
                     limit,
                     deadline,
@@ -1389,6 +1483,19 @@ async fn execute(
             let bytes=serde_json::to_vec(&json!({"items":page.items,"pageInfo":{"hasMore":page.has_more,"nextCursor":token}}))
                 .map_err(|_|unavailable())?;
             Ok((bytes_response(bytes, "application/json", false), n))
+        }
+        Kind::Definitions => {
+            let definitions = backend
+                .list_release_definitions(StatisticsReleaseDefinitionsRequest {
+                    context,
+                    dataset_id: &route.dataset,
+                    deadline,
+                })
+                .await
+                .map_err(service_problem)?;
+            let bytes = serde_json::to_vec(&json!({ "definitions": definitions }))
+                .map_err(|_| unavailable())?;
+            Ok((bytes_response(bytes, "application/json", false), 0))
         }
         Kind::DryRun => {
             // A dry run stores nothing, so it reads no Idempotency-Key.
@@ -1749,16 +1856,12 @@ fn listing_binding(
     route: &Route,
     context: &AuthorizedRequestContext,
     limit: u16,
+    definition_digest: &str,
 ) -> Result<CursorBinding, CursorError> {
     let digest = |domain, value: &Value| service.cursors.binding_digest(domain, value);
-    let dataset = service
-        .registry
-        .statistical_datasets()
-        .get(&route.dataset)
-        .ok_or(CursorError::Mismatch)?;
     let reference = digest(
         b"breg-statistical-list-v1",
-        &json!({"dataset":route.dataset,"definition":dataset.definition_digest}),
+        &json!({"dataset": route.dataset, "definition": definition_digest}),
     )?;
     Ok(CursorBinding {
         package_revision: service.identity.package_revision.clone(),
@@ -1991,13 +2094,39 @@ mod tests {
             Err("limit")
         );
         assert!(Options::parse(Some("status=final"), Kind::Live).is_err());
-        for parameter in ["from", "to", "status", "table"] {
+        for parameter in ["from", "to", "status", "table", "definitionDigest"] {
             assert!(crate::problem_location::is_query_parameter_location(
                 parameter
             ));
             assert_eq!(
                 statistics_invalid_query_at(parameter).status(),
                 StatusCode::BAD_REQUEST
+            );
+        }
+        let valid_digest = format!("definitionDigest=sha256:{}", "a".repeat(64));
+        for kind in [Kind::List, Kind::Series, Kind::Latest, Kind::Version] {
+            assert!(
+                Options::parse(Some(&valid_digest), kind).is_ok(),
+                "{kind:?}"
+            );
+            assert_eq!(
+                Options::parse(Some("definitionDigest=not-a-digest"), kind).err(),
+                Some("definitionDigest".to_owned()),
+                "{kind:?}"
+            );
+        }
+        for kind in [
+            Kind::Live,
+            Kind::Exact,
+            Kind::Definitions,
+            Kind::Publish,
+            Kind::DryRun,
+            Kind::Withdraw,
+        ] {
+            assert_eq!(
+                Options::parse(Some(&valid_digest), kind).err(),
+                Some("definitionDigest".to_owned()),
+                "{kind:?}"
             );
         }
         assert!(Options::parse(Some("table=district"), Kind::Live).is_ok());
