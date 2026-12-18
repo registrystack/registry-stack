@@ -183,6 +183,7 @@ POSTGRES_TEST_COMMANDS = (
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_proposal_carry_ledger",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_proposal_generated_identifiers",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_proposal_shape_activation",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_proposal_open_work",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_native_retention",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_proposal_human_recovery",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_reviewed_change_example",
