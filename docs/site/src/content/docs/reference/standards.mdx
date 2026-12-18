@@ -45,11 +45,21 @@ standards_referenced:
   - eclipse-dsp
 ---
 
+import StandardsPlainList from '../../../components/StandardsPlainList.astro';
 import StandardsTable from '../../../components/StandardsTable.astro';
 
 Check the product, version and surface in each row before relying on a standard.
 A claim covers only the named part of the standard.
 The table is generated from `src/data/standards.yaml`.
+
+## Standards at a glance
+
+This list sorts the rows of the [register](#register) by how closely the stack follows each standard.
+Nothing here is a certification.
+
+{/* Evidence: docs/site/src/data/standards.yaml, claim_level; docs/site/src/components/StandardsPlainList.astro. */}
+
+<StandardsPlainList />
 
 ## Manifest validation
 

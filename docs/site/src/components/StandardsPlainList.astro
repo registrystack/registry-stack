@@ -1,0 +1,50 @@
+---
+import standards from '../data/generated/standards.json';
+
+// A plain-words view of the standards register, for readers deciding whether
+// the stack fits their policy. It reads the same rows as StandardsTable.
+const groups = [
+  {
+    title: 'Standards the stack implements or produces',
+    intro: 'The stack does what the named part of the standard requires, or produces documents in its format.',
+    levels: ['implements', 'emits'],
+  },
+  {
+    title: 'Standards the stack maps to or follows',
+    intro: 'The stack uses the same ideas or vocabulary without claiming formal conformance.',
+    levels: ['maps_to', 'aligns_with'],
+  },
+  {
+    title: 'Standards referenced for comparison or as an influence',
+    intro: 'The stack does not implement these. They explain a boundary, an alternative or a past design.',
+    levels: ['inspired_by', 'compares_against'],
+  },
+];
+const sections = groups.map((group) => ({
+  ...group,
+  rows: standards
+    .filter((row) => group.levels.includes(row.claim_level))
+    .sort((a, b) => a.name.localeCompare(b.name)),
+}));
+const listed = new Set(sections.flatMap((section) => section.rows.map((row) => row.id)));
+const unlisted = standards.filter((row) => !listed.has(row.id));
+if (unlisted.length) {
+  throw new Error('standards.yaml rows with an unknown claim level: ' + unlisted.map((row) => row.id).join(', '));
+}
+const historical = (row: (typeof standards)[number]) => row.status !== 'used';
+---
+
+{sections.map((section) => (
+  <section>
+    <h3>{section.title}</h3>
+    <p>{section.intro}</p>
+    <ul>
+      {section.rows.map((row) => (
+        <li>
+          <a href={'#' + row.id}>{row.name}</a>
+          {historical(row) ? ' (not in current use)' : ''}: {row.version_or_profile}.
+        </li>
+      ))}
+    </ul>
+  </section>
+))}

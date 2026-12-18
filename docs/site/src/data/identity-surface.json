@@ -1,0 +1,802 @@
+{
+  "sources": [
+    "crates/registry-breg/src/api/mod.rs",
+    "crates/registry-breg/src/auth.rs",
+    "crates/registry-breg/src/consent.rs",
+    "crates/registry-casework/src/http.rs",
+    "crates/registry-evidence/src/config.rs",
+    "crates/registry-platform-authcommon/src/client_assertion.rs",
+    "crates/registry-platform-config/src/caller_issuers.rs",
+    "crates/registry-platform-config/src/identity_facts.rs",
+    "crates/registry-platform-httputil/src/client/private_key_jwt.rs",
+    "crates/registry-platform-oidc/src/authorization_claims.rs",
+    "crates/registry-platform-oidc/src/call_context.rs",
+    "crates/registry-platform-oidc/src/call_context/verification.rs",
+    "crates/registry-platform-oidc/src/issuer_set.rs",
+    "crates/registry-platform-oidc/src/lib.rs",
+    "crates/registry-rstack-dev/src/plan.rs",
+    "crates/registry-session/src/wire.rs"
+  ],
+  "constants": [
+    {
+      "source": "crates/registry-session/src/wire.rs",
+      "constant": "IDEMPOTENCY_KEY_HEADER",
+      "section": "headers",
+      "meaning": "The caller's idempotency key, forwarded to the machine door.",
+      "set_by": "The machine caller",
+      "read_by": "Session machine door",
+      "stripped": "No rule in the shared wire names.",
+      "value": "idempotency-key"
+    },
+    {
+      "source": "crates/registry-session/src/wire.rs",
+      "constant": "ORIGIN_HEADER",
+      "section": "headers",
+      "meaning": "The site a request came from. Part of the cross-site check.",
+      "set_by": "The browser",
+      "read_by": "Session check",
+      "stripped": "No rule in the shared wire names.",
+      "value": "origin"
+    },
+    {
+      "source": "crates/registry-platform-oidc/src/call_context.rs",
+      "constant": "ACTING_FOR_HEADER",
+      "section": "headers",
+      "meaning": "Names the represented party, as a record UUID.",
+      "set_by": "Session, on an allowed call, or a service caller",
+      "read_by": "Products with a route that handles a represented party",
+      "stripped": "Session doors read a caller-sent value only to refuse it. A route that does not handle a represented party answers 403 `acting-for.unsupported`.",
+      "value": "registry-acting-for"
+    },
+    {
+      "source": "crates/registry-platform-oidc/src/call_context.rs",
+      "constant": "ACTING_FOR_ACTOR_HEADER",
+      "section": "headers",
+      "meaning": "Names the stated actor when a service states a represented party.",
+      "set_by": "A service caller. Session never sets it.",
+      "read_by": "Products with a route that handles a represented party",
+      "stripped": "Session doors read a caller-sent value only to refuse it. A route that does not handle a represented party answers 403 `acting-for.unsupported`.",
+      "value": "registry-acting-for-actor"
+    },
+    {
+      "source": "crates/registry-session/src/wire.rs",
+      "constant": "BUNDLE_DIGEST_HEADER",
+      "section": "headers",
+      "meaning": "The digest the function's host computed over its bundle, 64 hex characters. Sent on each swap and on release, for the record only.",
+      "set_by": "The function's binding",
+      "read_by": "Session pass door",
+      "stripped": "No rule in the shared wire names.",
+      "value": "registry-bundle-digest"
+    },
+    {
+      "source": "crates/registry-session/src/wire.rs",
+      "constant": "CALL_CALLER_HEADER",
+      "section": "headers",
+      "meaning": "Who called the function, as unpadded base64url JSON. For a page's call it names the person, issuer, sign-in kind and claims.",
+      "set_by": "Session check",
+      "read_by": "The function's host",
+      "stripped": "The gateway removes every caller-sent `registry-call-` request header before the check, and every `registry-call-` answer header.",
+      "value": "registry-call-caller"
+    },
+    {
+      "source": "crates/registry-session/src/wire.rs",
+      "constant": "CALL_ID_HEADER",
+      "section": "headers",
+      "meaning": "The call's identifier, as the function's host was told it.",
+      "set_by": "Session check",
+      "read_by": "The function's host",
+      "stripped": "The gateway removes every caller-sent `registry-call-` request header before the check, and every `registry-call-` answer header.",
+      "value": "registry-call-id"
+    },
+    {
+      "source": "crates/registry-session/src/wire.rs",
+      "constant": "CALL_PASS_HEADER",
+      "section": "headers",
+      "meaning": "The short-lived call pass a function's host presents to the internal listener in place of a token.",
+      "set_by": "Session check, on a function call",
+      "read_by": "Session pass door",
+      "stripped": "The gateway removes every caller-sent `registry-call-` request header before the check, and every `registry-call-` answer header.",
+      "value": "registry-call-pass"
+    },
+    {
+      "source": "crates/registry-session/src/wire.rs",
+      "constant": "CALL_TIMEOUT_HEADER",
+      "section": "headers",
+      "meaning": "The time the call has left, in milliseconds, as a decimal integer. The receiver converts it on its own clock.",
+      "set_by": "Session check",
+      "read_by": "The function's host",
+      "stripped": "The gateway removes every caller-sent `registry-call-` request header before the check, and every `registry-call-` answer header.",
+      "value": "registry-call-timeout"
+    },
+    {
+      "source": "crates/registry-casework/src/http.rs",
+      "constant": "DELEGATED_READER_HEADER",
+      "section": "headers",
+      "meaning": "Selects the configured delegated staff reader on Casework's read-only delegated-staff routes.",
+      "set_by": "The Casework client, for a delegated reader",
+      "read_by": "Casework",
+      "stripped": "No rule in the shared wire names.",
+      "value": "registry-casework-delegated-reader"
+    },
+    {
+      "source": "crates/registry-session/src/wire.rs",
+      "constant": "CLIENT_HEADER",
+      "section": "headers",
+      "meaning": "Set by a page on its calls to a module.",
+      "set_by": "The page",
+      "read_by": "Session check",
+      "stripped": "No rule in the shared wire names.",
+      "value": "registry-client"
+    },
+    {
+      "source": "crates/registry-session/src/wire.rs",
+      "constant": "DECLARATION_DIGEST_HEADER",
+      "section": "headers",
+      "meaning": "The digest of the service declaration the function's bundle was built from, 64 hex characters. Sent on each swap.",
+      "set_by": "The function's binding",
+      "read_by": "Session pass door",
+      "stripped": "No rule in the shared wire names.",
+      "value": "registry-declaration-digest"
+    },
+    {
+      "source": "crates/registry-session/src/wire.rs",
+      "constant": "ANSWER_ENDED_HEADER",
+      "section": "headers",
+      "meaning": "How the function's answer ended, sent on release.",
+      "set_by": "The function's binding",
+      "read_by": "Session pass door",
+      "stripped": "No rule in the shared wire names.",
+      "value": "registry-function-answer-ended"
+    },
+    {
+      "source": "crates/registry-session/src/wire.rs",
+      "constant": "FUNCTION_AUTHORITY_HEADER",
+      "section": "headers",
+      "meaning": "Which declared authority a swap acts under, `caller` or `service`.",
+      "set_by": "The function's binding",
+      "read_by": "Session pass door",
+      "stripped": "No rule in the shared wire names.",
+      "value": "registry-function-authority"
+    },
+    {
+      "source": "crates/registry-session/src/wire.rs",
+      "constant": "FUNCTION_OUTCOME_HEADER",
+      "section": "headers",
+      "meaning": "The binding's response marker for a handler failure after a possible write.",
+      "set_by": "The function's binding",
+      "read_by": "Session",
+      "stripped": "No rule in the shared wire names.",
+      "value": "registry-function-outcome"
+    },
+    {
+      "source": "crates/registry-session/src/wire.rs",
+      "constant": "PRODUCT_REFUSED_HEADER",
+      "section": "headers",
+      "meaning": "On release, states that the reviewed host saw a refusal from the product.",
+      "set_by": "The function's binding",
+      "read_by": "Session pass door",
+      "stripped": "No rule in the shared wire names.",
+      "value": "registry-function-product-refused"
+    },
+    {
+      "source": "crates/registry-session/src/wire.rs",
+      "constant": "FUNCTION_STATUS_HEADER",
+      "section": "headers",
+      "meaning": "The status the function answered, sent on release.",
+      "set_by": "The function's binding",
+      "read_by": "Session pass door",
+      "stripped": "No rule in the shared wire names.",
+      "value": "registry-function-status"
+    },
+    {
+      "source": "crates/registry-session/src/wire.rs",
+      "constant": "PUBLIC_PASS_HEADER",
+      "section": "headers",
+      "meaning": "Marks a pass check answer for a public function, for the private gateway's logging policy.",
+      "set_by": "Session pass door",
+      "read_by": "The gateway",
+      "stripped": "No rule in the shared wire names.",
+      "value": "registry-public-pass"
+    },
+    {
+      "source": "crates/registry-breg/src/api/mod.rs",
+      "constant": "REVIEW_COMPLETION_RECIPIENT_HEADER",
+      "section": "headers",
+      "meaning": "Names the recipient a Casework completion wake is for, so the receiver picks that recipient's signing keys before it checks the signature. It is not signed itself.",
+      "set_by": "Casework, on each completion delivery",
+      "read_by": "BReg and Coordinator completion receivers",
+      "stripped": "No rule in the shared wire names.",
+      "value": "registry-recipient-binding"
+    },
+    {
+      "source": "crates/registry-session/src/wire.rs",
+      "constant": "ANSWER_MARKER_HEADER",
+      "section": "headers",
+      "meaning": "Marks an answer the session service gave itself, so a page can tell a session refusal from a product answer with the same status.",
+      "set_by": "Session, on its own answers",
+      "read_by": "The page",
+      "stripped": "The gateway removes it from every upstream answer except the service's own public routes.",
+      "value": "registry-session-answer"
+    },
+    {
+      "source": "crates/registry-session/src/wire.rs",
+      "constant": "SESSION_STATUS_HEADER",
+      "section": "headers",
+      "meaning": "Holds the real status of an answer the check or pass listener sends with the carrier status 424.",
+      "set_by": "Session check and pass listeners",
+      "read_by": "The gateway's generated local reply mapper",
+      "stripped": "The mapper restores the real status.",
+      "value": "registry-session-status"
+    },
+    {
+      "source": "crates/registry-session/src/wire.rs",
+      "constant": "SOURCE_AUTHORIZATION_HEADER",
+      "section": "headers",
+      "meaning": "The source bearer for a Casework live source read.",
+      "set_by": "Session review check",
+      "read_by": "The source product",
+      "stripped": "Removed at the Session gateway when a caller sends it.",
+      "value": "registry-source-authorization"
+    },
+    {
+      "source": "crates/registry-session/src/wire.rs",
+      "constant": "SOURCE_PROFILE_HEADER",
+      "section": "headers",
+      "meaning": "Selects a Casework source profile for a live source read. Ordinary Casework and unclassified routes refuse it.",
+      "set_by": "The page",
+      "read_by": "Session review check",
+      "stripped": "The pass door reads it only to refuse it.",
+      "value": "registry-source-profile"
+    },
+    {
+      "source": "crates/registry-session/src/wire.rs",
+      "constant": "FETCH_SITE_HEADER",
+      "section": "headers",
+      "meaning": "The browser's statement of how the requesting site relates to the target. Part of the cross-site check.",
+      "set_by": "The browser",
+      "read_by": "Session check",
+      "stripped": "No rule in the shared wire names.",
+      "value": "sec-fetch-site"
+    },
+    {
+      "source": "crates/registry-session/src/wire.rs",
+      "constant": "TRACEPARENT_HEADER",
+      "section": "headers",
+      "meaning": "The W3C trace context, with the call id as its trace id.",
+      "set_by": "Session check, on a function call and a pass swap",
+      "read_by": "The function's host and products",
+      "stripped": "Replaces any value the caller sent.",
+      "value": "traceparent"
+    },
+    {
+      "source": "crates/registry-platform-oidc/src/call_context/verification.rs",
+      "constant": "TXN_TOKEN_HEADER",
+      "section": "headers",
+      "meaning": "Carries an optional signed call context. It never grants access or widens authority.",
+      "set_by": "Session, on an allowed call",
+      "read_by": "Products that verify call contexts against pinned keys",
+      "stripped": "Session doors read a caller-sent value only to refuse it. A context that fails verification answers 400 `call-context.invalid`.",
+      "value": "txn-token"
+    },
+    {
+      "source": "crates/registry-platform-authcommon/src/client_assertion.rs",
+      "constant": "CLIENT_ASSERTION_TYP",
+      "section": "token-types",
+      "meaning": "The JOSE `typ` of every client assertion the stack signs.",
+      "standard": "rfc-10070",
+      "value": "client-authentication+jwt"
+    },
+    {
+      "source": "crates/registry-platform-oidc/src/call_context/verification.rs",
+      "constant": "CALL_CONTEXT_TOKEN_TYPE",
+      "section": "token-types",
+      "meaning": "The JOSE `typ` a signed call context must carry. Access-token verifiers refuse it.",
+      "standard": "registry",
+      "value": "txntoken+jwt"
+    },
+    {
+      "source": "crates/registry-platform-httputil/src/client/private_key_jwt.rs",
+      "constant": "CLIENT_ASSERTION_TYPE",
+      "section": "token-types",
+      "meaning": "The `client_assertion_type` sent with a signed client assertion.",
+      "standard": "rfc-7523",
+      "value": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+    },
+    {
+      "source": "crates/registry-platform-httputil/src/client/private_key_jwt.rs",
+      "constant": "ACCESS_TOKEN_TYPE",
+      "section": "token-types",
+      "meaning": "The `subject_token_type`, `actor_token_type` and `requested_token_type` for an access token in an exchange.",
+      "standard": "rfc-8693",
+      "value": "urn:ietf:params:oauth:token-type:access_token"
+    },
+    {
+      "source": "crates/registry-platform-httputil/src/client/private_key_jwt.rs",
+      "constant": "JWT_SUBJECT_TOKEN_TYPE",
+      "section": "token-types",
+      "meaning": "The `subject_token_type` for a signed assertion presented for exchange.",
+      "standard": "rfc-8693",
+      "value": "urn:ietf:params:oauth:token-type:jwt"
+    },
+    {
+      "source": "crates/registry-platform-httputil/src/client/private_key_jwt.rs",
+      "constant": "AUTHORIZATION_CODE_GRANT_TYPE",
+      "section": "grants",
+      "meaning": "A sign-in redeems an authorization code with a PKCE verifier.",
+      "standard": "rfc-6749",
+      "value": "authorization_code"
+    },
+    {
+      "source": "crates/registry-platform-httputil/src/client/private_key_jwt.rs",
+      "constant": "GRANT_TYPE",
+      "section": "grants",
+      "meaning": "A service obtains its own token with a signed client assertion.",
+      "standard": "rfc-6749",
+      "value": "client_credentials"
+    },
+    {
+      "source": "crates/registry-platform-httputil/src/client/private_key_jwt.rs",
+      "constant": "TOKEN_EXCHANGE_GRANT_TYPE",
+      "section": "grants",
+      "meaning": "A service exchanges a verified subject token, and optionally its own token as the actor, for a token bound to one resource and scope set.",
+      "standard": "rfc-8693",
+      "value": "urn:ietf:params:oauth:grant-type:token-exchange"
+    },
+    {
+      "source": "crates/registry-platform-oidc/src/issuer_set.rs",
+      "constant": "CONFIRMATION_CLAIM",
+      "section": "claim-names",
+      "meaning": "A token that carries it is refused, because no product checks a proof of possession.",
+      "value": "cnf"
+    },
+    {
+      "source": "crates/registry-platform-config/src/identity_facts.rs",
+      "constant": "ACTOR_KIND_CLAIM",
+      "section": "claim-names",
+      "meaning": "The claim identity facts use for the actor kind.",
+      "value": "registry_actor_kind"
+    },
+    {
+      "source": "crates/registry-platform-oidc/src/authorization_claims.rs",
+      "constant": "ClaimNames::default",
+      "section": "claim-names",
+      "meaning": "The default names of the contextual-authorization and task-grant claims. The Casework task-grant signer writes these names and does not follow a renaming.",
+      "value": [
+        "registry_actor_kind",
+        "registry_purpose",
+        "registry_grant_id",
+        "registry_grant_source_issuer",
+        "registry_grant_client",
+        "registry_grant_resource",
+        "registry_grant_exp",
+        "registry_grant_bounds",
+        "registry_approver"
+      ]
+    },
+    {
+      "source": "crates/registry-platform-config/src/identity_facts.rs",
+      "constant": "ASSERTION_ISSUER_CLAIM",
+      "section": "claim-names",
+      "meaning": "The same claim, as identity facts reserve it from projected attributes.",
+      "value": "registry_assertion_issuer"
+    },
+    {
+      "source": "crates/registry-platform-oidc/src/authorization_claims.rs",
+      "constant": "ASSERTION_ISSUER_CLAIM",
+      "section": "claim-names",
+      "meaning": "Names the authority that signed an exchanged subject token.",
+      "value": "registry_assertion_issuer"
+    },
+    {
+      "source": "crates/registry-platform-config/src/identity_facts.rs",
+      "constant": "POSTURE_CLAIM",
+      "section": "claim-names",
+      "meaning": "The same claim, as identity facts reserve it from projected attributes.",
+      "value": "registry_posture"
+    },
+    {
+      "source": "crates/registry-platform-oidc/src/authorization_claims.rs",
+      "constant": "POSTURE_CLAIM",
+      "section": "claim-names",
+      "meaning": "Marks an assertion signed by an issuer in the development posture.",
+      "value": "registry_posture"
+    },
+    {
+      "source": "crates/registry-platform-config/src/caller_issuers.rs",
+      "constant": "DEFAULT_SCOPE_CLAIM",
+      "section": "claim-names",
+      "meaning": "The scope claim an issuer entry reads unless `scopeClaim` names another.",
+      "value": "scope"
+    },
+    {
+      "source": "crates/registry-breg/src/auth.rs",
+      "constant": "REGISTERED_CLAIMS",
+      "section": "reserved-lists",
+      "purpose": "Registered claims a BReg authority claim mapping may not read as Registry authority.",
+      "applies_to": "BReg `authentication.authorityClaims`",
+      "value": [
+        "iss",
+        "aud",
+        "exp",
+        "iat",
+        "nbf",
+        "sub",
+        "client_id",
+        "azp",
+        "jti",
+        "cnf"
+      ]
+    },
+    {
+      "source": "crates/registry-evidence/src/config.rs",
+      "constant": "RESERVED",
+      "section": "reserved-lists",
+      "purpose": "Names an Evidence SD-JWT VC claim may not take, because the credential envelope or the assertion already uses them.",
+      "applies_to": "Evidence SD-JWT VC claim names (credential claims, not access-token claims)",
+      "value": [
+        "iss",
+        "sub",
+        "aud",
+        "iat",
+        "nbf",
+        "exp",
+        "vct",
+        "id",
+        "jti",
+        "_sd",
+        "_sd_alg",
+        "cnf",
+        "status",
+        "issuedBy",
+        "providedBy",
+        "supportsRequirement",
+        "purpose",
+        "audience",
+        "assuranceProfile",
+        "observedAt",
+        "configurationRevision",
+        "requestNonce",
+        "subjectBinding",
+        "subjects",
+        "structuredValues"
+      ]
+    },
+    {
+      "source": "crates/registry-evidence/src/config.rs",
+      "constant": "RESERVED_CLAIMS",
+      "section": "reserved-lists",
+      "purpose": "Credential claims a wallet presentation never projects, because the protocol or the closed `verification` object already states them.",
+      "applies_to": "Evidence holder-presented sources (credential claims, not access-token claims)",
+      "value": [
+        "iss",
+        "vct",
+        "iat",
+        "nbf",
+        "exp",
+        "cnf",
+        "status",
+        "_sd",
+        "_sd_alg",
+        "verification",
+        "values"
+      ]
+    },
+    {
+      "source": "crates/registry-platform-config/src/identity_facts.rs",
+      "constant": "RESERVED_CLAIM_NAMES",
+      "section": "reserved-lists",
+      "purpose": "Names that JWT, token exchange, JWT access tokens and OpenID Connect give a meaning of their own. A deployment's projected claim never reuses one.",
+      "applies_to": "Identity facts, the attributes an issuer projects into a token",
+      "value": [
+        "iss",
+        "sub",
+        "aud",
+        "exp",
+        "nbf",
+        "iat",
+        "jti",
+        "scope",
+        "scp",
+        "client_id",
+        "azp",
+        "act",
+        "may_act",
+        "cnf",
+        "nonce",
+        "auth_time",
+        "acr",
+        "amr",
+        "at_hash",
+        "c_hash",
+        "sid",
+        "sub_jwk",
+        "roles",
+        "groups",
+        "entitlements",
+        "authorization_details",
+        "email",
+        "email_verified",
+        "name",
+        "preferred_username",
+        "given_name",
+        "family_name",
+        "phone_number",
+        "address"
+      ]
+    },
+    {
+      "source": "crates/registry-platform-oidc/src/authorization_claims.rs",
+      "constant": "REGISTERED_OR_AUTHENTICATION_CLAIMS",
+      "section": "reserved-lists",
+      "purpose": "A renamed contextual or task-grant claim may not take one of these names.",
+      "applies_to": "Contextual claim names in Evidence, the OID4VCI service and BReg",
+      "value": [
+        "iss",
+        "sub",
+        "aud",
+        "exp",
+        "iat",
+        "nbf",
+        "jti",
+        "azp",
+        "client_id",
+        "scope",
+        "cnf",
+        "act"
+      ]
+    },
+    {
+      "source": "crates/registry-rstack-dev/src/plan.rs",
+      "constant": "reserved_claim",
+      "section": "reserved-lists",
+      "purpose": "Claims a local development plan may not declare. The last entry is a prefix that reserves every task-grant claim.",
+      "applies_to": "`rstack dev` plans",
+      "value": [
+        "iss",
+        "aud",
+        "sub",
+        "client_id",
+        "azp",
+        "exp",
+        "iat",
+        "nbf",
+        "jti",
+        "scope",
+        "registry_principal",
+        "registry_assertion_issuer",
+        "registry_posture",
+        "registry_grant_"
+      ]
+    },
+    {
+      "source": "crates/registry-breg/src/consent.rs",
+      "constant": "DECISIONS_CLAIM_PREFIX",
+      "section": "reserved-lists",
+      "purpose": "The prefix of the engine-filled consent decision claims, one per consent-record entity. Never read from a token.",
+      "applies_to": "BReg consent policy claims",
+      "value": "registry:consent-decisions:"
+    },
+    {
+      "source": "crates/registry-breg/src/consent.rs",
+      "constant": "RECIPIENTS_CLAIM",
+      "section": "reserved-lists",
+      "purpose": "An engine-filled consent claim. BReg fills it itself and never reads it from a token.",
+      "applies_to": "BReg consent policy claims",
+      "value": "registry:recipients"
+    },
+    {
+      "source": "crates/registry-platform-config/src/caller_issuers.rs",
+      "constant": "RESERVED_SCOPE_CLAIMS",
+      "section": "reserved-lists",
+      "purpose": "Names that identify the caller. `scopeClaim` may not name one, because reading scopes from it would grant by identity.",
+      "applies_to": "The `scopeClaim` of an issuer entry, checked when the configuration loads",
+      "value": [
+        "sub",
+        "client_id",
+        "azp",
+        "aud"
+      ]
+    },
+    {
+      "source": "crates/registry-platform-oidc/src/lib.rs",
+      "constant": "reserved_scope_claim_requires_mapping",
+      "section": "reserved-lists",
+      "purpose": "The same four names, checked again in the verifier. When the scope claim is one of them, only values listed in the scope map become scopes.",
+      "applies_to": "Token verification in every product that uses the shared verifier",
+      "value": [
+        "sub",
+        "client_id",
+        "azp",
+        "aud"
+      ]
+    }
+  ],
+  "claims": [
+    {
+      "name": "iss",
+      "standard": "rfc-7519",
+      "readers": "Every product",
+      "purpose": "Selects the issuer entry and must match it exactly.",
+      "authority": "Identifies the issuer. It grants nothing alone."
+    },
+    {
+      "name": "sub",
+      "standard": "rfc-7519",
+      "readers": "Every product",
+      "purpose": "The caller's subject. BReg reads its principal from it unless `authorityClaims.principal` names another claim.",
+      "authority": "Identifies the caller. It is never a scope claim.",
+      "rename_key": "BReg: `authentication.authorityClaims.principal`"
+    },
+    {
+      "name": "aud",
+      "standard": "rfc-7519",
+      "readers": "Every product",
+      "purpose": "Must contain the audience the issuer entry configures.",
+      "authority": "Binds the token to one service. It is never a scope claim."
+    },
+    {
+      "name": "exp",
+      "standard": "rfc-7519",
+      "readers": "Every product",
+      "purpose": "Expiry. Where a maximum token lifetime is set, `iat` and `exp` are both required and their interval is bounded.",
+      "authority": "Limits how long the token is accepted."
+    },
+    {
+      "name": "iat",
+      "standard": "rfc-7519",
+      "readers": "Every product",
+      "purpose": "Issue time, used for the lifetime bound.",
+      "authority": "None."
+    },
+    {
+      "name": "nbf",
+      "standard": "rfc-7519",
+      "readers": "Every product",
+      "purpose": "Not-before time.",
+      "authority": "None."
+    },
+    {
+      "name": "jti",
+      "standard": "rfc-7519",
+      "readers": "Signers write it",
+      "purpose": "Token identifier.",
+      "authority": "None."
+    },
+    {
+      "name": "client_id",
+      "standard": "rfc-9068",
+      "readers": "Every product that restricts clients",
+      "purpose": "The client the token was issued to, matched against `allowedClients`.",
+      "authority": "Identifies the client. It is never a scope claim."
+    },
+    {
+      "name": "azp",
+      "standard": "oidc-core",
+      "readers": "Every product that restricts clients",
+      "purpose": "The authorized party, read like `client_id`.",
+      "authority": "Identifies the client. It is never a scope claim."
+    },
+    {
+      "name": "scope",
+      "standard": "rfc-9068",
+      "readers": "Every product",
+      "purpose": "Space-separated scopes, mapped through the issuer entry's scope map when one is set.",
+      "authority": "Carries scopes, the coarse permission each route checks.",
+      "rename_key": "`scopeClaim` on the issuer entry"
+    },
+    {
+      "name": "act",
+      "standard": "rfc-8693",
+      "readers": "BReg and Casework, when delegation is configured",
+      "purpose": "The actor in a delegated token. A product without delegation refuses a token that carries it.",
+      "authority": "An accepted delegated token is treated as an agent acting for a person."
+    },
+    {
+      "name": "may_act",
+      "standard": "rfc-8693",
+      "readers": "Every product",
+      "purpose": "Always refused.",
+      "authority": "None. A token carrying it is refused."
+    },
+    {
+      "name": "cnf",
+      "standard": "rfc-7800",
+      "readers": "Every product",
+      "purpose": "Always refused, because no product checks a proof of possession.",
+      "authority": "None. A token carrying it is refused."
+    },
+    {
+      "name": "acr, amr, auth_time",
+      "standard": "oidc-core",
+      "readers": "No product",
+      "purpose": "Reserved from projected attributes. No product reads or enforces them.",
+      "authority": "None."
+    },
+    {
+      "name": "registry_actor_kind",
+      "standard": "registry",
+      "readers": "Every product that uses the shared issuer set",
+      "purpose": "`human`, `agent` or `service`. A kind the operator declares for the issuer or client takes precedence and a contradicting claim is refused.",
+      "authority": "Selects which access rules apply to the caller.",
+      "rename_key": "BReg: `authentication.authorityClaims.contextual.actorKind`. Evidence: `authentication.oidc.claims.actorKind`. OID4VCI service: `offers.claims.actorKind`"
+    },
+    {
+      "name": "registry_purpose",
+      "standard": "registry",
+      "readers": "BReg, Scheduling and Evidence, inside a task grant",
+      "purpose": "The purpose stated in a task grant. Required whenever a grant is present.",
+      "authority": "Part of the grant's binding. It grants nothing alone.",
+      "rename_key": "BReg: `authentication.authorityClaims.contextual.purpose`. Evidence: `authentication.oidc.claims.purpose`. OID4VCI service: `offers.claims.purpose`"
+    },
+    {
+      "name": "registry_grant_id",
+      "standard": "registry",
+      "readers": "BReg, Scheduling and Evidence accept it. The OID4VCI service refuses any token with grant claims.",
+      "purpose": "The task grant's identifier. Any of the six `registry_grant_*` claims marks a grant, and all six must then be present.",
+      "authority": "Carries delegated authority, within the grant's bounds.",
+      "rename_key": "BReg: `authentication.authorityClaims.contextual.grantId`. Evidence: `authentication.oidc.claims.grantId`. OID4VCI service: `offers.claims.grantId`, used only to refuse"
+    },
+    {
+      "name": "registry_grant_source_issuer",
+      "standard": "registry",
+      "readers": "BReg, Scheduling and Evidence accept it. The OID4VCI service refuses any token with grant claims.",
+      "purpose": "The issuer of the subject token the grant was exchanged from.",
+      "authority": "Part of the grant's binding.",
+      "rename_key": "BReg: `authentication.authorityClaims.contextual.grantSourceIssuer`. Evidence: `authentication.oidc.claims.grantSourceIssuer`"
+    },
+    {
+      "name": "registry_grant_client",
+      "standard": "registry",
+      "readers": "BReg, Scheduling and Evidence accept it. The OID4VCI service refuses any token with grant claims.",
+      "purpose": "The client the grant is bound to. It must match the verified client.",
+      "authority": "Part of the grant's binding.",
+      "rename_key": "BReg: `authentication.authorityClaims.contextual.grantClient`. Evidence: `authentication.oidc.claims.grantClient`"
+    },
+    {
+      "name": "registry_grant_resource",
+      "standard": "registry",
+      "readers": "BReg, Scheduling and Evidence accept it. The OID4VCI service refuses any token with grant claims.",
+      "purpose": "The resource the grant is bound to. It must match the product's resource.",
+      "authority": "Part of the grant's binding.",
+      "rename_key": "BReg: `authentication.authorityClaims.contextual.grantResource`. Evidence: `authentication.oidc.claims.grantResource`"
+    },
+    {
+      "name": "registry_grant_exp",
+      "standard": "registry",
+      "readers": "BReg, Scheduling and Evidence accept it. The OID4VCI service refuses any token with grant claims.",
+      "purpose": "The grant's own deadline. The token is refused after the earlier of this and `exp`.",
+      "authority": "Limits the grant.",
+      "rename_key": "BReg: `authentication.authorityClaims.contextual.grantExp`. Evidence: `authentication.oidc.claims.grantExp`"
+    },
+    {
+      "name": "registry_grant_bounds",
+      "standard": "registry",
+      "readers": "BReg, Scheduling and Evidence accept it. The OID4VCI service refuses any token with grant claims.",
+      "purpose": "The product-specific bounds of the grant, such as BReg collections and operations or Scheduling services, locations and actions.",
+      "authority": "Carries delegated authority, limited to these bounds.",
+      "rename_key": "BReg: `authentication.authorityClaims.contextual.grantBounds`. Evidence: `authentication.oidc.claims.grantBounds`"
+    },
+    {
+      "name": "registry_approver",
+      "standard": "registry",
+      "readers": "BReg, Scheduling and Evidence accept it. The OID4VCI service refuses any token with grant claims.",
+      "purpose": "A pseudonym of the person who approved the grant. Required whenever a grant is present.",
+      "authority": "Recorded for accountability. It grants nothing alone.",
+      "rename_key": "BReg: `authentication.authorityClaims.contextual.approver`. Evidence: `authentication.oidc.claims.approver`"
+    },
+    {
+      "name": "registry_assertion_issuer",
+      "standard": "registry",
+      "readers": "Products that restrict assertion issuers per issuer entry",
+      "purpose": "The authority that signed the exchanged subject token. The issuer derives it from that token's verified `iss`.",
+      "authority": "Restricts which assertion authorities an issuer entry accepts. A client cannot choose it."
+    },
+    {
+      "name": "registry_posture",
+      "standard": "registry",
+      "readers": "Products with a production peer policy",
+      "purpose": "Marks an assertion from a development issuer. Its only meaningful value is `development`.",
+      "authority": "None. A production peer refuses a token that carries the development mark."
+    }
+  ]
+}

@@ -41,6 +41,9 @@ Product names stay in English, including on future translated pages.
   <dt id="action-receipt">ActionReceipt</dt>
   <dd>The response to an immediate <a href="#action">Action</a>: `applicationId` and visible `results` (Record type, `recordId`, new revision). Refused invocations leave no partial change.</dd>
 
+  <dt id="actor">actor</dt>
+  <dd>The party that makes a call. A token's actor kind is `human`, `agent` or `service`. In a delegated token, the `act` claim names an actor acting for the person in `sub` (<a href="../tokens-claims-and-headers/#the-act-claim">The act claim</a>).</dd>
+
   <dt id="appointment">appointment</dt>
   <dd>A confirmed claim on Registry Scheduling capacity, made directly or from a <a href="#hold">hold</a>, modifiable within the <a href="#offering">offering</a>'s cutoff with each change advancing its revision.</dd>
 
@@ -49,6 +52,9 @@ Product names stay in English, including on future translated pages.
 
   <dt id="assertion-definition">assertion definition</dt>
   <dd>One fixed question in an <a href="#evidence-project">Evidence project</a> under `assertionDefinitions`, declaring its Requirement URI, purpose, subject roles, source, permitted outputs, and grant ceiling.</dd>
+
+  <dt id="audience">audience</dt>
+  <dd>The service a token is meant for, carried in its `aud` claim. A product refuses a token whose audience does not include the `audience` its issuer entry configures (<a href="../tokens-claims-and-headers/#token-profile">Token profile</a>).</dd>
 
   <dt id="audit-journal">audit journal</dt>
   <dd>The minimised per-process JSON Lines request and response stream written to a file or stdout separately from PostgreSQL for shipping to append-only storage. <a href="#erasure">Erasure</a> leaves audit entries intact (<a href="../../operate/breg-retention/">Retain, erase, and audit</a>).</dd>
@@ -134,6 +140,9 @@ Product names stay in English, including on future translated pages.
   <dt id="holiday-set">holiday set</dt>
   <dd>A named list of dates excluded from an <a href="#opening">opening</a>.</dd>
 
+  <dt id="issuer">issuer</dt>
+  <dd>The identity provider that signs a token, named in its `iss` claim. Each product lists the issuers it trusts, and selects the entry by exact `iss` (<a href="../../operate/advanced/connect-an-oidc-issuer/">Bring your own issuer</a>).</dd>
+
   <dt id="journey">journey</dt>
   <dd>A multi-step HTTP sequence replayed against running products: `tests/journeys.yaml` in BReg (`bregctl test`, producing a <a href="#receipt">receipt</a>, see <a href="../../configure/breg-journeys/">Test with journeys</a>) or `journeyFile` in `rstack dev` (<a href="../../configure/run-a-project-with-rstack-dev/">Run a project with rstack-dev</a>).</dd>
 
@@ -169,6 +178,9 @@ Product names stay in English, including on future translated pages.
 
   <dt id="package-digest">package digest</dt>
   <dd>The `sha256:` digest of a package's `SHA256SUMS` file, pinned via `package.expectedDigest`. An integrity digest only, not a signature.</dd>
+
+  <dt id="pass">pass</dt>
+  <dd>A short-lived call pass Session gives a <a href="#service-function">service function</a>'s host in place of a person's token. The host presents it to swap for access to one product at a time while the session lives (<a href="../tokens-claims-and-headers/#headers">Headers</a>).</dd>
 
   <dt id="policy-package">policy package</dt>
   <dd>The directory `caseworkctl package` builds with `SHA256SUMS`, verified completely by the Casework runtime before serving.</dd>
@@ -299,6 +311,9 @@ Product names stay in English, including on future translated pages.
   <dt id="team">team</dt>
   <dd>A Casework group serving <a href="#queue">queues</a> with required staff/supervisor profiles, whose membership lives in the <a href="#directory">directory</a>.</dd>
 
+  <dt id="token">token</dt>
+  <dd>A signed statement from an <a href="#issuer">issuer</a> about a caller. Products accept signed access tokens and read only named claims from them (<a href="../tokens-claims-and-headers/">Tokens, claims and headers</a>).</dd>
+
   <dt id="transform">Transform</dt>
   <dd>A bounded <a href="#rhai">Rhai</a> computation called by a Coordinator <a href="#workflow">workflow</a> `type: transform` mapping using only supplied typed inputs.</dd>
 
@@ -336,7 +351,10 @@ Product names stay in English, including on future translated pages.
     batch-release and holder-key rules; crates/registry-evidence/src/runtime.rs, a batch member failure
     releases nothing; crates/registry-evidence/src/config.rs, MAXIMUM_HOLDER_BOUND_BATCH_SIZE and
     service.trustDomain; crates/registry-breg/src/contract.rs, StatisticalDatasetSource;
-    crates/registry-manifest-core/src/lib.rs, metadata.yaml. */}
+    crates/registry-manifest-core/src/lib.rs, metadata.yaml;
+    crates/registry-platform-oidc/src/issuer_set.rs, IssuerSet, verify_with_delegation;
+    crates/registry-platform-config/src/blocks.rs, OidcIssuerConfig;
+    crates/registry-session/src/wire.rs, CALL_PASS_HEADER. */}
 
 ## Style notes
 

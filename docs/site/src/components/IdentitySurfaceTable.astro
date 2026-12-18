@@ -1,0 +1,82 @@
+---
+import surface from '../data/identity-surface.json';
+import standards from '../data/generated/standards.json';
+
+interface Props {
+  /** A section of `identity-surface.yaml`, or `claims` for the claims table. */
+  section: 'headers' | 'token-types' | 'grants' | 'claim-names' | 'reserved-lists' | 'claims';
+}
+
+const { section } = Astro.props;
+type Row = Record<string, string | string[] | undefined>;
+const rows = (section === 'claims' ? surface.claims : surface.constants.filter((row) => row.section === section)) as Row[];
+const names = new Map(standards.map((standard) => [standard.id, standard.name]));
+const standardName = (id?: string | string[]) =>
+  typeof id !== 'string' ? '' : id === 'registry' ? 'Registry Stack' : (names.get(id) ?? id);
+const values = (value?: string | string[]) => [value ?? []].flat();
+const crate = (source?: string | string[]) => String(source).split('/')[1];
+
+const columns: Record<Props['section'], [string, (row: Row) => unknown][]> = {
+  headers: [
+    ['Header', (row) => row.value],
+    ['Meaning', (row) => row.meaning],
+    ['Set by', (row) => row.set_by],
+    ['Read by', (row) => row.read_by],
+    ['Where removed or refused', (row) => row.stripped],
+  ],
+  'token-types': [
+    ['Value', (row) => row.value],
+    ['Meaning', (row) => row.meaning],
+    ['Standard', (row) => standardName(row.standard)],
+  ],
+  grants: [
+    ['grant_type', (row) => row.value],
+    ['Use', (row) => row.meaning],
+    ['Standard', (row) => standardName(row.standard)],
+  ],
+  'claim-names': [
+    ['Claim names', (row) => row.value],
+    ['Meaning', (row) => row.meaning],
+    ['Declared in', (row) => crate(row.source)],
+  ],
+  'reserved-lists': [
+    ['List', (row) => row.constant],
+    ['Declared in', (row) => crate(row.source)],
+    ['Applies to', (row) => row.applies_to],
+    ['Purpose', (row) => row.purpose],
+    ['Names', (row) => row.value],
+  ],
+  claims: [
+    ['Claim', (row) => row.name],
+    ['Standard', (row) => standardName(row.standard)],
+    ['Read by', (row) => row.readers],
+    ['What for', (row) => row.purpose],
+    ['Authority', (row) => row.authority],
+    ['Renamed by', (row) => row.rename_key ?? 'Not renamable'],
+  ],
+};
+// Meanings are plain text with `backtick` spans for literal names.
+const escape = (text: string) =>
+  text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const inlineCode = (text: string) => escape(text).replace(/`([^`]+)`/g, '<code>$1</code>');
+// Columns that hold literal names render as code.
+const literal = new Set(['Header', 'Value', 'grant_type', 'Claim names', 'List', 'Declared in', 'Names', 'Claim']);
+---
+
+<table>
+  <thead>
+    <tr>{columns[section].map(([label]) => <th scope="col">{label}</th>)}</tr>
+  </thead>
+  <tbody>
+    {rows.map((row) => (
+      <tr>
+        {columns[section].map(([label, cell]) => {
+          const value = cell(row) as string | string[] | undefined;
+          return literal.has(label)
+            ? <td>{values(value).map((item, index) => <>{index > 0 && ', '}<code>{item}</code></>)}</td>
+            : <td set:html={inlineCode(String(value ?? ''))} />;
+        })}
+      </tr>
+    ))}
+  </tbody>
+</table>

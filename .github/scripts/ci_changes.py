@@ -1771,6 +1771,11 @@ def classify(
     posture_sources = frozenset(
         json.loads(posture_lookup.read_text(encoding="utf-8"))["sources"]
     )
+    # The identity-surface drift check scans the Rust files this lookup names.
+    identity_lookup = REPO_ROOT / "docs/site/src/data/identity-surface.json"
+    identity_sources = frozenset(
+        json.loads(identity_lookup.read_text(encoding="utf-8"))["sources"]
+    )
     docs = complete or "docs" in security_workflow_gates or any(
         matches(
             path,
@@ -1852,6 +1857,7 @@ def classify(
         )
         or path in repo_docs
         or path in posture_sources
+        or path in identity_sources
         or has_development_setting(path)
         or path
         in {
