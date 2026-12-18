@@ -420,6 +420,33 @@ test('each run is bounded and resumes from its saved position', async () => {
   assert.equal(new Set(dhis2.imports().map(({ body }) => body.dataValues[0].period)).size, 15)
 })
 
+test('a saved position BReg no longer accepts restarts the scan once instead of stopping every run', async t => {
+  const saved = { ...budget }
+  t.after(() => Object.assign(budget, saved))
+  Object.assign(budget, { pageSize: 2, pages: 1 })
+  const { breg, dhis2, store, run } = deployment()
+  for (const month of ['2026-01', '2026-02', '2026-03', '2026-04']) breg.release.publish(month, 1)
+  const first = await run()
+  assert.equal(first.body.status, 'more')
+  const refused = JSON.parse((await store.get('runs', 'progress')).value).cursor
+  assert.equal(typeof refused, 'string')
+  // The saved cursor expires, or the package changes, before the next run.
+  breg.release.expireCursors()
+  Object.assign(budget, { pages: 2 })
+  const calls = breg.calls.length
+  const { status, body } = await run()
+  assert.equal(status, 200)
+  assert.equal(body.status, 'complete')
+  assert.deepEqual(outcomes(body), [['2026-02', 1, 'delivered'], ['2026-01', 1, 'delivered']])
+  const lists = breg.calls.slice(calls).filter(([operation]) => operation === 'list-releases').map(([, , cursor]) => cursor)
+  assert.equal(lists[0], refused)
+  assert.equal(lists[1], null)
+  assert.equal(lists.length, 3)
+  assert.notEqual(JSON.parse((await store.get('runs', 'progress')).value).cursor, refused)
+  // Receipts keep the restarted page from delivering a period again.
+  assert.equal(dhis2.imports().length, 8)
+})
+
 test('periods that report every run without sending do not hold the scan', async () => {
   const { breg, dhis2, run } = deployment()
   // Thirteen months DHIS2 has locked, newer than the one month it accepts.
