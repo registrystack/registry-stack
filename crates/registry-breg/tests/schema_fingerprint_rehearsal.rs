@@ -55,13 +55,15 @@ const SOURCE_REVISION: &str = "rehearsal-source-revision";
 // party column on the Proposal state row, the GIN expression index for
 // Proposal input target IDs, the frozen party scope and refused-Apply replay
 // binding columns on the Proposal state row with their paired-null check, and
-// the two party-scope blocked reasons.
+// the two party-scope blocked reasons, the stated-actor columns on Proposal
+// attachments and additions, and the carry ledger's nullable closure-proof
+// columns with the check that sets them all or none.
 // Even without configured hooks, the fingerprint includes the definition of
 // prune_terminal_hook_deliveries and its owner's EXECUTE privilege.
 // The statistical release header carries the code lists column and its
 // object check.
 const PORTABLE_SCHEMA_FINGERPRINT: &str =
-    "sha256:4849a94e61622d9ef3b28b5a5c0e42c1548a781d607571f16df3b906c31bd13e";
+    "sha256:a23737ae8e958df2342de0d14ccb6e1aef72388a3da411d96b75929039081cd6";
 const FIXTURE_JOURNEYS: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
 journeys: []
