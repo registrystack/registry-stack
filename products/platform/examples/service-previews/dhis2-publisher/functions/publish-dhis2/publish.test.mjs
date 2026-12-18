@@ -420,6 +420,20 @@ test('each run is bounded and resumes from its saved position', async () => {
   assert.equal(new Set(dhis2.imports().map(({ body }) => body.dataValues[0].period)).size, 15)
 })
 
+test('periods that report every run without sending do not hold the scan', async () => {
+  const { breg, dhis2, run } = deployment()
+  // Thirteen months DHIS2 has locked, newer than the one month it accepts.
+  const locked = Array.from({ length: 13 }, (_, index) => new Date(Date.UTC(2025, 1 + index, 1)).toISOString().slice(0, 7))
+  for (const month of ['2025-01', ...locked]) breg.release.publish(month, 1)
+  for (const month of locked) dhis2.locked.add(month.replace('-', ''))
+  for (const attempt of [1, 2]) {
+    const { status, body } = await run()
+    assert.equal(status, 422, String(attempt))
+    assert.equal(body.periods.filter(entry => entry.code === 'dry-run-refused').length, 13, String(attempt))
+  }
+  assert.equal(dhis2.current(key('2025-01', 'north', 'female')), '10')
+})
+
 test('the destination must be the mapped recipient and only a machine caller may run', async () => {
   const elsewhere = deployment({ baseUrl: 'https://dhis2.elsewhere.example' })
   elsewhere.breg.release.publish('2026-03', 1)
