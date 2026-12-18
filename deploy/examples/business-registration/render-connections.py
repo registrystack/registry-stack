@@ -160,6 +160,10 @@ def declares_store(manifest):
     store = manifest["store"]
     if not isinstance(store, dict) or set(store) != {"collections"} or not isinstance(store["collections"], list):
         raise InvalidInput("The preview manifest store must be an object with a collections array.")
+    # The host reads no collections as no store and refuses the manifest, as rstack service check
+    # refuses the empty list, so nothing is provisioned for it.
+    if not store["collections"]:
+        raise InvalidInput("The preview manifest store lists no collections. Leave store out, or list the collections its functions use.")
     return True
 
 

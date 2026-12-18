@@ -82,6 +82,7 @@ const keyRefused = /[\p{Cc}\p{Cs}]/u
 const valueRefused = /[\u0000\p{Cs}]/u
 const maxKeyBytes = 512
 const maxValueBytes = 65_536
+const maxValueLevels = 100
 const maxTtl = 31_622_400
 
 function checkOptions(options: unknown, allowed: readonly string[]): Record<string, unknown> {
@@ -108,11 +109,27 @@ function checkVersion(version: unknown): string | undefined {
   return version
 }
 
+const tooDeep = Symbol('too deep')
+const boxed = (value: object) => value instanceof String || value instanceof Number || value instanceof Boolean
+
 function serialise(value: unknown): string {
   let text: string | undefined
+  // Each array or object written is one level below its holder. Counting in the replacer stops the
+  // write before it nests past the rule, so no backend or engine limit is ever reached.
+  const levels = new WeakMap<object, number>()
   try {
-    text = JSON.stringify(value)
+    text = JSON.stringify(value, function (this: object, _name: string, member: unknown) {
+      if (typeof member === 'object' && member !== null && !boxed(member)) {
+        const level = (levels.get(this) ?? 0) + 1
+        if (level > maxValueLevels) throw tooDeep
+        levels.set(member, level)
+      }
+      return member
+    })
   } catch (cause) {
+    if (cause === tooDeep) {
+      throw new StoreError('store.invalid-value', 'A store value nests at most 100 levels of arrays and objects.')
+    }
     throw new TypeError('A store value must be something JSON.stringify can write.', { cause })
   }
   if (text === undefined) throw new TypeError('A store value must be something JSON.stringify can write.')

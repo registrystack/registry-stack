@@ -1937,9 +1937,19 @@ class ConnectionsTest(unittest.TestCase):
                                  credential_directory=Path(tmp) / "creds")
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_refuses_a_store_with_no_collections_as_the_host_does(self):
+        # The host reads no collections as no store and refuses the manifest, and rstack service
+        # check refuses the empty list in service.yaml, so the renderer provisions nothing for it.
+        manifest = self.manifest_with({})
+        manifest["store"] = {"collections": []}
+        self.assert_refused_without_side_effects(
+            {}, manifest,
+            require_stderr=("The preview manifest store lists no collections. Leave store out, or list the collections its functions use.",),
+        )
+
     def test_refuses_an_invalid_store_declaration(self):
         for label, store in (("null", None), ("list", ["leases"]), ("no-collections", {}),
-                             ("collections-not-array", {"collections": "leases"}), ("extra-key", {"collections": [], "x": 1})):
+                             ("collections-not-array", {"collections": "leases"}), ("extra-key", {"collections": ["leases"], "x": 1})):
             with self.subTest(case=label):
                 manifest = self.manifest_with({})
                 manifest["store"] = store

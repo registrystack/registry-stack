@@ -79,6 +79,19 @@ export function storeSuite(label: string, open: () => Promise<OpenedStore>): voi
     assert.deepEqual(await collection.get('cursor'), { value: 2, version: second })
   })
 
+  run('two updates over the same current version: exactly one writes, and its value and version stay', async ({ collection }) => {
+    const current = await collection.put('cursor', { page: 1 })
+    const results = await Promise.all([
+      collection.put('cursor', { page: 2, by: 'a' }, { ifVersion: current! }),
+      collection.put('cursor', { page: 2, by: 'b' }, { ifVersion: current! }),
+    ])
+    const won = results.filter(result => result !== null)
+    assert.equal(won.length, 1)
+    assert.notEqual(won[0], current)
+    const by = results[0] === null ? 'b' : 'a'
+    assert.deepEqual(await collection.get('cursor'), { value: { page: 2, by }, version: won[0] })
+  })
+
   run('put replaces the entry whole: value, version and expiry', async ({ collection }) => {
     const leased = await collection.put('lease', 'a', { ttl: 60 })
     const entry = await collection.get('lease')
@@ -193,6 +206,32 @@ export function storeSuite(label: string, open: () => Promise<OpenedStore>): voi
     await assert.rejects(collection.put('over', 'x'.repeat(65_535)), storeError('store.too-large'))
     await assert.rejects(collection.put('wide', 'é'.repeat(32_768)), storeError('store.too-large'))
     assert.equal(await collection.get('over'), null)
+  })
+
+  run('a value nests at most 100 levels of arrays and objects', async ({ collection }) => {
+    // levels counts the arrays and objects from the outermost to the innermost, itself included.
+    const nested = (levels: number, wrap: (inner: unknown, level: number) => unknown, innermost: unknown) => {
+      let value = innermost
+      for (let level = 1; level < levels; level++) value = wrap(value, level)
+      return value
+    }
+    const shapes = [
+      { name: 'arrays', make: (levels: number) => nested(levels, inner => [inner], []) },
+      { name: 'objects', make: (levels: number) => nested(levels, inner => ({ n: inner }), {}) },
+      { name: 'mixed', make: (levels: number) => nested(levels, (inner, level) => level % 2 ? [1, inner] : { n: inner, s: 'x' }, { leaf: 'text' }) },
+    ]
+    for (const { name, make } of shapes) {
+      const deepest = make(100)
+      const version = await collection.put(name, deepest)
+      assert.equal(typeof version, 'string', name)
+      assert.deepEqual(await collection.get(name), { value: deepest, version }, name)
+      await assert.rejects(collection.put(name + '-over', make(101)), storeError('store.invalid-value'), name)
+      assert.equal(await collection.get(name + '-over'), null, name)
+    }
+    // Far beyond the rule, within the byte limit, and still the same caller input error.
+    const deep = nested(30_000, inner => [inner], [])
+    await assert.rejects(collection.put('deep', deep), storeError('store.invalid-value'))
+    assert.equal(await collection.get('deep'), null)
   })
 
   run('a string the database cannot hold is store.invalid-value', async ({ collection }) => {
