@@ -1939,6 +1939,14 @@ fn insecure_http_startup_diagnostic(id: &str, entry: &CaseworkIssuer) -> Option<
     })
 }
 
+/// An issuer that could not be initialized, carrying the remedy when the
+/// issuer network policy refused it.
+fn oidc_refusal(error: OidcError) -> RuntimeConfigError {
+    error
+        .policy_refusal()
+        .map_or(RuntimeConfigError::Oidc, RuntimeConfigError::OidcPolicy)
+}
+
 /// Where one entry's signing keys come from.
 async fn issuer_keys(
     id: &str,
@@ -1946,25 +1954,22 @@ async fn issuer_keys(
     secrets: &SecretResolver,
 ) -> Result<JwksFetcher, RuntimeConfigError> {
     let provider = &entry.core.provider;
-    let network = IssuerNetworkPolicy::new(provider.issuer.as_str(), provider.allow_insecure_http)
-        .map_err(|_| RuntimeConfigError::Oidc)?;
+    IssuerNetworkPolicy::new(provider.issuer.as_str(), provider.allow_insecure_http)
+        .map_err(oidc_refusal)?;
     Ok(match &provider.jwks_source {
-        JwksSource::Uri { uri } => JwksFetcher::new_with_fetch_url_policy(
-            uri.to_string(),
-            JwksFetcherConfig::defaults(),
-            network.declared_jwks_fetch_policy(),
-        ),
-        JwksSource::Discovery {} => {
+        source @ (JwksSource::Uri { .. } | JwksSource::Discovery {}) => {
+            // A declared key endpoint is checked against the issuer network
+            // policy now, as a discovered one is.
             let discovery_config = OidcDiscoveryConfig {
                 issuer: provider.issuer.to_string(),
-                jwks_uri_override: None,
+                jwks_uri_override: source.uri().map(ToOwned::to_owned),
                 discovery_timeout: Duration::from_secs(5),
                 max_doc_bytes: 1024 * 1024,
             };
             let (discovery, policy) =
                 fetch_discovery_for_issuer(&discovery_config, provider.allow_insecure_http)
                     .await
-                    .map_err(|_| RuntimeConfigError::Oidc)?;
+                    .map_err(oidc_refusal)?;
             JwksFetcher::new_with_fetch_url_policy(
                 discovery.jwks_uri,
                 JwksFetcherConfig::defaults(),
@@ -3025,6 +3030,56 @@ mod tests {
 
     fn public_rsa_key(kid: &str) -> serde_json::Value {
         json!({"kty":"RSA","kid":kid,"alg":"RS256","n":"sXchDaQebHnPiGvyDOAT4saGEUetSyo9MKLOoWFsueri23bOdgWp4Dy1WlUzewbgBHod5pcM9H95GQRV3JDXboIRROSBigeC5yjU1hGzHHyXss8UDprecbAYxknTcQkhslANGRUZmdTOQ5qTRsLAt6BTYuyvVRdhS8exSZEy_c4gs_7svlJJQ4H9_NxsiIoLwAEk7-Q3UXERGYw_75IDrGA84-lA_-Ct4eTlXHBIY2EaV7t7LjJaynVJCpkv4LKjTTAumiGUIuQhrNhZLuF_RJLqHpM2kgWFLU7-VTdL1VbC2tejvcI2BlMkEpk1BzBZI0KQB0GaDWFLN-aEAw3vRw","e":"AQAB"})
+    }
+
+    /// Build the verifiers of a runtime file whose one issuer entry has
+    /// `issuer` and `jwks_source`, and return the refusal.
+    async fn issuer_refusal(issuer: &str, jwks_source: serde_json::Value) -> RuntimeConfigError {
+        let root = tempfile::tempdir().unwrap();
+        let mut value = operator_value(root.path(), root.path());
+        value["authentication"]["oidc"]["issuers"]["main"]["issuer"] = json!(issuer);
+        value["authentication"]["oidc"]["issuers"]["main"]["jwksSource"] = jwks_source;
+        value["authentication"]["oidc"]["issuers"]["main"]["allowedClients"] =
+            json!(["test-client"]);
+        let config = read_operator(&value, root.path());
+        let resolver = SecretResolver::new(
+            [registry_platform_config::SecretProvider::File],
+            root.path(),
+        )
+        .unwrap();
+        config
+            .issuer_verifiers(&resolver, None)
+            .await
+            .expect_err("the issuer network policy refuses the endpoint")
+    }
+
+    #[tokio::test]
+    async fn startup_names_the_remedy_when_the_policy_refuses_the_issuer_or_declared_keys() {
+        for (issuer, jwks_source, endpoint) in [
+            (
+                "https://169.254.169.254",
+                json!({"type": "discovery"}),
+                "issuer endpoint",
+            ),
+            (
+                "https://identity.example.test",
+                json!({"type": "uri", "uri": "https://169.254.169.254/keys"}),
+                "configured JWKS endpoint",
+            ),
+        ] {
+            let error = issuer_refusal(issuer, jwks_source).await;
+            assert_eq!(error.code(), "casework.runtime-dependency.unavailable");
+            let rendered = error.to_string();
+            assert!(
+                rendered.contains(&format!(
+                    "{endpoint} refused by the issuer network policy: cloud metadata addresses \
+                     are never fetched"
+                )),
+                "{rendered}"
+            );
+            assert!(!rendered.contains("169.254.169.254"), "{rendered}");
+            assert!(!error.suggested_action().contains("169.254.169.254"));
+        }
     }
 
     #[tokio::test]
@@ -5875,6 +5930,11 @@ pub enum RuntimeConfigError {
     DevelopmentOnly(#[from] DevelopmentOnlyRefused),
     #[error("the OIDC issuer could not be initialized")]
     Oidc,
+    /// The issuer network policy refused the issuer or a configured key
+    /// endpoint. The text names the endpoint and the remedy, never the
+    /// address.
+    #[error("the OIDC issuer could not be initialized: {0}")]
+    OidcPolicy(String),
     #[error("the static OIDC signing keys could not be loaded: {reason}")]
     OidcJwksSecret { issuer: String, reason: String },
 }
@@ -5902,7 +5962,7 @@ impl RuntimeConfigError {
             Self::ContextProviderIdCollision => "contextProviders",
             Self::HookDestinationIdCollision => "destinations.hooks",
             Self::RelativeOperatedPath(path) => path,
-            Self::Oidc => "authentication.oidc",
+            Self::Oidc | Self::OidcPolicy(_) => "authentication.oidc",
             Self::InvalidListener => "listener.bind",
             Self::InvalidMetricsListener(_) | Self::MetricsListenerSharesSocket(_) => {
                 "metricsListener.bind"
@@ -6049,7 +6109,7 @@ impl RuntimeConfigError {
             }
             Self::DatabaseTransport(error) => error.code(),
             Self::DevelopmentOnly(error) => error.setting.code,
-            Self::Oidc => "casework.runtime-dependency.unavailable",
+            Self::Oidc | Self::OidcPolicy(_) => "casework.runtime-dependency.unavailable",
             Self::OidcJwksSecret { .. } => "casework.runtime.unreadable-jwks-secret",
         }
     }
@@ -6152,6 +6212,9 @@ impl RuntimeConfigError {
             Self::Oidc => {
                 "Restore access to the configured OIDC issuer or mounted JWKS, then retry."
             }
+            Self::OidcPolicy(_) => {
+                "Correct the issuer or jwksSource.uri of the authentication.oidc.issuers entry as the refusal says, then retry."
+            }
             Self::OidcJwksSecret { issuer, .. } => {
                 return format!(
                     "Make the secret authentication.oidc.issuers.{issuer}.jwksSource.documentRef names readable and hold a JWKS document."
@@ -6190,6 +6253,7 @@ impl RuntimeConfigError {
                 | Self::RetiredContextExport { .. }
                 | Self::Invalid
                 | Self::Oidc
+                | Self::OidcPolicy(_)
                 | Self::OidcJwksSecret { .. }
                 | Self::PrincipalClaimConflict
         )
