@@ -4402,6 +4402,8 @@ class EvidenceStatusReconcileTest(ChartTest):
         self.assertEqual(spec["schedule"], "17 3 * * *")
         self.assertEqual(spec["concurrencyPolicy"], "Forbid")
         self.assertEqual(self.job["spec"]["backoffLimit"], 0)
+        # A hung run ends, so Forbid never holds back every later run.
+        self.assertEqual(self.job["spec"]["activeDeadlineSeconds"], 3600)
         self.assertEqual(pod_spec(self.job)["restartPolicy"], "Never")
         self.assertIs(pod_spec(self.job)["automountServiceAccountToken"], False)
 
