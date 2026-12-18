@@ -628,7 +628,7 @@ describes the block and its refusals.
 
 Optional `signing.maximumAssertionValiditySeconds` is the longest validity, in
 seconds, that any definition on the target may sign an assertion for. It is an
-integer from 1 to 31,536,000 and defaults to 300 when `signing` is omitted. A
+integer from 1 to 315,360,000 (ten years) and defaults to 300 when `signing` is omitted. A
 definition whose `validitySeconds` exceeds it is refused at check and build
 time. A longer maximum lets every definition on that target sign for longer,
 and a bearer assertion (one not bound to a holder) stays replayable for its
