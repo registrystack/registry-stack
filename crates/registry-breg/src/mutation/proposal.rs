@@ -1159,6 +1159,58 @@ impl MutationTransaction {
         )
     }
 
+    /// The keyed reference of the actor a `Registry-Acting-For` statement
+    /// names, absent when the request states none. A file records it beside
+    /// [`Self::proposal_actor_of`] so a service client stating one person is
+    /// never treated as having attached another person's file.
+    pub(crate) fn proposal_stated_actor_of(
+        &self,
+        authority: &ActionClaimContext,
+    ) -> Result<Option<String>, MutationError> {
+        authority
+            .party_binding()
+            .and_then(crate::idempotency::PartyBinding::stated_actor)
+            .map(|actor| {
+                self.audit
+                    .profile()
+                    .key_hasher()
+                    .audit_reference_hash(
+                        "breg-proposal-stated-actor-v1",
+                        &self.expected.database_id,
+                        actor,
+                    )
+                    .map_err(|_| MutationError::Unavailable)
+            })
+            .transpose()
+    }
+
+    /// Whether the caller attached this file themselves: the same actor and
+    /// the same stated actor, both absent counting as equal. An erased file
+    /// has no actor and is never the caller's own.
+    pub(crate) async fn proposal_file_is_own(
+        &self,
+        tx: &Transaction<'_>,
+        document: &ProposalDocument,
+        slot: &str,
+        addition: Option<Uuid>,
+        authority: &ProposalAuthority,
+    ) -> Result<bool, MutationError> {
+        let Some((actor, stated)) = crate::attachment_store::uploader(
+            tx,
+            &document.action_id,
+            document.proposal_id,
+            document.header.submission_version,
+            slot,
+            addition,
+        )
+        .await?
+        else {
+            return Ok(false);
+        };
+        Ok(actor == self.proposal_actor_of(&authority.common)?
+            && stated == self.proposal_stated_actor_of(&authority.common)?)
+    }
+
     async fn proposal_document_binding(
         &self,
         tx: &Transaction<'_>,
@@ -1812,6 +1864,7 @@ impl MutationTransaction {
             });
         }
         let actor = self.proposal_actor_of(&input.authority.common)?;
+        let stated_actor = self.proposal_stated_actor_of(&input.authority.common)?;
         let mut result_count = 0u16;
         let mut changed_inputs = Vec::new();
         let mut added_form_entry = None;
@@ -2061,6 +2114,7 @@ impl MutationTransaction {
                             content_type,
                             bytes,
                             &actor,
+                            stated_actor.as_deref(),
                             &self.attachment_storage.binding_digest(),
                             &self.attachment_verification.binding_digest(),
                             slot.maximum_count,
@@ -2475,6 +2529,7 @@ impl MutationTransaction {
                                     content_type,
                                     bytes,
                                     &actor,
+                                    stated_actor.as_deref(),
                                     &self.attachment_storage.binding_digest(),
                                     &self.attachment_verification.binding_digest(),
                                 )
@@ -4481,6 +4536,7 @@ impl MutationTransaction {
         records: &BTreeMap<String, crate::api::proposals::ProposalRecordReadAuthority>,
         selected_fields: Option<&BTreeSet<String>>,
         task_request: Option<&crate::api::proposals::ProposalTaskContextRequest>,
+        correlation: &RequestCorrelation,
     ) -> Result<Value, MutationError> {
         let action = proposal_action(registry, &document.action_id)?;
         // Current disclosure cannot reinterpret frozen work through a newer
@@ -4602,18 +4658,28 @@ impl MutationTransaction {
                         self.verify_proposal_attachment_binding(tx).await?;
                     }
                 }
-                value["context"]["fields"] = Value::Object(
-                    context_projection::fields(
-                        tx,
-                        registry,
-                        document,
-                        authority,
-                        records,
-                        frozen,
-                        selected_fields,
-                    )
-                    .await?,
-                );
+                let (fields, released) = context_projection::fields(
+                    tx,
+                    registry,
+                    document,
+                    authority,
+                    records,
+                    frozen,
+                    selected_fields,
+                )
+                .await?;
+                // Every door that releases these values writes their subject
+                // access entries first; a failed entry refuses the whole read.
+                self.record_proposal_record_reads(
+                    tx,
+                    registry,
+                    authority,
+                    records,
+                    &released,
+                    correlation,
+                )
+                .await?;
+                value["context"]["fields"] = Value::Object(fields);
                 if authority.operation
                     == ProposalAuthorityOperation::Lifecycle(ProposalOperation::GetReviewContext)
                     && authority.receives_form_values
@@ -4669,6 +4735,73 @@ impl MutationTransaction {
             _ => return Err(MutationError::PreconditionFailed),
         }
         Ok(value)
+    }
+
+    /// Write one subject access entry for each Record a Proposal read
+    /// releases, in the read's transaction, under the caller's attribution on
+    /// that Record type. A Record type without `accessLog` writes none.
+    pub(crate) async fn record_proposal_record_reads(
+        &self,
+        tx: &Transaction<'_>,
+        registry: &CompiledRegistry,
+        authority: &ProposalAuthority,
+        records: &BTreeMap<String, crate::api::proposals::ProposalRecordReadAuthority>,
+        released: &BTreeMap<String, BTreeSet<Uuid>>,
+        correlation: &RequestCorrelation,
+    ) -> Result<(), MutationError> {
+        let operation_id = format!(
+            "proposals.{}.{}",
+            authority.common.action_id(),
+            proposal_operation_name(authority.operation)
+        );
+        let alerts = crate::outbox::ReadAlerts::for_source(
+            self.event_destinations.clone(),
+            self.event_source(),
+        );
+        for (entity_id, ids) in released {
+            let entity = registry
+                .entities()
+                .get(entity_id)
+                .ok_or(MutationError::PreconditionFailed)?;
+            let record = records
+                .get(entity_id)
+                .ok_or(MutationError::PreconditionFailed)?;
+            let ids = ids.iter().map(Uuid::to_string).collect::<Vec<_>>();
+            crate::subject_access_log::record_reads(
+                tx,
+                registry,
+                Some(&alerts),
+                entity,
+                entity_id,
+                &record.access,
+                &ids,
+                &operation_id,
+                &self.expected,
+                correlation,
+                &self.audit,
+            )
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
+        }
+        Ok(())
+    }
+
+    /// The plain download of a file someone else attached is a read of each
+    /// frozen target Record under the caller's current Record read rule, with
+    /// its subject access entry. Any target the rule refuses refuses it whole.
+    pub(crate) async fn authorize_proposal_target_reads(
+        &self,
+        tx: &Transaction<'_>,
+        registry: &CompiledRegistry,
+        document: &ProposalDocument,
+        authority: &ProposalAuthority,
+        records: &BTreeMap<String, crate::api::proposals::ProposalRecordReadAuthority>,
+        correlation: &RequestCorrelation,
+    ) -> Result<(), MutationError> {
+        let released =
+            context_projection::target_reads(tx, registry, document, authority, records).await?;
+        self.record_proposal_record_reads(tx, registry, authority, records, &released, correlation)
+            .await
     }
 
     pub(crate) async fn proposal_public_value(
@@ -6462,6 +6595,7 @@ mod disclosure_tests {
                 &review,
                 operation,
                 None,
+                &axum::http::HeaderMap::new(),
             )
             .unwrap();
             let context = &records["household"].context;

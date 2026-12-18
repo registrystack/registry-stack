@@ -5,6 +5,10 @@ use crate::api::proposals::ProposalRecordReadAuthority;
 use crate::contract::ProposalContextValueSource;
 use crate::proposal_workflow::ProposalSnapshot;
 
+/// The Records whose current member values a read released, by Record type.
+pub(super) type ReleasedRecords = BTreeMap<String, BTreeSet<Uuid>>;
+
+/// The projected fields and the Records whose current row they read.
 pub(super) async fn fields(
     tx: &Transaction<'_>,
     registry: &CompiledRegistry,
@@ -13,7 +17,7 @@ pub(super) async fn fields(
     records: &BTreeMap<String, ProposalRecordReadAuthority>,
     frozen: &ProposalSnapshot,
     selected_fields: Option<&BTreeSet<String>>,
-) -> Result<Map<String, Value>, MutationError> {
+) -> Result<(Map<String, Value>, ReleasedRecords), MutationError> {
     let action = proposal_action(registry, &document.action_id)?;
     let CompiledActionExecution::Proposal { proposal } = &action.execution else {
         return Err(MutationError::PreconditionFailed);
@@ -101,6 +105,7 @@ pub(super) async fn fields(
         )
     };
     let mut projected = BTreeMap::new();
+    let mut released = ReleasedRecords::new();
     for (field, source) in fields
         .clone()
         .filter(|(_, source)| record_source(source))
@@ -218,6 +223,7 @@ pub(super) async fn fields(
                             .ok_or(MutationError::PreconditionFailed)?;
                         let row = load_proposal_row(tx, entity, id, false).await?;
                         require_snapshot(tx, entity, record, authority, id, &row.data).await?;
+                        released.entry(target.clone()).or_default().insert(id);
                         let optional = !entity
                             .fields
                             .get(field)
@@ -272,6 +278,10 @@ pub(super) async fn fields(
                         )
                         .await?;
                         current = &row.data;
+                        released
+                            .entry(record_type.clone())
+                            .or_default()
+                            .insert(target.record_id);
                     }
                     let withheld = withheld_members(entity, record, current)?;
                     // A change set is history: `before` and `after` are past
@@ -313,7 +323,71 @@ pub(super) async fn fields(
         };
         projected.insert(field.clone(), resolved);
     }
-    Ok(projected.into_iter().collect())
+    Ok((projected.into_iter().collect(), released))
+}
+
+/// Apply the caller's current Record read rule to every frozen target of the
+/// submission, as a Record Get would: row boundaries, membership, consent and
+/// disclosure conditions. A target that exists is read as it stands now; a
+/// create not applied yet has no row, so its prospective state decides, and
+/// only existing Records are released. A submission without frozen targets,
+/// or any target the rule refuses, refuses the read whole.
+pub(super) async fn target_reads(
+    tx: &Transaction<'_>,
+    registry: &CompiledRegistry,
+    document: &ProposalDocument,
+    authority: &ProposalAuthority,
+    records: &BTreeMap<String, ProposalRecordReadAuthority>,
+) -> Result<ReleasedRecords, MutationError> {
+    let workflow =
+        proposal_store::load(tx, &document.action_id, document.proposal_id, false).await?;
+    let frozen = workflow
+        .current_proposal()
+        .ok_or(MutationError::PreconditionFailed)?;
+    frozen
+        .verify_digest(&crate::proposal_workflow::ProposalKey::new(
+            EntityId::new(&document.action_id).map_err(workflow_error)?,
+            RecordId::new(document.proposal_id.to_string()).map_err(workflow_error)?,
+        ))
+        .map_err(workflow_error)?;
+    if i64::from(frozen.version().get()) != document.header.submission_version {
+        return Err(MutationError::PreconditionFailed);
+    }
+    let targets = proposal_store::load_targets(
+        tx,
+        &document.action_id,
+        document.proposal_id,
+        i64::from(frozen.version().get()),
+    )
+    .await?;
+    proposal_prepare::validate_frozen_targets(frozen, &targets)?;
+    if targets.is_empty() {
+        return Err(MutationError::PreconditionFailed);
+    }
+    let mut released = ReleasedRecords::new();
+    for target in &targets {
+        let entity = registry
+            .entities()
+            .get(&target.entity_id)
+            .ok_or(MutationError::PreconditionFailed)?;
+        let record = records
+            .get(&target.entity_id)
+            .ok_or(MutationError::PreconditionFailed)?;
+        install_disclosure(tx, record).await?;
+        let row;
+        let mut current = &target.after;
+        if target.operation == Operation::Patch || document.header.state == "applied" {
+            row = load_proposal_row(tx, entity, target.record_id, false).await?;
+            current = &row.data;
+            released
+                .entry(target.entity_id.clone())
+                .or_default()
+                .insert(target.record_id);
+        }
+        require_snapshot(tx, entity, record, authority, target.record_id, current).await?;
+        withheld_members(entity, record, current)?;
+    }
+    Ok(released)
 }
 
 /// Prepare refuses a submission that omits a required input, so the frozen

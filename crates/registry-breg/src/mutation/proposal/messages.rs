@@ -80,6 +80,7 @@ impl MutationTransaction {
         review.review_messages = Some((Box::new(input.authority.clone()), true));
         self.authorize_proposal_review_read(tx, registry, document, &review)
             .await?;
+        let no_headers = axum::http::HeaderMap::new();
         let records = crate::api::proposals::review_record_authorities(
             registry,
             action,
@@ -87,11 +88,21 @@ impl MutationTransaction {
             &review,
             ProposalOperation::GetReviewContext,
             None,
+            input.access_headers.unwrap_or(&no_headers),
         )
         .ok_or(MutationError::PreconditionFailed)?;
-        self.proposal_review_value(tx, registry, document, &review, &records, None, None)
-            .await
-            .map(Some)
+        self.proposal_review_value(
+            tx,
+            registry,
+            document,
+            &review,
+            &records,
+            None,
+            None,
+            input.correlation,
+        )
+        .await
+        .map(Some)
     }
 
     async fn authorize_message_receipt(

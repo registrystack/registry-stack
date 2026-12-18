@@ -368,6 +368,7 @@ impl PostgresRecordMutationService {
                     correlation: &correlation,
                     human_identity: None,
                     claims: None,
+                    access_headers: None,
                 },
                 deadline,
             )
@@ -426,6 +427,7 @@ impl PostgresRecordMutationService {
         addition: Option<Uuid>,
         authority: &ProposalAuthority,
         review: Option<&crate::api::proposals::ReviewContextDocumentRead<'_>>,
+        targets: &BTreeMap<String, crate::api::proposals::ProposalRecordReadAuthority>,
         correlation: &crate::correlation::RequestCorrelation,
     ) -> Result<(String, Vec<u8>), MutationError> {
         let _attempt = self
@@ -511,6 +513,32 @@ impl PostgresRecordMutationService {
             if document.header.submission_version != i64::from(version) {
                 return Err(MutationError::PreconditionFailed);
             }
+            // A file the caller attached stays under the Proposal grant alone.
+            // Anyone else's file is a read of each target Record, under the
+            // caller's current Record read rule and with its subject entry.
+            if review.is_none()
+                && !self
+                    .coordinator
+                    .proposal_file_is_own(
+                        guarded.transaction(),
+                        &document,
+                        slot,
+                        addition,
+                        authority,
+                    )
+                    .await?
+            {
+                self.coordinator
+                    .authorize_proposal_target_reads(
+                        guarded.transaction(),
+                        &self.registry,
+                        &document,
+                        authority,
+                        targets,
+                        correlation,
+                    )
+                    .await?;
+            }
             if let Some(review) = review {
                 let action = self
                     .registry
@@ -557,6 +585,7 @@ impl PostgresRecordMutationService {
                         review.records,
                         None,
                         None,
+                        correlation,
                     )
                     .await?;
                 let disclosed = match review.source {
@@ -1486,7 +1515,14 @@ impl PostgresRecordMutationService {
         let progress_representation = include_progress && authority.readable_review_progress;
         let result = tokio::time::timeout_at(deadline, async {
             let first = self
-                .proposal_review_snapshot(id, authority, records, progress_representation, deadline)
+                .proposal_review_snapshot(
+                    id,
+                    authority,
+                    records,
+                    progress_representation,
+                    deadline,
+                    correlation,
+                )
                 .await?;
             let Some(expected) = first.progress_binding else {
                 self.coordinator
@@ -1529,7 +1565,7 @@ impl PostgresRecordMutationService {
             };
 
             let mut fresh = self
-                .proposal_review_snapshot(id, authority, records, true, deadline)
+                .proposal_review_snapshot(id, authority, records, true, deadline, correlation)
                 .await?;
             let progress_served =
                 fresh.progress_binding.as_ref() == Some(&expected) && progress.is_some();
@@ -1565,6 +1601,7 @@ impl PostgresRecordMutationService {
         records: &BTreeMap<String, crate::api::proposals::ProposalRecordReadAuthority>,
         include_progress: bool,
         deadline: tokio::time::Instant,
+        correlation: &crate::correlation::RequestCorrelation,
     ) -> Result<ProposalReviewSnapshot, MutationError> {
         let client = self.proposal_read_client(authority, deadline).await?;
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
@@ -1605,6 +1642,7 @@ impl PostgresRecordMutationService {
                     records,
                     None,
                     None,
+                    correlation,
                 )
                 .await?;
             let progress_binding = if include_progress
@@ -1725,6 +1763,7 @@ impl PostgresRecordMutationService {
                     records,
                     Some(selected_fields),
                     Some(request),
+                    correlation,
                 )
                 .await?;
             #[cfg(feature = "postgres-test")]

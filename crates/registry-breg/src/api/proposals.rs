@@ -63,6 +63,9 @@ pub(crate) struct ProposalMutationInput<'a> {
     pub correlation: &'a RequestCorrelation,
     pub human_identity: Option<&'a registry_review_client::HumanIdentity>,
     pub claims: Option<&'a VerifiedRequestClaims>,
+    /// The request's access headers, for a response that releases Record
+    /// member values: the message review receipt binds them as a read would.
+    pub access_headers: Option<&'a HeaderMap>,
 }
 
 #[derive(Default)]
@@ -82,6 +85,10 @@ pub(crate) struct ProposalListQuery {
 pub(crate) struct ProposalRecordReadAuthority {
     pub fields: BTreeSet<String>,
     pub context: crate::postgres::ClaimContext,
+    /// The caller on this Record type with its access headers bound as a
+    /// Record read binds them. Each released Record's subject access entry
+    /// names this requester, purpose and reason.
+    pub access: AuthorizedRequestContext,
 }
 
 #[derive(Clone, Copy)]
@@ -1745,6 +1752,7 @@ pub(super) async fn start(
             correlation: &correlation,
             human_identity: claims.human_identity(),
             claims: Some(&claims),
+            access_headers: None,
         })
         .await
     {
@@ -2027,6 +2035,7 @@ pub(super) async fn transition(
             correlation: &correlation,
             human_identity: claims.human_identity(),
             claims: Some(&claims),
+            access_headers: None,
         })
         .await
     {
@@ -2424,6 +2433,7 @@ pub(super) async fn task_grant_context(
         &authority,
         operation,
         Some(&selected_fields),
+        &headers,
     ) else {
         return admitted_http_refusal(
             mutations,
@@ -2564,6 +2574,7 @@ async fn review_read(
         &authority,
         operation,
         None,
+        &headers,
     );
     let Some(records) = records else {
         return admitted_http_refusal(
@@ -2595,6 +2606,7 @@ pub(crate) fn review_record_authorities(
     authority: &ProposalAuthority,
     operation: ProposalOperation,
     selected_fields: Option<&BTreeSet<String>>,
+    headers: &HeaderMap,
 ) -> Option<BTreeMap<String, ProposalRecordReadAuthority>> {
     let mut records = BTreeMap::new();
     if matches!(
@@ -2631,51 +2643,95 @@ pub(crate) fn review_record_authorities(
                 }
                 ProposalContextValueSource::Changes { record_type, .. } => record_type,
             };
-            let entity = registry.entities().get(target)?;
-            let profile = entity
-                .access_profiles
-                .get(authority.common.access_profile())?;
-            if !profile.operations.contains(&Operation::Get)
-                || authorize_profile_claims(profile, claims).is_err()
-            {
-                return None;
-            }
-            let Ok(task_grant) = task_grant_binding(profile, claims) else {
-                return None;
-            };
-            let row_boundaries = boundaries(&profile.row_boundaries, claims)?;
-            let Ok(mut context) = crate::postgres::ClaimContext::for_compiled(
-                registry,
-                target,
-                claims.principal().map(str::to_owned),
-                authority.common.access_profile(),
-                claims.purpose().map(str::to_owned),
-                row_boundaries,
-            )
-            .and_then(|context| context.with_verified_issuer(claims.caller_issuer()))
-            .and_then(|context| context.with_recipients(claims.recipients().clone())) else {
-                return None;
-            };
-            if let Some(binding) = authority.common.party_binding() {
-                context = context.with_party_binding(Some(binding.clone()));
-                acting_for::mark_acting_for_binding(binding.party, binding.stated_actor());
-            }
-            if let Some(binding) = task_grant {
-                let Ok(bound) = context.with_task_grant(binding) else {
-                    return None;
-                };
-                context = bound;
-            }
-            records.insert(
-                target.clone(),
-                ProposalRecordReadAuthority {
-                    fields: profile.readable_fields.iter().cloned().collect(),
-                    context,
-                },
-            );
+            let record = record_read_authority(registry, target, claims, authority, headers)?;
+            records.insert(target.clone(), record);
         }
     }
     Some(records)
+}
+
+/// The caller's ordinary Record Get authority on each Record type the Action
+/// may target. A plain download of a file someone else attached reads each
+/// frozen target under it; a type the caller cannot read is left out, and a
+/// target of that type refuses the download.
+pub(crate) fn target_record_authorities(
+    registry: &CompiledRegistry,
+    action: &CompiledAction,
+    claims: &VerifiedRequestClaims,
+    authority: &ProposalAuthority,
+    headers: &HeaderMap,
+) -> BTreeMap<String, ProposalRecordReadAuthority> {
+    action
+        .target_uses
+        .iter()
+        .map(|target| &target.entity_id)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter_map(|target| {
+            record_read_authority(registry, target, claims, authority, headers)
+                .map(|record| (target.clone(), record))
+        })
+        .collect()
+}
+
+fn record_read_authority(
+    registry: &CompiledRegistry,
+    target: &str,
+    claims: &VerifiedRequestClaims,
+    authority: &ProposalAuthority,
+    headers: &HeaderMap,
+) -> Option<ProposalRecordReadAuthority> {
+    let entity = registry.entities().get(target)?;
+    let profile = entity
+        .access_profiles
+        .get(authority.common.access_profile())?;
+    if !profile.operations.contains(&Operation::Get)
+        || authorize_profile_claims(profile, claims).is_err()
+    {
+        return None;
+    }
+    let Ok(task_grant) = task_grant_binding(profile, claims) else {
+        return None;
+    };
+    let row_boundaries = boundaries(&profile.row_boundaries, claims)?;
+    let Ok(mut context) = crate::postgres::ClaimContext::for_compiled(
+        registry,
+        target,
+        claims.principal().map(str::to_owned),
+        authority.common.access_profile(),
+        claims.purpose().map(str::to_owned),
+        row_boundaries,
+    )
+    .and_then(|context| context.with_verified_issuer(claims.caller_issuer()))
+    .and_then(|context| context.with_recipients(claims.recipients().clone())) else {
+        return None;
+    };
+    if let Some(binding) = authority.common.party_binding() {
+        context = context.with_party_binding(Some(binding.clone()));
+        acting_for::mark_acting_for_binding(binding.party, binding.stated_actor());
+    }
+    if let Some(binding) = task_grant {
+        let Ok(bound) = context.with_task_grant(binding) else {
+            return None;
+        };
+        context = bound;
+    }
+    // A refused forwarded attribution or a missing required reason refuses
+    // the read value-free, before any Record is touched.
+    let mut access = AuthorizedRequestContext::new(
+        claims.principal().map(str::to_owned),
+        claims.purpose().map(str::to_owned),
+        authority.common.access_profile().to_owned(),
+        Vec::new(),
+    )
+    .with_audit_context(claims)
+    .with_access_reason_requirement(profile.require_access_reason);
+    access.bind_access_attribution(entity, headers).ok()?;
+    Some(ProposalRecordReadAuthority {
+        fields: profile.readable_fields.iter().cloned().collect(),
+        context,
+        access,
+    })
 }
 
 #[derive(Debug)]

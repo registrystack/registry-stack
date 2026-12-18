@@ -3276,3 +3276,225 @@ fn the_invoke_operation_documents_every_file_refusal() {
         .get("422")
         .is_none());
 }
+
+/// `application` keeps a subject access log, and two profiles read `rename`
+/// Proposal files under a Proposal Get grant: `file-reader` holds no Record
+/// grant, `file-record-reader` also reads `application` Records.
+fn proposal_file_source() -> Value {
+    let mut source = record_source();
+    source["recordTypes"]["application"]["accessLog"] = json!({"subjectField":"name"});
+    let files = json!({"action":"rename","operations":["get"],"readableInputs":["target","value"],
+        "readableAttachments":["support"],
+        "targets":[{"recordType":"application","rowBoundaries":jurisdiction_boundary()}]});
+    source["accessProfiles"]["file-reader"] = json!({"principalClaim":"sub",
+        "requiredScopes":["application:files"],"requiredPurposes":["registry-administration"],
+        "permissions":{"proposals":[files.clone()]}});
+    source["accessProfiles"]["file-record-reader"] = json!({"principalClaim":"sub",
+        "requiredScopes":["application:file-records"],"requiredPurposes":["registry-administration"],
+        "permissions":{"records":[{"recordType":"application","operations":["get"],
+            "readableFields":["name"],"rowBoundaries":jurisdiction_boundary()}],
+            "proposals":[files]}});
+    source
+}
+
+async fn proposal_file(
+    fixture: &client_http::ClientFixture,
+    claims: VerifiedRequestClaims,
+    proposal: &registry_breg_client::BRegProposal,
+    profile: &str,
+) -> Exchange {
+    send(
+        fixture,
+        claims,
+        Request::builder()
+            .method("GET")
+            .uri(format!(
+                "/v1/proposals/{}/attachments/support?submissionVersion=1&accessProfile={profile}",
+                proposal.id()
+            ))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await
+}
+
+fn assert_proposal_file(response: &Exchange) {
+    assert_eq!(
+        response.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&response.body)
+    );
+    assert_eq!(response.body, FILE_CANARY);
+}
+
+async fn proposal_read_entries(
+    fixture: &client_http::ClientFixture,
+    record: Uuid,
+) -> Vec<(String, String)> {
+    fixture
+        .database
+        .admin
+        .query(
+            "SELECT requester, operation_id FROM registry_internal.registry_subject_access_log
+              WHERE entity_id = 'application' AND record_id = $1
+                AND operation_id LIKE 'proposals.%' ORDER BY accessed_at, event_id",
+            &[&record],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect()
+}
+
+async fn set_access_log_insert(fixture: &client_http::ClientFixture, granted: bool) {
+    let statement = if granted {
+        "GRANT INSERT ON registry_internal.registry_subject_access_log TO"
+    } else {
+        "REVOKE INSERT ON registry_internal.registry_subject_access_log FROM"
+    };
+    fixture
+        .database
+        .admin
+        .batch_execute(&format!(
+            "{statement} \"{}\"",
+            fixture.database.runtime_role.as_str()
+        ))
+        .await
+        .unwrap();
+}
+
+/// A file the caller attached stays under the Proposal grant alone. Anyone
+/// else's file is a read of the target Record: it needs the caller's Record
+/// Get grant and writes a subject access entry, and a failed entry refuses
+/// the download whole. An erased file is nobody's and has no bytes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_proposal_file_is_a_read_of_its_target_unless_the_caller_attached_it() {
+    let fixture = client_http::ClientFixture::start(
+        compile(proposal_file_source()).unwrap(),
+        clerk("zone-a"),
+    )
+    .await;
+    let programme = insert_programme(&fixture, true, "zone-a").await;
+    let target = register(&fixture, programme, "file-target", EVIDENCE).await;
+    let submitted = submit_proposal(
+        &fixture,
+        "rename",
+        json!({"target":target.to_string(),"value":"Renamed applicant"}),
+        &[("support", FILE_CANARY)],
+        "file-read",
+    )
+    .await;
+    let author = || claims("clerk", "zone-a", "application:files");
+    let colleague = || claims("colleague", "zone-a", "application:files");
+    let colleague_reader = || claims("colleague", "zone-a", "application:file-records");
+
+    // The uploader needs no Record grant, and the download is no Record read.
+    assert_proposal_file(&proposal_file(&fixture, author(), &submitted, "file-reader").await);
+    assert!(proposal_read_entries(&fixture, target).await.is_empty());
+
+    // Someone else with the same Proposal grant but no Record grant is refused.
+    let refused = proposal_file(&fixture, colleague(), &submitted, "file-reader").await;
+    assert_eq!(refused.status, StatusCode::NOT_FOUND);
+    assert_eq!(refused.code(), "resource.not-found");
+    assert!(!String::from_utf8_lossy(&refused.body).contains("record-file-canary"));
+    assert!(proposal_read_entries(&fixture, target).await.is_empty());
+
+    // With a Record grant the download succeeds as a logged read of the target.
+    assert_proposal_file(
+        &proposal_file(
+            &fixture,
+            colleague_reader(),
+            &submitted,
+            "file-record-reader",
+        )
+        .await,
+    );
+    assert_eq!(
+        proposal_read_entries(&fixture, target).await,
+        vec![("colleague".to_owned(), "proposals.rename.get".to_owned())]
+    );
+
+    // A failed entry refuses the read whole; the uploader's own file needs none.
+    set_access_log_insert(&fixture, false).await;
+    let unlogged = proposal_file(
+        &fixture,
+        colleague_reader(),
+        &submitted,
+        "file-record-reader",
+    )
+    .await;
+    assert_eq!(unlogged.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!String::from_utf8_lossy(&unlogged.body).contains("record-file-canary"));
+    assert_proposal_file(&proposal_file(&fixture, author(), &submitted, "file-reader").await);
+    set_access_log_insert(&fixture, true).await;
+    assert_eq!(proposal_read_entries(&fixture, target).await.len(), 1);
+
+    // Erasure clears the attribution and the bytes: the file is no one's own
+    // and no Record grant restores it.
+    let applied = apply_proposal(&fixture, &submitted, "file-read")
+        .await
+        .unwrap();
+    assert_eq!(applied.state(), BRegProposalState::Applied);
+    assert_eq!(erase_proposal(&fixture, "rename", &submitted).await, 1);
+    let actors = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT uploaded_by, uploaded_by_stated_actor
+               FROM registry_internal.registry_proposal_attachments WHERE proposal_id = $1",
+            &[&Uuid::parse_str(submitted.id()).unwrap()],
+        )
+        .await
+        .unwrap();
+    assert!(actors.get::<_, Option<String>>(0).is_none());
+    assert!(actors.get::<_, Option<String>>(1).is_none());
+    for (caller, profile) in [
+        (author(), "file-reader"),
+        (colleague_reader(), "file-record-reader"),
+    ] {
+        let erased = proposal_file(&fixture, caller, &submitted, profile).await;
+        assert_eq!(erased.status, StatusCode::NOT_FOUND, "{profile}");
+    }
+    assert_eq!(proposal_read_entries(&fixture, target).await.len(), 1);
+    fixture.finish().await;
+}
+
+/// System application and its attachment promotion never take the
+/// requester's Record read rule or write a subject access entry: a requester
+/// whose profile holds no Get grant on the created Record type still has its
+/// submitted Proposal applied by the built-in executor, file promoted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn automatic_application_promotes_a_file_without_the_requesters_record_read_grant() {
+    let mut source = proposal_file_source();
+    source["accessProfiles"]["clerk"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|grant| grant["recordType"] != "application");
+    let fixture =
+        client_http::ClientFixture::start(compile(source).unwrap(), clerk("zone-a")).await;
+    let programme = insert_programme(&fixture, true, "zone-a").await;
+    let submitted = submit_proposal(
+        &fixture,
+        "enrol",
+        enrol_input(programme, "Promoted applicant"),
+        &[("document", EVIDENCE)],
+        "enrol-without-read",
+    )
+    .await;
+    assert_eq!(
+        run_automatic(&fixture, &submitted).await,
+        ("applied".to_owned(), None)
+    );
+    let record = *application_ids(&fixture, "Promoted applicant")
+        .await
+        .first()
+        .expect("the applied Proposal created the record");
+    assert_eq!(
+        record_references(&fixture).await,
+        BTreeSet::from([(record, "evidence".to_owned(), sha256_hex(EVIDENCE), 1)])
+    );
+    assert!(access_log_operations(&fixture, record).await.is_empty());
+    fixture.finish().await;
+}

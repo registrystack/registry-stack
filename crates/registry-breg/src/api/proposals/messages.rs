@@ -191,6 +191,7 @@ pub(in crate::api) async fn write(
             correlation: &correlation,
             human_identity: claims.human_identity(),
             claims: Some(&claims),
+            access_headers: Some(&headers),
         })
         .await;
     match outcome {

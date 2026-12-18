@@ -43,6 +43,7 @@ pub(crate) async fn put(
     content_type: &str,
     bytes: &[u8],
     actor: &str,
+    stated_actor: Option<&str>,
     backend: &str,
     verification_policy: &str,
     maximum_count: u32,
@@ -81,9 +82,9 @@ pub(crate) async fn put(
     let size = bytes.len() as i64;
     client.execute(
         "INSERT INTO registry_internal.registry_proposal_additions
-         (action_id,proposal_id,submission_version,addition_id,slot_id,sha256,content_type,byte_size,added_at,added_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,transaction_timestamp(),$9)",
-        &[&action, &proposal, &version, &addition, &slot, &hash, &content_type, &size, &actor],
+         (action_id,proposal_id,submission_version,addition_id,slot_id,sha256,content_type,byte_size,added_at,added_by,added_by_stated_actor)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,transaction_timestamp(),$9,$10)",
+        &[&action, &proposal, &version, &addition, &slot, &hash, &content_type, &size, &actor, &stated_actor],
     ).await.map_err(unavailable)?;
     Ok(addition)
 }

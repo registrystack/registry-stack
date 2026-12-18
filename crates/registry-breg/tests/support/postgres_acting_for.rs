@@ -4750,6 +4750,104 @@ async fn stated_actor_never_changes_the_principal_for_ownership_claims_or_attach
     fixture.database.cleanup().await;
 }
 
+/// A file is the caller's own only under the stated actor its upload
+/// recorded, both absent counting as equal. Any other file of a submitted
+/// Proposal is a read of its targets under the caller's Record read rule,
+/// and this service profile holds no Record grant.
+#[tokio::test]
+async fn a_stated_file_is_own_only_under_the_stated_actor_that_attached_it() {
+    use tower::ServiceExt as _;
+
+    const NOTE: &str = "stated supporting note";
+    let (fixture, party, _) = stated_proposal_fixture().await;
+    let service = fixture.service_token("svc-holder", "membership:service");
+    let started = stated_proposal_request(&fixture, &service, &party, "actor-a", None, None).await;
+    assert_eq!(started.status(), StatusCode::CREATED);
+    let etag = etag_of(started.headers());
+    let draft = stated_record_body(started, &party).await;
+    let id = Uuid::parse_str(draft["id"].as_str().unwrap()).unwrap();
+    let request = |method: Method, uri: String| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Bearer {service}"))
+            .header("registry-acting-for", &party)
+            .header("registry-acting-for-actor", "actor-a")
+    };
+    let path = format!("/v1/proposals/{id}/attachments/support?accessProfile=service-member");
+    let upload = request(Method::PATCH, path.clone())
+        .header("content-type", "text/plain")
+        .header("if-match", etag)
+        .header("idempotency-key", "stated-own-upload")
+        .body(Body::from(NOTE))
+        .unwrap();
+    let uploaded = fixture.app.clone().oneshot(upload).await.unwrap();
+    assert_eq!(uploaded.status(), StatusCode::OK);
+    let submit = request(
+        Method::POST,
+        format!("/v1/proposals/{id}/submit?accessProfile=service-member"),
+    )
+    .header("content-type", "application/json")
+    .header("if-match", etag_of(uploaded.headers()))
+    .header("idempotency-key", "stated-own-submit")
+    .body(Body::from("{}"))
+    .unwrap();
+    assert_eq!(
+        fixture.app.clone().oneshot(submit).await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    let stated_reference = |actor: &str| {
+        ActingForFixture::audit_profile()
+            .key_hasher()
+            .audit_reference_hash(
+                "breg-proposal-stated-actor-v1",
+                &fixture.expected.database_id,
+                actor,
+            )
+            .unwrap()
+    };
+    let stored = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT uploaded_by_stated_actor FROM registry_internal.registry_proposal_attachments
+             WHERE proposal_id = $1 AND submission_version = 1 AND slot_id = 'support'",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    assert!(stored.get::<_, Option<String>>(0) == Some(stated_reference("actor-a")));
+    let record = async |reference: Option<String>| {
+        fixture
+            .database
+            .admin
+            .execute(
+                "UPDATE registry_internal.registry_proposal_attachments
+                    SET uploaded_by_stated_actor = $2 WHERE proposal_id = $1",
+                &[&id, &reference],
+            )
+            .await
+            .unwrap();
+    };
+    let download = async || {
+        let get = request(Method::GET, format!("{path}&submissionVersion=1"))
+            .body(Body::empty())
+            .unwrap();
+        fixture.app.clone().oneshot(get).await.unwrap().status()
+    };
+    assert_eq!(download().await, StatusCode::OK);
+    // Recorded under another stated actor, or under none while this request
+    // states one: not the caller's own, and no Record grant reads the target.
+    for reference in [Some(stated_reference("actor-b")), None] {
+        record(reference).await;
+        assert_eq!(download().await, StatusCode::NOT_FOUND);
+    }
+    record(Some(stated_reference("actor-a"))).await;
+    assert_eq!(download().await, StatusCode::OK);
+    fixture.database.cleanup().await;
+}
+
 #[tokio::test]
 async fn audit_records_actor_reference_basis_label_and_run() {
     use registry_breg::audit::principal_pseudonym;

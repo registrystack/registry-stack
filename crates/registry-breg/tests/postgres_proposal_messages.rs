@@ -2026,3 +2026,167 @@ async fn bounded_office_staff_get_the_same_answer_for_a_hidden_proposal_and_an_u
     }
     fixture.finish().await;
 }
+
+/// `licence` keeps a subject access log keyed on its holder, and the review
+/// context of `apply-for-licence` releases the holder of an earlier licence
+/// the applicant names. The reviewer reads `licence` Records.
+fn access_log_source() -> Value {
+    let mut source = source();
+    source["recordTypes"]["licence"]["accessLog"] = json!({"subjectField":"holder"});
+    let action = &mut source["actions"]["apply-for-licence"];
+    action["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"previous","type":"reference",
+        "target":"licence","required":false,"classification":"internal"}));
+    action["execution"]["proposal"]["reviewContext"]["fields"]["previousHolder"] =
+        json!({"type":"record","input":"previous","field":"holder"});
+    for grant in source["accessProfiles"]["citizen"]["permissions"]["proposals"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if grant["action"] == "apply-for-licence" && grant["party"] == "owner" {
+            grant["readableInputs"] = json!(["holder", "statement", "previous"]);
+            grant["writableInputs"] = json!(["holder", "statement", "previous"]);
+        }
+    }
+    source["accessProfiles"]["desk"]["permissions"]["proposals"][0]["readableInputs"] =
+        json!(["holder", "statement", "previous"]);
+    let reviewer = &mut source["accessProfiles"]["reviewer"]["permissions"];
+    reviewer["records"] = json!([{"recordType":"licence","operations":["get"],
+        "readableFields":["holder"],"rowBoundaries":"unrestricted"}]);
+    reviewer["proposals"][0]["readableContextFields"] = json!(["holder", "previousHolder"]);
+    source
+}
+
+async fn review_entries(fixture: &client_http::ClientFixture, licence: &str) -> Vec<String> {
+    fixture
+        .database
+        .admin
+        .query(
+            "SELECT requester || ' ' || operation_id FROM registry_internal.registry_subject_access_log
+              WHERE entity_id = 'licence' AND record_id = $1::text::uuid
+                AND operation_id LIKE 'proposals.%' ORDER BY accessed_at, event_id",
+            &[&licence],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
+async fn set_access_log_insert(fixture: &client_http::ClientFixture, granted: bool) {
+    let statement = if granted {
+        "GRANT INSERT ON registry_internal.registry_subject_access_log TO"
+    } else {
+        "REVOKE INSERT ON registry_internal.registry_subject_access_log FROM"
+    };
+    fixture
+        .database
+        .admin
+        .batch_execute(&format!(
+            "{statement} \"{}\"",
+            fixture.database.runtime_role.as_str()
+        ))
+        .await
+        .unwrap();
+}
+
+/// The message a reviewer without Get writes answers with the review context,
+/// so it is a read of each Record that context releases: it writes their
+/// subject entries, a replay that releases them again writes them again, and
+/// a failed entry refuses the whole write, message included.
+#[tokio::test]
+async fn a_message_review_receipt_writes_subject_entries_and_is_refused_whole_without_them() {
+    let fixture = client_http::ClientFixture::start_with_mutations(
+        compile(&access_log_source()),
+        officer(),
+        |mutations| {
+            mutations.with_proposal_review_substitute_for_test(
+                local_review(),
+                std::sync::Arc::new(NoResult),
+            )
+        },
+    )
+    .await;
+    let (status, _, created) = request(
+        &fixture,
+        officer(),
+        "POST",
+        "/v1/records/licences?accessProfile=office",
+        None,
+        Some("earlier-licence"),
+        json!({"data":{"holder":CITIZEN}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let licence = created["data"]["recordId"].as_str().unwrap().to_owned();
+    let id = start(
+        &fixture,
+        citizen(CITIZEN),
+        "apply-for-licence",
+        json!({"holder":CITIZEN,"previous":licence}),
+        "receipt-start",
+    )
+    .await;
+    let (status, value) = command(
+        &fixture,
+        citizen(CITIZEN),
+        id,
+        "submit",
+        "receipt-submit",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    let link = async || {
+        let (status, context) =
+            review_context(&fixture, reviewer(), "reviewer", id, "&include=messages").await;
+        assert_eq!(status, StatusCode::OK, "{context}");
+        assert_eq!(context["context"]["fields"]["previousHolder"], CITIZEN);
+        context["context"]["messages"]["links"]["message"].clone()
+    };
+    let read = format!("{REVIEWER} proposals.apply-for-licence.get-review-context");
+    let reply = async |link: &Value, key: &str| {
+        request(
+            &fixture,
+            reviewer(),
+            "POST",
+            &format!("{}?accessProfile=reviewer", link["path"].as_str().unwrap()),
+            link["ifMatch"].as_str(),
+            Some(key),
+            json!({ "text": ANSWER }),
+        )
+        .await
+    };
+
+    let first = link().await;
+    assert_eq!(review_entries(&fixture, &licence).await, vec![read.clone()]);
+    let (status, _, answered) = reply(&first, "receipt-reply").await;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    assert_eq!(answered["context"]["fields"]["previousHolder"], CITIZEN);
+    assert_eq!(review_entries(&fixture, &licence).await.len(), 2);
+
+    // A replay rechecks current disclosure and releases the values again.
+    let (status, _, replayed) = reply(&first, "receipt-reply").await;
+    assert_eq!(status, StatusCode::OK, "{replayed}");
+    assert_eq!(replayed["context"]["fields"]["previousHolder"], CITIZEN);
+    assert_eq!(review_entries(&fixture, &licence).await.len(), 3);
+
+    // Without the entry the write is refused whole: no receipt, no message.
+    let second = link().await;
+    assert_eq!(review_entries(&fixture, &licence).await.len(), 4);
+    set_access_log_insert(&fixture, false).await;
+    let (status, _, refused) = reply(&second, "receipt-refused").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+    assert!(!refused.to_string().contains(CITIZEN), "{refused}");
+    set_access_log_insert(&fixture, true).await;
+    let (status, context) =
+        review_context(&fixture, reviewer(), "reviewer", id, "&include=messages").await;
+    assert_eq!(status, StatusCode::OK, "{context}");
+    assert_eq!(context["context"]["messages"]["count"], 1, "{context}");
+    assert_eq!(review_entries(&fixture, &licence).await.len(), 5);
+    fixture.finish().await;
+}

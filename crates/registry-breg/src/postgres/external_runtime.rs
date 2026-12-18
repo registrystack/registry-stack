@@ -199,7 +199,6 @@ impl PostgresExternalViewService {
         instance_id: &str,
     ) -> Self {
         self.read_alerts = Some(crate::outbox::ReadAlerts::new(
-            Arc::clone(&self.registry),
             destinations,
             &self.expected.package_id,
             instance_id,
@@ -1001,6 +1000,7 @@ impl PostgresExternalViewService {
     ) -> Result<()> {
         crate::subject_access_log::record_reads(
             transaction.transaction(),
+            &self.registry,
             self.read_alerts.as_ref(),
             plan.root,
             &plan.root.id,
