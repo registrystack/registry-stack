@@ -210,7 +210,7 @@ client_fetch:
     - GET with `Accept application/statuslist+jwt`
     - no redirect is followed
     - one request per check, no retry
-    - the response body is read up to the policy's `maximumListBytes`, and the list inflates to at most 262144 bytes
+    - the response body is read up to 1048576 bytes, and the list inflates to at most 262144 bytes
   results:
     valid: the entry is 0
     suspended: the entry is 2

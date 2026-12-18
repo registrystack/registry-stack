@@ -44,7 +44,7 @@ The normative source set is:
   every requirement without `credentialStatus`;
 - `verification-policy-v2.schema.yaml` and
   `holder-bound-verification-policy-v2.schema.yaml`: version 1 plus the
-  optional `credentialStatus` block (`whenUnavailable`, `maximumListBytes`)
+  optional `credentialStatus` block (`whenUnavailable`)
   and the `--status-list` input of the offline commands. A version 1 policy
   keeps refusing a credential that carries `status`;
 - `status-audit-event.schema.yaml`: the closed audit record of a status

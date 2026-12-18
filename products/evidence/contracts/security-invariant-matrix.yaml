@@ -502,7 +502,7 @@ cross_cutting:
     negative_test: sec-status-list-token-refusals
   status_list_fetch_bounds:
     threat: The client's list fetch becomes a request forgery, credential leak, or resource exhaustion channel, or turns a slow or hostile list host into a verified answer.
-    enforcement: The Rust client fetches only an HTTPS list on the origin of the verified credential's iss, with one GET carrying Accept application/statuslist+jwt and no access token, no redirect, no retry, no cache, and at most maximumListBytes; a non-200 answer or another media type is unavailable. The offline commands never fetch and read only a list file the caller passes.
+    enforcement: The Rust client fetches only an HTTPS list on the origin of the verified credential's iss, with one GET carrying Accept application/statuslist+jwt and no access token, no redirect, no retry, no cache, and at most 1048576 bytes; a non-200 answer or another media type is unavailable. The offline commands never fetch and read only a list file the caller passes.
     negative_test: sec-status-list-fetch-bounds
   sd_jwt_vc_v1_policy_refuses_status:
     threat: A relying party on a version 1 policy, which has no rule for status, accepts a suspended or revoked credential because it never reads the status reference.
