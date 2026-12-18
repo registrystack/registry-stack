@@ -606,21 +606,21 @@ async fn serve(
     let Some(dataset) = service.registry.statistical_datasets().get(&route.dataset) else {
         // Unknown IDs are caller input, so refusal auditing uses the fixed route kind.
         return refusal(
-            &service,
+            service,
             &Route {
                 dataset: String::new(),
                 kind: route.kind,
             },
-            &claims,
+            claims,
             None,
-            &correlation,
+            correlation,
             concealed(FailedCheck::Visibility),
         )
         .await;
     };
     let selected = admission_profile(raw.as_deref());
     let context =
-        match authorize_with_reason(&service, dataset, route.kind, &claims, selected.as_deref()) {
+        match authorize_with_reason(service, dataset, route.kind, claims, selected.as_deref()) {
             Ok(context) => context,
             Err(RouteAdmissionError::Ambiguous(profiles)) => {
                 return crate::correlation::ambiguous_access_profile_response(profiles);
@@ -630,11 +630,11 @@ async fn serve(
                     && refusal.reason == ReadRefusalReason::ProfileAdmission)
                     .then_some(refusal.reason);
                 return refusal_with_reason(
-                    &service,
-                    &route,
-                    &claims,
+                    service,
+                    route,
+                    claims,
                     selected.as_deref(),
-                    &correlation,
+                    correlation,
                     profile_not_authorized(refusal.check),
                     reason,
                 )
@@ -642,16 +642,16 @@ async fn serve(
             }
         };
     super::acting_for::mark_acting_for_handled();
-    match crate::acting_for::parse_acting_for_header(&headers) {
+    match crate::acting_for::parse_acting_for_header(headers) {
         Ok(None) => {}
         Ok(Some(party)) => {
             return refusal_with_acting_for(
-                &service,
-                &route,
-                &claims,
+                service,
+                route,
+                claims,
                 Some(context.selected_profile()),
                 Some(party),
-                &correlation,
+                correlation,
                 super::acting_for::acting_for_not_applicable(),
                 None,
             )
@@ -659,12 +659,12 @@ async fn serve(
         }
         Err(crate::acting_for::ActingForHeaderError::Invalid) => {
             return refusal_with_acting_for(
-                &service,
-                &route,
-                &claims,
+                service,
+                route,
+                claims,
                 Some(context.selected_profile()),
                 None,
-                &correlation,
+                correlation,
                 super::acting_for::acting_for_invalid(),
                 None,
             )
@@ -675,11 +675,11 @@ async fn serve(
         Ok(v) => v,
         Err(field) => {
             return refusal(
-                &service,
-                &route,
-                &claims,
+                service,
+                route,
+                claims,
                 Some(context.selected_profile()),
-                &correlation,
+                correlation,
                 statistics_invalid_query_at(&refused_parameter(dataset, field)),
             )
             .await;
@@ -689,11 +689,11 @@ async fn serve(
         Ok(filter) => filter,
         Err(parameter) => {
             return refusal(
-                &service,
-                &route,
-                &claims,
+                service,
+                route,
+                claims,
                 Some(context.selected_profile()),
-                &correlation,
+                correlation,
                 statistics_invalid_query_at(&parameter),
             )
             .await;
@@ -712,7 +712,7 @@ async fn serve(
             operation_id: &route.id(),
             target_record: None,
             refusal_reason: None,
-            correlation: &correlation,
+            correlation,
         },
     )
     .await;
@@ -737,8 +737,8 @@ async fn serve(
         Err(service_problem(StatisticsServiceError::Timeout))
     } else {
         execute(
-            &service,
-            &route,
+            service,
+            route,
             &context,
             &options,
             &filter,
@@ -1508,9 +1508,9 @@ fn parse_withdrawal_reason(value: &Value) -> Result<WithdrawalReason, Option<Req
     )
 }
 
-#[allow(clippy::result_large_err)] // HTTP errors carry their complete response.
 /// The document with only the selected cells, and the selection echoed. The
 /// cell and byte caps apply to what is returned.
+#[allow(clippy::result_large_err)] // HTTP errors carry their complete response.
 fn selected_response(
     mut document: StatisticsDocument,
     filter: &CellFilter,
@@ -1520,6 +1520,7 @@ fn selected_response(
     document_response(&document, csv)
 }
 
+#[allow(clippy::result_large_err)] // HTTP errors carry their complete response.
 fn document_response(document: &StatisticsDocument, csv: bool) -> HttpResult {
     let canonical = canonical_document(document).map_err(|_| unavailable())?;
     if canonical.len() > crate::compiler::MAX_STATISTICAL_RELEASE_DOCUMENT_BYTES {
