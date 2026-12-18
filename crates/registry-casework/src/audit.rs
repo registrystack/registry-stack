@@ -30,9 +30,6 @@ use crate::StoreError;
 /// The schema identifier every Casework audit entry carries.
 pub const CASEWORK_AUDIT_SCHEMA: &str = "registry-casework-audit/v1";
 
-/// The profile the task-grant invalidation trigger records its events under.
-const TASK_GRANT_SYSTEM_PROFILE: &str = "system:task-grants";
-
 /// The process-wide Casework audit destination and the key that pseudonymizes
 /// identifiers before they reach it.
 #[derive(Clone)]
@@ -396,50 +393,9 @@ impl AuditOperation {
         Ok(())
     }
 
-    /// Record the task-grant invalidations the directory and item triggers
-    /// wrote inside this transaction. Call it immediately before commit.
-    pub(crate) async fn collect_task_invalidations(
-        &mut self,
-        transaction: &tokio_postgres::Transaction<'_>,
-    ) -> Result<(), StoreError> {
-        let rows = transaction
-            .query(
-                "SELECT event_id,task_id,detail->>'grantId' FROM casework_review_history
-                 WHERE kind='task-grant-invalidated'
-                   AND xmin=pg_current_xact_id()::xid
-                 ORDER BY event_id",
-                &[],
-            )
-            .await?;
-        for row in rows {
-            let event_id: Uuid = row.get(0);
-            if self
-                .responses
-                .iter()
-                .any(|(recorded, _)| *recorded == event_id)
-            {
-                continue;
-            }
-            let item_id: Uuid = row.get(1);
-            let grant_id: Option<String> = row.get(2);
-            self.record(
-                event_id,
-                json!({
-                    "event": "casework.task-grant-invalidated",
-                    "eventId": event_id,
-                    "reviewTaskId": item_id,
-                    "grantId": grant_id.ok_or(StoreError::Corrupt)?,
-                    "profileId": TASK_GRANT_SYSTEM_PROFILE,
-                }),
-            )?;
-        }
-        Ok(())
-    }
-
-    /// Collect the trigger-written invalidations, commit `transaction`, and
-    /// append one `response` entry per recorded event, or the terminal
-    /// outcome when none was recorded. A caller-requested operation with
-    /// neither is refused before `transaction` commits.
+    /// Commit `transaction` and append one `response` entry per recorded event,
+    /// or the terminal outcome when none was recorded. A caller-requested
+    /// operation with neither is refused before `transaction` commits.
     ///
     /// A commit that fails may still have taken effect, as when the
     /// connection is lost after `COMMIT` reached the database. One the
@@ -453,10 +409,9 @@ impl AuditOperation {
     /// with it: a task of its own reads the transaction's status back and
     /// answers the operation the same way.
     pub(crate) async fn commit(
-        mut self,
+        self,
         transaction: deadpool_postgres::Transaction<'_>,
     ) -> Result<(), StoreError> {
-        self.collect_task_invalidations(&transaction).await?;
         self.ensure_terminal()?;
         let transaction_id: String = transaction
             .query_one("SELECT pg_current_xact_id()::text", &[])

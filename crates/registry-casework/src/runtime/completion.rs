@@ -70,26 +70,7 @@ impl PostgresStore {
         let mut client = self.sample_client().await?;
         let transaction = crate::metrics::begin_sample(&mut client, deadline).await?;
         let row = transaction
-            .query_one(
-                &format!(
-                    "SELECT \
-                       count(*) FILTER (WHERE state = 'pending' AND attempt = 0), \
-                       count(*) FILTER (WHERE state = 'pending' AND attempt > 0), \
-                       count(*) FILTER (WHERE state = 'leased'), \
-                       count(*) FILTER (WHERE state = 'unknown'), \
-                       count(*) FILTER (WHERE state = 'dead-lettered'), \
-                       count(*) FILTER (WHERE state = 'expired'), \
-                       COALESCE(floor(extract(epoch FROM greatest( \
-                         transaction_timestamp() - min(CASE state \
-                           WHEN 'pending' THEN next_attempt_at \
-                           WHEN 'leased' THEN attempt_started_at \
-                           ELSE updated_at END) \
-                         FILTER (WHERE state IN ('pending', 'leased', 'unknown')), \
-                         interval '0'))), 0)::bigint \
-                     FROM {COMPLETION_TABLE}"
-                ),
-                &[],
-            )
+            .query_one(&completion_backlog_sql(), &[])
             .await
             .map_err(|error| crate::metrics::database_error_class(&error))?;
         transaction
@@ -106,6 +87,27 @@ impl PostgresStore {
             oldest_undelivered_seconds: row.get(6),
         })
     }
+}
+
+fn completion_backlog_sql() -> String {
+    format!(
+        "SELECT \
+           count(*) FILTER (WHERE state = 'pending' AND attempt = 0), \
+           count(*) FILTER (WHERE state = 'pending' AND attempt > 0), \
+           count(*) FILTER (WHERE state = 'leased'), \
+           count(*) FILTER (WHERE state = 'unknown'), \
+           count(*) FILTER (WHERE state = 'dead-lettered'), \
+           count(*) FILTER (WHERE state = 'expired'), \
+           COALESCE(floor(extract(epoch FROM greatest( \
+             transaction_timestamp() - min(CASE state \
+               WHEN 'pending' THEN next_attempt_at \
+               WHEN 'leased' THEN attempt_started_at \
+               ELSE updated_at END) \
+             FILTER (WHERE state IN ('pending', 'leased', 'unknown')), \
+             interval '0'))), 0)::bigint \
+         FROM {COMPLETION_TABLE} \
+         WHERE state NOT IN ('delivered', 'cancelled')"
+    )
 }
 
 /// The completion outbox table.
@@ -700,5 +702,12 @@ mod tests {
                 "{reason:?} after {attempt} attempts"
             );
         }
+    }
+
+    #[test]
+    fn completion_backlog_query_matches_partial_index_predicate() {
+        let sql = completion_backlog_sql();
+        assert!(sql.contains("FROM casework_review_completion_outbox"));
+        assert!(sql.contains("WHERE state NOT IN ('delivered', 'cancelled')"));
     }
 }

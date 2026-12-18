@@ -3138,6 +3138,7 @@ impl PostgresStore {
                      ORDER BY d.stage_index DESC,d.decided_at DESC,d.decision_id DESC LIMIT 1
                  ) settling ON true
                  WHERE r.producer_id=$1 AND r.producer_issuer=$2 AND r.producer_subject=$3
+                   AND r.source_namespace=$4
                    AND r.subject_source=$4 AND r.subject_type=$5 AND r.subject_id=$6
                    AND r.policy_id=$7
                  ORDER BY r.created_at DESC,r.request_id DESC LIMIT 1",
@@ -3217,7 +3218,7 @@ impl PostgresStore {
             .query(
                 "SELECT request_id FROM casework_review_requests
                  WHERE producer_id=$1 AND producer_issuer=$2 AND producer_subject=$3
-                   AND subject_source=$4 AND subject_type=$5
+                   AND source_namespace=$4 AND subject_source=$4 AND subject_type=$5
                    AND subject_id=$6 AND policy_id=$7 AND lifecycle='reviewing'
                  ORDER BY request_id FOR UPDATE",
                 &[
@@ -3231,8 +3232,10 @@ impl PostgresStore {
                 ],
             )
             .await?;
+        let mut touched_requests = Vec::with_capacity(superseded.len() + 1);
         for row in superseded {
             let prior_id: Uuid = row.get(0);
+            touched_requests.push(prior_id);
             let prior = load_request(&transaction, producer, prior_id, true).await?;
             settle_review(
                 &transaction,
@@ -3255,6 +3258,7 @@ impl PostgresStore {
         }
 
         let request_id = Uuid::new_v4();
+        touched_requests.push(request_id);
         let policy_json = serde_json::to_value(&policy)?;
         let (context_strategy, context) = match &request.context {
             registry_casework_core::ReviewContext::Submitted { snapshot } => {
@@ -3407,8 +3411,8 @@ impl PostgresStore {
         for event in transaction
             .query(
                 "SELECT event_id,request_id,task_id,kind FROM casework_review_history
-             WHERE xmin=pg_current_xact_id()::xid ORDER BY event_id",
-                &[],
+                 WHERE request_id=ANY($1) AND xmin=pg_current_xact_id()::xid ORDER BY event_id",
+                &[&touched_requests],
             )
             .await?
         {

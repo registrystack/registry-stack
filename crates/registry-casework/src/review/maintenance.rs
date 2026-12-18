@@ -507,192 +507,197 @@ impl PostgresStore {
             .iter()
             .map(|row| row.get::<_, Uuid>(0))
             .collect::<Vec<_>>();
-        transaction
-            .execute(
-                "DELETE FROM casework_review_accountability
-                 WHERE request_id=ANY($2) AND retained_until<=$1",
-                &[&now, &selected],
-            )
-            .await?;
-        for row in &selected_rows {
-            if row.get::<_, Option<DateTime<Utc>>>(4).is_none() {
-                let request_id = row.get::<_, Uuid>(0);
-                let producer_tombstone = review_producer_tombstone(
-                    request_id,
-                    &row.get::<_, String>(1),
-                    &row.get::<_, String>(2),
-                    &row.get::<_, String>(3),
-                );
-                // The initiator keeps only a tombstone of their identity, so
-                // they alone can still learn that the result expired.
-                let initiator_tombstone = match (
-                    row.get::<_, Option<String>>(5),
-                    row.get::<_, Option<String>>(6),
-                ) {
-                    (Some(issuer), Some(subject)) => {
-                        Some(review_initiator_tombstone(request_id, &issuer, &subject))
-                    }
-                    _ => None,
-                };
+        let erased = if selected.is_empty() {
+            0
+        } else {
+            transaction
+                .execute(
+                    "DELETE FROM casework_review_accountability
+                     WHERE request_id=ANY($2) AND retained_until<=$1",
+                    &[&now, &selected],
+                )
+                .await?;
+            let tombstones = build_retention_tombstones(
+                selected_rows
+                    .iter()
+                    .filter(|row| row.get::<_, Option<DateTime<Utc>>>(4).is_none())
+                    .map(|row| RetentionTombstoneInput {
+                        request_id: row.get(0),
+                        producer_id: row.get(1),
+                        producer_issuer: row.get(2),
+                        producer_subject: row.get(3),
+                        initiator_issuer: row.get(5),
+                        initiator_subject: row.get(6),
+                    }),
+            );
+            if !tombstones.request_ids.is_empty() {
                 transaction
                     .execute(
-                        "UPDATE casework_review_requests
-                            SET producer_issuer=$2,producer_subject=$2,
-                                initiator_issuer=$3,initiator_subject=$3
-                          WHERE request_id=$1 AND result_erased_at IS NULL",
-                        &[&request_id, &producer_tombstone, &initiator_tombstone],
+                        "UPDATE casework_review_requests r
+                            SET producer_issuer=t.producer_tombstone,
+                                producer_subject=t.producer_tombstone,
+                                initiator_issuer=t.initiator_tombstone,
+                                initiator_subject=t.initiator_tombstone
+                           FROM unnest($1::uuid[], $2::text[], $3::text[])
+                                AS t(request_id, producer_tombstone, initiator_tombstone)
+                          WHERE r.request_id=t.request_id AND r.result_erased_at IS NULL",
+                        &[
+                            &tombstones.request_ids,
+                            &tombstones.producer_tombstones,
+                            &tombstones.initiator_tombstones,
+                        ],
                     )
                     .await?;
             }
-        }
-        transaction
-            .execute(
-                "DELETE FROM casework_review_completion_outbox
-                 WHERE request_id=ANY($2) AND retained_until<=$1",
-                &[&now, &selected],
-            )
-            .await?;
-        transaction
-            .execute(
-                "DELETE FROM casework_review_terminal_events
-                 WHERE request_id=ANY($2) AND retained_until<=$1",
-                &[&now, &selected],
-            )
-            .await?;
-        transaction
-            .execute(
-                "DELETE FROM casework_review_results
-                 WHERE request_id=ANY($2) AND available_until<=$1",
-                &[&now, &selected],
-            )
-            .await?;
-        transaction
-            .execute(
-                "DELETE FROM casework_review_decisions d USING casework_review_requests r
-                 WHERE d.request_id=r.request_id AND r.request_id=ANY($2)
-                   AND r.result_available_until<=$1",
-                &[&now, &selected],
-            )
-            .await?;
-        transaction
-            .execute(
-                "DELETE FROM casework_review_prior_stage_reviewers p USING casework_review_requests r
-                 WHERE p.request_id=r.request_id AND r.request_id=ANY($2)
-                   AND r.result_available_until<=$1",
-                &[&now, &selected],
-            )
-            .await?;
-        transaction
-            .execute(
-                "UPDATE casework_idempotency i SET response=NULL
-                  FROM casework_review_requests r
-                 WHERE i.review_request_id=r.request_id AND r.request_id=ANY($2)
-                   AND r.result_available_until<=$1 AND i.response IS NOT NULL",
-                &[&now, &selected],
-            )
-            .await?;
-        transaction
-            .execute(
-                "UPDATE casework_review_requests
-                 SET source_namespace=submission_digest,subject_source=submission_digest,
-                     subject_type=submission_digest,subject_id=submission_digest,
-                     subject_version=submission_digest,subject_digest=submission_digest,
-                     requester_reference=submission_digest,title=NULL,context='{}'::jsonb,
-                     result_constraints=NULL,
-                     completion_destination=NULL,completion_recipient_binding=NULL
-                 WHERE request_id=ANY($2) AND result_available_until<=$1
-                   AND result_erased_at IS NULL",
-                &[&now, &selected],
-            )
-            .await?;
-        transaction
-            .execute(
-                "UPDATE casework_review_submission_reservations s
-                 SET source_namespace=s.submission_digest,subject_source=s.submission_digest,
-                     subject_type=s.submission_digest,subject_id=s.submission_digest,
-                     subject_version=s.submission_digest
-                 FROM casework_review_requests r
-                 WHERE s.request_id=r.request_id AND r.request_id=ANY($2)
-                   AND r.result_available_until<=$1",
-                &[&now, &selected],
-            )
-            .await?;
-        transaction
-            .execute(
-                "DELETE FROM casework_review_task_drafts d
-                  USING casework_review_tasks t,casework_review_requests r
-                 WHERE d.task_id=t.task_id AND t.request_id=r.request_id
-                   AND r.request_id=ANY($2) AND r.result_available_until<=$1",
-                &[&now, &selected],
-            )
-            .await?;
-        transaction
-            .execute(
-                "DELETE FROM casework_review_history h USING casework_review_requests r
-                 WHERE h.request_id=r.request_id AND r.request_id=ANY($2)
-                   AND r.result_available_until<=$1",
-                &[&now, &selected],
-            )
-            .await?;
-        transaction
-            .execute(
-                "DELETE FROM casework_review_cursors c
-                 USING casework_review_tasks t,casework_review_requests r
-                 WHERE c.last_task_id=t.task_id AND t.request_id=r.request_id
-                   AND r.request_id=ANY($2) AND r.result_available_until<=$1",
-                &[&now, &selected],
-            )
-            .await?;
-        transaction
-            .execute(
-                "DELETE FROM casework_review_tasks t USING casework_review_requests r
-                 WHERE t.request_id=r.request_id AND r.request_id=ANY($2)
-                   AND r.result_available_until<=$1",
-                &[&now, &selected],
-            )
-            .await?;
-        transaction
-            .execute(
-                "UPDATE casework_review_requests
-                 SET result_erased_at=COALESCE(result_erased_at,$1)
-                 WHERE request_id=ANY($2) AND result_available_until<=$1",
-                &[&now, &selected],
-            )
-            .await?;
-        // Each request owns its clock budget; erasure follows that request's
-        // terminal retention independently of any successor request.
-        transaction
-            .execute(
-                "DELETE FROM casework_review_clock_occurrences c USING casework_review_requests r
-                 WHERE c.request_id=r.request_id AND r.request_id=ANY($2)
-                   AND r.result_available_until<=$1",
-                &[&now, &selected],
-            )
-            .await?;
-        transaction
-            .execute(
-                "DELETE FROM casework_idempotency i USING casework_review_requests r
-                 WHERE i.review_request_id=r.request_id AND r.request_id=ANY($2)
-                   AND r.accountability_retained_until<=$1",
-                &[&now, &selected],
-            )
-            .await?;
-        transaction
-            .execute(
-                "DELETE FROM casework_review_submission_reservations s
-                  USING casework_review_requests r
-                 WHERE s.request_id=r.request_id AND r.request_id=ANY($2)
-                   AND r.accountability_retained_until<=$1",
-                &[&now, &selected],
-            )
-            .await?;
-        let erased = transaction
-            .execute(
-                "DELETE FROM casework_review_requests
-                 WHERE request_id=ANY($2) AND accountability_retained_until<=$1",
-                &[&now, &selected],
-            )
-            .await?;
+            transaction
+                .execute(
+                    "DELETE FROM casework_review_completion_outbox
+                     WHERE request_id=ANY($2) AND retained_until<=$1",
+                    &[&now, &selected],
+                )
+                .await?;
+            transaction
+                .execute(
+                    "DELETE FROM casework_review_terminal_events
+                     WHERE request_id=ANY($2) AND retained_until<=$1",
+                    &[&now, &selected],
+                )
+                .await?;
+            transaction
+                .execute(
+                    "DELETE FROM casework_review_results
+                     WHERE request_id=ANY($2) AND available_until<=$1",
+                    &[&now, &selected],
+                )
+                .await?;
+            transaction
+                .execute(
+                    "DELETE FROM casework_review_decisions d USING casework_review_requests r
+                     WHERE d.request_id=r.request_id AND r.request_id=ANY($2)
+                       AND r.result_available_until<=$1",
+                    &[&now, &selected],
+                )
+                .await?;
+            transaction
+                .execute(
+                    "DELETE FROM casework_review_prior_stage_reviewers p USING casework_review_requests r
+                     WHERE p.request_id=r.request_id AND r.request_id=ANY($2)
+                       AND r.result_available_until<=$1",
+                    &[&now, &selected],
+                )
+                .await?;
+            transaction
+                .execute(
+                    "UPDATE casework_idempotency i SET response=NULL
+                      FROM casework_review_requests r
+                     WHERE i.review_request_id=r.request_id AND r.request_id=ANY($2)
+                       AND r.result_available_until<=$1 AND i.response IS NOT NULL",
+                    &[&now, &selected],
+                )
+                .await?;
+            transaction
+                .execute(
+                    "UPDATE casework_review_requests
+                     SET source_namespace=submission_digest,subject_source=submission_digest,
+                         subject_type=submission_digest,subject_id=submission_digest,
+                         subject_version=submission_digest,subject_digest=submission_digest,
+                         requester_reference=submission_digest,title=NULL,context='{}'::jsonb,
+                         result_constraints=NULL,
+                         completion_destination=NULL,completion_recipient_binding=NULL
+                     WHERE request_id=ANY($2) AND result_available_until<=$1
+                       AND result_erased_at IS NULL",
+                    &[&now, &selected],
+                )
+                .await?;
+            transaction
+                .execute(
+                    "UPDATE casework_review_submission_reservations s
+                     SET source_namespace=s.submission_digest,subject_source=s.submission_digest,
+                         subject_type=s.submission_digest,subject_id=s.submission_digest,
+                         subject_version=s.submission_digest
+                     FROM casework_review_requests r
+                     WHERE s.request_id=r.request_id AND r.request_id=ANY($2)
+                       AND r.result_available_until<=$1",
+                    &[&now, &selected],
+                )
+                .await?;
+            transaction
+                .execute(
+                    "DELETE FROM casework_review_task_drafts d
+                      USING casework_review_tasks t,casework_review_requests r
+                     WHERE d.task_id=t.task_id AND t.request_id=r.request_id
+                       AND r.request_id=ANY($2) AND r.result_available_until<=$1",
+                    &[&now, &selected],
+                )
+                .await?;
+            transaction
+                .execute(
+                    "DELETE FROM casework_review_history h USING casework_review_requests r
+                     WHERE h.request_id=r.request_id AND r.request_id=ANY($2)
+                       AND r.result_available_until<=$1",
+                    &[&now, &selected],
+                )
+                .await?;
+            transaction
+                .execute(
+                    "DELETE FROM casework_review_cursors c
+                     USING casework_review_tasks t,casework_review_requests r
+                     WHERE c.last_task_id=t.task_id AND t.request_id=r.request_id
+                       AND r.request_id=ANY($2) AND r.result_available_until<=$1",
+                    &[&now, &selected],
+                )
+                .await?;
+            transaction
+                .execute(
+                    "DELETE FROM casework_review_tasks t USING casework_review_requests r
+                     WHERE t.request_id=r.request_id AND r.request_id=ANY($2)
+                       AND r.result_available_until<=$1",
+                    &[&now, &selected],
+                )
+                .await?;
+            transaction
+                .execute(
+                    "UPDATE casework_review_requests
+                     SET result_erased_at=COALESCE(result_erased_at,$1)
+                     WHERE request_id=ANY($2) AND result_available_until<=$1",
+                    &[&now, &selected],
+                )
+                .await?;
+            // Each request owns its clock budget; erasure follows that request's
+            // terminal retention independently of any successor request.
+            transaction
+                .execute(
+                    "DELETE FROM casework_review_clock_occurrences c USING casework_review_requests r
+                     WHERE c.request_id=r.request_id AND r.request_id=ANY($2)
+                       AND r.result_available_until<=$1",
+                    &[&now, &selected],
+                )
+                .await?;
+            transaction
+                .execute(
+                    "DELETE FROM casework_idempotency i USING casework_review_requests r
+                     WHERE i.review_request_id=r.request_id AND r.request_id=ANY($2)
+                       AND r.accountability_retained_until<=$1",
+                    &[&now, &selected],
+                )
+                .await?;
+            transaction
+                .execute(
+                    "DELETE FROM casework_review_submission_reservations s
+                      USING casework_review_requests r
+                     WHERE s.request_id=r.request_id AND r.request_id=ANY($2)
+                       AND r.accountability_retained_until<=$1",
+                    &[&now, &selected],
+                )
+                .await?;
+            transaction
+                .execute(
+                    "DELETE FROM casework_review_requests
+                     WHERE request_id=ANY($2) AND accountability_retained_until<=$1",
+                    &[&now, &selected],
+                )
+                .await?
+        };
         let expired_reservations = transaction
             .execute(
                 "DELETE FROM casework_review_submission_reservations
@@ -752,4 +757,100 @@ fn record_maintenance(
         record["queueId"] = json!(id);
     }
     audit.record(event_id, record)
+}
+
+struct RetentionTombstoneInput {
+    request_id: Uuid,
+    producer_id: String,
+    producer_issuer: String,
+    producer_subject: String,
+    initiator_issuer: Option<String>,
+    initiator_subject: Option<String>,
+}
+
+struct RetentionTombstoneBatch {
+    request_ids: Vec<Uuid>,
+    producer_tombstones: Vec<String>,
+    initiator_tombstones: Vec<Option<String>>,
+}
+
+fn build_retention_tombstones(
+    rows: impl IntoIterator<Item = RetentionTombstoneInput>,
+) -> RetentionTombstoneBatch {
+    let mut batch = RetentionTombstoneBatch {
+        request_ids: Vec::new(),
+        producer_tombstones: Vec::new(),
+        initiator_tombstones: Vec::new(),
+    };
+    for row in rows {
+        let producer_tombstone = review_producer_tombstone(
+            row.request_id,
+            &row.producer_id,
+            &row.producer_issuer,
+            &row.producer_subject,
+        );
+        // The initiator keeps only a tombstone of their identity, so
+        // they alone can still learn that the result expired.
+        let initiator_tombstone = match (row.initiator_issuer, row.initiator_subject) {
+            (Some(issuer), Some(subject)) => Some(review_initiator_tombstone(
+                row.request_id,
+                &issuer,
+                &subject,
+            )),
+            _ => None,
+        };
+        batch.request_ids.push(row.request_id);
+        batch.producer_tombstones.push(producer_tombstone);
+        batch.initiator_tombstones.push(initiator_tombstone);
+    }
+    batch
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retention_tombstone_batch_preserves_parallel_arrays_and_null_initiators() {
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let batch = build_retention_tombstones([
+            RetentionTombstoneInput {
+                request_id: first,
+                producer_id: "producer-a".to_owned(),
+                producer_issuer: "https://issuer.test".to_owned(),
+                producer_subject: "svc-a".to_owned(),
+                initiator_issuer: Some("https://citizen.test".to_owned()),
+                initiator_subject: Some("person-1".to_owned()),
+            },
+            RetentionTombstoneInput {
+                request_id: second,
+                producer_id: "producer-b".to_owned(),
+                producer_issuer: "https://issuer.test".to_owned(),
+                producer_subject: "svc-b".to_owned(),
+                initiator_issuer: None,
+                initiator_subject: None,
+            },
+        ]);
+
+        assert_eq!(batch.request_ids, vec![first, second]);
+        assert_eq!(
+            batch.producer_tombstones,
+            vec![
+                review_producer_tombstone(first, "producer-a", "https://issuer.test", "svc-a"),
+                review_producer_tombstone(second, "producer-b", "https://issuer.test", "svc-b"),
+            ]
+        );
+        assert_eq!(
+            batch.initiator_tombstones,
+            vec![
+                Some(review_initiator_tombstone(
+                    first,
+                    "https://citizen.test",
+                    "person-1"
+                )),
+                None,
+            ]
+        );
+    }
 }
