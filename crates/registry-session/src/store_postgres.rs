@@ -335,9 +335,11 @@ pub(crate) async fn by<T, E>(
     timeout_at(deadline, step).await.ok()?.ok()
 }
 
-/// Makes the database itself end any statement of `transaction` still
-/// running at `deadline`, so a statement the caller gave up on lets its
-/// locks go. A deadline already past is `None`.
+/// Sets the `statement_timeout` of the rest of `transaction` to the time left
+/// until `deadline`, in whole milliseconds rounded up. The database counts it
+/// from each statement's own start, so a statement the caller gave up on at
+/// `deadline` still ends on the server, shortly after, and lets its locks go.
+/// A deadline already past is `None`.
 pub(crate) async fn end_statements_by(
     transaction: &impl GenericClient,
     deadline: Instant,
@@ -475,21 +477,27 @@ fn unreachable_at(member: DatabaseMember) -> String {
     format!("the session store database could not be reached over session.store.database.{member}")
 }
 
-/// Why a first connection over the URL `member` names failed: credentials
-/// the server refused, a database it does not have, or no answer. Names no
-/// value.
+/// Why a first connection over the URL `member` names failed: a password
+/// the server refused, a connection it refused for another reason (a role
+/// that may not log in, no `pg_hba.conf` entry for the host, or a TLS
+/// setting it does not accept), a database it does not have, or no answer.
+/// Names no value.
 fn refused_connection(member: DatabaseMember, error: &deadpool_postgres::PoolError) -> String {
     let code = match error {
         deadpool_postgres::PoolError::Backend(error) => error.code(),
         _ => None,
     };
     match code {
-        Some(&SqlState::INVALID_PASSWORD | &SqlState::INVALID_AUTHORIZATION_SPECIFICATION) => {
-            format!(
-                "the session store database refused the credentials in \
-                 session.store.database.{member}: check the user and password it names"
-            )
-        }
+        Some(&SqlState::INVALID_PASSWORD) => format!(
+            "the session store database refused the credentials in \
+             session.store.database.{member}: check the user and password it names"
+        ),
+        Some(&SqlState::INVALID_AUTHORIZATION_SPECIFICATION) => format!(
+            "the session store database refused the connection over \
+             session.store.database.{member}: check that the role it names may log in, and that \
+             the server's pg_hba.conf admits this host, role and database with the TLS setting \
+             the URL uses"
+        ),
         Some(&SqlState::INVALID_CATALOG_NAME) => format!(
             "session.store.database.{member} names a database the server does not have: \
              create it, or name the database the migration role prepared"
@@ -558,7 +566,12 @@ async fn runtime_resolves(
         )
         .await
         .map_err(|_| {
-            "the runtime role cannot read the session tables the migration role prepared".to_owned()
+            format!(
+                "the runtime connection over session.store.database.{member} cannot read the \
+                 session tables the migration role prepared: grant the role it acts as SELECT, \
+                 INSERT, UPDATE and DELETE on sessions, pending_sign_ins and review_tokens, and \
+                 check that the URL's options set no other role"
+            )
         })
 }
 
