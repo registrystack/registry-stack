@@ -2967,6 +2967,10 @@ fn fixed_problem_locations() -> BTreeSet<(ProblemCode, String)> {
             cases.insert((QueryInvalid, name.to_owned()));
         }
     }
+    cases.insert((
+        QueryInvalid,
+        format!("{STATISTICS_DIMENSION_PARAMETER_PREFIX}category"),
+    ));
     for path in [
         IDEMPOTENCY_KEY_HEADER,
         IF_MATCH_HEADER,
