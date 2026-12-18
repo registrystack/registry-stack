@@ -2167,41 +2167,6 @@
             "properties": {
               "code": {
                 "enum": [
-                  "idempotency.in-progress"
-                ],
-                "type": "string"
-              },
-              "detail": {
-                "enum": [
-                  "a request under this idempotency key has not finished; repeat it later"
-                ],
-                "type": "string"
-              },
-              "failedCheck": false,
-              "status": {
-                "enum": [
-                  409
-                ],
-                "type": "integer"
-              },
-              "title": {
-                "enum": [
-                  "Idempotent request is in progress"
-                ],
-                "type": "string"
-              },
-              "type": {
-                "enum": [
-                  "https://id.registrystack.org/problems/registry-evidence/idempotency/in-progress"
-                ],
-                "type": "string"
-              }
-            }
-          },
-          {
-            "properties": {
-              "code": {
-                "enum": [
                   "credential-status.transition-refused"
                 ],
                 "type": "string"
@@ -2252,7 +2217,6 @@
               "service.unavailable",
               "resource.not-found",
               "idempotency.key-reused",
-              "idempotency.in-progress",
               "credential-status.transition-refused"
             ],
             "type": "string"
@@ -2274,7 +2238,6 @@
               "the request could not be served",
               "the requested resource was not found",
               "the idempotency key names another request",
-              "a request under this idempotency key has not finished; repeat it later",
               "the entry's status does not allow this change; revocation is final"
             ],
             "type": "string"
@@ -2314,7 +2277,6 @@
               "Service is unavailable",
               "Requested resource was not found",
               "Idempotency key was reused",
-              "Idempotent request is in progress",
               "Credential status change refused"
             ],
             "type": "string"
@@ -2340,7 +2302,6 @@
               "https://id.registrystack.org/problems/registry-evidence/service/unavailable",
               "https://id.registrystack.org/problems/registry-evidence/resource/not-found",
               "https://id.registrystack.org/problems/registry-evidence/idempotency/key-reused",
-              "https://id.registrystack.org/problems/registry-evidence/idempotency/in-progress",
               "https://id.registrystack.org/problems/registry-evidence/credential-status/transition-refused"
             ],
             "type": "string"
@@ -6363,7 +6324,7 @@
     },
     "/v1/operator/credential-status/reinstatements": {
       "post": {
-        "description": "Operator surface: present only when credential status is configured, and answering only a caller the operator admission admits; the caller's verified subject is the operator the ledger and the status audit record, keyed under the audit key. This is the HTTP form of the `evidence credential-status` subcommands and runs the same operator change. The body names one entry as `<list-id>/<index>`, never a selector value. A repeat under the same `Idempotency-Key` and body answers the first answer and changes nothing; another body under the key answers `idempotency.key-reused`, and a key whose first request has not finished answers `idempotency.in-progress`. A key is scoped to the caller and the action. A refusal of the request itself claims no key. This also approves a pending reinstatement. A revoked entry answers `credential-status.transition-refused`.",
+        "description": "Operator surface: present only when credential status is configured, and answering only a caller the operator admission admits; the caller's verified subject is the operator the ledger and the status audit record, keyed under the audit key. This is the HTTP form of the `evidence credential-status` subcommands and runs the same operator change. The body names one entry as `<list-id>/<index>`, never a selector value. A repeat under the same `Idempotency-Key` and body answers the first answer and changes nothing; another body under the key answers `idempotency.key-reused`. A repeat sent while the first request still runs waits for it. A key is scoped to the caller and the action. A refused request, or one that fails, claims no key, so it can be sent again under the same key. This also approves a pending reinstatement. A revoked entry answers `credential-status.transition-refused`.",
         "operationId": "reinstateCredentialStatus",
         "parameters": [
           {
@@ -6608,48 +6569,6 @@
                           "properties": {
                             "code": {
                               "enum": [
-                                "idempotency.in-progress"
-                              ],
-                              "type": "string"
-                            },
-                            "detail": {
-                              "enum": [
-                                "a request under this idempotency key has not finished; repeat it later"
-                              ],
-                              "type": "string"
-                            },
-                            "status": {
-                              "enum": [
-                                409
-                              ],
-                              "type": "integer"
-                            },
-                            "title": {
-                              "enum": [
-                                "Idempotent request is in progress"
-                              ],
-                              "type": "string"
-                            },
-                            "type": {
-                              "enum": [
-                                "https://id.registrystack.org/problems/registry-evidence/idempotency/in-progress"
-                              ],
-                              "type": "string"
-                            }
-                          },
-                          "type": "object"
-                        }
-                      ]
-                    },
-                    {
-                      "allOf": [
-                        {
-                          "$ref": "#/components/schemas/Problem"
-                        },
-                        {
-                          "properties": {
-                            "code": {
-                              "enum": [
                                 "credential-status.transition-refused"
                               ],
                               "type": "string"
@@ -6785,7 +6704,7 @@
     },
     "/v1/operator/credential-status/revocations": {
       "post": {
-        "description": "Operator surface: present only when credential status is configured, and answering only a caller the operator admission admits; the caller's verified subject is the operator the ledger and the status audit record, keyed under the audit key. This is the HTTP form of the `evidence credential-status` subcommands and runs the same operator change. The body names one entry as `<list-id>/<index>`, never a selector value. A repeat under the same `Idempotency-Key` and body answers the first answer and changes nothing; another body under the key answers `idempotency.key-reused`, and a key whose first request has not finished answers `idempotency.in-progress`. A key is scoped to the caller and the action. A refusal of the request itself claims no key. Revocation is final: no later change moves the entry.",
+        "description": "Operator surface: present only when credential status is configured, and answering only a caller the operator admission admits; the caller's verified subject is the operator the ledger and the status audit record, keyed under the audit key. This is the HTTP form of the `evidence credential-status` subcommands and runs the same operator change. The body names one entry as `<list-id>/<index>`, never a selector value. A repeat under the same `Idempotency-Key` and body answers the first answer and changes nothing; another body under the key answers `idempotency.key-reused`. A repeat sent while the first request still runs waits for it. A key is scoped to the caller and the action. A refused request, or one that fails, claims no key, so it can be sent again under the same key. Revocation is final: no later change moves the entry.",
         "operationId": "revokeCredentialStatus",
         "parameters": [
           {
@@ -7030,48 +6949,6 @@
                           "properties": {
                             "code": {
                               "enum": [
-                                "idempotency.in-progress"
-                              ],
-                              "type": "string"
-                            },
-                            "detail": {
-                              "enum": [
-                                "a request under this idempotency key has not finished; repeat it later"
-                              ],
-                              "type": "string"
-                            },
-                            "status": {
-                              "enum": [
-                                409
-                              ],
-                              "type": "integer"
-                            },
-                            "title": {
-                              "enum": [
-                                "Idempotent request is in progress"
-                              ],
-                              "type": "string"
-                            },
-                            "type": {
-                              "enum": [
-                                "https://id.registrystack.org/problems/registry-evidence/idempotency/in-progress"
-                              ],
-                              "type": "string"
-                            }
-                          },
-                          "type": "object"
-                        }
-                      ]
-                    },
-                    {
-                      "allOf": [
-                        {
-                          "$ref": "#/components/schemas/Problem"
-                        },
-                        {
-                          "properties": {
-                            "code": {
-                              "enum": [
                                 "credential-status.transition-refused"
                               ],
                               "type": "string"
@@ -7207,7 +7084,7 @@
     },
     "/v1/operator/credential-status/suspensions": {
       "post": {
-        "description": "Operator surface: present only when credential status is configured, and answering only a caller the operator admission admits; the caller's verified subject is the operator the ledger and the status audit record, keyed under the audit key. This is the HTTP form of the `evidence credential-status` subcommands and runs the same operator change. The body names one entry as `<list-id>/<index>`, never a selector value. A repeat under the same `Idempotency-Key` and body answers the first answer and changes nothing; another body under the key answers `idempotency.key-reused`, and a key whose first request has not finished answers `idempotency.in-progress`. A key is scoped to the caller and the action. A refusal of the request itself claims no key. A revoked entry answers `credential-status.transition-refused`.",
+        "description": "Operator surface: present only when credential status is configured, and answering only a caller the operator admission admits; the caller's verified subject is the operator the ledger and the status audit record, keyed under the audit key. This is the HTTP form of the `evidence credential-status` subcommands and runs the same operator change. The body names one entry as `<list-id>/<index>`, never a selector value. A repeat under the same `Idempotency-Key` and body answers the first answer and changes nothing; another body under the key answers `idempotency.key-reused`. A repeat sent while the first request still runs waits for it. A key is scoped to the caller and the action. A refused request, or one that fails, claims no key, so it can be sent again under the same key. A revoked entry answers `credential-status.transition-refused`.",
         "operationId": "suspendCredentialStatus",
         "parameters": [
           {
@@ -7435,48 +7312,6 @@
                             "type": {
                               "enum": [
                                 "https://id.registrystack.org/problems/registry-evidence/idempotency/key-reused"
-                              ],
-                              "type": "string"
-                            }
-                          },
-                          "type": "object"
-                        }
-                      ]
-                    },
-                    {
-                      "allOf": [
-                        {
-                          "$ref": "#/components/schemas/Problem"
-                        },
-                        {
-                          "properties": {
-                            "code": {
-                              "enum": [
-                                "idempotency.in-progress"
-                              ],
-                              "type": "string"
-                            },
-                            "detail": {
-                              "enum": [
-                                "a request under this idempotency key has not finished; repeat it later"
-                              ],
-                              "type": "string"
-                            },
-                            "status": {
-                              "enum": [
-                                409
-                              ],
-                              "type": "integer"
-                            },
-                            "title": {
-                              "enum": [
-                                "Idempotent request is in progress"
-                              ],
-                              "type": "string"
-                            },
-                            "type": {
-                              "enum": [
-                                "https://id.registrystack.org/problems/registry-evidence/idempotency/in-progress"
                               ],
                               "type": "string"
                             }

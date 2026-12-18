@@ -27,7 +27,6 @@ codes:
   evidence.denied: {status: 403, title: Evidence request is not permitted, detail: the Evidence request is not permitted}
   resource.not-found: {status: 404, title: Requested resource was not found, detail: the requested resource was not found}
   idempotency.key-reused: {status: 409, title: Idempotency key was reused, detail: the idempotency key names another request}
-  idempotency.in-progress: {status: 409, title: Idempotent request is in progress, detail: 'a request under this idempotency key has not finished; repeat it later'}
   credential-status.transition-refused: {status: 409, title: Credential status change refused, detail: 'the entry''s status does not allow this change; revocation is final'}
   format.unsupported: {status: 406, title: Requested format is not supported, detail: the requested format is not supported}
   evidence.unavailable: {status: 422, title: Evidence could not be produced, detail: evidence could not be produced for this request}

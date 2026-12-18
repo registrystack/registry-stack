@@ -22,7 +22,7 @@ use chrono::SecondsFormat;
 use registry_platform_audit::operator_reason::OperatorReference;
 use serde::Serialize;
 
-use super::apply::{ChangeOutcome, ChangeRecorder, StatusChange};
+use super::apply::{begin, ChangeOutcome, ChangeRecorder, StatusChange};
 use super::database::CredentialStatus;
 use super::error::StatusError;
 use super::ledger::{StatusEntry, StatusLedger, StatusListId};
@@ -302,6 +302,104 @@ impl OperatorReport {
     fn refuse(&mut self, reason: &'static str) {
         *self.refused.entry(reason).or_default() += 1;
     }
+
+    /// Count one entry's outcome. An unknown entry is a refusal; any other
+    /// error stops the change.
+    fn count(
+        &mut self,
+        outcome: Result<TransitionOutcome, StatusError>,
+    ) -> Result<(), StatusError> {
+        match outcome {
+            Ok(TransitionOutcome::Applied { .. }) => self.changed += 1,
+            Ok(TransitionOutcome::Unchanged(_)) => self.unchanged += 1,
+            Ok(TransitionOutcome::Refused(Refusal::Terminal)) => self.refuse("revoked"),
+            Ok(TransitionOutcome::Refused(Refusal::RaisePendingReinstatement)) => {
+                self.refuse("pending-reinstatement");
+            }
+            Ok(TransitionOutcome::Refused(Refusal::RevocationByReconciliation)) => {
+                self.refuse("not-revocable");
+            }
+            Ok(TransitionOutcome::StaleRevision | TransitionOutcome::StaleSource) => {
+                self.refuse("stale");
+            }
+            Err(StatusError::UnknownEntry) => self.refuse("unknown-entry"),
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+}
+
+/// The idempotency key of one operator route request, as keyed references
+/// only: the key scoped to the caller and the action, and the request.
+#[derive(Clone, Copy, Debug)]
+pub struct OperatorRequestKey<'a> {
+    pub key_reference: &'a str,
+    pub request_reference: &'a str,
+}
+
+/// What an operator route request under an idempotency key answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OperatorRequestAnswer {
+    /// The operator report as JSON: this request's, or the first one under
+    /// the key. `changed` is whether this request moved an entry.
+    Report { report: String, changed: bool },
+    /// The key already names another request.
+    KeyReused,
+}
+
+/// What every entry of one operator change shares: its keyed provenance,
+/// its audit recorder and the status it asks for.
+struct OperatorStep<'a> {
+    provenance: Provenance,
+    recorder: OperatorRecorder<'a>,
+    to: EntryStatus,
+}
+
+impl<'a> OperatorStep<'a> {
+    fn new(
+        audit: &'a EvidenceAuditLog,
+        assurance_profile: AssuranceProfile,
+        change: &OperatorChange,
+    ) -> Result<Self, OperatorError> {
+        let operator = keyed(
+            audit,
+            STATUS_OPERATOR_REFERENCE_DOMAIN,
+            &change.actor.keyed_input(),
+        )?;
+        let case_reference = keyed(
+            audit,
+            STATUS_CASE_REFERENCE_DOMAIN,
+            &change.case_reference.0,
+        )?;
+        let provenance = Provenance::Operator {
+            principals: vec![ProvenanceText::new(&operator)?],
+            case_reference: ProvenanceText::new(&case_reference)?,
+        };
+        let to = match change.action {
+            OperatorAction::Suspend => EntryStatus::Suspended,
+            OperatorAction::Revoke => EntryStatus::Invalid,
+            OperatorAction::Reinstate => EntryStatus::Valid,
+        };
+        Ok(Self {
+            provenance,
+            recorder: OperatorRecorder {
+                audit,
+                assurance_profile,
+                operator,
+            },
+            to,
+        })
+    }
+
+    fn request(&self, entry: StatusEntry, change: &OperatorChange) -> TransitionRequest {
+        TransitionRequest {
+            entry,
+            to: self.to,
+            reason: change.reason.clone(),
+            provenance: self.provenance.clone(),
+            source_time: None,
+        }
+    }
 }
 
 /// The pending reinstatements an operator may approve by reinstating.
@@ -344,6 +442,26 @@ impl CredentialStatus {
         Ok(report)
     }
 
+    /// [`StatusLedger::apply_operator_request`] on this deployment's
+    /// ledger. A request that moved an entry asks the list publisher to
+    /// republish.
+    pub async fn apply_operator_request(
+        &self,
+        audit: &EvidenceAuditLog,
+        assurance_profile: AssuranceProfile,
+        change: &OperatorChange,
+        key: &OperatorRequestKey<'_>,
+    ) -> Result<OperatorRequestAnswer, OperatorError> {
+        let answer = self
+            .ledger()
+            .apply_operator_request(self.reserved(), audit, assurance_profile, change, key)
+            .await?;
+        if matches!(answer, OperatorRequestAnswer::Report { changed: true, .. }) {
+            self.publisher().notify_changed();
+        }
+        Ok(answer)
+    }
+
     /// [`StatusLedger::pending_report`] on this deployment's ledger.
     pub async fn pending_report(
         &self,
@@ -365,68 +483,121 @@ impl StatusLedger {
         assurance_profile: AssuranceProfile,
         change: &OperatorChange,
     ) -> Result<OperatorReport, OperatorError> {
-        let operator = keyed(
-            audit,
-            STATUS_OPERATOR_REFERENCE_DOMAIN,
-            &change.actor.keyed_input(),
-        )?;
-        let case_reference = keyed(
-            audit,
-            STATUS_CASE_REFERENCE_DOMAIN,
-            &change.case_reference.0,
-        )?;
-        let provenance = Provenance::Operator {
-            principals: vec![ProvenanceText::new(&operator)?],
-            case_reference: ProvenanceText::new(&case_reference)?,
-        };
-        let recorder = OperatorRecorder {
-            audit,
-            assurance_profile,
-            operator,
-        };
+        let step = OperatorStep::new(audit, assurance_profile, change)?;
         let entries = change.target.entries(self, pool).await?;
         let mut report = OperatorReport {
             action: change.action.as_str(),
             matched: entries.len(),
             ..OperatorReport::default()
         };
-        let to = match change.action {
-            OperatorAction::Suspend => EntryStatus::Suspended,
-            OperatorAction::Revoke => EntryStatus::Invalid,
-            OperatorAction::Reinstate => EntryStatus::Valid,
-        };
         for entry in entries {
             let outcome = self
-                .apply_change(
-                    pool,
-                    &TransitionRequest {
-                        entry,
-                        to,
-                        reason: change.reason.clone(),
-                        provenance: provenance.clone(),
-                        source_time: None,
-                    },
-                    &recorder,
-                )
+                .apply_change(pool, &step.request(entry, change), &step.recorder)
                 .await;
-            match outcome {
-                Ok(TransitionOutcome::Applied { .. }) => report.changed += 1,
-                Ok(TransitionOutcome::Unchanged(_)) => report.unchanged += 1,
-                Ok(TransitionOutcome::Refused(Refusal::Terminal)) => report.refuse("revoked"),
-                Ok(TransitionOutcome::Refused(Refusal::RaisePendingReinstatement)) => {
-                    report.refuse("pending-reinstatement");
-                }
-                Ok(TransitionOutcome::Refused(Refusal::RevocationByReconciliation)) => {
-                    report.refuse("not-revocable");
-                }
-                Ok(TransitionOutcome::StaleRevision | TransitionOutcome::StaleSource) => {
-                    report.refuse("stale");
-                }
-                Err(StatusError::UnknownEntry) => report.refuse("unknown-entry"),
-                Err(error) => return Err(error),
-            }
+            report.count(outcome)?;
         }
         Ok(report)
+    }
+
+    /// Apply one operator change to the one entry it names, under an
+    /// idempotency key, in a single ledger transaction: claim the key, make
+    /// the change, write its audit record and store the report, then commit.
+    /// A concurrent request under the same key waits for that transaction,
+    /// so it sees the stored report or, after a rollback, claims the key
+    /// itself. A refused, stale or unknown entry, or any failure, rolls back
+    /// the claim with the change, so a repeat runs again.
+    pub async fn apply_operator_request(
+        &self,
+        pool: &ReservedPool,
+        audit: &EvidenceAuditLog,
+        assurance_profile: AssuranceProfile,
+        change: &OperatorChange,
+        key: &OperatorRequestKey<'_>,
+    ) -> Result<OperatorRequestAnswer, OperatorError> {
+        let StatusTarget::Entry(entry) = &change.target else {
+            return Err(StatusError::InvalidInput(
+                "an operator request names one entry",
+            ));
+        };
+        let step = OperatorStep::new(audit, assurance_profile, change)?;
+        let request = step.request(entry.clone(), change);
+        request.validate()?;
+        let mut client = pool.client().await?;
+        let transaction = begin(&mut client).await?;
+        let claimed = transaction
+            .execute(
+                &self.statements.claim_operator_request,
+                &[&key.key_reference, &key.request_reference],
+            )
+            .await
+            .map_err(|error| StatusError::database(&error))?;
+        if claimed == 0 {
+            let row = transaction
+                .query_one(
+                    &self.statements.read_operator_request,
+                    &[&key.key_reference],
+                )
+                .await
+                .map_err(|error| StatusError::database(&error))?;
+            transaction
+                .rollback()
+                .await
+                .map_err(|error| StatusError::database(&error))?;
+            let recorded: String = row.get(0);
+            if recorded != key.request_reference {
+                return Ok(OperatorRequestAnswer::KeyReused);
+            }
+            // Only the claiming transaction ever sees a claim without its
+            // report.
+            let report: Option<String> = row.get(1);
+            return report
+                .map(|report| OperatorRequestAnswer::Report {
+                    report,
+                    changed: false,
+                })
+                .ok_or(StatusError::InvalidInput(
+                    "the idempotency key holds no report",
+                ));
+        }
+        let outcome = match self.decide_transition(&transaction, &request).await {
+            Ok(decided) => {
+                step.recorder.record(&decided.change(&request)).await?;
+                Ok(decided.outcome)
+            }
+            Err(error) => Err(error),
+        };
+        let keep = matches!(
+            outcome,
+            Ok(TransitionOutcome::Applied { .. } | TransitionOutcome::Unchanged(_))
+        );
+        let mut report = OperatorReport {
+            action: change.action.as_str(),
+            matched: 1,
+            ..OperatorReport::default()
+        };
+        report.count(outcome)?;
+        let changed = report.changed > 0;
+        let report = serde_json::to_string(&report)
+            .map_err(|_| StatusError::InvalidInput("the operator report is not JSON"))?;
+        if keep {
+            transaction
+                .execute(
+                    &self.statements.complete_operator_request,
+                    &[&key.key_reference, &report],
+                )
+                .await
+                .map_err(|error| StatusError::database(&error))?;
+            transaction
+                .commit()
+                .await
+                .map_err(|error| StatusError::database(&error))?;
+        } else {
+            transaction
+                .rollback()
+                .await
+                .map_err(|error| StatusError::database(&error))?;
+        }
+        Ok(OperatorRequestAnswer::Report { report, changed })
     }
 
     /// The pending reinstatements, of the target's entries only when a

@@ -4430,7 +4430,7 @@
       "description": "Evidence does not accept requests on behalf of a represented party",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "e3da6db437e0e39b053bfa945fb1a0fc1ba1601fcb5d52b868acbbba1f65af23"
+        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
       },
       "problem": {
         "code": "acting-for.unsupported",
@@ -4449,7 +4449,7 @@
       "description": "bearer access token validation failed",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "e3da6db437e0e39b053bfa945fb1a0fc1ba1601fcb5d52b868acbbba1f65af23"
+        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
       },
       "problem": {
         "code": "auth.invalid-credential",
@@ -4468,7 +4468,7 @@
       "description": "the signed call context could not be verified for this request",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "e3da6db437e0e39b053bfa945fb1a0fc1ba1601fcb5d52b868acbbba1f65af23"
+        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
       },
       "problem": {
         "code": "call-context.invalid",
@@ -4487,7 +4487,7 @@
       "description": "the entry's status does not allow this change; revocation is final",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "e3da6db437e0e39b053bfa945fb1a0fc1ba1601fcb5d52b868acbbba1f65af23"
+        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
       },
       "problem": {
         "code": "credential-status.transition-refused",
@@ -4506,7 +4506,7 @@
       "description": "the Evidence request is not permitted",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "e3da6db437e0e39b053bfa945fb1a0fc1ba1601fcb5d52b868acbbba1f65af23"
+        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
       },
       "problem": {
         "code": "evidence.denied",
@@ -4525,7 +4525,7 @@
       "description": "the Evidence request is invalid",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "e3da6db437e0e39b053bfa945fb1a0fc1ba1601fcb5d52b868acbbba1f65af23"
+        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
       },
       "problem": {
         "code": "evidence.invalid-request",
@@ -4544,7 +4544,7 @@
       "description": "the Evidence request rate is exhausted",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "e3da6db437e0e39b053bfa945fb1a0fc1ba1601fcb5d52b868acbbba1f65af23"
+        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
       },
       "problem": {
         "code": "evidence.rate-limited",
@@ -4563,7 +4563,7 @@
       "description": "evidence could not be produced for this request",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "e3da6db437e0e39b053bfa945fb1a0fc1ba1601fcb5d52b868acbbba1f65af23"
+        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
       },
       "problem": {
         "code": "evidence.unavailable",
@@ -4582,31 +4582,12 @@
       "description": "the requested format is not supported",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "e3da6db437e0e39b053bfa945fb1a0fc1ba1601fcb5d52b868acbbba1f65af23"
+        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
       },
       "problem": {
         "code": "format.unsupported",
         "httpStatuses": [
           406
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-evidence/idempotency/in-progress",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1",
-      "owner": "evidence",
-      "title": "Idempotent request is in progress",
-      "description": "a request under this idempotency key has not finished; repeat it later",
-      "source": {
-        "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "e3da6db437e0e39b053bfa945fb1a0fc1ba1601fcb5d52b868acbbba1f65af23"
-      },
-      "problem": {
-        "code": "idempotency.in-progress",
-        "httpStatuses": [
-          409
         ]
       }
     },
@@ -4620,7 +4601,7 @@
       "description": "the idempotency key names another request",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "e3da6db437e0e39b053bfa945fb1a0fc1ba1601fcb5d52b868acbbba1f65af23"
+        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
       },
       "problem": {
         "code": "idempotency.key-reused",
@@ -4639,7 +4620,7 @@
       "description": "task grant was issued in the development posture",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "e3da6db437e0e39b053bfa945fb1a0fc1ba1601fcb5d52b868acbbba1f65af23"
+        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
       },
       "problem": {
         "code": "platform.task-grant.development-assertion",
@@ -4658,7 +4639,7 @@
       "description": "requestNonce must be 32 random bytes encoded as unpadded base64url (43 characters), generated anew for each request",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "e3da6db437e0e39b053bfa945fb1a0fc1ba1601fcb5d52b868acbbba1f65af23"
+        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
       },
       "problem": {
         "code": "request.nonce-invalid",
@@ -4677,7 +4658,7 @@
       "description": "selector does not match an available request profile",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "e3da6db437e0e39b053bfa945fb1a0fc1ba1601fcb5d52b868acbbba1f65af23"
+        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
       },
       "problem": {
         "code": "request.selector-invalid",
@@ -4696,7 +4677,7 @@
       "description": "the requested resource was not found",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "e3da6db437e0e39b053bfa945fb1a0fc1ba1601fcb5d52b868acbbba1f65af23"
+        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
       },
       "problem": {
         "code": "resource.not-found",
@@ -4715,7 +4696,7 @@
       "description": "the request could not be served",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "e3da6db437e0e39b053bfa945fb1a0fc1ba1601fcb5d52b868acbbba1f65af23"
+        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
       },
       "problem": {
         "code": "service.unavailable",
@@ -4734,7 +4715,7 @@
       "description": "the authoritative source is unavailable",
       "source": {
         "path": "crates/registry-evidence/src/problem.rs",
-        "sha256": "e3da6db437e0e39b053bfa945fb1a0fc1ba1601fcb5d52b868acbbba1f65af23"
+        "sha256": "ddeb7d5d86dd11cfd6217e387cccc8bf94b545c6c2a53b5975ac911ea6d4801f"
       },
       "problem": {
         "code": "source.unavailable",
@@ -7754,11 +7735,11 @@
       "description": "Evidence frozen Version 1 contract and configuration schemas, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/runtime.schema.yaml",
-        "sha256": "d1cf58c5d567734603c76acd5302f8120f8b43efc512fb8f252ab7f80d2d1230"
+        "sha256": "deb87c773249e47f789d96f0fc160a9486b01ff5617c3278b62cfda4c0652a55"
       },
       "artifact": {
         "path": "products/evidence/contracts/runtime.schema.yaml",
-        "sha256": "d1cf58c5d567734603c76acd5302f8120f8b43efc512fb8f252ab7f80d2d1230",
+        "sha256": "deb87c773249e47f789d96f0fc160a9486b01ff5617c3278b62cfda4c0652a55",
         "mediaType": "application/yaml"
       }
     },

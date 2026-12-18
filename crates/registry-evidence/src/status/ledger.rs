@@ -331,7 +331,6 @@ pub(crate) struct Statements {
     pub(crate) claim_operator_request: String,
     pub(crate) read_operator_request: String,
     pub(crate) complete_operator_request: String,
-    pub(crate) release_operator_request: String,
     pub(crate) requirement_live_entries: String,
     pub(crate) requirement_observations: String,
     pub(crate) run_suspensions: String,
@@ -559,10 +558,6 @@ impl Statements {
             ),
             complete_operator_request: format!(
                 "UPDATE {s}.operator_requests SET answer = $2 \
-                 WHERE key_reference = $1 AND answer IS NULL"
-            ),
-            release_operator_request: format!(
-                "DELETE FROM {s}.operator_requests \
                  WHERE key_reference = $1 AND answer IS NULL"
             ),
         }

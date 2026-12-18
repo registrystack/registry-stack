@@ -18,7 +18,7 @@ const EVIDENCE_NOT_AVAILABLE: &str = "evidence.unavailable";
 /// Longest accepted problem body. The closed contract is far smaller.
 pub(crate) const MAXIMUM_PROBLEM_BYTES: usize = 4 * 1024;
 
-const REGISTERED_PROBLEMS: [(u16, &str, &str, &str); 15] = [
+const REGISTERED_PROBLEMS: [(u16, &str, &str, &str); 14] = [
     (
         400,
         "evidence.invalid-request",
@@ -95,12 +95,6 @@ const REGISTERED_PROBLEMS: [(u16, &str, &str, &str); 15] = [
         "idempotency.key-reused",
         "Idempotency key was reused",
         "the idempotency key names another request",
-    ),
-    (
-        409,
-        "idempotency.in-progress",
-        "Idempotent request is in progress",
-        "a request under this idempotency key has not finished; repeat it later",
     ),
     (
         409,

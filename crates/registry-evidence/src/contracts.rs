@@ -1921,7 +1921,7 @@ fn openapi_document(
 const OPERATOR_SURFACE_NOTE: &str = "Operator surface: present only when credential status is configured, and answering only a caller the operator admission admits; the caller's verified subject is the operator the ledger and the status audit record, keyed under the audit key. This is the HTTP form of the `evidence credential-status` subcommands and runs the same operator change.";
 
 /// What every credential status change says about its body and key.
-const OPERATOR_CHANGE_NOTE: &str = "The body names one entry as `<list-id>/<index>`, never a selector value. A repeat under the same `Idempotency-Key` and body answers the first answer and changes nothing; another body under the key answers `idempotency.key-reused`, and a key whose first request has not finished answers `idempotency.in-progress`. A key is scoped to the caller and the action. A refusal of the request itself claims no key.";
+const OPERATOR_CHANGE_NOTE: &str = "The body names one entry as `<list-id>/<index>`, never a selector value. A repeat under the same `Idempotency-Key` and body answers the first answer and changes nothing; another body under the key answers `idempotency.key-reused`. A repeat sent while the first request still runs waits for it. A key is scoped to the caller and the action. A refused request, or one that fails, claims no key, so it can be sent again under the same key.";
 
 fn insert_operator_schemas(schemas: &mut serde_json::Map<String, Value>) {
     schemas.insert(
@@ -2035,7 +2035,7 @@ fn insert_operator_paths(document: &mut Value) {
                     "409": {
                         "description": "The key names another request or has not finished, or the entry's status does not allow the change",
                         "headers": response_headers(None),
-                        "content": problem_content(&["idempotency.key-reused", "idempotency.in-progress", "credential-status.transition-refused"])
+                        "content": problem_content(&["idempotency.key-reused", "credential-status.transition-refused"])
                     },
                     "503": {
                         "description": "The status ledger or the audit could not take the change; nothing changed, and a repeat under the key runs it",

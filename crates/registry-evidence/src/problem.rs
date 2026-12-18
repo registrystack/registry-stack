@@ -30,7 +30,6 @@ pub enum ProblemCode {
     ServiceUnavailable,
     ResourceNotFound,
     IdempotencyKeyReused,
-    IdempotencyInProgress,
     StatusTransitionRefused,
 }
 
@@ -46,7 +45,6 @@ pub(crate) enum PlainCode {
     ServiceUnavailable,
     ResourceNotFound,
     IdempotencyKeyReused,
-    IdempotencyInProgress,
     StatusTransitionRefused,
 }
 
@@ -62,7 +60,6 @@ impl PlainCode {
             Self::ServiceUnavailable => ProblemCode::ServiceUnavailable,
             Self::ResourceNotFound => ProblemCode::ResourceNotFound,
             Self::IdempotencyKeyReused => ProblemCode::IdempotencyKeyReused,
-            Self::IdempotencyInProgress => ProblemCode::IdempotencyInProgress,
             Self::StatusTransitionRefused => ProblemCode::StatusTransitionRefused,
         }
     }
@@ -139,7 +136,6 @@ impl ProblemCode {
         Self::ServiceUnavailable,
         Self::ResourceNotFound,
         Self::IdempotencyKeyReused,
-        Self::IdempotencyInProgress,
         Self::StatusTransitionRefused,
     ];
 
@@ -160,7 +156,6 @@ impl ProblemCode {
             Self::ServiceUnavailable => "service.unavailable",
             Self::ResourceNotFound => "resource.not-found",
             Self::IdempotencyKeyReused => "idempotency.key-reused",
-            Self::IdempotencyInProgress => "idempotency.in-progress",
             Self::StatusTransitionRefused => "credential-status.transition-refused",
         }
     }
@@ -180,9 +175,7 @@ impl ProblemCode {
                 StatusCode::SERVICE_UNAVAILABLE
             }
             Self::ResourceNotFound => StatusCode::NOT_FOUND,
-            Self::IdempotencyKeyReused
-            | Self::IdempotencyInProgress
-            | Self::StatusTransitionRefused => StatusCode::CONFLICT,
+            Self::IdempotencyKeyReused | Self::StatusTransitionRefused => StatusCode::CONFLICT,
         }
     }
 
@@ -203,7 +196,6 @@ impl ProblemCode {
             Self::ServiceUnavailable => "Service is unavailable",
             Self::ResourceNotFound => "Requested resource was not found",
             Self::IdempotencyKeyReused => "Idempotency key was reused",
-            Self::IdempotencyInProgress => "Idempotent request is in progress",
             Self::StatusTransitionRefused => "Credential status change refused",
         }
     }
@@ -229,9 +221,6 @@ impl ProblemCode {
             Self::ServiceUnavailable => "the request could not be served",
             Self::ResourceNotFound => "the requested resource was not found",
             Self::IdempotencyKeyReused => "the idempotency key names another request",
-            Self::IdempotencyInProgress => {
-                "a request under this idempotency key has not finished; repeat it later"
-            }
             Self::StatusTransitionRefused => {
                 "the entry's status does not allow this change; revocation is final"
             }
