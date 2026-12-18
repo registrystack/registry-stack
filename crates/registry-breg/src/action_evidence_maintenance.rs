@@ -173,26 +173,55 @@ impl RetentionOperatorAuthority {
         Ok(count)
     }
 
-    /// Whether retained Evidence expiring at or before `cutoff` remains, read
-    /// on a fresh connection after an erasure commit returned an error.
-    /// `None` when it cannot be read.
-    async fn expired_evidence_remains(
+    /// How the erasure transaction `transaction_id` ended, read on a fresh
+    /// connection after its COMMIT returned an error. The read first waits,
+    /// under the lock timeout, on every row expiring at or before `cutoff`, so
+    /// an erasure still committing holds it until it ends. It answers
+    /// committed only when that transaction's own status is committed and no
+    /// row expiring at or before `cutoff` remains: the status tells this
+    /// erasure from another one, and the rows tell that its effect is really
+    /// there, which the status alone does not after a failover to a standby
+    /// that never received the COMMIT.
+    async fn read_back_erasure(
         &self,
+        transaction_id: &str,
         cutoff: chrono::DateTime<chrono::Utc>,
-    ) -> Option<bool> {
-        let pool = self.migration_connection.build_pool().ok()?;
-        let client = pool.get().await.ok()?;
-        let row = client
-            .query_one(
-                "SELECT EXISTS (SELECT 1 FROM registry_internal.registry_action_evidence_uses
-                                 WHERE expires_at <= $1)
-                     OR EXISTS (SELECT 1 FROM registry_internal.registry_proposal_evidence_uses
-                                 WHERE expires_at <= $1)",
-                &[&cutoff],
-            )
+    ) -> CommitReadBack {
+        let Ok(mut client) = self.connect_verified_migration_client().await else {
+            return CommitReadBack::Unknown;
+        };
+        let client: &mut tokio_postgres::Client = &mut client;
+        let Ok(transaction) = client.transaction().await else {
+            return CommitReadBack::Unknown;
+        };
+        if self.apply_transaction_timeouts(&transaction).await.is_err() {
+            return CommitReadBack::Unknown;
+        }
+        let mut expired_remain = false;
+        for statement in [
+            "SELECT 1 FROM registry_internal.registry_action_evidence_uses
+              WHERE expires_at <= $1 FOR UPDATE",
+            "SELECT 1 FROM registry_internal.registry_proposal_evidence_uses
+              WHERE expires_at <= $1 FOR UPDATE",
+        ] {
+            match transaction.query(statement, &[&cutoff]).await {
+                Ok(rows) => expired_remain |= !rows.is_empty(),
+                Err(_) => return CommitReadBack::Unknown,
+            }
+        }
+        let status = transaction
+            .query_one("SELECT pg_xact_status($1::text::xid8)", &[&transaction_id])
             .await
-            .ok()?;
-        row.try_get(0).ok()
+            .map(|row| row.get::<_, Option<String>>(0));
+        // The read writes nothing; dropping the transaction rolls it back and
+        // releases the row locks.
+        match status.as_ref().map(|status| status.as_deref()) {
+            Ok(Some("committed")) if !expired_remain => CommitReadBack::Committed,
+            Ok(Some("aborted")) => CommitReadBack::RolledBack,
+            // Committed without its effect, still in progress, too old to
+            // report, or unreadable.
+            _ => CommitReadBack::Unknown,
+        }
     }
 
     /// Erase the expired material in one transaction. A commit that returned
@@ -224,10 +253,22 @@ impl RetentionOperatorAuthority {
             .map_err(|_| MutationError::Unavailable)?
             .get(0);
         let erased = erase_expired_action_evidence(&transaction, before).await?;
-        if transaction.commit().await.is_err() {
-            return Ok(Erasure::Unacknowledged { erased, cutoff });
+        let transaction_id: String = transaction
+            .query_one("SELECT pg_current_xact_id()::text", &[])
+            .await
+            .map_err(|_| MutationError::Unavailable)?
+            .get(0);
+        match transaction.commit().await {
+            Ok(()) => Ok(Erasure::Committed(erased)),
+            // PostgreSQL refused the COMMIT itself, so the transaction rolled
+            // back.
+            Err(error) if commit_refused(&error) => Err(MutationError::Unavailable),
+            Err(_) => Ok(Erasure::Unacknowledged {
+                erased,
+                cutoff,
+                transaction_id,
+            }),
         }
-        Ok(Erasure::Committed(erased))
     }
 }
 
@@ -278,6 +319,22 @@ impl ActionEvidenceRetentionOperatorService {
             },
             audit,
         }
+    }
+
+    /// Read back how the erasure transaction `transaction_id` ended, as an
+    /// erasure whose COMMIT returned an error does, and return the audit
+    /// outcome it would record.
+    #[cfg(feature = "postgres-test")]
+    #[doc(hidden)]
+    pub async fn read_back_erasure_for_test(
+        &self,
+        transaction_id: &str,
+        cutoff: chrono::DateTime<chrono::Utc>,
+    ) -> &'static str {
+        self.authority
+            .read_back_erasure(transaction_id, cutoff)
+            .await
+            .outcome()
     }
 
     /// Count the retained Evidence material whose expiry is at or before
@@ -332,15 +389,19 @@ impl ActionEvidenceRetentionOperatorService {
             // A commit that returned an error may still have committed, so
             // the outcome recorded for this destructive operation is the one
             // the database holds, read on a fresh connection.
-            Ok(Erasure::Unacknowledged { erased, cutoff }) => {
-                match self.authority.expired_evidence_remains(cutoff).await {
-                    Some(false) => Ok(erased),
-                    resolved => {
-                        let outcome = if resolved == Some(true) {
-                            "failed"
-                        } else {
-                            "unfinished"
-                        };
+            Ok(Erasure::Unacknowledged {
+                erased,
+                cutoff,
+                transaction_id,
+            }) => {
+                match self
+                    .authority
+                    .read_back_erasure(&transaction_id, cutoff)
+                    .await
+                {
+                    CommitReadBack::Committed => Ok(erased),
+                    read_back => {
+                        let outcome = read_back.outcome();
                         if attempt.respond(record("terminal", outcome)).await.is_err() {
                             tracing::error!(
                                 "the unacknowledged Evidence retention's response audit entry was not recorded"
@@ -408,7 +469,36 @@ enum Erasure {
     Unacknowledged {
         erased: u64,
         cutoff: chrono::DateTime<chrono::Utc>,
+        transaction_id: String,
     },
+}
+
+/// What reading back an unacknowledged erasure found.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CommitReadBack {
+    Committed,
+    RolledBack,
+    Unknown,
+}
+
+impl CommitReadBack {
+    /// The audit outcome this read-back records.
+    const fn outcome(self) -> &'static str {
+        match self {
+            Self::Committed => "erased",
+            Self::RolledBack => "failed",
+            Self::Unknown => "unfinished",
+        }
+    }
+}
+
+/// Whether PostgreSQL answered the COMMIT itself with an error, which
+/// means the transaction rolled back. Any other failure, such as a lost
+/// connection, leaves the outcome unknown.
+fn commit_refused(error: &tokio_postgres::Error) -> bool {
+    error.as_db_error().is_some_and(|database| {
+        database.parsed_severity() == Some(tokio_postgres::error::Severity::Error)
+    })
 }
 
 fn parse_retention_request(

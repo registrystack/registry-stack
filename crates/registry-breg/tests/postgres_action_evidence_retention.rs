@@ -262,6 +262,164 @@ async fn expired_proposal_evidence_erases_only_retained_uses() {
     database.assert_every_audit_request_answered_once();
     database.cleanup().await;
 }
+/// Begin a transaction on its own connection that deletes the expired
+/// sentinel without committing, as an erasure whose COMMIT is still in
+/// flight. Returns the client, its connection task and its transaction id.
+async fn delete_in_open_transaction(
+    database: &TestDatabase,
+) -> (tokio_postgres::Client, tokio::task::JoinHandle<()>, String) {
+    let (client, task) = database.connect_admin().await;
+    client.batch_execute("BEGIN").await.unwrap();
+    let transaction_id: String = client
+        .query_one("SELECT pg_current_xact_id()::text", &[])
+        .await
+        .unwrap()
+        .get(0);
+    client
+        .execute(
+            "DELETE FROM registry_internal.registry_action_evidence_uses
+              WHERE expires_at <= $1",
+            &[&cutoff()],
+        )
+        .await
+        .unwrap();
+    (client, task, transaction_id)
+}
+
+/// Threat: an erasure whose COMMIT returned an error is recorded with an
+/// outcome the database does not hold. A plain read does not wait for a
+/// commit still in flight, and "the rows are gone" does not prove that this
+/// erasure removed them. Enforcement: the read-back waits on the rows under
+/// a lock timeout, then answers from the erasure's own transaction status,
+/// and answers unfinished whenever it cannot prove the outcome.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unacknowledged_erasure_is_read_back_from_its_own_transaction() {
+    let database = TestDatabase::create(1).await;
+    let registry = registry();
+    let expected = install(
+        &database,
+        None,
+        &registry,
+        &database.runtime_role,
+        "retention-read-back",
+    )
+    .await;
+    let operator = service(
+        &database,
+        &registry,
+        &expected,
+        database.migration_config.clone(),
+    );
+
+    // A commit still in flight at read-back is waited for, and answered
+    // committed once it lands.
+    sentinel(&database).await;
+    let (client, task, transaction_id) = delete_in_open_transaction(&database).await;
+    let reader = Arc::clone(&operator);
+    let read_back = {
+        let transaction_id = transaction_id.clone();
+        tokio::spawn(async move {
+            reader
+                .read_back_erasure_for_test(&transaction_id, cutoff())
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !read_back.is_finished(),
+        "the read-back waits for the commit"
+    );
+    client.batch_execute("COMMIT").await.unwrap();
+    assert_eq!(read_back.await.unwrap(), "erased");
+    assert_eq!(count(&database).await, 0);
+    drop(client);
+    task.abort();
+
+    // One still in flight that rolls back leaves the rows, and is failed.
+    database
+        .admin
+        .batch_execute(
+            "DELETE FROM registry_internal.registry_immediate_action_applications;
+             DELETE FROM registry_internal.registry_idempotency;",
+        )
+        .await
+        .unwrap();
+    sentinel(&database).await;
+    let (client, task, transaction_id) = delete_in_open_transaction(&database).await;
+    let reader = Arc::clone(&operator);
+    let read_back = tokio::spawn(async move {
+        reader
+            .read_back_erasure_for_test(&transaction_id, cutoff())
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    client.batch_execute("ROLLBACK").await.unwrap();
+    assert_eq!(read_back.await.unwrap(), "failed");
+    assert_eq!(count(&database).await, 1);
+    drop(client);
+    task.abort();
+
+    // Another writer's committed erasure is not this one's: the rows are
+    // gone, but this erasure rolled back, so it is failed.
+    let (client, task, ours) = delete_in_open_transaction(&database).await;
+    client.batch_execute("ROLLBACK").await.unwrap();
+    drop(client);
+    task.abort();
+    let (client, task, _) = delete_in_open_transaction(&database).await;
+    client.batch_execute("COMMIT").await.unwrap();
+    drop(client);
+    task.abort();
+    assert_eq!(count(&database).await, 0);
+    assert_eq!(
+        operator.read_back_erasure_for_test(&ours, cutoff()).await,
+        "failed"
+    );
+
+    // A commit that outlasts the lock timeout is unfinished, never failed.
+    database
+        .admin
+        .batch_execute(
+            "DELETE FROM registry_internal.registry_immediate_action_applications;
+             DELETE FROM registry_internal.registry_idempotency;",
+        )
+        .await
+        .unwrap();
+    sentinel(&database).await;
+    let (client, task, transaction_id) = delete_in_open_transaction(&database).await;
+    assert_eq!(
+        operator
+            .read_back_erasure_for_test(&transaction_id, cutoff())
+            .await,
+        "unfinished"
+    );
+    client.batch_execute("ROLLBACK").await.unwrap();
+    drop(client);
+    task.abort();
+    assert_eq!(count(&database).await, 1);
+
+    // A committed status without its effect, as after a failover to a
+    // standby that never received the COMMIT and reused the id, is
+    // unfinished: the expired rows are still there.
+    let (client, task) = database.connect_admin().await;
+    let committed_elsewhere: String = client
+        .query_one("SELECT pg_current_xact_id()::text", &[])
+        .await
+        .unwrap()
+        .get(0);
+    drop(client);
+    task.abort();
+    assert_eq!(
+        operator
+            .read_back_erasure_for_test(&committed_elsewhere, cutoff())
+            .await,
+        "unfinished"
+    );
+    assert_eq!(count(&database).await, 1);
+
+    drop(operator);
+    database.cleanup().await;
+}
+
 fn cutoff() -> chrono::DateTime<chrono::Utc> {
     chrono::Utc::now() - chrono::Duration::seconds(1)
 }

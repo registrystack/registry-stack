@@ -898,6 +898,106 @@ async fn native_erasure_reports_sensitive_copies_and_preserves_only_bounded_revi
     fixture.finish().await;
 }
 
+/// Begin a transaction on its own connection that holds the Registry lock,
+/// as an erasure whose COMMIT is still in flight. Returns the client, its
+/// connection task and its transaction id.
+async fn hold_registry_lock(
+    fixture: &client_http::ClientFixture,
+) -> (tokio_postgres::Client, tokio::task::JoinHandle<()>, String) {
+    let key = registry_breg::postgres::RegistryLockKey::derive(fixture.registry.registry_id())
+        .unwrap()
+        .get();
+    let (client, task) = fixture.database.connect_admin().await;
+    client.batch_execute("BEGIN").await.unwrap();
+    client
+        .execute("SELECT pg_advisory_xact_lock($1)", &[&key])
+        .await
+        .unwrap();
+    let transaction_id: String = client
+        .query_one("SELECT pg_current_xact_id()::text", &[])
+        .await
+        .unwrap()
+        .get(0);
+    (client, task, transaction_id)
+}
+
+/// Threat: an erasure whose COMMIT returned an error is recorded as this
+/// invocation's erasure when a re-erase or a concurrent operator erased the
+/// detail, or when a transaction id reused after a failover reports
+/// committed. Enforcement: the read-back waits for the Registry lock, then
+/// answers erased only when the erasure's own transaction committed and the
+/// detail is erased, failed when it aborted, and unfinished otherwise.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unacknowledged_proposal_erasure_is_read_back_from_its_own_transaction() {
+    let fixture =
+        client_http::ClientFixture::start(registry(false), claims("author", "zone-a")).await;
+    let proposal = applied(&fixture, "read-back").await;
+    let operator = cleanup(&fixture, AttachmentStorage::Database);
+
+    // A committed status while the detail is still held is unfinished.
+    let (client, task, committed) = hold_registry_lock(&fixture).await;
+    client.batch_execute("COMMIT").await.unwrap();
+    drop(client);
+    task.abort();
+    assert_eq!(
+        operator
+            .read_back_erasure_for_test(scope(&proposal), &committed)
+            .await,
+        "unfinished"
+    );
+
+    // Another operator erases the detail. This invocation's own transaction
+    // rolled back, so it is failed, not erased.
+    let (client, task, ours) = hold_registry_lock(&fixture).await;
+    client.batch_execute("ROLLBACK").await.unwrap();
+    drop(client);
+    task.abort();
+    operator.erase(scope(&proposal)).await.unwrap();
+    assert_eq!(
+        operator
+            .read_back_erasure_for_test(scope(&proposal), &ours)
+            .await,
+        "failed"
+    );
+
+    // A commit still in flight is waited for, and answered once it lands.
+    let (client, task, in_flight) = hold_registry_lock(&fixture).await;
+    let reader = std::sync::Arc::new(operator);
+    let read_back = {
+        let reader = std::sync::Arc::clone(&reader);
+        let proposal = proposal.clone();
+        tokio::spawn(async move {
+            reader
+                .read_back_erasure_for_test(scope(&proposal), &in_flight)
+                .await
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(
+        !read_back.is_finished(),
+        "the read-back waits for the commit"
+    );
+    client.batch_execute("COMMIT").await.unwrap();
+    assert_eq!(read_back.await.unwrap(), "erased");
+    drop(client);
+    task.abort();
+
+    // A commit that outlasts the lock timeout is unfinished, never failed.
+    let (client, task, held) = hold_registry_lock(&fixture).await;
+    assert_eq!(
+        reader
+            .read_back_erasure_for_test(scope(&proposal), &held)
+            .await,
+        "unfinished"
+    );
+    client.batch_execute("ROLLBACK").await.unwrap();
+    drop(client);
+    task.abort();
+
+    drop(reader);
+    fixture.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_proposal_erasure_refuses_a_failed_request_audit_without_changing_detail() {
     use registry_breg::postgres::{ExpectedManagedCatalog, RegistryLockKey};
