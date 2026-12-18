@@ -7,13 +7,13 @@ import { budget, publish } from './publish.ts'
 
 // One publisher deployment: a BReg double, a DHIS2 double and one store that
 // outlives each run, as the service store does.
-function deployment({ dhis2 = dhis2Double(), mapping = testMapping(), baseUrl = origin } = {}) {
+function deployment({ dhis2 = dhis2Double(), mapping = testMapping(), baseUrl = origin, token = 'synthetic-token' } = {}) {
   const breg = bregDouble()
   const store = memoryStore()
   const logs = []
   const run = async ({ method = 'POST', caller = { kind: 'service', via: 'machine', role: 'dhis2-publisher', clientId: 'cron' } } = {}) => {
     const ctx = fakeContext('publish-dhis2', {
-      caller, store, secrets: { 'dhis2-base-url': baseUrl, 'dhis2-token': 'synthetic-token' },
+      caller, store, secrets: { 'dhis2-base-url': baseUrl, ...(token === null ? {} : { 'dhis2-token': token }) },
       asService: { births: breg.client },
       deadline: new Date(Date.now() + 300_000),
       log: Object.fromEntries(['debug', 'info', 'warn', 'error'].map(level => [level, line => logs.push(level + ' ' + line)])),
@@ -446,6 +446,17 @@ test('the destination must be the mapped recipient and only a machine caller may
   assert.equal((await run({ caller: person })).status, 403)
   assert.equal((await run({ method: 'GET' })).status, 405)
   assert.deepEqual(dhis2.requests, [])
+})
+
+test('a missing DHIS2 token needs the owner and sends nothing', async () => {
+  const { breg, dhis2, run } = deployment({ token: null })
+  breg.release.publish('2026-03', 1)
+  const { status, body } = await run()
+  assert.equal(status, 422)
+  assert.deepEqual(body, { status: 'attention', code: 'destination-credential', periods: [] })
+  assert.deepEqual(dhis2.requests, [])
+  // The lease is released, so the next run is not refused as overlapping.
+  assert.equal((await run()).status, 422)
 })
 
 test('logs and answers name periods and codes, never statistical values', async () => {
