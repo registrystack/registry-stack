@@ -4,6 +4,12 @@
 
 - Update Wasmtime LTS to 48.0.12 in the platform executor and BReg handler SDK
   for RUSTSEC-2026-0691, RUSTSEC-2026-0692 and RUSTSEC-2026-0693.
+- The business registration reference explains a webhook timeout (503
+  `function.timeout` with `Retry-After: 1`, safe to redeliver under the same
+  `webhook-id`), how it differs from a cut stream, and how to read a call's
+  `function-end` entry in Session's audit journal, where `ended: deadline`
+  means no report reached Session in time.
+
 - BREAKING: `rstack dev` browser previews always sign people in through
   Registry Session. The per-actor loopback origins, the gateway's
   server-held actor credentials, `/_rstack/actor` (now 404) and the
