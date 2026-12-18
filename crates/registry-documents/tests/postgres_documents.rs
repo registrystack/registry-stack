@@ -1186,6 +1186,17 @@ async fn a_verifier_binding_change_at_restart_suspends_and_verifies_again() {
     let first = FakeVerifier::new("binding-a", APPROVE);
     let (prepared, api) = start(&deployment, &first).await;
     let (ready, ready_version) = upload(&api, &pdf(300, 11)).await;
+    // Finalizing records the version's part under the binding it finalized
+    // under.
+    let finalized_part: String = deployment
+        .scalar(&format!(
+            "SELECT current_verification_part FROM documents_versions WHERE version_id = '{ready_version}'"
+        ))
+        .await;
+    assert_eq!(
+        finalized_part,
+        registry_documents::verification::job_part(ready_version.parse().unwrap(), "binding-a")
+    );
     prepared.verify_due().await;
     assert_eq!(status(&api.read(APP, &ready).await), "ready");
     // A second version is finalized while its verifier does not answer.
@@ -1212,6 +1223,25 @@ async fn a_verifier_binding_change_at_restart_suspends_and_verifies_again() {
         cancelled, 1,
         "the stale job under the old binding is cancelled"
     );
+    // The sweep records each version's part under the new binding with it,
+    // so every pending job is its version's current one.
+    let current_part: String = deployment
+        .scalar(&format!(
+            "SELECT current_verification_part FROM documents_versions WHERE version_id = '{ready_version}'"
+        ))
+        .await;
+    assert_eq!(
+        current_part,
+        registry_documents::verification::job_part(ready_version.parse().unwrap(), "binding-b")
+    );
+    let not_current: i64 = deployment
+        .scalar(
+            "SELECT count(*) FROM documents_verification_jobs AS j
+               JOIN documents_versions AS v ON v.version_id = j.version_id
+              WHERE j.state = 'pending' AND j.part <> v.current_verification_part",
+        )
+        .await;
+    assert_eq!(not_current, 0);
 
     // The new binding's verdict is the one recorded.
     deployment
@@ -5113,7 +5143,7 @@ async fn the_erasure_status_counts_grace_due_and_dead_lettered() {
     let config =
         RuntimeConfig::load_with_posture(&deployment.runtime, support::TEST_POSTURE).unwrap();
     let secrets = Arc::new(config.secret_resolver().unwrap());
-    let store = PostgresStore::connect_runtime(&config.database, &secrets).unwrap();
+    let store = PostgresStore::connect_runtime(&config.database, None, &secrets).unwrap();
     assert_eq!(
         erasure_status(&store, Erasure::Paused).await.unwrap(),
         ErasureStatus {

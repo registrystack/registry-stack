@@ -150,9 +150,9 @@ impl Sample {
                        JOIN {schema}.documents_versions AS v ON v.version_id = j.version_id
                       WHERE {current}",
                     jobs = crate::verification::JOB_TABLE,
-                    current = crate::verification::current_part_condition("$1"),
+                    current = crate::verification::CURRENT_PART_CONDITION,
                 ),
-                vec![&crate::verification::JOB_DOMAIN],
+                Vec::new(),
             ),
             Self::ErasureJobs => (
                 format!("{schema}.{} AS j WHERE TRUE", crate::erasure::JOB_TABLE),

@@ -489,7 +489,8 @@ async fn apply_begun(
     // Runtime effects hold the shared counterpart. Refuse a rollout that
     // cannot acquire its locks promptly; an operator can retry after the
     // bounded transfers or worker attempts finish.
-    tx.batch_execute("SET LOCAL lock_timeout = '5s'").await?;
+    tx.batch_execute(registry_platform_postgres::migration_lock_timeout_sql())
+        .await?;
     tx.query_one(
         "SELECT pg_advisory_xact_lock(hashtextextended(current_schema(), $1))",
         &[&MIGRATION_LOCK_KEY],

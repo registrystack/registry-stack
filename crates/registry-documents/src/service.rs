@@ -1716,13 +1716,14 @@ impl DocumentService {
                 Some(object_id)
             }
         };
+        let part = job_part(version_id, &self.settings.verifier_binding);
         transaction
             .execute(
                 "UPDATE documents_versions
                     SET upload_state = 'finalized', computed_digest = $2,
                         finalized_at = transaction_timestamp(), storage_backend = $3,
                         object_id = $4, verification_binding_digest = $5,
-                        revision = revision + 1
+                        current_verification_part = $6, revision = revision + 1
                   WHERE version_id = $1",
                 &[
                     &version_id,
@@ -1730,15 +1731,13 @@ impl DocumentService {
                     &self.storage.backend(),
                     &object_id,
                     &self.settings.verifier_binding,
+                    &part,
                 ],
             )
             .await
             .map_err(|error| unavailable("version finalize", &error))?;
-        let key = JobKey::new(
-            version_id,
-            job_part(version_id, &self.settings.verifier_binding),
-        )
-        .map_err(|error| unavailable("verification job key", &error))?;
+        let key = JobKey::new(version_id, part)
+            .map_err(|error| unavailable("verification job key", &error))?;
         enqueue(&transaction, &self.jobs, &key, None)
             .await
             .map_err(|error| unavailable("verification job enqueue", &error))?;

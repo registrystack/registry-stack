@@ -414,7 +414,7 @@ async fn applying_the_schema_twice_applies_nothing_twice() {
         .await
         .unwrap();
     let versions: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
-    assert_eq!(versions, [100, 101, 102, 103]);
+    assert_eq!(versions, [100, 101, 102, 103, 104]);
 }
 
 const HTTP_VERIFIER: &str = "contentVerification:\n  type: http\n  url: http://127.0.0.1:9/verify\n  authorizationRef: secret:file/verifier-token\n  policyId: documents-default\n";
