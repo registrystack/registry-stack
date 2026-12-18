@@ -624,6 +624,11 @@ pub struct FrozenApplicationPreconditions {
     pub input_values: BTreeMap<String, serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub targets: Vec<FrozenGuardTargetSnapshot>,
+    /// The inputs an Evidence requirement reads that the Action declared as
+    /// timestamps at Submit. Absent in a snapshot frozen before Submit
+    /// recorded it, which keeps that snapshot's bytes and digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_timestamp_inputs: Option<BTreeSet<String>>,
 }
 
 impl FrozenApplicationPreconditions {
@@ -678,6 +683,18 @@ impl FrozenApplicationPreconditions {
         }
         for target in &self.targets {
             target.validate()?;
+        }
+        if self
+            .evidence_timestamp_inputs
+            .as_ref()
+            .is_some_and(|timestamps| {
+                let read = crate::commit_evidence::requirement_inputs(&self.evidence);
+                timestamps
+                    .iter()
+                    .any(|input| !read.contains(input.as_str()))
+            })
+        {
+            return Err(WorkflowError::InvalidRestoredState);
         }
         for guard in &self.evidence {
             for selector in guard
@@ -3200,6 +3217,16 @@ mod source_owned_review_tests {
             stored,
             "restoring keeps every frozen member"
         );
+        // Frozen before Submit recorded the Evidence timestamp inputs, so the
+        // member stays absent and the digest is the one v0.60.0 computed.
+        assert!(snapshot
+            .application_preconditions()
+            .expect("frozen application preconditions")
+            .evidence_timestamp_inputs
+            .is_none());
+        assert!(stored["applicationPreconditions"]
+            .get("evidenceTimestampInputs")
+            .is_none());
     }
 
     #[test]
@@ -3330,6 +3357,7 @@ mod source_owned_review_tests {
     #[test]
     fn proposal_v3_digest_binds_frozen_application_contract_and_values() {
         let preconditions = FrozenApplicationPreconditions {
+            evidence_timestamp_inputs: None,
             evidence: vec![],
             contract: vec![crate::model::CompiledCommitGuard {
                 reason: None,
@@ -3384,6 +3412,72 @@ mod source_owned_review_tests {
             tampered.verify_digest(submitted.key()),
             Err(WorkflowError::DigestMismatch)
         );
+    }
+
+    /// A submission frozen with the Evidence timestamp inputs binds them in
+    /// its digest, and the set names only inputs its Evidence reads.
+    #[test]
+    fn frozen_evidence_timestamp_inputs_are_digest_bound() {
+        let guarded = |timestamps: Option<BTreeSet<String>>| FrozenApplicationPreconditions {
+            evidence_timestamp_inputs: timestamps,
+            evidence: vec![],
+            contract: vec![crate::model::CompiledCommitGuard {
+                reason: None,
+                input: "guard".to_owned(),
+                entity_id: "asset-placement".to_owned(),
+                field: String::new(),
+                equals: None,
+                equals_input: None,
+                revision_unchanged: true,
+                at_least: None,
+                at_most: None,
+                current_date: None,
+                label: None,
+                current_date_offset_days: 0,
+                current_date_offset_months: 0,
+                at_least_input: None,
+                at_most_input: None,
+            }],
+            input_values: BTreeMap::from([("guard".to_owned(), json!("guard-1"))]),
+            targets: vec![FrozenGuardTargetSnapshot {
+                id: "guard".to_owned(),
+                entity_id: "asset-placement".to_owned(),
+                record_id: record("guard-1"),
+                expected_revision: 3,
+                values: BTreeMap::new(),
+            }],
+        };
+        let submitted = workflow()
+            .submit(
+                context("submitter", "2026-09-19T00:00:00Z"),
+                proposal(required_review())
+                    .with_application_preconditions(guarded(Some(BTreeSet::new())))
+                    .expect("preconditions freeze"),
+            )
+            .expect("submit")
+            .into_workflow();
+        let snapshot = submitted.current_proposal().expect("proposal");
+        assert_eq!(
+            serde_json::to_value(snapshot).unwrap()["applicationPreconditions"]
+                ["evidenceTimestampInputs"],
+            json!([])
+        );
+        snapshot
+            .verify_digest(submitted.key())
+            .expect("digest verifies");
+        let mut stripped = snapshot.clone();
+        stripped
+            .application_preconditions
+            .as_mut()
+            .expect("preconditions")
+            .evidence_timestamp_inputs = None;
+        assert_eq!(
+            stripped.verify_digest(submitted.key()),
+            Err(WorkflowError::DigestMismatch)
+        );
+        assert!(guarded(Some(BTreeSet::from(["unread".to_owned()])))
+            .validate()
+            .is_err());
     }
 
     #[test]

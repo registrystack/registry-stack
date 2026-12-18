@@ -677,11 +677,11 @@ pub(crate) async fn clear_rebase_block(
     Ok(())
 }
 
-/// Mark an exact submitted manual application as refused after its effect
-/// savepoint rolled back. The surrounding transaction still owns the Proposal
-/// state lock, so the marker and revision advance persist together and no
-/// record effect can survive beside them.
-pub(crate) async fn block_manual_application_refusal(
+/// Mark an exact submitted application, manual or automatic, as refused after
+/// its effect savepoint rolled back. The surrounding transaction still owns
+/// the Proposal state lock, so the marker and revision advance persist
+/// together and no record effect can survive beside them.
+pub(crate) async fn block_application_refusal(
     transaction: &Transaction<'_>,
     action_id: &str,
     proposal_id: Uuid,

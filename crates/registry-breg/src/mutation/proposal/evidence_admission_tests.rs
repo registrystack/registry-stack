@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Apply verifies a submission's frozen commit Evidence rules as its
+//! compatibility check admitted it.
+
+use serde_json::json;
+
+use super::{admitted_evidence_guards, frozen_evidence_timestamp_inputs, MutationError};
+use crate::migration_plan::open_work::tests::{
+    compile, compiled_action, source, with_commit_evidence, ACTION,
+};
+use crate::model::{CompiledAction, CompiledCommitEvidence};
+use crate::proposal_retention::SubmissionAdmission;
+use crate::proposal_workflow::FrozenApplicationPreconditions;
+
+/// The Action as compiled from `value`.
+fn action(value: &serde_json::Value) -> CompiledAction {
+    compiled_action(&compile(value), ACTION)
+        .expect("the Action compiles")
+        .clone()
+}
+
+/// The predecessor's Action, frozen with its commit Evidence rule, and a
+/// candidate whose rule requires the opposite answer.
+fn frozen_and_changed() -> (CompiledAction, CompiledAction) {
+    let frozen = with_commit_evidence(source());
+    let mut changed = frozen.clone();
+    changed["actions"][ACTION]["commitGuards"]["evidence"][0]["requires"][0]["equals"] =
+        json!(false);
+    (action(&frozen), action(&changed))
+}
+
+fn preconditions(evidence: Vec<CompiledCommitEvidence>) -> FrozenApplicationPreconditions {
+    FrozenApplicationPreconditions {
+        contract: Vec::new(),
+        evidence,
+        input_values: Default::default(),
+        targets: Vec::new(),
+        evidence_timestamp_inputs: None,
+    }
+}
+
+#[test]
+fn a_carried_submission_is_verified_against_its_frozen_rule() {
+    let (before, after) = frozen_and_changed();
+    assert_ne!(before.commit_evidence, after.commit_evidence);
+    let frozen = preconditions(before.commit_evidence.clone());
+    let guards =
+        admitted_evidence_guards(&after, Some(&frozen), Some(SubmissionAdmission::Carried))
+            .expect("a carried submission stands on its frozen rule");
+    assert_eq!(guards, before.commit_evidence.as_slice());
+}
+
+#[test]
+fn a_same_revision_submission_whose_frozen_rule_differs_is_refused() {
+    let (before, after) = frozen_and_changed();
+    let frozen = preconditions(before.commit_evidence.clone());
+    assert_eq!(
+        admitted_evidence_guards(
+            &after,
+            Some(&frozen),
+            Some(SubmissionAdmission::SameRevision)
+        ),
+        Err(MutationError::PreconditionFailed)
+    );
+    assert_eq!(
+        admitted_evidence_guards(
+            &before,
+            Some(&frozen),
+            Some(SubmissionAdmission::SameRevision)
+        ),
+        Ok(before.commit_evidence.as_slice())
+    );
+}
+
+#[test]
+fn an_unadmitted_submission_is_refused() {
+    let (before, _) = frozen_and_changed();
+    let frozen = preconditions(before.commit_evidence.clone());
+    assert_eq!(
+        admitted_evidence_guards(&before, Some(&frozen), None),
+        Err(MutationError::PreconditionFailed)
+    );
+}
+
+/// A snapshot frozen before Submit recorded its timestamp inputs reads the
+/// flag from the active Action, and refuses an input the Action no longer
+/// declares.
+#[test]
+fn a_legacy_snapshot_refuses_an_evidence_input_the_action_no_longer_declares() {
+    let (before, _) = frozen_and_changed();
+    let mut rule = serde_json::to_value(&before.commit_evidence[0]).unwrap();
+    rule["requires"][0]["expected"] = json!({"kind": "from-input", "input": "label"});
+    let reads_label: CompiledCommitEvidence = serde_json::from_value(rule.clone()).unwrap();
+    let frozen = preconditions(vec![reads_label]);
+    assert_eq!(
+        frozen_evidence_timestamp_inputs(&before, Some(&frozen)),
+        Ok(Default::default()),
+        "a declared string input is no timestamp"
+    );
+    let mut undeclared = before.clone();
+    undeclared.inputs.retain(|input| input.id != "label");
+    assert_eq!(
+        frozen_evidence_timestamp_inputs(&undeclared, Some(&frozen)),
+        Err(MutationError::PreconditionFailed)
+    );
+    let mut stated = frozen.clone();
+    stated.evidence_timestamp_inputs = Some(Default::default());
+    assert_eq!(
+        frozen_evidence_timestamp_inputs(&undeclared, Some(&stated)),
+        Ok(Default::default()),
+        "a snapshot that froze its timestamp inputs reads nothing of the active Action"
+    );
+}

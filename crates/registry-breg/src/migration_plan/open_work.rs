@@ -463,7 +463,14 @@ pub fn open_work_changes(
         changes.insert(OpenWorkChange::ProposalModeRemoved);
         return changes;
     };
-    if commit_guards(before) != commit_guards(after) {
+    // A guard compares a read input by its type, so retyping or removing one
+    // is a guard change even when the guard itself is unchanged.
+    let retyped = changed_inputs(before, after);
+    if commit_guards(before) != commit_guards(after)
+        || guard_read_inputs(before)
+            .iter()
+            .any(|input| retyped.contains(input))
+    {
         changes.insert(OpenWorkChange::CommitGuards);
     }
     if commit_evidence(before) != commit_evidence(after) {
@@ -484,6 +491,55 @@ pub fn open_work_changes(
             .map(OpenWorkChange::Other),
     );
     changes
+}
+
+/// The inputs a commit guard or a commit evidence rule reads.
+fn guard_read_inputs(action: &CompiledAction) -> BTreeSet<String> {
+    let guards = action.requires.iter().flat_map(|guard| {
+        [
+            Some(&guard.input),
+            guard.equals_input.as_ref(),
+            guard.at_least_input.as_ref(),
+            guard.at_most_input.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+    });
+    let selectors = action
+        .commit_evidence
+        .iter()
+        .flat_map(|rule| rule.subjects.values())
+        .flat_map(|subject| subject.selectors.values())
+        .map(|selector| match selector {
+            crate::model::CompiledCommitEvidenceSelector::Input { input }
+            | crate::model::CompiledCommitEvidenceSelector::TargetField { input, .. } => input,
+        });
+    guards
+        .chain(selectors)
+        .cloned()
+        .chain(
+            crate::commit_evidence::requirement_inputs(&action.commit_evidence)
+                .into_iter()
+                .map(str::to_owned),
+        )
+        .collect()
+}
+
+/// The inputs of `before` whose type differs in `after`, or that `after`
+/// no longer declares.
+pub(crate) fn changed_inputs(before: &CompiledAction, after: &CompiledAction) -> Vec<String> {
+    before
+        .inputs
+        .iter()
+        .filter(|input| {
+            after
+                .inputs
+                .iter()
+                .find(|next| next.id == input.id)
+                .is_none_or(|next| next.field_type != input.field_type)
+        })
+        .map(|input| input.id.clone())
+        .collect()
 }
 
 fn commit_guards(action: &CompiledAction) -> Vec<crate::model::CompiledCommitGuard> {
@@ -611,4 +667,4 @@ fn differing_members(before: &Value, after: &Value, prefix: &str, members: &mut 
 
 #[cfg(test)]
 #[path = "open_work/open_work_tests.rs"]
-mod tests;
+pub(crate) mod tests;

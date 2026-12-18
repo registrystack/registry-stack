@@ -72,6 +72,41 @@ pub(crate) fn target_fields(
     fields
 }
 
+/// The inputs an Evidence requirement compares an output with.
+pub(crate) fn requirement_inputs(guards: &[CompiledCommitEvidence]) -> BTreeSet<&str> {
+    guards
+        .iter()
+        .flat_map(|guard| &guard.requires)
+        .filter_map(|requirement| match &requirement.expected {
+            CompiledCommitEvidenceExpected::FromInput { input } => Some(input.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The inputs an Evidence requirement reads that `inputs` declares as
+/// timestamps. A read input `inputs` does not declare is refused, never
+/// taken as "not a timestamp".
+pub(crate) fn timestamp_inputs(
+    guards: &[CompiledCommitEvidence],
+    inputs: &[crate::model::CompiledActionInput],
+) -> Result<BTreeSet<String>, MutationError> {
+    let mut timestamps = BTreeSet::new();
+    for read in requirement_inputs(guards) {
+        let declared = inputs
+            .iter()
+            .find(|input| input.id == read)
+            .ok_or(MutationError::PreconditionFailed)?;
+        if matches!(
+            declared.field_type,
+            crate::contract::FieldTypeSource::Timestamp
+        ) {
+            timestamps.insert(read.to_owned());
+        }
+    }
+    Ok(timestamps)
+}
+
 /// Verify identity, current signed validity, observation age, and every frozen
 /// predicate. Outputs only admit or refuse the already frozen effects.
 pub(crate) fn verify(

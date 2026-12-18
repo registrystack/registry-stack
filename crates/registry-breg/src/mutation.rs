@@ -2648,6 +2648,10 @@ pub(crate) enum ApplicationRefusal {
 }
 
 impl ApplicationRefusal {
+    /// The refusals Retry cannot cure. Apply, manual or automatic, blocks the
+    /// Proposal with the matching code; an outage, an expired lease and every
+    /// error not named here leave it unblocked. A further Retry-proof refusal,
+    /// such as a changed Evidence revision, is named here with its code.
     pub(crate) fn for_error(error: &MutationError) -> Option<Self> {
         match error {
             MutationError::ProposalTargetChanged | MutationError::ProposalGuardFailed(_) => {
@@ -5448,6 +5452,43 @@ impl From<HistoryCommitError> for MutationError {
 #[cfg(all(test, feature = "postgres-test"))]
 mod tests {
     use super::*;
+
+    /// Every refusal Retry cannot cure keeps its code from the error to the
+    /// stored block and back, and names its next step; an outage names none.
+    #[test]
+    fn retry_proof_refusals_round_trip_through_their_stored_code() {
+        for (error, code, status) in [
+            (
+                MutationError::ProposalTargetChanged,
+                "application-rebase",
+                ("application-refused", "rebase"),
+            ),
+            (
+                MutationError::ProposalUniqueConflict,
+                "application-refused",
+                ("application-refused", "revise"),
+            ),
+            (
+                MutationError::ActingForTargetOutsideParty,
+                "target-outside-party",
+                ("target-outside-party", "cancel"),
+            ),
+            (
+                MutationError::ActingForTransferRefused,
+                "transfer-refused",
+                ("transfer-refused", "cancel"),
+            ),
+        ] {
+            let refusal = ApplicationRefusal::for_error(&error).expect(code);
+            assert_eq!(refusal.storage_code(), code);
+            let stored = ApplicationRefusal::from_storage(code).expect(code);
+            assert_eq!(stored.storage_code(), code);
+            assert_eq!(stored.status(), status);
+        }
+        for error in [MutationError::Unavailable, MutationError::CommitUnresolved] {
+            assert!(ApplicationRefusal::for_error(&error).is_none());
+        }
+    }
 
     #[test]
     fn evidence_refusal_audit_names_only_the_recovery_class() {

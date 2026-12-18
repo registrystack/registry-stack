@@ -697,6 +697,10 @@ pub(crate) fn prepare_with_reserved_create_fields(
                 evidence: action.commit_evidence.clone(),
                 input_values: input.clone().into_iter().collect(),
                 targets,
+                evidence_timestamp_inputs: Some(crate::commit_evidence::timestamp_inputs(
+                    &action.commit_evidence,
+                    &action.inputs,
+                )?),
             },
         ))?;
     } else if !guard_bases.is_empty() {

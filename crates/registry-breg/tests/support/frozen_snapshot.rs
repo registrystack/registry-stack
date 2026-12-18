@@ -123,7 +123,7 @@ pub fn frozen_snapshot(
             proposal,
         )
         .expect("the Proposal submits")
-        .workflow;
+        .into_workflow();
     serde_json::to_value(submitted.current_proposal().expect("a frozen submission"))
         .expect("the snapshot serializes")
 }
@@ -153,6 +153,7 @@ fn preconditions(guard: FrozenGuard<'_>) -> FrozenApplicationPreconditions {
             expected_revision: 1,
             values: BTreeMap::from([(guard.field.to_owned(), guard.value)]),
         }],
+        evidence_timestamp_inputs: None,
     }
 }
 

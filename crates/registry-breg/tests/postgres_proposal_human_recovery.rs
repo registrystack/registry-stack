@@ -19,9 +19,31 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn registry(automatic: bool) -> registry_breg::CompiledRegistry {
+    compiled(source(automatic))
+}
+
+/// The automatic registry with contact names unique, so an Apply can meet a
+/// unique conflict.
+fn unique_name_registry() -> registry_breg::CompiledRegistry {
+    let mut source = source(true);
+    source["recordTypes"]["contact"]["constraints"] =
+        json!([{"id":"unique-name","type":"unique","fields":["name"]}]);
+    compiled(source)
+}
+
+fn compiled(source: Value) -> registry_breg::CompiledRegistry {
+    compile_project(
+        &parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap(),
+        &[],
+        CompileProfile::Authoring,
+    )
+    .unwrap()
+}
+
+fn source(automatic: bool) -> Value {
     let boundary = json!([{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]);
     let targets = json!([{"recordType":"contact","rowBoundaries":boundary}]);
-    let source = json!({
+    json!({
         "apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject",
         "project":{"id":"human-recovery","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://recovery.example.test"},
         "datasets":{"directory": {}},
@@ -43,13 +65,7 @@ fn registry(automatic: bool) -> registry_breg::CompiledRegistry {
                     "writableFields":["name","jurisdiction"],"rowBoundaries":boundary}],
                 "actions":[{"action":"correct-name","operations":["start"],"targets":targets}],
                 "proposals":[{"action":"correct-name","operations":["get","submit","apply","retry"],"party":"owner","targets":targets}]}}}
-    });
-    compile_project(
-        &parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap(),
-        &[],
-        CompileProfile::Authoring,
-    )
-    .unwrap()
+    })
 }
 
 fn claims(kind: Option<ActorKind>) -> VerifiedRequestClaims {
@@ -552,5 +568,225 @@ async fn assert_human_retry(
     );
     assert_eq!(application_job(&fixture, id).await, committed);
     assert_record(&fixture, &target, "After", 2).await;
+    fixture.finish().await;
+}
+
+/// Move the contact's revision under the frozen submission, as a write the
+/// Proposal did not make would, so its Apply meets a moved target.
+async fn move_contact(fixture: &client_http::ClientFixture, target: &str) {
+    let table = &fixture.registry.entities()["contact"].physical_table;
+    assert_eq!(
+        fixture
+            .database
+            .admin
+            .execute(
+                &format!(
+                    "UPDATE registry_data.\"{table}\" SET record_revision=record_revision+1
+                      WHERE record_id=$1"
+                ),
+                &[&uuid::Uuid::parse_str(target).unwrap()],
+            )
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+async fn blocked_reason(fixture: &client_http::ClientFixture, id: &str) -> Option<String> {
+    fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT blocked_reason FROM registry_internal.registry_proposal_state
+              WHERE proposal_id=$1",
+            &[&uuid::Uuid::parse_str(id).unwrap()],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+async fn operator_retry(
+    fixture: &client_http::ClientFixture,
+    id: &str,
+) -> registry_breg::review_recovery::Result<registry_breg::review_recovery::ReviewRecovery> {
+    use registry_breg::review_recovery::{retry_application_for_test, ReviewRecoveryScope};
+    let (mut migration, task) = fixture.database.connect_migration().await;
+    let tx = migration.transaction().await.unwrap();
+    let recovery = retry_application_for_test(
+        &tx,
+        ReviewRecoveryScope {
+            action_id: "correct-name",
+            proposal_id: uuid::Uuid::parse_str(id).unwrap(),
+            submission_version: 1,
+        },
+    )
+    .await;
+    if recovery.is_ok() {
+        tx.commit().await.unwrap();
+    } else {
+        tx.rollback().await.unwrap();
+    }
+    drop(migration);
+    task.abort();
+    recovery
+}
+
+/// The automatic worker's refusal blocks the Proposal with `code` as a
+/// manual Apply refusal does: the job is blocked, Retry is refused over HTTP
+/// and by the operator, and the Retry link names the next step.
+async fn assert_blocked_for_good(
+    fixture: &client_http::ClientFixture,
+    id: &str,
+    etag: &str,
+    code: &str,
+    reason: &str,
+    recovery: &str,
+) {
+    assert_eq!(blocked_reason(fixture, id).await.as_deref(), Some(code));
+    let job = application_job(fixture, id).await;
+    assert_eq!(job["state"], "blocked", "{job}");
+    assert_eq!(job["error"], code, "{job}");
+    let path = format!("/v1/proposals/{id}?accessProfile=operator");
+    let (status, observed, current) =
+        send(&fixture.http, Method::GET, &path, Value::Null, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{observed}");
+    assert_eq!(
+        observed["applicationStatus"]["recovery"], recovery,
+        "{observed}"
+    );
+    assert_eq!(
+        observed["links"]["retry"]["availability"],
+        json!({"available": false,
+            "observedRevision": observed["links"]["retry"]["availability"]["observedRevision"],
+            "reason": reason, "recovery": recovery}),
+        "{observed}"
+    );
+    for etag in [Some(etag.to_owned()), current] {
+        let (status, refused, _) = send(
+            &fixture.http,
+            Method::POST,
+            &format!("/v1/proposals/{id}/retry?accessProfile=operator"),
+            json!({}),
+            Some(&format!("refused-retry-{code}-{}", etag.is_some())),
+            etag.as_deref(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{refused}");
+    }
+    match operator_retry(fixture, id).await {
+        Err(registry_breg::review_recovery::ReviewRecoveryError::Ineligible { reason, .. }) => {
+            assert_eq!(
+                reason,
+                registry_breg::review_recovery::ReviewRecoveryRefusal::ApplicationRefused
+            );
+        }
+        other => panic!("the operator requeued a refused application: {other:?}"),
+    }
+    assert_eq!(application_job(fixture, id).await, job);
+    assert!(!fixture
+        .mutations
+        .run_automatic_proposal_once_for_test()
+        .await
+        .unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_automatic_apply_refused_for_a_moved_target_blocks_for_rebase() {
+    let fixture =
+        client_http::ClientFixture::start(registry(true), claims(Some(ActorKind::Human))).await;
+    let (target, frozen, etag) = submitted(&fixture).await;
+    let id = frozen["id"].as_str().unwrap();
+    move_contact(&fixture, &target).await;
+    assert!(fixture
+        .mutations
+        .run_automatic_proposal_once_for_test()
+        .await
+        .unwrap());
+    assert_blocked_for_good(
+        &fixture,
+        id,
+        &etag,
+        "application-rebase",
+        "stale-revision",
+        "rebase",
+    )
+    .await;
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_automatic_apply_refused_for_a_unique_conflict_blocks_for_revise() {
+    let fixture =
+        client_http::ClientFixture::start(unique_name_registry(), claims(Some(ActorKind::Human)))
+            .await;
+    let (_, frozen, etag) = submitted(&fixture).await;
+    let id = frozen["id"].as_str().unwrap();
+    let (status, record, _) = send(
+        &fixture.http,
+        Method::POST,
+        "/v1/records/contacts?accessProfile=operator",
+        json!({"data":{"name":"After","jurisdiction":"zone-a"}}),
+        Some("take-the-name"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{record}");
+    assert!(fixture
+        .mutations
+        .run_automatic_proposal_once_for_test()
+        .await
+        .unwrap());
+    assert_blocked_for_good(
+        &fixture,
+        id,
+        &etag,
+        "application-refused",
+        "invalid-input",
+        "revise",
+    )
+    .await;
+    fixture.finish().await;
+}
+
+/// A job an earlier release left blocked with a refusal code and no
+/// Proposal block stays as it is: Retry never requeued a refusal, so the
+/// operator still refuses it and the worker never claims it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_job_left_unblocked_by_an_earlier_release_stays_refused() {
+    let fixture =
+        client_http::ClientFixture::start(registry(true), claims(Some(ActorKind::Human))).await;
+    let (target, frozen, etag) = submitted(&fixture).await;
+    let id = frozen["id"].as_str().unwrap();
+    move_contact(&fixture, &target).await;
+    set_application_job(&fixture, id, "blocked", 1, "application-rebase").await;
+    let job = application_job(&fixture, id).await;
+    assert_eq!(blocked_reason(&fixture, id).await, None);
+    match operator_retry(&fixture, id).await {
+        Err(registry_breg::review_recovery::ReviewRecoveryError::Ineligible { reason, .. }) => {
+            assert_eq!(
+                reason,
+                registry_breg::review_recovery::ReviewRecoveryRefusal::ApplicationState
+            );
+        }
+        other => panic!("the operator requeued an earlier refusal: {other:?}"),
+    }
+    let (status, refused, _) = send(
+        &fixture.http,
+        Method::POST,
+        &format!("/v1/proposals/{id}/retry?accessProfile=operator"),
+        json!({}),
+        Some("earlier-refusal-retry"),
+        Some(&etag),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{refused}");
+    assert!(!fixture
+        .mutations
+        .run_automatic_proposal_once_for_test()
+        .await
+        .unwrap());
+    assert_eq!(application_job(&fixture, id).await, job);
+    assert_eq!(blocked_reason(&fixture, id).await, None);
     fixture.finish().await;
 }

@@ -2014,6 +2014,10 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
                 request.package.registry(),
                 request.verified_predecessor_baseline(),
                 request.event_destinations,
+                &crate::proposal_retention::open_work_statements(
+                    request.package.reviewed_migration_plan(),
+                    request.package.registry(),
+                ),
             )
             .await
         };
@@ -2257,6 +2261,10 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
             registry,
             request.proposal_activation_compatibility_inventory,
             request.verified_predecessor_baseline(),
+            &crate::proposal_retention::open_work_statements(
+                request.package.reviewed_migration_plan(),
+                registry,
+            ),
             request.activation_events(),
             current,
             successor_history.and_then(|(_, descriptor)| descriptor),
@@ -2299,6 +2307,10 @@ async fn rehearse_begin(
             request.package.registry(),
             request.verified_predecessor_baseline(),
             request.event_destinations,
+            &crate::proposal_retention::open_work_statements(
+                request.package.reviewed_migration_plan(),
+                request.package.registry(),
+            ),
         )
         .await
         .map_err(guard_refusal)?;

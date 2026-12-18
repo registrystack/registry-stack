@@ -113,6 +113,7 @@ async fn additions_remain_readable_after_the_operator_lowers_the_count_limit() {
     let mut next = addition_source();
     next["actions"]["correct-name"]["execution"]["proposal"]["additions"]["maximumCount"] =
         json!(1);
+    let next = proposal_activation::stating(&next, "correct-name", "continue");
     let (registry, identity) = proposal_activation::activate_successor(&fixture, &next).await;
     let current = successor_client(&fixture, registry, identity).await;
     let raw = registry_platform_httputil::reqwest_client()

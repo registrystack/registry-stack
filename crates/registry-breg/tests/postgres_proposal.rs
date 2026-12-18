@@ -5794,6 +5794,9 @@ async fn review_rejection_is_terminal_and_changes_requested_returns_to_the_party
                 let mut next = source.clone();
                 next["actions"]["correct-name"]["execution"]["proposal"]["review"]["policy"]
                     ["digest"] = json!(format!("sha256:{}", "c".repeat(64)));
+                // A rejected Proposal is no open work; the statement changes
+                // nothing for it.
+                let next = proposal_activation::stating(&next, "correct-name", "continue");
                 let (registry, identity) =
                     proposal_activation::activate_successor(&fixture, &next).await;
                 let current = successor_client(&fixture, registry, identity).await;
@@ -8985,6 +8988,7 @@ async fn review_pin_only_verified_activation_blocks_apply_but_preserves_inspecti
         fixture.registry.actions().actions[0].definition_revision,
         candidate.actions().actions[0].definition_revision
     );
+    let next = proposal_activation::stating(&next, "correct-name", "resubmit");
     let (registry, identity) = proposal_activation::activate_successor(&fixture, &next).await;
     let current = successor_client(&fixture, registry, identity).await;
     let metadata = current
@@ -9399,7 +9403,7 @@ async fn compatible_legacy_review_closure_survives_status_apply_successors_and_r
         &fixture,
         &fixture.registry,
         &fixture.identity,
-        &next,
+        &proposal_activation::stating(&next, "correct-name", "continue"),
         Some(&authority.registry),
     )
     .await;
@@ -9651,7 +9655,7 @@ async fn compatibility_inventory_refuses_rebound_frozen_review_subject_context_a
         &fixture,
         &fixture.registry,
         &fixture.identity,
-        &next,
+        &proposal_activation::stating(&next, "correct-name", "continue"),
     )
     .await;
     let saved=fixture.database.admin.query_one("SELECT p.snapshot,q.create_request,q.expected_submission_digest,r.completed_at,q.accepted_binding,r.result
@@ -10103,7 +10107,7 @@ async fn incompatible_or_expired_inventory_cannot_activate_or_change_proposals_a
             &fixture,
             &fixture.registry,
             &fixture.identity,
-            &source,
+            &proposal_activation::stating(&source, "correct-name", "continue"),
         )
         .await;
         let inventory =
@@ -10134,7 +10138,7 @@ async fn incompatible_or_expired_inventory_cannot_activate_or_change_proposals_a
                 &fixture,
                 &fixture.registry,
                 &fixture.identity,
-                &unrelated,
+                &proposal_activation::stating(&unrelated, "correct-name", "continue"),
             )
             .await;
             assert_ne!(candidate.package_digest(), other.package_digest());

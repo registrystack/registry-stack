@@ -10201,6 +10201,19 @@ async fn party_scope_read_only_input_move_blocks_first_automatic_attempt() {
     assert_eq!(row.get::<_, String>(0), "blocked");
     assert_eq!(row.get::<_, String>(1), "target-outside-party");
     assert_eq!(row.get::<_, i32>(2), 1);
+    // The worker blocks the Proposal as a manual refusal does.
+    let blocked_reason: Option<String> = link
+        .fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT blocked_reason FROM registry_internal.registry_proposal_state",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(blocked_reason.as_deref(), Some("target-outside-party"));
     let (_, blocked) = link.get(&id).await;
     assert_eq!(
         blocked["applicationStatus"]["reason"], "target-outside-party",

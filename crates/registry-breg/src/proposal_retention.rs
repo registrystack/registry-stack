@@ -7,16 +7,16 @@ mod activation;
 #[path = "proposal_retention/carry.rs"]
 mod carry;
 pub(crate) use activation::{
-    install_activation_compatibility, submission_is_compatible,
-    verify_activation_compatibility_freshness,
+    install_activation_compatibility, submission_admission, submission_is_compatible,
+    verify_activation_compatibility_freshness, SubmissionAdmission,
 };
 pub use activation::{
     prepare_proposal_activation_compatibility, ProposalActivationCompatibilityInventory,
 };
-pub(crate) use carry::{carries_any_frozen_work, ActivationCarry};
-pub use carry::{BlockDetail, OpenWorkStatement, OpenWorkStatements};
+pub(crate) use carry::{carries_any_frozen_work, open_work_statements, ActivationCarry};
+pub use carry::{BlockDetail, OpenWorkStatements};
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -1096,6 +1096,7 @@ pub async fn guard_successor_activation(
     candidate: &CompiledRegistry,
     predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
     destinations: Option<&crate::event_destination::ActivatedEventDestinationRegistry>,
+    statements: &OpenWorkStatements,
 ) -> Result<()> {
     if !proposal_tables_exist(client).await? {
         return Ok(());
@@ -1112,22 +1113,7 @@ pub async fn guard_successor_activation(
         )
         .await
         .map_err(map_retention_error)?;
-    let replaced = client
-        .query_opt(
-            "SELECT active_package_digest,active_activation_id
-               FROM registry_internal.registry_state WHERE singleton",
-            &[],
-        )
-        .await
-        .map_err(map_retention_error)?;
-    let replaced_digest = replaced
-        .as_ref()
-        .and_then(|row| row.get::<_, Option<String>>(0));
-    let replaced_activation = replaced
-        .as_ref()
-        .and_then(|row| row.get::<_, Option<Uuid>>(1));
-    let statements = OpenWorkStatements::new();
-    let carries = ActivationCarry::new(candidate, predecessor);
+    let blocks = count_open_work_blocks(client, candidate, predecessor, statements).await?;
     let mut stranded: Vec<UnrecoverableProposals> = Vec::new();
     let mut unbound: Vec<String> = Vec::new();
     for row in rows {
@@ -1144,39 +1130,7 @@ pub async fn guard_successor_activation(
             None => Some(ProposalRecoveryGap::ActionRemoved),
             Some(action) => match &action.execution {
                 CompiledActionExecution::Proposal { proposal } => {
-                    let carry = carries.classify(action, statements.get(&action.id));
-                    let checks = carry.bound();
-                    // A package change replaces an application block.
-                    let newly_blocked: i64 = client
-                        .query_one(
-                            &format!(
-                                "SELECT count(*)::bigint
-                                   FROM registry_internal.registry_proposal_state s
-                                   JOIN registry_internal.registry_proposal_submissions p
-                                     USING(action_id,proposal_id,submission_version)
-                                  WHERE s.action_id=$1 AND s.state='submitted'
-                                    AND s.action_revision<>$2
-                                    AND s.blocked_reason IS DISTINCT FROM 'package-changed'
-                                    AND ({}) IS NOT NULL",
-                                carry::submission_block_detail_sql(3)
-                            ),
-                            &[
-                                &action.id,
-                                &action.definition_revision,
-                                &checks.block,
-                                &checks.resubmit_revisions,
-                                &checks.archived_revision,
-                                &replaced_digest,
-                                &replaced_activation,
-                                &checks.changed_shapes,
-                                &checks.ceiling,
-                                &checks.authorities,
-                            ],
-                        )
-                        .await
-                        .map_err(map_retention_error)?
-                        .get(0);
-                    let newly_blocked = newly_blocked > 0;
+                    let newly_blocked = blocks.contains_key(&action.id);
                     if newly_blocked && !blocked_event_destinations_bound(proposal, destinations) {
                         unbound.push(action.id.clone());
                     }
@@ -1204,6 +1158,129 @@ pub async fn guard_successor_activation(
         ));
     }
     Ok(())
+}
+
+/// How many open submitted Proposals the candidate would newly block, by
+/// Action and detail code, read from the live database with the predicate
+/// activation applies. A Proposal already blocked `package-changed` is not
+/// counted. Only activation, after the reviewed migrations, reads the
+/// records a frozen Patch targets, so `target-changed` is never counted here.
+/// An Action with nothing to block is absent.
+pub(crate) async fn count_open_work_blocks(
+    client: &impl GenericClient,
+    candidate: &CompiledRegistry,
+    predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
+    statements: &OpenWorkStatements,
+) -> Result<BTreeMap<String, BTreeMap<String, u64>>> {
+    let mut counts = BTreeMap::<String, BTreeMap<String, u64>>::new();
+    if !proposal_tables_exist(client).await? {
+        return Ok(counts);
+    }
+    let replaced = client
+        .query_opt(
+            "SELECT active_package_digest,active_activation_id
+               FROM registry_internal.registry_state WHERE singleton",
+            &[],
+        )
+        .await
+        .map_err(map_retention_error)?;
+    let replaced_digest = replaced
+        .as_ref()
+        .and_then(|row| row.get::<_, Option<String>>(0));
+    let replaced_activation = replaced
+        .as_ref()
+        .and_then(|row| row.get::<_, Option<Uuid>>(1));
+    let carries = ActivationCarry::new(candidate, predecessor);
+    let open = client
+        .query(
+            "SELECT DISTINCT action_id FROM registry_internal.registry_proposal_state
+              WHERE state='submitted' AND blocked_reason IS DISTINCT FROM 'package-changed'
+              ORDER BY 1",
+            &[],
+        )
+        .await
+        .map_err(map_retention_error)?;
+    for row in open {
+        let id: String = row.get(0);
+        let action = candidate
+            .actions()
+            .actions
+            .iter()
+            .find(|action| action.id == id);
+        let rows = match action {
+            Some(action) if action.execution.is_proposal() => {
+                let checks = carries
+                    .classify(action, statements.get(&action.id))
+                    .bound()
+                    .without_record_reads();
+                client
+                    .query(
+                        &format!(
+                            "SELECT detail,count(*)::bigint FROM (
+                               SELECT ({}) AS detail
+                                 FROM registry_internal.registry_proposal_state s
+                                 JOIN registry_internal.registry_proposal_submissions p
+                                   USING(action_id,proposal_id,submission_version)
+                                WHERE s.action_id=$1 AND s.state='submitted'
+                                  AND s.action_revision<>$2
+                                  AND s.blocked_reason IS DISTINCT FROM 'package-changed') d
+                             WHERE detail IS NOT NULL GROUP BY detail",
+                            checks.detail_sql(3)
+                        ),
+                        &[
+                            &action.id as &(dyn tokio_postgres::types::ToSql + Sync),
+                            &action.definition_revision,
+                        ]
+                        .into_iter()
+                        .chain(checks.params(&replaced_digest, &replaced_activation))
+                        .collect::<Vec<_>>(),
+                    )
+                    .await
+                    .map_err(map_retention_error)?
+            }
+            _ => {
+                let detail = if action.is_some() {
+                    BlockDetail::NotProposalMode
+                } else {
+                    BlockDetail::ActionRemoved
+                };
+                client
+                    .query(
+                        "SELECT $2::text,count(*)::bigint
+                           FROM registry_internal.registry_proposal_state
+                          WHERE action_id=$1 AND state='submitted'
+                            AND blocked_reason IS DISTINCT FROM 'package-changed'",
+                        &[&id, &detail.code()],
+                    )
+                    .await
+                    .map_err(map_retention_error)?
+            }
+        };
+        for row in rows {
+            let count = u64::try_from(row.get::<_, i64>(1))
+                .map_err(|_| ProposalRetentionError::Unavailable)?;
+            if count > 0 {
+                counts
+                    .entry(id.clone())
+                    .or_default()
+                    .insert(row.get(0), count);
+            }
+        }
+    }
+    Ok(counts)
+}
+
+/// Count, inside a disposable test transaction, what the candidate would
+/// newly block against the verified `predecessor`.
+#[cfg(feature = "postgres-test")]
+#[doc(hidden)]
+pub async fn count_open_work_blocks_for_test(
+    client: &impl GenericClient,
+    candidate: &CompiledRegistry,
+    predecessor: &crate::package::CompiledRegistryMigrationBaseline,
+    statements: &OpenWorkStatements,
+) -> Result<BTreeMap<String, BTreeMap<String, u64>>> {
+    count_open_work_blocks(client, candidate, Some(predecessor), statements).await
 }
 
 /// Whether every `url` hook of the Action that receives `blocked` has its
@@ -1275,6 +1352,28 @@ pub(crate) async fn mark_incompatible_proposals(
         .transpose()
         .map_err(|_| ProposalRetentionError::Unavailable)?;
     let carries = ActivationCarry::new(candidate, predecessor);
+    // Record tables force row-level security on the migration role; lift it
+    // for this transaction on the tables `target-changed` reads, as an
+    // existing-data migration does, and restore it before commit.
+    let tables = candidate
+        .actions()
+        .actions
+        .iter()
+        .filter(|action| action.execution.is_proposal())
+        .flat_map(|action| {
+            carries
+                .classify(action, statements.get(&action.id))
+                .bound()
+                .tables()
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    crate::postgres::set_force_row_security(transaction, &tables, false)
+        .await
+        .map_err(|_| ProposalRetentionError::Unavailable)?;
     for action in &candidate.actions().actions {
         let CompiledActionExecution::Proposal { proposal } = &action.execution else {
             continue;
@@ -1313,24 +1412,19 @@ pub(crate) async fn mark_incompatible_proposals(
                       WHERE s.action_id=$1 AND s.state='submitted'
                         AND s.action_revision<>$2 AND ({}) IS NULL
                      ON CONFLICT DO NOTHING",
-                        carry::submission_block_detail_sql(7)
+                        checks.detail_sql(7)
                     ),
                     &[
-                        &action.id,
+                        &action.id as &(dyn tokio_postgres::types::ToSql + Sync),
                         &action.definition_revision,
                         &current_grant,
                         &predecessor.package_digest,
                         &candidate_digest,
                         &activation,
-                        &checks.block,
-                        &checks.resubmit_revisions,
-                        &checks.archived_revision,
-                        &replaced_digest,
-                        &replaced_activation,
-                        &checks.changed_shapes,
-                        &checks.ceiling,
-                        &checks.authorities,
-                    ],
+                    ]
+                    .into_iter()
+                    .chain(checks.params(&replaced_digest, &replaced_activation))
+                    .collect::<Vec<_>>(),
                 )
                 .await
                 .map_err(map_retention_error)?;
@@ -1365,10 +1459,11 @@ pub(crate) async fn mark_incompatible_proposals(
                 (SELECT p.effect_digest FROM registry_internal.registry_proposal_submissions p
                   WHERE p.action_id=s.action_id
                     AND p.proposal_id=s.proposal_id AND p.submission_version=s.submission_version),
-                c.prior_reason", carry::submission_block_detail_sql(5)),
-            &[&action.id,&action.definition_revision,&candidate_digest,&activation,
-              &checks.block,&checks.resubmit_revisions,&checks.archived_revision,&replaced_digest,&replaced_activation,
-              &checks.changed_shapes,&checks.ceiling,&checks.authorities]).await.map_err(map_retention_error)?;
+                c.prior_reason", checks.detail_sql(5)),
+            &[&action.id as &(dyn tokio_postgres::types::ToSql + Sync),&action.definition_revision,&candidate_digest,&activation]
+                .into_iter()
+                .chain(checks.params(&replaced_digest, &replaced_activation))
+                .collect::<Vec<_>>()).await.map_err(map_retention_error)?;
         let newly_blocked = rows
             .iter()
             .filter(|row| row.get::<_, bool>(2))
@@ -1422,7 +1517,9 @@ pub(crate) async fn mark_incompatible_proposals(
             .map_err(|_| ProposalRetentionError::Unavailable)?;
         }
     }
-    Ok(())
+    crate::postgres::set_force_row_security(transaction, &tables, true)
+        .await
+        .map_err(|_| ProposalRetentionError::Unavailable)
 }
 
 /// Exercise activation bookkeeping inside a disposable test transaction,
