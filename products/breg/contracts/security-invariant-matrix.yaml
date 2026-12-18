@@ -404,8 +404,8 @@ invariants:
   - id: BREG-SEC-302
     state: enforced
     targetWave: W5
-    threat: A delegated token enumerates acting-for parties, or a caller without a required task grant, scope, or actor kind discovers parties gated behind that profile.
-    enforcementPoint: GET /v1/acting-for/parties refuses delegated tokens as Registry-Acting-For does, refuses the header, filters profiles by actor kind, accessRequirements and taskGrant bindings, pages in SQL under a statement budget, and audits the refusals it makes. A malformed header is refused by the shared gate before the route runs, without an audit record.
+    threat: A delegated token enumerates acting-for parties, a caller without a required task grant, scope, or actor kind discovers parties gated behind that profile, or the list discloses a source no grant of the caller uses or validity fields the caller may not read.
+    enforcementPoint: GET /v1/acting-for/parties refuses delegated tokens as Registry-Acting-For does, refuses the header, filters profiles by actor kind, accessRequirements and taskGrant bindings and by whether a grant of the profile is bounded by the source, returns validFrom and validUntil only when an admitted profile reads that field on the source, pages in SQL under a statement budget, and audits the refusals it makes. A malformed header is refused by the shared gate before the route runs, without an audit record.
     refusal: Answer 403 profile.not-authorized for delegated tokens, 400 request.acting-for-not-applicable when the header is sent, and 400 query.cursor-invalid with refusal audit on invalid cursors.
     negativeId: BREG-NEG-302
     negativeTest: {path: crates/registry-breg/tests/support/postgres_acting_for.rs, name: real_postgres_acting_for_parties_refusals_cursor_without_limit_and_task_grant}

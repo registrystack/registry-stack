@@ -753,6 +753,10 @@ pub struct ActingForSourceQuery {
     pub source_record_type: String,
     pub key_record_type: String,
     pub admitted_profiles: Vec<String>,
+    /// Whether an admitted profile's grant on the source reads its validity
+    /// fields. The list omits a bound otherwise.
+    pub discloses_valid_from: bool,
+    pub discloses_valid_until: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

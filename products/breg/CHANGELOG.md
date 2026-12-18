@@ -253,6 +253,13 @@
   single-root lookups bind an exact equality predicate instead of
   `$p::uuid IS NULL OR ...`) and add JSONB `@>` containment predicates for
   non-Decimal, non-null exact filters.
+- BREAKING: `GET /v1/acting-for/parties` applies field grants. A source
+  carries `validFrom` or `validUntil` only when one of the caller's listed
+  profiles may read that field on the membership source, so a caller with no
+  grant on the source rows, such as the `guardian` profile in the
+  guardian-for-child example, no longer receives them. The list also names
+  a source, and a profile under it, only when a grant of that profile is
+  bounded by the source.
 - Fixed: upgrading to a release that computes a Proposal Action's revision
   differently no longer blocks its open Proposals. Activation compares the
   candidate with the active package's archived model, and an Action this

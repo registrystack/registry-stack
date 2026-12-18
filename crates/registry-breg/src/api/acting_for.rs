@@ -615,20 +615,74 @@ pub(super) fn eligible_party_sources(
             .filter(|profile_id| {
                 claims.reaches_profile(profile_id)
                     && profile_admits_claims(registry, profile_id, claims)
+                    && profile_uses_source(registry, profile_id, &entity.id)
             })
             .cloned()
             .collect();
         admitted_profiles.sort();
         admitted_profiles.dedup();
         if !admitted_profiles.is_empty() {
+            let validity = declaration.validity.as_ref();
+            let discloses = |field: Option<&String>| {
+                field.is_some_and(|field| {
+                    admitted_profiles
+                        .iter()
+                        .any(|profile_id| profile_reads_field(entity, profile_id, field))
+                })
+            };
             sources.push(ActingForSourceQuery {
                 source_record_type: entity.id.clone(),
                 key_record_type: target.clone(),
+                discloses_valid_from: discloses(validity.and_then(|v| v.from.as_ref())),
+                discloses_valid_until: discloses(validity.and_then(|v| v.until.as_ref())),
                 admitted_profiles,
             });
         }
     }
     sources
+}
+
+/// A source declaration may list a profile none of whose grants it bounds.
+/// Such a profile reaches no party through the source, so it lists none.
+fn profile_uses_source(registry: &CompiledRegistry, profile_id: &str, source: &str) -> bool {
+    let bounds = |boundaries: &[crate::model::CompiledMembershipBoundary]| {
+        boundaries
+            .iter()
+            .any(|boundary| boundary.membership_entity == source)
+    };
+    registry
+        .entities()
+        .values()
+        .any(|entity| bounds(crate::membership::boundaries(entity, profile_id)))
+        || registry.actions().actions.iter().any(|action| {
+            action
+                .permissions
+                .iter()
+                .filter(|grant| grant.profile_id == profile_id)
+                .flat_map(|grant| &grant.targets)
+                .any(|target| bounds(&target.membership_boundaries))
+                || matches!(&action.execution, CompiledActionExecution::Proposal { proposal }
+                    if proposal
+                        .permissions
+                        .iter()
+                        .filter(|grant| grant.profile_id == profile_id)
+                        .flat_map(|grant| &grant.targets)
+                        .any(|target| bounds(&target.membership_boundaries)))
+        })
+}
+
+/// Validity is a field of the membership row. The list discloses it only to
+/// a profile whose grant on the source reads it, as a Record read would.
+fn profile_reads_field(
+    entity: &crate::model::CompiledEntity,
+    profile_id: &str,
+    field: &str,
+) -> bool {
+    entity.access_profiles.get(profile_id).is_some_and(|grant| {
+        crate::disclosure::plan(entity, profile_id)
+            .response_fields(grant.readable_fields.as_set())
+            .contains(field)
+    })
 }
 
 fn profile_admits_claims(
