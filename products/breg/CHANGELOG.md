@@ -264,6 +264,14 @@
   `guardian-principal` equals the `sub` claim, `readableFields: [valid-from,
   valid-until]`). The list also names a source, and a profile under it, only
   when a grant of that profile is bounded by the source.
+- BREAKING: a Proposal Start that names a party with `Registry-Acting-For`
+  is refused when the owner could not reach the Proposal afterwards.
+  `bregctl check` reports `breg.access.proposal-owner-party-unusable` when
+  one profile's Start grant takes the header but its owner Proposal grant
+  on that Action has no matching membership boundary. Otherwise Start
+  answers `400 request.acting-for-not-applicable`, writing nothing, when no
+  owner Proposal grant on a profile the caller reaches can use the party.
+  Give the owner grant the Start grant's membership boundary.
 - Fixed: upgrading to a release that computes a Proposal Action's revision
   differently no longer blocks its open Proposals. Activation compares the
   candidate with the active package's archived model, and an Action this

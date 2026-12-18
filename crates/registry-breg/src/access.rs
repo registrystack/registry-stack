@@ -287,6 +287,73 @@ fn validate_acting_for_profile(
     }
 }
 
+/// The Proposal grant a party Proposal's owner reads, edits or submits it
+/// through. Start runs the same test at runtime across every profile the
+/// caller reaches.
+pub(crate) fn is_owner_entry(grant: &crate::model::CompiledProposalPermission) -> bool {
+    grant.party == Some(ProposalParty::Owner)
+        && grant.operations.iter().any(|operation| {
+            matches!(
+                operation,
+                crate::contract::ProposalOperation::Get
+                    | crate::contract::ProposalOperation::Edit
+                    | crate::contract::ProposalOperation::Submit
+            )
+        })
+}
+
+/// Whether a grant can take `Registry-Acting-For` for a party of the one key
+/// Record type `key`.
+pub(crate) fn takes_party_of<'a>(
+    entities: &BTreeMap<String, CompiledEntity>,
+    targets: impl IntoIterator<Item = (&'a str, &'a [crate::model::CompiledMembershipBoundary])>,
+    key: &[String],
+) -> bool {
+    crate::acting_for::explain_grant(entities, targets)
+        .is_some_and(|grant| grant.usable && grant.key_record_types == key)
+}
+
+/// A profile whose Start grant takes `Registry-Acting-For` must give the
+/// owner entry it holds on the same Action the same party: otherwise a
+/// Proposal started for a party is out of its owner's reach. An owner entry
+/// on another profile is checked by Start.
+pub(crate) fn validate_proposal_owner_party(
+    entities: &BTreeMap<String, CompiledEntity>,
+    actions: &CompiledActionInventory,
+    errors: &mut Vec<Diagnostic>,
+) {
+    for action in &actions.actions {
+        let crate::model::CompiledActionExecution::Proposal { proposal } = &action.execution else {
+            continue;
+        };
+        for start in &action.permissions {
+            if !start.operations.contains(&Operation::Start) {
+                continue;
+            }
+            let Some(key) = crate::acting_for::explain_grant(entities, start.acting_for_targets())
+                .filter(|grant| grant.usable)
+                .map(|grant| grant.key_record_types)
+            else {
+                continue;
+            };
+            for owner in proposal.permissions.iter().filter(|grant| {
+                grant.profile_id == start.profile_id
+                    && is_owner_entry(grant)
+                    && !takes_party_of(entities, grant.acting_for_targets(), &key)
+            }) {
+                errors.push(Diagnostic::error(
+                    "breg.access.proposal-owner-party-unusable",
+                    format!(
+                        "project.accessProfiles[id={}].permissions.proposals[action={}].targets",
+                        owner.profile_id, action.id
+                    ),
+                    "this profile's Start grant takes Registry-Acting-For, but its owner Proposal grant on the same Action cannot use that party, so the owner could not reach a Proposal started for a party. Give the owner grant's targets the same membership boundary as the Start grant, keyed to the same Record type",
+                ));
+            }
+        }
+    }
+}
+
 pub(crate) fn validate_access_requirements(
     entities: &BTreeMap<String, EntitySource>,
     errors: &mut Vec<Diagnostic>,

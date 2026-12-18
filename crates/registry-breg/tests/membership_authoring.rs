@@ -740,6 +740,52 @@ fn a_proposal_grant_not_bound_to_the_owner_on_a_stating_profile_is_refused_at_co
     }
 }
 
+/// A clerk whose Start grant takes `Registry-Acting-For` and whose owner
+/// Proposal grant on the same Action has no membership boundary.
+fn party_start_with_unbounded_owner_entry() -> Value {
+    let mut project = proposal_project();
+    project["accessProfiles"]["clerk"]["permissions"]["actions"][0]["targets"][0]
+        ["rowBoundaries"] = json!([{"field":"organization","membership":"membership"}]);
+    project
+}
+
+const OWNER_ENTRY_PATH: &str =
+    "project.accessProfiles[id=clerk].permissions.proposals[action=correct-name].targets";
+
+#[test]
+fn a_party_start_whose_owner_entry_cannot_use_the_party_is_refused_at_compile() {
+    let project = party_start_with_unbounded_owner_entry();
+    let failure = compile(&project).expect_err("the owner could not reach a party Proposal");
+    let diagnostic = failure
+        .diagnostics()
+        .iter()
+        .find(|d| d.code == "breg.access.proposal-owner-party-unusable")
+        .unwrap_or_else(|| panic!("expected proposal-owner-party-unusable: {failure:?}"));
+    assert_eq!(diagnostic.severity, DiagnosticSeverity::Error);
+    assert_eq!(diagnostic.path, OWNER_ENTRY_PATH);
+    assert!(
+        diagnostic.message.contains("same membership"),
+        "{diagnostic:?}"
+    );
+}
+
+#[test]
+fn a_party_start_compiles_when_the_owner_entry_uses_the_same_boundary_or_is_elsewhere() {
+    let mut bounded = party_start_with_unbounded_owner_entry();
+    bounded["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["targets"][0]
+        ["rowBoundaries"] = json!([{"field":"organization","membership":"membership"}]);
+    compile(&bounded).expect("a matching owner entry compiles");
+
+    // The contract cannot show an owner entry on another profile; Start
+    // decides that case at runtime.
+    let mut elsewhere = party_start_with_unbounded_owner_entry();
+    elsewhere["accessProfiles"]["clerk"]["permissions"]["proposals"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("party");
+    compile(&elsewhere).expect("a grant bound to no party is not the owner's entry");
+}
+
 #[test]
 fn grants_of_one_stating_profile_may_name_different_source_labels() {
     let registry = compile_production(&stating_profile_project()).unwrap();
@@ -1040,8 +1086,16 @@ fn production_admits_membership_on_proposal_start_and_lifecycle_targets() {
     let mut project = proposal_project();
     for permission in ["actions", "proposals"] {
         let mut candidate = project.clone();
-        candidate["accessProfiles"]["clerk"]["permissions"][permission][0]["targets"][0]
-            ["rowBoundaries"] = json!([{"field":"organization","membership":"membership"}]);
+        // A Start grant that takes a party needs an owner entry that can use it.
+        let bounded: &[&str] = if permission == "actions" {
+            &["actions", "proposals"]
+        } else {
+            &["proposals"]
+        };
+        for kind in bounded {
+            candidate["accessProfiles"]["clerk"]["permissions"][kind][0]["targets"][0]
+                ["rowBoundaries"] = json!([{"field":"organization","membership":"membership"}]);
+        }
         let registry =
             compile_production(&candidate).expect("Production admits the Proposal target");
         let action = &registry.actions().actions[0];
