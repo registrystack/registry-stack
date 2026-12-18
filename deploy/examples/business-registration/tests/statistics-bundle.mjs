@@ -2,7 +2,7 @@
 // ctx.asService client, a BReg double that serves synthetic statistical documents, and a
 // stand-in for Session's machine check and pass door. The bundle is built with the client
 // package's own preview build from BReg's list fixture contract with the statistics read
-// operations BReg publishes for one dataset (crates/registry-breg/src/statistical_artifacts.rs).
+// operations BReg publishes for one dataset (the statistical artifacts module of the registry-breg crate).
 // No release under BReg's cell bound reaches 5 MiB, so the double makes the large documents.
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises'
