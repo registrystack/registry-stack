@@ -4504,6 +4504,45 @@ fn a_staff_claim_list_holds_only_declared_bounded_strings() {
     }
 }
 
+/// A staff list holds each district once: a repeat is refused when the
+/// deployment is checked and when it is generated, and distinct values are
+/// rendered as written.
+#[test]
+fn a_staff_claim_list_holds_each_value_once() {
+    let repeated = staff().officer_claims("      review_districts: [north, north]\n");
+    assert_eq!(
+        repeated.check(),
+        refused_at(
+            "identity.deployment.duplicate-claim-value",
+            "/users/0/claims/review_districts/1"
+        )
+    );
+    let report = refusal_report(repeated.generate());
+    let found: Vec<_> = placed(&report)
+        .into_iter()
+        .map(|(code, path, _)| (code, path))
+        .collect();
+    assert_eq!(
+        found,
+        refused_at(
+            "identity.deployment.duplicate-claim-value",
+            "/users/0/claims/review_districts/1"
+        )
+    );
+    let distinct = staff().officer_claims("      review_districts: [north, south]\n");
+    assert_eq!(distinct.check(), []);
+    let generated = distinct.generate().expect("generates");
+    let documents = resources(&generated);
+    let user = of_type(&documents, "user")
+        .into_iter()
+        .find(|user| user["attributes"]["username"] == "officer-one")
+        .expect("officer-one");
+    assert_eq!(
+        user["attributes"]["review_districts"],
+        json!(["north", "south"])
+    );
+}
+
 #[test]
 fn a_staff_users_unit_and_actor_kind_stay_single_strings() {
     let listed_unit = Staff {

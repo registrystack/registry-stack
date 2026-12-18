@@ -188,6 +188,12 @@ Anything else is refused with `identity.deployment.invalid-claim`. Every refusal
 it concerns, such as `/users/0/claims/review_districts`, and a refused list value its position,
 such as `/users/0/claims/review_districts/1`. Every offending claim is reported in one run.
 
+A list claim holds each value once, because the products read its values as a set. A repeat,
+such as `review_districts: [north, north]`, is refused with
+`identity.deployment.duplicate-claim-value` at the later copy, here
+`/users/0/claims/review_districts/1`. List each value once. The 32-value limit counts entries as
+written, so a list of 32 entries with one repeat is refused only for the repeat.
+
 For example, a case officer reviews cases in two districts. The BReg facts declare the claim.
 
 ```yaml
