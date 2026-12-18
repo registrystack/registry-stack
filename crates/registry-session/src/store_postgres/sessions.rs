@@ -464,8 +464,10 @@ pub(super) async fn remove_over_sessions(
 /// and opened before the commit: a connection lost before the commit leaves
 /// the rows for the next sweep.
 ///
-/// Nothing waits past `deadline`, on either side: the database ends a
-/// statement still running then. A sweep that runs out of time is
+/// The client waits for nothing past `deadline`. Each statement carries a
+/// `statement_timeout` of the time left when the transaction set it, counted
+/// by the database from that statement's own start, so a statement waiting
+/// on a lock ends on the server too. A sweep that runs out of time is
 /// unavailable, and its caller closes the connection.
 pub(crate) async fn sweep_sessions(
     client: &mut Client,

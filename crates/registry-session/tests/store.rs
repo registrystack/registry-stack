@@ -496,7 +496,8 @@ async fn a_start_refuses_a_store_it_cannot_use_and_grants_a_runtime_role() {
 
 /// The start explains each database setup error an operator meets, on the
 /// real binary, naming the member at fault and no value: credentials the
-/// server refuses, a database it does not have, a migration role that may
+/// server refuses, a role it does not let log in, a database it does not
+/// have, a runtime role that may not read the tables, a migration role that may
 /// not reach or create in its schema, and a runtime role whose search order
 /// finds the store's tables nowhere or in another schema than the one the
 /// migration role prepared. A search order that names another schema first
@@ -551,6 +552,35 @@ async fn a_start_explains_database_setup_errors() {
     values(&stderr);
     restore();
 
+    // A role that may not log in: the server refuses the connection, not a
+    // password.
+    let admin = schema.client().await;
+    let barred = format!("{}_barred", schema.name);
+    let barred_password = support::random(24);
+    admin
+        .batch_execute(&format!(
+            "CREATE ROLE {barred} NOLOGIN PASSWORD '{barred_password}'"
+        ))
+        .await
+        .expect("create a role that may not log in");
+    let mut as_barred = url::Url::parse(&runtime_url).expect("the runtime URL");
+    as_barred.set_username(&barred).expect("a user");
+    as_barred
+        .set_password(Some(&barred_password))
+        .expect("a password");
+    let stderr = refused_with("session-store-runtime-url", as_barred.to_string()).await;
+    assert!(
+        stderr.contains(
+            "the session store database refused the connection over session.store.database.runtimeUrlRef: \
+             check that the role it names may log in, and that the server's pg_hba.conf admits"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(&barred_password), "{stderr}");
+    assert!(!stderr.contains(&barred), "{stderr}");
+    values(&stderr);
+    restore();
+
     let mut no_database = url::Url::parse(&runtime_url).expect("the runtime URL");
     no_database.set_path("/no_such_session_database");
     let stderr = refused_with("session-store-runtime-url", no_database.to_string()).await;
@@ -567,7 +597,6 @@ async fn a_start_explains_database_setup_errors() {
     // An empty schema alone on the runtime role's search order: the store's
     // tables resolve nowhere.
     let elsewhere = format!("{}_elsewhere", schema.name);
-    let admin = schema.client().await;
     admin
         .batch_execute(&format!("CREATE SCHEMA {elsewhere}"))
         .await
@@ -628,6 +657,36 @@ async fn a_start_explains_database_setup_errors() {
     values(&stderr);
     restore();
 
+    // A runtime URL whose options switch to a role that may use the schema
+    // but not read its tables.
+    let reader = format!("{}_reader", schema.name);
+    admin
+        .batch_execute(&format!(
+            "CREATE ROLE {reader} NOLOGIN; GRANT USAGE ON SCHEMA {name} TO {reader}",
+            name = schema.name
+        ))
+        .await
+        .expect("create a role without table privileges");
+    let stderr = refused_with(
+        "session-store-runtime-url",
+        runtime_url.replace(
+            &format!("search_path%3D{}", schema.name),
+            &format!("search_path%3D{}%20-crole%3D{reader}", schema.name),
+        ),
+    )
+    .await;
+    assert!(
+        stderr.contains(
+            "the runtime connection over session.store.database.runtimeUrlRef cannot read the session \
+             tables the migration role prepared: grant the role it acts as SELECT, INSERT, UPDATE and \
+             DELETE on sessions, pending_sign_ins and review_tokens"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(&reader), "{stderr}");
+    values(&stderr);
+    restore();
+
     // A migration role that may use the schema but not create in it, and one
     // that may not use it at all.
     let role = format!("{}_migrator", schema.name);
@@ -669,7 +728,8 @@ async fn a_start_explains_database_setup_errors() {
     admin
         .batch_execute(&format!(
             "DROP SCHEMA {elsewhere} CASCADE; DROP SCHEMA {shadow} CASCADE; \
-             DROP SCHEMA {name}_empty CASCADE; DROP ROLE {role}",
+             DROP SCHEMA {name}_empty CASCADE; DROP ROLE {role}; \
+             DROP OWNED BY {barred}, {reader}; DROP ROLE {barred}; DROP ROLE {reader}",
             name = schema.name
         ))
         .await
