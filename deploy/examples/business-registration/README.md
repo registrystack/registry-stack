@@ -599,14 +599,18 @@ including unused declarations:
   when a later statement fails. Before running any unapplied file, the host
   checks them all and refuses with `migrations.failed`, naming the file and
   the statement. The words are fine inside comments, quoted strings, quoted
-  identifiers, dollar-quoted function bodies and `BEGIN ATOMIC` bodies. Files
-  already applied are not checked. `rstack dev` refuses such a file when it
-  builds the preview, so you meet the rule locally first.
+  identifiers, dollar-quoted function bodies and `BEGIN ATOMIC` bodies. The
+  host does not check files already applied, but `rstack dev` refuses such a
+  file whenever it builds the preview, applied or not, so you meet the rule
+  locally first. A file an earlier release applied with its own transaction
+  statements needs the
+  [ledger recovery](#recover-an-applied-file-the-preview-build-refuses).
 
 Migrations run only at host startup, never while serving. To apply new files or
 recover after a fix, export a new bundle (or update the mapping or CA) and
 restart or redeploy the host. The platform never drops tables or ledger rows and
-supports no down migrations or checksum overrides.
+supports no down migrations or checksum overrides. The one manual ledger edit it
+supports is the recovery below.
 
 If startup fails, the host writes one error line to stderr and exits non-zero
 without opening its listeners:
@@ -615,7 +619,9 @@ without opening its listeners:
   `public.registry_migrations`. Restore the exact applied bytes and filename
   from version control (the hash covers raw bytes, so CRLF/LF rewrites count as
   a change: add `*.sql -text` in `.gitattributes`), put new changes in a file
-  numbered above the highest applied version, re-export, and restart.
+  numbered above the highest applied version, re-export, and restart. If the
+  preview build refuses the applied file, follow the
+  [ledger recovery](#recover-an-applied-file-the-preview-build-refuses).
 - **`migrations.missing`:** A recorded version is absent from the bundle
   (including an empty declared folder over an existing ledger). Restore the
   exact applied file, re-export, and restart. To stop platform migrations
@@ -663,6 +669,43 @@ without opening its listeners:
   `caBundleFile`. Ensure the staged PEM file exists, is readable by the host
   UID, is at most 256 KiB, and contains only PEM `CERTIFICATE` blocks with no
   private key, then restart.
+
+#### Recover an applied file the preview build refuses
+
+The preview build refuses a migration file that holds transaction control
+statements or is larger than 1 MiB, whether or not a database has applied it.
+The host refuses an applied file whose bytes changed. A service that applied
+such a file under an earlier release, such as a `0001_init.sql` wrapped in
+`BEGIN;` and `COMMIT;`, recovers as follows:
+
+1. Remove only the transaction control statements from the file. Change
+   nothing else.
+2. Export the bundle again.
+3. Compute the edited file's digest as the host does: the lowercase hex SHA-256
+   of its raw bytes. For a connection named `ledger`, in the exported bundle:
+
+   ```bash
+   sha256sum migrations/ledger/0001_init.sql | cut -d ' ' -f 1
+   ```
+
+4. Connected to the connection's database as its role or as the administrator,
+   record that digest for the file's version, here version 1:
+
+   ```sql
+   UPDATE public.registry_migrations SET sha256 = '<new digest>' WHERE version = 1;
+   ```
+
+5. Restart the host. It verifies the edited file and applies the files
+   numbered above it.
+
+This is safe only when the file's effect is unchanged, which holds when you
+removed transaction statements and nothing else. Until the row is updated, the
+host refuses the edited file with `migrations.changed`.
+
+An applied file larger than 1 MiB has no supported recovery: splitting it would
+make the host run the moved statements again. Keep its content unchanged, and do
+not build that service with this release until the limit is resolved; open an
+issue.
 
 #### Machine client overlays
 

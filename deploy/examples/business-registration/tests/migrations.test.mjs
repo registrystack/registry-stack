@@ -2407,7 +2407,15 @@ async function liveDatabase(t) {
       await client.end()
     }
   }
-  return { state, apply }
+  const query = async (text, values) => {
+    const client = await connect()
+    try {
+      return await client.query(text, values)
+    } finally {
+      await client.end()
+    }
+  }
+  return { state, apply, query }
 }
 
 test('live: a file with its own COMMIT before a failing statement is refused and changes neither schema nor history', { skip: live }, async t => {
@@ -2444,4 +2452,36 @@ test('live: a file that fails mid-way leaves schema and history unchanged, and a
   }
   const expected = { tables: ['items', 'registry_migrations'], history: [{ version: 1, name: '0001_init.sql' }], items: [] }
   assert.deepEqual(outcomes, [expected, expected])
+})
+
+// The recovery the README documents for an applied file the preview build now refuses: remove only
+// its transaction statements, then record the edited file's digest in its ledger row.
+test('live: an applied file edited to drop its transaction statements is refused until its ledger row records the new digest', { skip: live }, async t => {
+  const db = await liveDatabase(t)
+  const wrapped = 'BEGIN;\nCREATE TABLE items (id int);\nCOMMIT;\n'
+  const edited = 'CREATE TABLE items (id int);\n'
+  // An earlier release applied the wrapped file: its table exists and its ledger row records the
+  // wrapped file's digest.
+  await db.apply(await localFixtures(t, [['0001_init.sql', edited]]))
+  await db.query('UPDATE public.registry_migrations SET sha256 = $1 WHERE version = 1',
+    [createHash('sha256').update(wrapped).digest('hex')])
+  const before = await db.state()
+  assert.deepEqual(before, { tables: ['items', 'registry_migrations'], history: [{ version: 1, name: '0001_init.sql' }], items: [] })
+
+  const migrations = await localFixtures(t, [
+    ['0001_init.sql', edited],
+    ['0002_seed.sql', 'INSERT INTO items VALUES (1);\n'],
+  ])
+  await assertMigrationError(db.apply(migrations), { code: 'migrations.changed', file: '0001_init.sql', version: 1 })
+  assert.deepEqual(await db.state(), before)
+
+  // The documented statement, with the digest sha256sum prints for the edited file.
+  const digest = createHash('sha256').update(migrations[0].bytes).digest('hex')
+  await db.query(`UPDATE public.registry_migrations SET sha256 = '${digest}' WHERE version = 1;`)
+  await db.apply(migrations)
+  assert.deepEqual(await db.state(), {
+    tables: ['items', 'registry_migrations'],
+    history: [{ version: 1, name: '0001_init.sql' }, { version: 2, name: '0002_seed.sql' }],
+    items: [1],
+  })
 })
