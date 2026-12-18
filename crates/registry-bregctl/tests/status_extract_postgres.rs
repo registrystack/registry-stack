@@ -20,9 +20,8 @@ use registry_breg::api::{
     authenticated_router, HttpService, ReadRuntimeIdentity, ReadinessProbe, ServiceFuture,
 };
 use registry_breg::auth::{AuthenticatorIssuer, AuthorityClaimConfig, RegistryAuthenticator};
-use registry_breg::compiler::{compile_project, CompileProfile};
-use registry_breg::contract::parse_project_json;
 use registry_breg::cursor::CursorCodec;
+use registry_breg::event_destination::ActivatedEventDestinationRegistry;
 use registry_breg::history_erasure::{
     erase_record_history, HistoryErasureRequest, HistoryErasureTimeouts, RecordHistoryErasureTarget,
 };
@@ -30,13 +29,15 @@ use registry_breg::history_rebaseline::{
     rebaseline_history_coverage, HistoryRebaselineRequest, HistoryRebaselineTimeouts,
 };
 use registry_breg::package::{
-    prepare_package, PackageBuildRequest, PackageMigrationPlanInput, PackageSourceFile,
+    inspect_package_integrity, prepare_package, PackageBuildRequest, PackageMigrationPlanInput,
+    PackageSourceFile,
 };
 use registry_breg::postgres::{
     initialize_compiled_registry_state_for_test, install_compiled_schema, ExpectedRegistryIdentity,
     PostgresRecordMutationService, PostgresRecordReadService, PostgresRevisionReadService,
     PostgresSnapshotReadService, RegistryLockKey, RegistryStateTestIdentity,
 };
+use registry_breg::runtime_config::parse_runtime_config;
 use registry_platform_audit::AuditProfile;
 use registry_platform_httputil::FetchUrlPolicy;
 use registry_platform_oidc::{ActorKind, DeclaredKinds, JwksFetcher, JwksFetcherConfig};
@@ -63,6 +64,7 @@ fn source() -> Value {
         "kind": "BRegProject",
         "project": {"id": REGISTRY_ID, "version": "1", "defaultLanguage": "en",
                     "canonicalBaseIri": "https://status-extract.example.test"},
+        "package": {"sourceRevision": "status-extract-postgres"},
         "datasets": {"licences": {}},
         "recordTypes": {"licence": {
             "primaryDataset": "licences",
@@ -110,19 +112,28 @@ fn source() -> Value {
     })
 }
 
-fn compiled() -> registry_breg::CompiledRegistry {
-    let project = parse_project_json(&serde_json::to_vec(&source()).unwrap()).unwrap();
-    compile_project(&project, &[], CompileProfile::Authoring).expect("the project compiles")
-}
-
-fn publish_package(path: &Path) {
+/// Publish `source` as a closed package and return the registry it compiles
+/// to, which BReg then serves: the server and `--package` read one package.
+fn publish_package(path: &Path, source: &Value) -> registry_breg::CompiledRegistry {
+    // A refused fixture names its diagnostics here instead of failing as a
+    // bare package derivation error.
+    let project = registry_breg::contract::parse_project_json(&serde_json::to_vec(source).unwrap())
+        .expect("the fixture project parses");
+    if let Err(failure) = registry_breg::compiler::compile_project_with_assets(
+        &project,
+        &[],
+        &[],
+        registry_breg::compiler::CompileProfile::Production,
+    ) {
+        panic!("the fixture project compiles: {:?}", failure.diagnostics());
+    }
     prepare_package(PackageBuildRequest {
         from_package_digest: None,
         compiler_source_revision: "status-extract-postgres".to_owned(),
         schema_fingerprint: format!("sha256:{}", "0".repeat(64)),
         project: PackageSourceFile {
             path: "source/registry.json".to_owned(),
-            bytes: serde_json::to_vec(&source()).unwrap(),
+            bytes: serde_json::to_vec(source).unwrap(),
         },
         modules: Vec::new(),
         fixture_journeys: PackageSourceFile {
@@ -134,6 +145,10 @@ fn publish_package(path: &Path) {
     .expect("the package prepares")
     .publish_to_directory(path)
     .expect("the package publishes");
+    inspect_package_integrity(path)
+        .expect("the published package inspects")
+        .registry()
+        .clone()
 }
 
 struct Ready;
@@ -160,6 +175,7 @@ async fn serve(
     registry: Arc<registry_breg::CompiledRegistry>,
     identity: &ExpectedRegistryIdentity,
     authorization: &TestAuthorizationServer,
+    hook_destinations: Option<Arc<ActivatedEventDestinationRegistry>>,
 ) -> Served {
     let pool = database.runtime_config.build_pool().unwrap();
     let lock_key = RegistryLockKey::derive(REGISTRY_ID).unwrap();
@@ -178,7 +194,7 @@ async fn serve(
         audit.clone(),
         cursors.clone(),
     );
-    let mutations = PostgresRecordMutationService::new(
+    let mutations = PostgresRecordMutationService::new_with_event_destinations(
         pool.clone(),
         registry.clone(),
         identity.clone(),
@@ -186,6 +202,7 @@ async fn serve(
         lock_key,
         timeout,
         audit.clone(),
+        hook_destinations,
     );
     let revisions = PostgresRevisionReadService::new(
         pool.clone(),
@@ -317,6 +334,26 @@ async fn bregctl(arguments: Vec<String>) -> Output {
 }
 
 fn arguments(package: &Path, base_url: &str, output: &Path, token: &[String]) -> Vec<String> {
+    extract_arguments(
+        package,
+        base_url,
+        output,
+        token,
+        ("licence", EXTRACT_PROFILE),
+        &["number"],
+        "status",
+    )
+}
+
+fn extract_arguments(
+    package: &Path,
+    base_url: &str,
+    output: &Path,
+    token: &[String],
+    (record_type, profile): (&str, &str),
+    fields: &[&str],
+    status_field: &str,
+) -> Vec<String> {
     let mut arguments = [
         "--format",
         "json",
@@ -329,13 +366,9 @@ fn arguments(package: &Path, base_url: &str, output: &Path, token: &[String]) ->
         "--breg-url",
         base_url,
         "--record-type",
-        "licence",
+        record_type,
         "--profile",
-        EXTRACT_PROFILE,
-        "--selector",
-        "licence_number=number",
-        "--status",
-        "licence_status=status",
+        profile,
         "--publisher",
         "https://licences.example.test/registry",
         "--mapping",
@@ -345,6 +378,10 @@ fn arguments(package: &Path, base_url: &str, output: &Path, token: &[String]) ->
     ]
     .map(str::to_owned)
     .to_vec();
+    for field in fields {
+        arguments.extend(["--field".to_owned(), (*field).to_owned()]);
+    }
+    arguments.extend(["--status-field".to_owned(), status_field.to_owned()]);
     arguments.extend_from_slice(token);
     arguments
 }
@@ -415,17 +452,14 @@ fn read_extract(path: &Path, report: &Value) -> std::collections::BTreeMap<Strin
         let projection = record["projection"].as_object().unwrap();
         assert_eq!(
             projection.keys().collect::<Vec<_>>(),
-            ["licence_number", "licence_status"],
-            "a projection holds exactly the selector and status members"
+            ["number", "status"],
+            "a projection holds exactly the selector and status fields, keyed by field id"
         );
         let revision = record["revision"].as_i64().unwrap();
         assert!(revision >= 1);
         let previous = records.insert(
-            projection["licence_number"].as_str().unwrap().to_owned(),
-            (
-                revision,
-                projection["licence_status"].as_str().unwrap().to_owned(),
-            ),
+            projection["number"].as_str().unwrap().to_owned(),
+            (revision, projection["status"].as_str().unwrap().to_owned()),
         );
         assert!(previous.is_none(), "one line for each record");
     }
@@ -435,7 +469,9 @@ fn read_extract(path: &Path, report: &Value) -> std::collections::BTreeMap<Strin
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_extract_reads_one_snapshot_of_every_live_record() {
     let database = TestDatabase::create(8).await;
-    let registry = Arc::new(compiled());
+    let scratch = tempfile::tempdir().unwrap();
+    let package = scratch.path().join("package");
+    let registry = Arc::new(publish_package(&package, &source()));
     let (mut migration, migration_task) = database.connect_migration().await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
@@ -453,7 +489,7 @@ async fn the_extract_reads_one_snapshot_of_every_live_record() {
     .await
     .unwrap();
 
-    let (client_key, client_public) = fixtures::ed25519_pair();
+    let (_, client_public) = fixtures::ed25519_pair();
     let authorization = TestAuthorizationServer::builder()
         .client(
             TestClient::new(EXTRACT_CLIENT)
@@ -469,7 +505,7 @@ async fn the_extract_reads_one_snapshot_of_every_live_record() {
         )
         .start()
         .await;
-    let served = serve(&database, registry.clone(), &identity, &authorization).await;
+    let served = serve(&database, registry.clone(), &identity, &authorization, None).await;
     let base_url = served.base_url.clone();
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let writer = authorization.issue_access_token(
@@ -535,9 +571,6 @@ async fn the_extract_reads_one_snapshot_of_every_live_record() {
     )
     .await;
 
-    let scratch = tempfile::tempdir().unwrap();
-    let package = scratch.path().join("package");
-    publish_package(&package);
     let token_file = scratch.path().join("token");
     owner_only(
         &token_file,
@@ -569,7 +602,13 @@ async fn the_extract_reads_one_snapshot_of_every_live_record() {
         first_report["mediaType"],
         "application/vnd.registrystack.evidence.status-extract+jsonl"
     );
-    assert!(!String::from_utf8_lossy(&output.stdout).contains("LIC-"));
+    assert_eq!(first_report["registryRevision"], registry.revision());
+    // Neither a selector value nor a status value reaches the report; both
+    // reach the file.
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("LIC-") && !stdout.contains("revoked"));
+    let written = std::fs::read_to_string(&first).unwrap();
+    assert!(written.contains("\"LIC-0001\"") && written.contains("\"revoked\""));
     let records = read_extract(&first, &first_report);
     assert_eq!(records.len(), LIVE_RECORDS);
     assert!(
@@ -589,6 +628,38 @@ async fn the_extract_reads_one_snapshot_of_every_live_record() {
         report(&output)["diagnostics"][0]["code"],
         "data.status-extract.output.exists"
     );
+
+    // A package other than the one BReg serves is refused before any page,
+    // because its profile checks would not describe the profile BReg
+    // enforces.
+    let mut changed = source();
+    changed["recordTypes"]["licence"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(
+            json!({"id": "region", "type": "string", "maximumLength": 32,
+                     "classification": "internal"}),
+        );
+    let other_package = scratch.path().join("other-package");
+    let other_registry = publish_package(&other_package, &changed);
+    assert_ne!(other_registry.revision(), registry.revision());
+    let mismatched = scratch.path().join("mismatched.jsonl");
+    let output = bregctl(arguments(
+        &other_package,
+        &base_url,
+        &mismatched,
+        &token_form,
+    ))
+    .await;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let refusal = report(&output);
+    assert_eq!(
+        refusal["diagnostics"][0]["code"],
+        "data.status-extract.package-mismatch"
+    );
+    let message = refusal["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(message.contains(other_registry.revision()) && message.contains(registry.revision()));
+    assert!(!mismatched.exists());
 
     // A refused run leaves no file, and no temporary beside it.
     let expired_file = scratch.path().join("expired-token");
@@ -624,7 +695,9 @@ async fn the_extract_reads_one_snapshot_of_every_live_record() {
 
     // The private-key JWT client credentials form.
     let key_file = scratch.path().join("client.jwk");
-    owner_only(&key_file, &serde_json::to_vec(&client_key).unwrap());
+    // `PrivateJwk` serializes only its public members, so the key file takes
+    // the fixture's private JWK text, whose public half is `client_public`.
+    owner_only(&key_file, fixtures::ED25519_PRIVATE_JWK.as_bytes());
     let jwt_form = [
         "--token-endpoint".to_owned(),
         authorization.token_endpoint(),
@@ -647,7 +720,8 @@ async fn the_extract_reads_one_snapshot_of_every_live_record() {
     assert_eq!(read_extract(&second, &second_report), records);
 
     // After a history erasure BReg serves no snapshot until coverage is
-    // re-established; the run refuses and names the recovery.
+    // re-established. BReg answers source.unavailable, which several causes
+    // share, so the run refuses as unavailable without naming one.
     let lock_key = RegistryLockKey::derive(REGISTRY_ID).unwrap();
     let audit_profile = AuditProfile::production_from_secret_bytes(vec![0x5c; 32].into()).unwrap();
     erase_record_history(
@@ -678,7 +752,7 @@ async fn the_extract_reads_one_snapshot_of_every_live_record() {
         refusal["diagnostics"][0]["code"],
         "data.status-extract.snapshot.unavailable"
     );
-    assert!(refusal.to_string().contains("bregctl history rebaseline"));
+    assert!(!refusal.to_string().contains("rebaseline"));
     assert!(!unavailable.exists());
 
     rebaseline_history_coverage(
@@ -713,6 +787,415 @@ async fn the_extract_reads_one_snapshot_of_every_live_record() {
         .filter(|name| name.starts_with('.'))
         .collect::<Vec<_>>();
     assert!(leftovers.is_empty(), "no temporary remains: {leftovers:?}");
+
+    drop(served);
+    authorization.stop().await;
+    drop(migration);
+    migration_task.abort();
+    database.cleanup().await;
+}
+
+/// The fields of every stored type the comparison covers, each with the value
+/// the test writes. `nothing` is left out of the create, so it is null.
+const TYPED_FIELDS: &[&str] = &[
+    "flag",
+    "label",
+    "note",
+    "category",
+    "count",
+    "amount",
+    "day",
+    "at",
+    "external_id",
+    "party",
+    "location",
+    "details",
+    "nothing",
+];
+
+fn typed_source() -> Value {
+    json!({
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+        "kind": "BRegProject",
+        "project": {"id": REGISTRY_ID, "version": "1", "defaultLanguage": "en",
+                    "canonicalBaseIri": "https://status-extract.example.test"},
+        "package": {"sourceRevision": "status-extract-postgres"},
+        "datasets": {"core": {}},
+        "vocabularies": {"category": {"values": ["a", "b"]}},
+        "recordTypes": {
+            "party": {
+                "primaryDataset": "core",
+                "route": "parties",
+                "mutationMode": "mutable",
+                "classification": "internal",
+                "fields": [
+                    {"id": "code", "type": "string", "maximumLength": 32, "required": true,
+                     "classification": "internal"}
+                ]
+            },
+            "sample": {
+                "primaryDataset": "core",
+                "route": "samples",
+                "mutationMode": "mutable",
+                "classification": "internal",
+                "fields": [
+                    {"id": "key", "type": "string", "maximumLength": 32, "required": true,
+                     "classification": "internal"},
+                    {"id": "flag", "type": "boolean", "classification": "internal"},
+                    {"id": "label", "type": "string", "maximumLength": 64,
+                     "classification": "internal"},
+                    {"id": "note", "type": "text", "maximumLength": 512,
+                     "classification": "internal"},
+                    {"id": "category", "type": "vocabulary-code", "vocabulary": "category",
+                     "classification": "internal"},
+                    {"id": "count", "type": "int64", "classification": "internal"},
+                    {"id": "amount", "type": "decimal", "precision": 8, "scale": 2,
+                     "classification": "internal"},
+                    {"id": "day", "type": "date", "classification": "internal"},
+                    {"id": "at", "type": "timestamp", "classification": "internal"},
+                    {"id": "external_id", "type": "uuid", "classification": "internal"},
+                    {"id": "party", "type": "reference", "target": "party",
+                     "classification": "internal"},
+                    {"id": "location", "type": "crs84-point", "precision": 6,
+                     "classification": "internal"},
+                    {"id": "details", "type": "structured", "maximumBytes": 256,
+                     "classification": "internal",
+                     "schema": {"type": "object", "additionalProperties": false,
+                                "properties": {"label": {"type": "string"},
+                                               "rank": {"type": "integer"}},
+                                "required": ["label"]}},
+                    {"id": "nothing", "type": "string", "maximumLength": 32,
+                     "classification": "internal"}
+                ],
+                "constraints": [{"type": "unique", "id": "sample-key", "fields": ["key"]}],
+                "hooks": [{
+                    "phase": "after",
+                    "id": "sample-created",
+                    "trigger": "created",
+                    "projection": TYPED_FIELDS,
+                    "handler": {"type": "url", "destinationId": "sample-operations"}
+                }]
+            }
+        },
+        "accessProfiles": {
+            EXTRACT_PROFILE: {
+                "principalClaim": "sub",
+                "actorKind": "service",
+                "requiredScopes": [EXTRACT_SCOPE],
+                "permissions": {"records": [{
+                    "recordType": "sample",
+                    "operations": ["list", "snapshot"],
+                    "readableFields": (["key"].iter().chain(TYPED_FIELDS).collect::<Vec<_>>()),
+                    "allowDataExport": true,
+                    "rowBoundaries": "unrestricted"
+                }, {
+                    "recordType": "party",
+                    "operations": ["get"],
+                    "readableFields": ["code"],
+                    "rowBoundaries": "unrestricted"
+                }]}
+            },
+            WRITER_PROFILE: {
+                "principalClaim": "sub",
+                "actorKind": "service",
+                "requiredScopes": [WRITER_SCOPE],
+                "permissions": {"records": [{
+                    "recordType": "sample",
+                    "operations": ["get", "create"],
+                    "readableFields": (["key"].iter().chain(TYPED_FIELDS).collect::<Vec<_>>()),
+                    "writableFields": (["key"].iter().chain(TYPED_FIELDS).collect::<Vec<_>>()),
+                    "rowBoundaries": "unrestricted"
+                }, {
+                    "recordType": "party",
+                    "operations": ["get", "create"],
+                    "readableFields": ["code"],
+                    "writableFields": ["code"],
+                    "rowBoundaries": "unrestricted"
+                }]}
+            }
+        }
+    })
+}
+
+/// Activate the one hook destination the typed project names. Nothing is
+/// delivered: the test reads the envelope the create stores in the outbox.
+fn hook_destinations(
+    root: &Path,
+    registry: &registry_breg::CompiledRegistry,
+) -> ActivatedEventDestinationRegistry {
+    let secrets = root.join("secrets");
+    let package = root.join("runtime-package");
+    std::fs::create_dir(&secrets).unwrap();
+    std::fs::create_dir(&package).unwrap();
+    owner_only(
+        &secrets.join("hook-key"),
+        b"synthetic-hook-signing-key-0123456789",
+    );
+    let raw = format!(
+        r#"apiVersion: id.registrystack.org/formats/breg/runtime/v1
+kind: BRegRuntimeConfig
+listener:
+  bind: 127.0.0.1:8080
+identity:
+  environment: local
+  instanceId: status-extract-instance
+  databaseId: status-extract-database
+secretProviders:
+  file:
+    root: {secrets}
+database:
+  runtimeUrlRef: secret:file/database-url
+  migrationUrlRef: secret:file/migration-database-url
+  pool:
+    maximumConnections: 4
+    waitTimeoutMilliseconds: 1000
+    createTimeoutMilliseconds: 1000
+    recycleTimeoutMilliseconds: 1000
+  roles:
+    migration: registry_migration
+    runtime: registry_runtime
+package:
+  root: {package}
+authentication:
+  oidc:
+    issuers:
+      primary:
+        issuer: https://issuer.example
+        audience: urn:breg:status-extract
+        allowedAlgorithm: EdDSA
+        accessTokenType: JWT
+        scopeClaim: scope
+        scopeSeparator: " "
+        allowedClients: [registry-client]
+        revokedKeyIds: [denied-kid]
+        maximumTokenLifetimeSeconds: 300
+        leewayMilliseconds: 60000
+        jwksCache:
+          cacheTtlSeconds: 600
+          negativeCacheTtlSeconds: 60
+          refreshCooldownSeconds: 30
+          maximumDocumentBytes: 65536
+          attemptTimeoutMilliseconds: 5000
+          outageToleranceSeconds: 900
+  authorityClaims:
+    principal: sub
+audit:
+  hashKeyRef: secret:file/audit-key
+  path: {audit}
+cursor:
+  secretRef: secret:file/cursor-key
+  maximumAgeSeconds: 300
+destinations:
+  hooks:
+    sample-operations:
+      origin: https://hooks.status-extract.example.test/
+      path: /samples
+      networkProfile: production-https
+      dnsFamily: dual-stack-strict
+      allowedPrivateCidrs: []
+      hmacSha256KeyRef: secret:file/hook-key
+      classificationCeiling: restricted
+      deliveryCeilings:
+        attemptTimeoutMilliseconds: 4000
+        maximumAttempts: 4
+operationalTimeouts:
+  httpRequestMilliseconds: 10000
+  shutdownGraceMilliseconds: 30000
+  recordLockMilliseconds: 5000
+  migrationLockMilliseconds: 30000
+  migrationStatementMilliseconds: 60000
+"#,
+        secrets = secrets.display(),
+        package = package.display(),
+        audit = root.join("audit").join("audit.jsonl").display(),
+    );
+    parse_runtime_config(
+        &raw,
+        registry_platform_config::DeclaredPosture {
+            posture: registry_platform_config::Posture::Development,
+            source: registry_platform_config::PostureSource::Flag,
+        },
+    )
+    .expect("the hook destination configuration parses")
+    .activate_event_destinations(registry)
+    .expect("the hook destination activates")
+}
+
+/// An extract carries a field's value exactly as a Record hook projects it:
+/// for one created record with a field of every stored type and a null, the
+/// hook envelope's `data.values` and the extract lines agree key for key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_extract_projects_every_field_type_as_a_record_hook_does() {
+    let database = TestDatabase::create(6).await;
+    let scratch = tempfile::tempdir().unwrap();
+    let package = scratch.path().join("package");
+    let registry = Arc::new(publish_package(&package, &typed_source()));
+    let (migration, migration_task) = database.connect_migration().await;
+    install_compiled_schema(&migration, &registry, &database.runtime_role)
+        .await
+        .unwrap();
+    let identity = initialize_compiled_registry_state_for_test(
+        &migration,
+        &database.runtime_role,
+        &registry,
+        RegistryStateTestIdentity {
+            package_id: REGISTRY_ID,
+            database_id: "status-extract-database",
+            label: "status-extract-typed-package",
+        },
+    )
+    .await
+    .unwrap();
+
+    let (_, client_public) = fixtures::ed25519_pair();
+    let authorization = TestAuthorizationServer::builder()
+        .client(
+            TestClient::new(EXTRACT_CLIENT)
+                .with_public_jwk(client_public.clone())
+                .with_resource(RESOURCE)
+                .with_actor_kind(TestActorKind::Service),
+        )
+        .client(
+            TestClient::new(WRITER_CLIENT)
+                .with_public_jwk(client_public)
+                .with_resource(RESOURCE)
+                .with_actor_kind(TestActorKind::Service),
+        )
+        .start()
+        .await;
+    let destinations = Arc::new(hook_destinations(scratch.path(), &registry));
+    let served = serve(
+        &database,
+        registry.clone(),
+        &identity,
+        &authorization,
+        Some(destinations),
+    )
+    .await;
+    let base_url = served.base_url.clone();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let writer = authorization.issue_access_token(
+        WRITER_CLIENT,
+        "writer-service",
+        RESOURCE,
+        WRITER_SCOPE,
+        now + 600,
+    );
+
+    let http = reqwest::Client::new();
+    let (party, _) = write(
+        &http,
+        &base_url,
+        &writer,
+        reqwest::Method::POST,
+        "/v1/records/parties",
+        None,
+        Some(json!({"data": {"code": "P-1"}})),
+    )
+    .await;
+    let party_id = party["data"]["recordId"].as_str().unwrap().to_owned();
+    write(
+        &http,
+        &base_url,
+        &writer,
+        reqwest::Method::POST,
+        "/v1/records/samples",
+        None,
+        Some(json!({"data": {
+            "key": "S-1",
+            "flag": true,
+            "label": "Label",
+            "note": "A longer note",
+            "category": "b",
+            "count": 42,
+            "amount": "12.50",
+            "day": "2026-12-18",
+            "at": "2026-12-18T09:30:00Z",
+            "externalId": "6f1c2d3e-4b5a-4c6d-8e7f-0123456789ab",
+            "party": party_id,
+            "location": {"type": "Point", "coordinates": [2.3522, 48.8566]},
+            "details": {"label": "nested", "rank": 3}
+        }})),
+    )
+    .await;
+
+    let payloads = database
+        .admin
+        .query(
+            "SELECT payload FROM registry_internal.registry_outbox ORDER BY outbox_id",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(payloads.len(), 1, "the one sample create captured one hook");
+    let envelope: Value = serde_json::from_slice(&payloads[0].get::<_, Vec<u8>>(0)).unwrap();
+    let values = envelope["data"]["values"].as_object().unwrap().clone();
+    assert_eq!(
+        values
+            .keys()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>(),
+        TYPED_FIELDS.iter().copied().collect(),
+        "the hook projects every typed field, keyed by field id"
+    );
+    assert_eq!(
+        values["nothing"],
+        Value::Null,
+        "an unset field is null in the hook"
+    );
+
+    let token_file = scratch.path().join("token");
+    owner_only(
+        &token_file,
+        authorization
+            .issue_access_token(
+                EXTRACT_CLIENT,
+                "status-extract-service",
+                RESOURCE,
+                EXTRACT_SCOPE,
+                now + 600,
+            )
+            .as_bytes(),
+    );
+    let token_form = [
+        "--access-token-file".to_owned(),
+        token_file.to_str().unwrap().to_owned(),
+    ];
+    // The extract carries one status field per run, so each typed field is
+    // read in its own run, keyed by the same unique field.
+    for field in TYPED_FIELDS {
+        let output_path = scratch.path().join(format!("{field}.jsonl"));
+        let output = bregctl(extract_arguments(
+            &package,
+            &base_url,
+            &output_path,
+            &token_form,
+            ("sample", EXTRACT_PROFILE),
+            &["key"],
+            field,
+        ))
+        .await;
+        assert!(output.status.success(), "{field}: {output:?}");
+        let text = std::fs::read_to_string(&output_path).unwrap();
+        let lines = text.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 3, "{field}: header, one record, trailer");
+        let record: Value = serde_json::from_str(lines[1]).unwrap();
+        let projection = record["projection"].as_object().unwrap();
+        assert_eq!(
+            projection.keys().map(String::as_str).collect::<Vec<_>>(),
+            {
+                let mut keys = vec!["key", *field];
+                keys.sort_unstable();
+                keys
+            },
+            "{field}"
+        );
+        assert_eq!(projection["key"], json!("S-1"));
+        assert_eq!(
+            projection[*field], values[*field],
+            "{field}: the extract value equals the hook value"
+        );
+    }
 
     drop(served);
     authorization.stop().await;
