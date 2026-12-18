@@ -34,6 +34,13 @@
   `--operator-reference`, `--case-reference` and `--reason`. The ledger and
   audit keep only keyed references. `pending` lists suspended entries whose
   source now says valid, and `reinstate` approves them.
+- The same pending list, suspend, revoke and reinstate are served under
+  `/v1/operator/credential-status/` when the runtime file lists clients in
+  `credentialStatus.operatorClients`. Only a person through a listed client
+  that the issuer's `clientActorKinds` declares human is admitted, and the
+  ledger records the verified subject. A change takes an `Idempotency-Key`.
+  `check` refuses a listed client no issuer declares human with
+  `evidence.runtime.status-operator-not-human`.
 - `evidence credential-status reconcile` compares one requirement's entries
   with a complete source extract
   (`products/evidence/contracts/status-reconciliation-extract.yaml`). A run

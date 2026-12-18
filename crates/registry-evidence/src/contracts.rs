@@ -1918,7 +1918,7 @@ fn openapi_document(
 
 /// What every credential status operator operation says about its caller
 /// and its place in the API.
-const OPERATOR_SURFACE_NOTE: &str = "Operator surface: present only when credential status is configured, and answering only a caller the operator admission admits; the caller's verified subject is the operator the ledger and the status audit record, keyed under the audit key. This is the HTTP form of the `evidence credential-status` subcommands and runs the same operator change.";
+const OPERATOR_SURFACE_NOTE: &str = "Operator surface: present only when credential status is configured and `credentialStatus.operatorClients` lists a client, and answering only a person through a listed client that the verifying issuer's `clientActorKinds` declares human; the caller's verified subject is the operator the ledger and the status audit record, keyed under the audit key. This is the HTTP form of the `evidence credential-status` subcommands and runs the same operator change.";
 
 /// What every credential status change says about its body and key.
 const OPERATOR_CHANGE_NOTE: &str = "The body names one entry as `<list-id>/<index>`, never a selector value. A repeat under the same `Idempotency-Key` and body answers the first answer and changes nothing; another body under the key answers `idempotency.key-reused`. A repeat sent while the first request still runs waits for it. A key is scoped to the caller and the action. A refused request, or one that fails, claims no key, so it can be sent again under the same key.";
@@ -2027,13 +2027,23 @@ fn insert_operator_paths(document: &mut Value) {
                         "headers": response_headers(None),
                         "content": problem_content(&["evidence.invalid-request"])
                     },
+                    "401": {
+                        "description": "Authentication failed",
+                        "headers": response_headers(Some(("WWW-Authenticate", authentication_challenge_header()))),
+                        "content": problem_content(&["auth.invalid-credential", "platform.task-grant.development-assertion"])
+                    },
+                    "403": {
+                        "description": "The bearer is not a person through a listed operator client",
+                        "headers": response_headers(None),
+                        "content": problem_content(&["evidence.denied"])
+                    },
                     "404": {
-                        "description": "No such entry, or credential status is not configured",
+                        "description": "No such entry",
                         "headers": response_headers(None),
                         "content": problem_content(&["resource.not-found"])
                     },
                     "409": {
-                        "description": "The key names another request or has not finished, or the entry's status does not allow the change",
+                        "description": "The key names another request, or the entry's status does not allow the change",
                         "headers": response_headers(None),
                         "content": problem_content(&["idempotency.key-reused", "credential-status.transition-refused"])
                     },
@@ -2084,10 +2094,15 @@ fn insert_operator_paths(document: &mut Value) {
                         "headers": response_headers(None),
                         "content": problem_content(&["evidence.invalid-request"])
                     },
-                    "404": {
-                        "description": "Credential status is not configured",
+                    "401": {
+                        "description": "Authentication failed",
+                        "headers": response_headers(Some(("WWW-Authenticate", authentication_challenge_header()))),
+                        "content": problem_content(&["auth.invalid-credential", "platform.task-grant.development-assertion"])
+                    },
+                    "403": {
+                        "description": "The bearer is not a person through a listed operator client",
                         "headers": response_headers(None),
-                        "content": problem_content(&["resource.not-found"])
+                        "content": problem_content(&["evidence.denied"])
                     },
                     "503": {
                         "description": "The status ledger could not be read",

@@ -1,8 +1,8 @@
 //! The credential status operator routes over a real ledger.
 //!
 //! Each test starts the source-change deployment of the parent module,
-//! issues credentials over HTTP, and drives the operator router directly,
-//! with the admitted subject the admission layer would insert. A route's
+//! issues credentials over HTTP, and drives the operator routes over the
+//! same router with a bearer of the admitted operator client. A route's
 //! change is compared with the change the `evidence credential-status`
 //! subcommand makes (the same operator layer under a stated operator
 //! reference) and, where a hook can make the transition, with a signed hook.
@@ -16,8 +16,7 @@ use crate::status::{
     StatusTarget,
 };
 use crate::status_operator_routes::{
-    status_operator_router, AdmittedOperator, PENDING_ROUTE, REINSTATEMENTS_ROUTE,
-    REVOCATIONS_ROUTE, SUSPENSIONS_ROUTE,
+    PENDING_ROUTE, REINSTATEMENTS_ROUTE, REVOCATIONS_ROUTE, SUSPENSIONS_ROUTE,
 };
 
 const OPERATOR_SUBJECT: &str = "operator-subject-canary-3317";
@@ -26,13 +25,37 @@ const CASE: &str = "CASE-ROUTE-2291";
 /// The hook path's reason category, used by every path so the rows compare.
 const REASON: &str = "source-change";
 
-/// The operator router of `runtime`, behind a layer that admits
-/// [`OPERATOR_SUBJECT`] as the admission layer would.
-fn operator_server(runtime: &Arc<EvidenceRuntime>) -> TestServer {
-    TestServer::new(
-        status_operator_router(Arc::clone(runtime))
-            .layer(axum::Extension(AdmittedOperator::new(OPERATOR_SUBJECT))),
+/// A bearer for `subject` through `client`, of the settled `kind`.
+fn operator_token(subject: &str, client: &str, kind: &str) -> String {
+    access_token_for(
+        subject,
+        Some(json!({"client_id": client, "registry_actor_kind": kind})),
     )
+}
+
+/// The router of `runtime` with every request carrying a bearer of
+/// [`OPERATOR_SUBJECT`] through the admitted operator client.
+fn operator_server(runtime: &Arc<EvidenceRuntime>) -> TestServer {
+    let mut server = TestServer::new(build_app(Arc::clone(runtime)));
+    server.add_header(
+        "authorization",
+        format!(
+            "Bearer {}",
+            operator_token(OPERATOR_SUBJECT, OPERATOR_CLIENT, "human")
+        ),
+    );
+    server
+}
+
+/// The authorization refusal records of the journal at `path`.
+fn refusal_audit_records(path: &std::path::Path) -> Vec<Value> {
+    fs::read_to_string(path)
+        .expect("the audit journal reads")
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("an audit entry"))
+        .filter(|entry| entry["schema"] == crate::audit::AUTHORIZATION_REFUSAL_AUDIT_SCHEMA)
+        .map(|entry| entry["record"].clone())
+        .collect()
 }
 
 fn named(entry: &StatusEntry) -> String {
@@ -370,12 +393,6 @@ fn refused_requests_change_nothing() {
         let operator = operator_server(&runtime);
         let body = change_body(&entry, "lost-device");
 
-        let unadmitted = TestServer::new(status_operator_router(Arc::clone(&runtime)));
-        let response = post_change(&unadmitted, SUSPENSIONS_ROUTE, "k-1", &body).await;
-        assert_eq!(response.status_code(), 503);
-        assert_eq!(problem_code(&response), "service.unavailable");
-        assert_eq!(unadmitted.get(PENDING_ROUTE).await.status_code(), 503);
-
         let no_key = operator.post(SUSPENSIONS_ROUTE).json(&body).await;
         assert_eq!(no_key.status_code(), 400);
         assert_eq!(problem_code(&no_key), "evidence.invalid-request");
@@ -599,4 +616,90 @@ fn a_change_interrupted_before_its_answer_leaves_the_key_free() {
         assert_eq!(problem_code(&other), "idempotency.key-reused");
     });
     assert_eq!(transition_rows_blocking(&database_url).len(), 1);
+}
+
+/// Only a person through a listed operator client reaches a route. No
+/// bearer is an authentication failure. A service caller, a listed client
+/// whose settled kind is not human, and a person through a client the
+/// runtime file does not list are each refused with `evidence.denied` and
+/// one authorization refusal record, and none reads or changes the ledger.
+#[test]
+fn only_a_person_through_a_listed_operator_client_is_admitted() {
+    let database_url = status_database_url();
+    let refusals = Arc::new(Mutex::new(Vec::new()));
+    let slot = Arc::clone(&refusals);
+    with_deployment(&database_url, move |prepared, runtime, http| async move {
+        let status = issue_one(&http).await;
+        let entry = named(&entry_of(&status).0);
+        let body = change_body(&entry, "lost-device");
+
+        let anonymous = TestServer::new(build_app(Arc::clone(&runtime)));
+        for response in [
+            post_change(&anonymous, SUSPENSIONS_ROUTE, "k-1", &body).await,
+            anonymous.get(PENDING_ROUTE).await,
+        ] {
+            assert_eq!(response.status_code(), 401, "{}", response.text());
+            assert_eq!(problem_code(&response), "auth.invalid-credential");
+        }
+
+        for (client, kind) in [
+            ("evidence-task-agent", "service"),
+            (OPERATOR_CLIENT, "service"),
+            (OPERATOR_CLIENT, "agent"),
+            ("evidence-task-agent", "human"),
+        ] {
+            let mut caller = TestServer::new(build_app(Arc::clone(&runtime)));
+            caller.add_header(
+                "authorization",
+                format!(
+                    "Bearer {}",
+                    operator_token("refused-canary-5521", client, kind)
+                ),
+            );
+            for response in [
+                post_change(&caller, SUSPENSIONS_ROUTE, "k-2", &body).await,
+                caller.get(PENDING_ROUTE).await,
+            ] {
+                assert_eq!(response.status_code(), 403, "{client} {kind}");
+                assert_eq!(problem_code(&response), "evidence.denied");
+            }
+        }
+        assert_eq!(entry_status(&runtime, &status).await, EntryStatus::Valid);
+        *slot.lock().unwrap() = refusal_audit_records(&prepared.audit_path);
+    });
+    let records = refusals.lock().unwrap().clone();
+    assert_eq!(
+        records.len(),
+        8,
+        "one record per refused request: {records:?}"
+    );
+    let journal = serde_json::to_string(&records).unwrap();
+    assert!(!journal.contains("refused-canary-5521"), "{journal}");
+    assert!(transition_rows_blocking(&database_url).is_empty());
+}
+
+/// A deployment whose runtime file lists no operator client mounts no
+/// operator route: each path is an unknown route, even with a bearer.
+#[test]
+fn without_operator_clients_the_routes_are_unknown() {
+    let database_url = status_database_url();
+    capture_evidence_logs(move || async move {
+        let prepared = status_acceptance(&database_url).await;
+        mount_canary_source(&prepared.server).await;
+        let runtime = runtime_for(&prepared).await;
+        let http = TestServer::new(build_app(Arc::clone(&runtime)));
+        for route in [
+            PENDING_ROUTE,
+            SUSPENSIONS_ROUTE,
+            REVOCATIONS_ROUTE,
+            REINSTATEMENTS_ROUTE,
+        ] {
+            let response = http
+                .get(route)
+                .add_header("authorization", format!("Bearer {}", access_token(None)))
+                .await;
+            assert_eq!(response.status_code(), 404, "{route}");
+            assert_eq!(problem_code(&response), "resource.not-found");
+        }
+    });
 }

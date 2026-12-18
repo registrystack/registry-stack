@@ -30,18 +30,24 @@ const OTHER_KEY: &str = "another-hook-key-32-bytes-minimum-value";
 const REQUIREMENT: &str = "urn:example:fixture:requirement:adult-status:v1";
 const PACKAGE_REVISION: &str =
     "sha256:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03";
+/// The client the deployment admits to the operator routes, declared human.
+const OPERATOR_CLIENT: &str = "status-operator-console";
 /// The record reference the hook subjects carry: never stored anywhere.
 const RECORD_REFERENCE: &str =
     "hmac-sha256:c4a7b0f3e1d2c5b6a7f8e9d0c1b2a3f4e5d6c7b8a9f0e1d2c3b4a5f6e7d8c9b0";
 
 /// The status-issuing deployment with a source-change mapping from
-/// [`PUBLISHER`] on adult-status and the hook source that binds its key.
+/// [`PUBLISHER`] on adult-status, the hook source that binds its key, and
+/// [`OPERATOR_CLIENT`] admitted to the operator routes and declared human.
 async fn source_change_acceptance(database_url: &str) -> PreparedAcceptance {
     let prepared = status_acceptance(database_url).await;
     make_writable(&prepared.bundle_root);
     mutate_acceptance_configuration(
         &prepared.bundle_root.join("evidence.yaml"),
         |configuration| {
+            let issuer = &mut configuration["authentication"]["oidc"]["issuers"]["primary"];
+            issuer["allowedClients"] = json!(["evidence-task-agent", OPERATOR_CLIENT]);
+            issuer["clientActorKinds"] = json!({ OPERATOR_CLIENT: "human" });
             let requirement = configuration_requirement_mut(configuration, "adult-status");
             requirement["credentialStatus"] = json!({"sourceChanges": {
                 "publisher": PUBLISHER,
@@ -72,7 +78,7 @@ async fn source_change_acceptance(database_url: &str) -> PreparedAcceptance {
     make_file_writable(&prepared.runtime_path);
     let mut runtime = fs::read_to_string(&prepared.runtime_path).expect("runtime file reads");
     runtime.push_str(&format!(
-        "  hookSources:\n    - publisher: {PUBLISHER}\n      hmacSha256KeyRef: secret:file/status-hook-key\n"
+        "  hookSources:\n    - publisher: {PUBLISHER}\n      hmacSha256KeyRef: secret:file/status-hook-key\n  operatorClients:\n    - {OPERATOR_CLIENT}\n"
     ));
     fs::write(&prepared.runtime_path, runtime).expect("runtime file is written");
     make_file_read_only(&prepared.runtime_path);
@@ -253,7 +259,20 @@ where
     capture_evidence_logs(move || async move {
         let prepared = source_change_acceptance(&url).await;
         mount_canary_source(&prepared.server).await;
-        let runtime = runtime_for(&prepared).await;
+        let runtime = Arc::new(
+            EvidenceRuntime::initialize_with_authenticator(
+                &prepared.runtime_path,
+                authenticator_with_client_admission(
+                    None,
+                    Some(vec![
+                        "evidence-task-agent".to_owned(),
+                        OPERATOR_CLIENT.to_owned(),
+                    ]),
+                ),
+            )
+            .await
+            .expect("runtime initializes"),
+        );
         let http = TestServer::new(build_app(Arc::clone(&runtime)));
         // The deployment's temporary directory holds the live audit
         // journal, so it outlives the body whatever the body keeps.

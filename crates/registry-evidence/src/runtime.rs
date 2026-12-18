@@ -1352,6 +1352,52 @@ impl EvidenceRuntime {
         Ok((context, call_context))
     }
 
+    /// Admit a caller to the credential status operator routes and return the
+    /// subject the ledger and audit record name. A caller `admission` does not
+    /// admit is refused with `evidence.denied` after one authorization refusal
+    /// record, so a refused attempt is on the journal.
+    pub(crate) async fn admit_operator(
+        &self,
+        access_token: &str,
+        admission: &crate::status_operator_routes::OperatorAdmission,
+        operation: &str,
+    ) -> Result<String, RuntimeFailure> {
+        let started = Instant::now();
+        let (context, _) = self.authenticate_request(access_token, None).await?;
+        if admission.admits(&context) {
+            return Ok(context.principal().to_owned());
+        }
+        let scope = authorization_refusal_audit_scope(
+            &self.bundle().config.service.trust_domain,
+            OPERATOR_AUDIT_PURPOSE,
+            context.evidence_audience(),
+        );
+        let pseudonym = |role: &str, value: &str| {
+            self.audit
+                .pseudonym(role, &scope, value.as_bytes())
+                .map_err(|_| failure(PlainCode::ServiceUnavailable, "audit-pseudonym"))
+        };
+        let caller = AuditCaller {
+            requester_pseudonym: pseudonym("requester", context.principal())?,
+            actor_pseudonym: context
+                .audit_actor()
+                .map(|actor| pseudonym("actor", &actor))
+                .transpose()?,
+            actor_kind: context.actor_kind(),
+            client_pseudonym: context
+                .audit_client()
+                .map(|client| pseudonym("client", &client))
+                .transpose()?,
+        };
+        self.append_authorization_refusal(operation, caller, None, started)
+            .await?;
+        Err(refusal(
+            RefusalCode::NotAuthorized,
+            "authorization",
+            RefusalNote::new(FailedCheck::TokenClient),
+        ))
+    }
+
     /// List only the complete request shapes that the authenticated caller can
     /// currently invoke. Discovery performs no source access, credential
     /// resolution, signing, or evidence-data audit.
@@ -5024,6 +5070,11 @@ fn audit_scope(trust_domain: &str, purpose: &str, audience: &str) -> String {
 
 /// Authorization refusals always remain scoped to the authenticated relying
 /// party, before any later event is allowed to select a binding-mode scope.
+/// The purpose an operator route refusal is pseudonymized under. The routes
+/// have no request purpose, so this fixed one keeps their refusal
+/// pseudonyms apart from any relying-party purpose.
+const OPERATOR_AUDIT_PURPOSE: &str = "credential-status-operator";
+
 fn authorization_refusal_audit_scope(trust_domain: &str, purpose: &str, audience: &str) -> String {
     audit_scope(trust_domain, purpose, audience)
 }

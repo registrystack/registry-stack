@@ -1681,6 +1681,8 @@ credentialStatus.hookSources[].previousHmacSha256KeyRef
 credentialStatus.hookSources[].publisher
 credentialStatus.listLifetimeSeconds
 credentialStatus.listMaximumAgeDays
+credentialStatus.operatorClients
+credentialStatus.operatorClients[]
 credentialStatus.pseudonymKeys
 credentialStatus.pseudonymKeys.current
 credentialStatus.pseudonymKeys.current.keyRef

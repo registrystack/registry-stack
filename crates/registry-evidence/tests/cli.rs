@@ -8999,6 +8999,56 @@ fn declare_source_changes(deployment: &Deployment) {
     );
 }
 
+/// A listed operator client must be one an issuer declares human: a client
+/// no issuer declares, or one declared a service, is refused at the entry
+/// that lists it, and declaring it human passes.
+#[test]
+fn an_operator_client_must_be_declared_human() {
+    let deployment = stage_credential_status_deployment();
+    declare_credential_status(&deployment);
+    deployment.append(
+        "runtime.yaml",
+        "  operatorClients:
+    - status-operator-console
+",
+    );
+    let output = deployment.check();
+    let stderr = legacy_diagnostics(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("evidence.runtime.status-operator-not-human"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("/credentialStatus/operatorClients/0"),
+        "{stderr}"
+    );
+
+    deployment.replace(
+        "bundle/evidence.yaml",
+        "        allowedClients: unrestricted\n",
+        "        allowedClients: unrestricted\n        clientActorKinds:\n          status-operator-console: service\n",
+    );
+    let output = deployment.check();
+    let stderr = legacy_diagnostics(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("evidence.runtime.status-operator-not-human"),
+        "{stderr}"
+    );
+
+    deployment.replace(
+        "bundle/evidence.yaml",
+        "          status-operator-console: service\n",
+        "          status-operator-console: human\n",
+    );
+    assert_success(
+        &deployment.check(),
+        "Evidence package ",
+        " passed check (1 requirements)\n",
+    );
+}
+
 #[test]
 fn source_changes_need_a_hook_source_for_their_publisher() {
     let deployment = stage_credential_status_deployment();

@@ -10,10 +10,13 @@
 //! verified subject of the admitted caller, never a stated operator
 //! reference.
 //!
-//! The routes do not admit a caller. The admission layer in front of
-//! [`status_operator_router`] verifies the caller and inserts its subject as
-//! an [`AdmittedOperator`] request extension; a request that reaches a route
-//! without one is refused before anything is read. A change body names one
+//! The routes exist only when the runtime file lists operator clients in
+//! `credentialStatus.operatorClients`. The admission layer in front of them
+//! admits a verified bearer whose client is listed and declared human in the
+//! `clientActorKinds` of the issuer that verified it, and passes its subject
+//! on as an [`AdmittedOperator`] request extension. Any other caller is
+//! refused with `evidence.denied` and one authorization refusal record,
+//! before anything is read. A change body names one
 //! entry only, never a selector value. Every change takes an
 //! `Idempotency-Key`: a repeat of the same request answers the first answer,
 //! and another request under the key is refused. The key, the request and
@@ -26,6 +29,7 @@ use axum::{
     body::{to_bytes, Body},
     extract::{Query, State},
     http::{header::CONTENT_TYPE, HeaderMap, HeaderValue, Request, StatusCode},
+    middleware::{from_fn_with_state, Next},
     response::Response,
     routing::{get, post},
     Router,
@@ -35,10 +39,14 @@ use registry_platform_crypto::parse_json_strict;
 use serde::{Deserialize, Serialize};
 
 use crate::audit::STATUS_REFERENCE_SCOPE;
+use crate::auth::AuthenticatedContext;
 use crate::observability::{operation_id, OperationId};
-use crate::problem::PlainCode;
+use crate::problem::{PlainCode, RefusalCode};
 use crate::runtime::EvidenceRuntime;
-use crate::server::{bytes_response, problem_response};
+use crate::server::{
+    bearer_token, bytes_response, problem_response, refusal_response, runtime_failure_response,
+    unknown_route,
+};
 use crate::status::{
     CaseReference, CredentialStatus, OperatorAction, OperatorActor, OperatorChange,
     OperatorRequestAnswer, OperatorRequestKey, PendingItem, ReasonCategory, StatusTarget,
@@ -75,13 +83,13 @@ const OPERATOR_KEY_DOMAIN: &str = "evidence-status-operator-key-v1";
 const OPERATOR_REQUEST_DOMAIN: &str = "evidence-status-operator-request-v1";
 
 /// The verified subject of a caller the admission layer let through to the
-/// operator routes. `Debug` never shows it.
+/// operator routes. Only the admission layer makes one. `Debug` never shows
+/// it.
 #[derive(Clone)]
-pub struct AdmittedOperator(String);
+struct AdmittedOperator(String);
 
 impl AdmittedOperator {
-    #[must_use]
-    pub fn new(subject: impl Into<String>) -> Self {
+    fn new(subject: impl Into<String>) -> Self {
         Self(subject.into())
     }
 }
@@ -92,15 +100,121 @@ impl std::fmt::Debug for AdmittedOperator {
     }
 }
 
-/// The operator routes of `runtime`. The admission layer that mounts them
-/// inserts an [`AdmittedOperator`] into every request it lets through.
-pub fn status_operator_router(runtime: Arc<EvidenceRuntime>) -> Router {
-    Router::new()
-        .route(PENDING_ROUTE, get(pending))
-        .route(SUSPENSIONS_ROUTE, post(suspend))
-        .route(REVOCATIONS_ROUTE, post(revoke))
-        .route(REINSTATEMENTS_ROUTE, post(reinstate))
-        .with_state(runtime)
+/// The clients admitted to the operator routes: each listed operator client
+/// with the issuer whose `clientActorKinds` declares it human. Startup and
+/// `check` refuse a listed client that no issuer declares human.
+#[derive(Debug)]
+pub(crate) struct OperatorAdmission {
+    /// The exact issuer and the client identifier, one pair per declaration.
+    declared: Vec<(String, String)>,
+}
+
+impl OperatorAdmission {
+    /// The admission of `runtime`, or `None` when no ledger is open or the
+    /// runtime file lists no operator client, so the routes stay unmounted.
+    fn of(runtime: &EvidenceRuntime) -> Option<Self> {
+        runtime.credential_status()?;
+        let listed = &runtime
+            .runtime_config()
+            .credential_status
+            .as_ref()?
+            .operator_clients;
+        if listed.is_empty() {
+            return None;
+        }
+        let declared = runtime
+            .bundle()
+            .config
+            .authentication
+            .oidc
+            .issuers
+            .iter()
+            .flat_map(|(_, issuer)| {
+                issuer
+                    .core
+                    .client_actor_kinds
+                    .iter()
+                    .flat_map(|kinds| kinds.get().0.iter())
+                    .filter(|(client, kind)| {
+                        **kind == registry_platform_config::DeclaredActorKind::Human
+                            && listed.contains(client)
+                    })
+                    .map(|(client, _)| (issuer.issuer().to_owned(), client.as_str().to_owned()))
+            })
+            .collect();
+        Some(Self { declared })
+    }
+
+    /// Whether `context` is a person through a listed operator client: its
+    /// settled kind is human and the issuer that verified it declares its
+    /// client human. With one issuer configured the context names no issuer,
+    /// and every declaration is that issuer's.
+    pub(crate) fn admits(&self, context: &AuthenticatedContext) -> bool {
+        context.actor_kind() == Some(registry_platform_oidc::ActorKind::Human)
+            && context.client().is_some_and(|client| {
+                self.declared.iter().any(|(issuer, declared)| {
+                    declared == client
+                        && context
+                            .issuer_namespace()
+                            .is_none_or(|verified| verified == issuer)
+                })
+            })
+    }
+}
+
+/// The operator routes of `runtime` behind their admission layer, or `None`
+/// when the deployment lists no operator client and the routes stay
+/// unknown.
+pub(crate) fn status_operator_routes(runtime: &Arc<EvidenceRuntime>) -> Option<Router> {
+    let admission = Arc::new(OperatorAdmission::of(runtime)?);
+    Some(
+        Router::new()
+            .route(PENDING_ROUTE, get(pending).fallback(unknown_route))
+            .route(SUSPENSIONS_ROUTE, post(suspend).fallback(unknown_route))
+            .route(REVOCATIONS_ROUTE, post(revoke).fallback(unknown_route))
+            .route(
+                REINSTATEMENTS_ROUTE,
+                post(reinstate).fallback(unknown_route),
+            )
+            .route_layer(from_fn_with_state(
+                (Arc::clone(runtime), admission),
+                admit_operator,
+            ))
+            .with_state(Arc::clone(runtime)),
+    )
+}
+
+/// Admit the caller of an operator route, or refuse it before the route
+/// reads anything.
+async fn admit_operator(
+    State((runtime, admission)): State<(Arc<EvidenceRuntime>, Arc<OperatorAdmission>)>,
+    mut request: Request<Body>,
+    next: Next,
+) -> Response {
+    let operation = operation_id(request.extensions());
+    let access_token = match bearer_token(request.headers()) {
+        Ok(token) => token.to_owned(),
+        Err(check) => {
+            return refusal_response(
+                RefusalCode::AuthenticationFailed,
+                "authentication",
+                check,
+                &operation,
+            )
+        }
+    };
+    match runtime
+        .admit_operator(&access_token, &admission, operation.as_str())
+        .await
+    {
+        Ok(subject) => {
+            request
+                .extensions_mut()
+                .insert(AdmittedOperator::new(subject));
+            next.run(request).await
+        }
+        Err(failure) => runtime_failure_response(failure, &operation),
+    }
 }
 
 /// One page of pending reinstatements.
@@ -430,6 +544,7 @@ fn answer_response(answer: &str, operation: &OperationId) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use registry_platform_oidc::ActorKind;
 
     fn item(entry: &str) -> PendingItem {
         PendingItem {
@@ -570,5 +685,41 @@ mod tests {
     #[test]
     fn an_admitted_operator_never_formats_its_subject() {
         assert!(!format!("{:?}", AdmittedOperator::new("operator-canary")).contains("canary"));
+    }
+
+    fn caller(client: &str, kind: ActorKind, issuer: Option<&str>) -> AuthenticatedContext {
+        AuthenticatedContext::offline_fixture_context(
+            Vec::new(),
+            "https://relying.example",
+            kind,
+            Some(client),
+            Ok(None),
+            serde_json::json!({}),
+        )
+        .with_test_issuer_namespace(issuer)
+    }
+
+    /// A listed client is admitted only as a person from the issuer that
+    /// declares it human. A token from another issuer that names the same
+    /// client and claims a human kind is refused.
+    #[test]
+    fn a_client_is_admitted_only_from_the_issuer_that_declares_it_human() {
+        let admission = OperatorAdmission {
+            declared: vec![(
+                "https://people.example".to_owned(),
+                "status-console".to_owned(),
+            )],
+        };
+        let people = Some("https://people.example");
+        assert!(admission.admits(&caller("status-console", ActorKind::Human, people)));
+        assert!(admission.admits(&caller("status-console", ActorKind::Human, None)));
+        assert!(!admission.admits(&caller(
+            "status-console",
+            ActorKind::Human,
+            Some("https://machines.example")
+        )));
+        assert!(!admission.admits(&caller("status-console", ActorKind::Service, people)));
+        assert!(!admission.admits(&caller("status-console", ActorKind::Agent, people)));
+        assert!(!admission.admits(&caller("other-console", ActorKind::Human, people)));
     }
 }

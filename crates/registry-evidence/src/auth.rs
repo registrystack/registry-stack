@@ -170,8 +170,20 @@ impl AuthenticatedContext {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_test_issuer_namespace(mut self, issuer: Option<&str>) -> Self {
+        self.issuer_namespace = issuer.map(ToOwned::to_owned);
+        self
+    }
+
     pub fn principal(&self) -> &str {
         &self.principal
+    }
+
+    /// The exact issuer that verified the bearer, named only when more than
+    /// one issuer is configured.
+    pub(crate) fn issuer_namespace(&self) -> Option<&str> {
+        self.issuer_namespace.as_deref()
     }
 
     /// The resource the issuer accepted the bearer for, independent of the
