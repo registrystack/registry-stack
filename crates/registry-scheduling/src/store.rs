@@ -1493,6 +1493,7 @@ impl PostgresStore {
                 &[],
             )
             .await?;
+
         let windows = windows
             .iter()
             .map(|row| {
@@ -1500,6 +1501,27 @@ impl PostgresStore {
                     .map_err(|_| StoreError::Corrupt)
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let pool_ids: Vec<String> = pools.iter().map(|pool| pool.get(0)).collect();
+        let parsed_members = members
+            .iter()
+            .map(|member| {
+                Ok((
+                    member.get::<_, String>(1),
+                    registry_scheduling_core::PoolMember {
+                        resource_id: member.get(0),
+                        capabilities: member.get(2),
+                        available: member.get(3),
+                        capacity_units: u32::try_from(member.get::<_, i32>(4))
+                            .map_err(|_| StoreError::Corrupt)?,
+                        availability: member
+                            .get::<_, Option<Value>>(5)
+                            .map(serde_json::from_value)
+                            .transpose()
+                            .map_err(|_| StoreError::Corrupt)?,
+                    },
+                ))
+            })
+            .collect::<Result<Vec<_>, StoreError>>()?;
         let facts = SchedulingFacts {
             locations: locations
                 .iter()
@@ -1508,32 +1530,7 @@ impl PostgresStore {
                     timezone: row.get(1),
                 })
                 .collect(),
-            pools: pools
-                .iter()
-                .map(|pool| {
-                    Ok(registry_scheduling_core::ResourcePool {
-                        id: pool.get(0),
-                        members: members
-                            .iter()
-                            .filter(|member| member.get::<_, String>(1) == pool.get::<_, String>(0))
-                            .map(|member| {
-                                Ok(registry_scheduling_core::PoolMember {
-                                    resource_id: member.get(0),
-                                    capabilities: member.get(2),
-                                    available: member.get(3),
-                                    capacity_units: u32::try_from(member.get::<_, i32>(4))
-                                        .map_err(|_| StoreError::Corrupt)?,
-                                    availability: member
-                                        .get::<_, Option<Value>>(5)
-                                        .map(serde_json::from_value)
-                                        .transpose()
-                                        .map_err(|_| StoreError::Corrupt)?,
-                                })
-                            })
-                            .collect::<Result<Vec<_>, StoreError>>()?,
-                    })
-                })
-                .collect::<Result<Vec<_>, StoreError>>()?,
+            pools: group_pool_members(pool_ids, parsed_members),
             windows,
             exceptions: exceptions
                 .iter()
@@ -1915,6 +1912,33 @@ impl PostgresStore {
             )
             .await?;
         Ok(snapshot_from_rows(rows))
+    }
+
+    /// A read-only batch of window snapshots for availability and explain,
+    /// keyed by window supply identifier. An empty slice returns an empty map
+    /// without touching the database.
+    pub async fn window_snapshots(
+        &self,
+        window_ids: &[String],
+        now: DateTime<Utc>,
+    ) -> Result<HashMap<String, LedgerSnapshot>, StoreError> {
+        if window_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "SELECT claim_id, offering, supply_id, kind, channel, occupied_start, occupied_end, \
+                 units, duplicate_key, hold_expires_at \
+                 FROM scheduling_claims \
+                 WHERE state='active' \
+                   AND (kind='booking' OR (kind='hold' AND hold_expires_at > $2)) \
+                   AND supply_id = ANY($1) \
+                 ORDER BY supply_id, occupied_start",
+                &[&window_ids, &now],
+            )
+            .await?;
+        Ok(snapshots_by_supply(snapshot_from_rows(rows).claims))
     }
 
     /// Mint a hold through the full capacity transaction.
@@ -2971,6 +2995,37 @@ async fn load_claim_allocations(
         });
     }
     Ok(())
+}
+
+fn group_pool_members(
+    pool_ids: Vec<String>,
+    members: Vec<(String, PoolMember)>,
+) -> Vec<registry_scheduling_core::ResourcePool> {
+    let mut by_pool: HashMap<String, Vec<PoolMember>> = HashMap::with_capacity(pool_ids.len());
+    for (pool_id, member) in members {
+        by_pool.entry(pool_id).or_default().push(member);
+    }
+    pool_ids
+        .into_iter()
+        .map(|id| {
+            let members = by_pool.remove(&id).unwrap_or_default();
+            registry_scheduling_core::ResourcePool { id, members }
+        })
+        .collect()
+}
+
+fn snapshots_by_supply(claims: Vec<LedgerClaim>) -> HashMap<String, LedgerSnapshot> {
+    let mut grouped: HashMap<String, Vec<LedgerClaim>> = HashMap::new();
+    for claim in claims {
+        grouped
+            .entry(claim.supply_id.clone())
+            .or_default()
+            .push(claim);
+    }
+    grouped
+        .into_iter()
+        .map(|(supply_id, claims)| (supply_id, LedgerSnapshot { claims }))
+        .collect()
 }
 
 fn snapshot_from_rows(rows: Vec<Row>) -> LedgerSnapshot {
@@ -5543,7 +5598,8 @@ impl CapacityStatements for deadpool_postgres::Transaction<'_> {
                     &claim.occupied_end,
                     &claim.units,
                     &claim.duplicate_key,
-                    &serde_json::to_value(claim.external_references).map_err(|_| StoreError::Corrupt)?,
+                    &serde_json::to_value(claim.external_references)
+                        .map_err(|_| StoreError::Corrupt)?,
                     &claim.hold_expires_at,
                     &claim.revision,
                     &claim.policy_revision,
@@ -5555,7 +5611,9 @@ impl CapacityStatements for deadpool_postgres::Transaction<'_> {
                     &attendee_count,
                     &serde_json::to_value(claim.party_references)
                         .map_err(|_| StoreError::Corrupt)?,
-                    &claim.source_manager.map(|manager| manager.source_issuer.as_str()),
+                    &claim
+                        .source_manager
+                        .map(|manager| manager.source_issuer.as_str()),
                     &claim.source_manager.map(|manager| manager.subject.as_str()),
                 ],
             )
@@ -6066,6 +6124,7 @@ fn driver_config(
     } else {
         tokio_postgres::config::SslMode::Disable
     });
+    registry_platform_postgres::set_socket_defaults(&mut postgres);
     Ok((postgres, verified_tls))
 }
 
@@ -6133,5 +6192,145 @@ mod driver_config_tests {
             ]
         );
         assert!(postgres.get_ports().iter().all(|port| *port == 5433));
+    }
+
+    #[test]
+    fn socket_defaults_are_applied_and_explicit_keepalive_settings_are_preserved() {
+        let config = registry_platform_config::DatabaseConfig {
+            runtime_url_ref: "secret:env/DB_RUNTIME".to_owned(),
+            migration_url_ref: "secret:env/DB_MIGRATION".to_owned(),
+            ca_bundle_ref: None,
+            transport: None,
+        };
+        let (defaulted, _) = driver_config(
+            &config,
+            "postgresql://app@db.example/registry?sslmode=verify-full",
+            None,
+            registry_platform_config::DatabaseMember::RuntimeUrl,
+            &|_| panic!("TLS retains the name"),
+        )
+        .unwrap();
+        assert_eq!(defaulted.get_keepalives_idle(), Duration::from_secs(15));
+        assert_eq!(
+            defaulted.get_keepalives_interval(),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(defaulted.get_keepalives_retries(), Some(3));
+        assert_eq!(
+            defaulted.get_tcp_user_timeout(),
+            Some(&Duration::from_secs(30))
+        );
+
+        let (explicit, _) = driver_config(
+            &config,
+            "postgresql://app@db.example/registry?sslmode=verify-full&keepalives_idle=45&keepalives_interval=10&keepalives_retries=4",
+            None,
+            registry_platform_config::DatabaseMember::RuntimeUrl,
+            &|_| panic!("TLS retains the name"),
+        )
+        .unwrap();
+        assert_eq!(explicit.get_keepalives_idle(), Duration::from_secs(45));
+        assert_eq!(
+            explicit.get_keepalives_interval(),
+            Some(Duration::from_secs(10))
+        );
+        assert_eq!(explicit.get_keepalives_retries(), Some(4));
+        assert_eq!(
+            explicit.get_tcp_user_timeout(),
+            Some(&Duration::from_secs(30))
+        );
+    }
+}
+
+#[cfg(test)]
+mod store_helper_tests {
+    use super::*;
+
+    fn sample_member(resource_id: &str) -> PoolMember {
+        PoolMember {
+            resource_id: resource_id.to_owned(),
+            capabilities: Vec::new(),
+            available: true,
+            capacity_units: 1,
+            availability: None,
+        }
+    }
+
+    #[test]
+    fn group_pool_members_preserves_pool_and_member_order_with_empty_pools() {
+        let pools = group_pool_members(
+            vec![
+                "pool-a".to_owned(),
+                "pool-empty".to_owned(),
+                "pool-b".to_owned(),
+            ],
+            vec![
+                ("pool-a".to_owned(), sample_member("r-1")),
+                ("pool-a".to_owned(), sample_member("r-2")),
+                ("pool-b".to_owned(), sample_member("r-3")),
+                ("orphan".to_owned(), sample_member("r-ignored")),
+            ],
+        );
+        assert_eq!(pools.len(), 3);
+        assert_eq!(pools[0].id, "pool-a");
+        assert_eq!(
+            pools[0]
+                .members
+                .iter()
+                .map(|member| member.resource_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["r-1", "r-2"]
+        );
+        assert_eq!(pools[1].id, "pool-empty");
+        assert!(pools[1].members.is_empty());
+        assert_eq!(pools[2].id, "pool-b");
+        assert_eq!(
+            pools[2]
+                .members
+                .iter()
+                .map(|member| member.resource_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["r-3"]
+        );
+    }
+
+    #[test]
+    fn snapshots_by_supply_groups_claims_by_window_preserving_order() {
+        let now = Utc::now();
+        let make_claim = |id: &str, supply_id: &str, units: u32| LedgerClaim {
+            id: id.to_owned(),
+            offering: "arrival".to_owned(),
+            supply_id: supply_id.to_owned(),
+            kind: LedgerKind::Booking,
+            channel: None,
+            start: now,
+            end: now + TimeDelta::minutes(30),
+            units,
+            duplicate_key: None,
+            expires_at: None,
+        };
+        let grouped = snapshots_by_supply(vec![
+            make_claim("c-1", "w-1", 2),
+            make_claim("c-2", "w-1", 1),
+            make_claim("c-3", "w-2", 4),
+        ]);
+        assert_eq!(grouped.len(), 2);
+        assert_eq!(
+            grouped["w-1"]
+                .claims
+                .iter()
+                .map(|claim| claim.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["c-1", "c-2"]
+        );
+        assert_eq!(
+            grouped["w-2"]
+                .claims
+                .iter()
+                .map(|claim| claim.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["c-3"]
+        );
+        assert!(snapshots_by_supply(Vec::new()).is_empty());
     }
 }
