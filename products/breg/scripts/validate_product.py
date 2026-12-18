@@ -212,6 +212,7 @@ POSTGRES_TEST_COMMANDS = (
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_statistics",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_statistics_http",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_statistics_stock",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_statistics_geography",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_statistics_byte_limits",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_statistics_first_period",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_statistics_history",

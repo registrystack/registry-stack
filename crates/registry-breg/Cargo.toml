@@ -658,6 +658,11 @@ path = "tests/postgres_statistics_first_period.rs"
 required-features = ["postgres-test"]
 
 [[test]]
+name = "postgres_statistics_geography"
+path = "tests/postgres_statistics_geography.rs"
+required-features = ["postgres-test"]
+
+[[test]]
 name = "postgres_statistics_history"
 path = "tests/postgres_statistics_history.rs"
 required-features = ["postgres-test", "tooling"]

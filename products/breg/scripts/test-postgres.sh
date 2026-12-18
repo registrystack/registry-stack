@@ -154,6 +154,7 @@ postgres_targets=(
   postgres_statistics
   postgres_statistics_http
   postgres_statistics_stock
+  postgres_statistics_geography
   postgres_statistics_byte_limits
   postgres_statistics_first_period
   postgres_statistics_history
