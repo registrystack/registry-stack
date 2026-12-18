@@ -732,6 +732,22 @@ the reviewer on an administrator route and the BReg-only citizen on a staff
 route, and checks browser requests for Authorization headers. A separate
 administrator staffs the queue and a machine client seeds the synthetic work.
 
+The `casework` run also follows one signed call across three logs. Before
+export, the runner adds a test function, `open-business-review`, to its
+disposable preview copy. It is a fixture of this recipe, not part of the
+shipped bundle: `register-business`, the preview example and the
+`declarationDigest` in [session.yaml](session.yaml) stay as they are. The
+function reads one business Record as the registrar who called, then opens a
+Casework Review request under the service role `intake`, whose only grant is
+Casework's `requester` profile. Session returns the call's identifier as the
+`registry-call-id` answer header. That value is the `callId` of the call's
+`function-admit` and `function-swap` entries in `session/audit/audit.jsonl`,
+and the `record.traceId` of entries in `breg/audit/audit.jsonl` and
+`casework/audit/audit.jsonl`. Search the three files for it to see everything
+the call did. The identifier only joins entries: a call that sends another
+call's identifier as `registry-call-id` or `traceparent` still gets a fresh
+one, and no entry gains the old one.
+
 The optional local claim proof adds the disposable OIDC provider defined in
 `tests/claim-provider.mjs`. Its two synthetic subjects sign in through the
 Session callback. ThunderID exchanges their ID tokens for the BReg audience.

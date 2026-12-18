@@ -345,6 +345,10 @@ else
   archive="$scratch/$archive"
 fi
 node "$recipe/tests/claim-config.mjs" "$yaml" "$preview" "${claim_args[@]}"
+if [[ "$profile" == casework ]]; then
+  # One function reads a business Record and opens a Casework Review request in one signed call.
+  node "$recipe/tests/stage-casework-preview.mjs" "$yaml" "$preview"
+fi
 if [[ "$profile" == coordinator ]]; then
   node "$recipe/coordinator/prepare-service.mjs" "$preview" "$yaml"
 fi
@@ -558,22 +562,30 @@ fi
 if "$claim"; then identity_extra+=(--session-runtime-config "$REFERENCE_CONFIG/session.yaml"); fi
 generated="$scratch/identity"
 "$rstack" identity generate thunderid --deployment "$REFERENCE_CONFIG/identity-deployment.yaml" --breg-project "$preview/project" --breg-runtime-config "$REFERENCE_CONFIG/breg/identity-runtime.yaml" --breg-production --expected-issuer https://identity.reference.test:9443 "${identity_extra[@]}" --output "$generated"
-node --input-type=module - "$yaml" "$REFERENCE_CONFIG" "$generated" "$profile" <<'JS'
+node --input-type=module - "$yaml" "$REFERENCE_CONFIG" "$generated" "$profile" "$recipe" <<'JS'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-const [yaml, config, generated, profile] = process.argv.slice(2)
+const [yaml, config, generated, profile, recipe] = process.argv.slice(2)
 const { parse, stringify } = await import(pathToFileURL(yaml))
+const { intakeClient, intakeProducer } = await import(pathToFileURL(join(recipe, 'tests/stage-casework-preview.mjs')))
 const read = async path => parse(await readFile(path, 'utf8'))
 if (profile === 'casework') {
   const policyPath = join(config, 'casework/project/casework.yaml')
   const policy = await read(policyPath)
   const receipt = await read(join(generated, 'identity-receipt.json'))
-  const producer = receipt.clients['casework-fixture-requester']
-  if (producer?.kind !== 'machine' || typeof producer.sub !== 'string' || !producer.sub) {
-    throw new Error('The identity generator did not bind the synthetic Casework producer.')
+  const machine = (id, producer) => {
+    const client = receipt.clients[id]
+    if (client?.kind !== 'machine' || typeof client.sub !== 'string' || !client.sub) {
+      throw new Error(`The identity generator did not bind the ${producer}.`)
+    }
+    return client.sub
   }
-  policy.trustedProducers.requester.subject = producer.sub
+  policy.trustedProducers.requester.subject = machine('casework-fixture-requester', 'synthetic Casework producer')
+  // Casework trusts the review function's generated intake client as the business intake producer.
+  if (policy.trustedProducers[intakeProducer]) {
+    policy.trustedProducers[intakeProducer].subject = machine(intakeClient, 'review function\'s intake client')
+  }
   await writeFile(policyPath, stringify(policy))
 }
 JS
@@ -596,7 +608,7 @@ const value = claimFunctionIdentity(JSON.parse(await readFile(receipt, 'utf8')),
 await writeFile(output, JSON.stringify(value), { mode: 0o600, flag: 'wx' })
 JS
 fi
-if [[ "$profile" == breg ]]; then
+if [[ "$profile" == breg || "$profile" == casework ]]; then
   session_file="$REFERENCE_CONFIG/session.yaml"
   "$rstack" service session-functions --service "$preview/service.yaml" --session "$session_file" \
     --identity "$function_identity" >"$scratch/timed-functions.yaml"
@@ -610,9 +622,15 @@ runtime.functions = parse(readFileSync(functions, 'utf8')).functions
 writeFileSync(session, stringify(runtime))
 JS
 fi
-if [[ "$profile" == breg || "$profile" == coordinator ]]; then
+if [[ "$profile" == breg || "$profile" == casework || "$profile" == coordinator ]]; then
   "$rstack" service session-functions --service "$preview/service.yaml" --session "$session_file" \
     --identity "$function_identity" --check
+fi
+if [[ "$profile" == casework ]]; then
+  # Session signs the intake role's token requests with the generated client key.
+  session_keys=("$generated/secrets/session/"*.jwk)
+  [[ ${#session_keys[@]} == 1 && -f "${session_keys[0]}" ]] || refuse 'Expected exactly the intake client signing key.'
+  install -m 0600 "${session_keys[@]}" "$REFERENCE_CONFIG/session/secrets/"
 fi
 if "$claim"; then
   # The exchange receipt binds the byte-for-byte serving Session runtime.
@@ -883,6 +901,17 @@ REFERENCE_JOURNAL_PROOF="$mounted_journal" node "$recipe/tests/door-proof.mjs" "
 jq -ces 'select(length == 1) | .[0] | select(type == "object" and .doors == "proved") |
   {registrationReplay,codeOnlyRollout,functionTimeouts,hostFailure,journalRecovery}' "$scratch/door-proof.json" >&2 2>/dev/null ||
   refuse 'Expected one successful call pass door proof.'
+if [[ "$profile" == casework ]]; then
+  phase 'follow one call across the Session, BReg and Casework logs'
+  node "$recipe/tests/review-trace.mjs" "$REFERENCE_CONFIG" "$REFERENCE_CONFIG/browser-passwords" \
+    "${app_mapping##*:}" "${issuer_mapping##*:}" "${compose[@]:1}" >"$scratch/review-trace.json" || {
+    status=$?
+    printf 'The review trace journey failed (exit %d).\n' "$status" >&2
+    exit "$status"
+  }
+  jq -ces 'select(length == 1) | .[0]' "$scratch/review-trace.json" >&2 ||
+    refuse 'Expected one successful review trace journey.'
+fi
 coordinator_receipt=()
 if [[ "$profile" == coordinator ]]; then
   coordinator_receipt=(--slurpfile coordinator "$scratch/coordinator-receipt.json")

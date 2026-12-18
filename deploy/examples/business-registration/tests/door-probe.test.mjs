@@ -6,7 +6,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { addressOptions, answer, cookieLines, doorChecks, reach, reviewChecks } from './door-probe.mjs'
-import { traceJoin } from './trace-join.mjs'
+import { callSwaps, traceJoin } from './trace-join.mjs'
 
 const pass = 'rsp1_abcdefgh_' + 'A'.repeat(43)
 const digests = { declarationDigest: 'd'.repeat(64), bundleDigest: 'b'.repeat(64) }
@@ -172,4 +172,25 @@ test('the trace join finds the returned call ID in Session and as the BReg trace
   // An unfinished final line is skipped, as the journal reader skips it.
   assert.deepEqual(traceJoin(callId, { session, breg: breg + '{"schema":"synth' }).breg, 1)
   assert.throws(() => traceJoin('not-a-call-id', { session, breg }), /32 lowercase hex/u)
+})
+
+// The review journey's call reaches BReg as the registrar and Casework as the intake role.
+test('the trace join finds a call that also reached Casework, and names each swap\'s authority', () => {
+  const callId = 'c'.repeat(32)
+  const other = 'd'.repeat(32)
+  const lines = records => records.map(record => JSON.stringify({ schema: 'synthetic/v1', record })).join('\n') + '\n'
+  const session = lines([
+    { action: 'function-admit', outcome: 'ok', callId },
+    { action: 'function-swap', outcome: 'ok', callId, product: 'breg', authority: 'caller' },
+    { action: 'function-swap', outcome: 'ok', callId, product: 'casework', authority: 'service', serviceRole: 'intake' },
+    { action: 'function-swap', outcome: 'refused', callId, product: 'casework', authority: 'caller' },
+    { action: 'function-swap', outcome: 'ok', callId: other, product: 'breg', authority: 'caller' },
+  ])
+  const breg = lines([{ phase: 'attempt', traceId: callId }])
+  const casework = lines([{ event: 'review-request-created', traceId: callId }, { event: 'x', traceId: other }])
+  assert.deepEqual(traceJoin(callId, { session, breg, casework }),
+    { session: ['function-admit', 'function-swap'], breg: 1, casework: 1 })
+  assert.throws(() => traceJoin(callId, { session, breg, casework: lines([{ event: 'x', traceId: other }]) }),
+    /Casework audit holds no entry with the call's trace ID/u)
+  assert.deepEqual(callSwaps(callId, session), ['breg caller', 'casework service intake'])
 })
