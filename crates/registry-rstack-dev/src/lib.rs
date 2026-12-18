@@ -915,8 +915,6 @@ fn error_report(error: &anyhow::Error) -> (Value, u8) {
     (report, code)
 }
 
-/// The substitution a multi-actor preview makes for development.
-const PREVIEW_ACTOR_SUBSTITUTION: &str = "per-actor gateway origin (development)";
 const PREVIEW_CONNECTION_SUBSTITUTION: &str =
     "direct function connections in the developer network (development)";
 const PREVIEW_SANDBOX_SUBSTITUTION: &str =
@@ -927,14 +925,6 @@ fn add_substitution(report: &mut Value, description: &str) {
         Some(substitutions) => substitutions.push(json!(description)),
         None => report["substitutions"] = json!([description]),
     }
-}
-
-/// Report each actor's origin and append the development substitution: one
-/// gateway origin per actor, over the same page bytes, stands in for one
-/// origin with sign-in.
-fn add_preview_actors(report: &mut Value, actors: &BTreeMap<String, String>) {
-    report["previewActors"] = json!(actors);
-    add_substitution(report, PREVIEW_ACTOR_SUBSTITUTION);
 }
 
 fn add_preview_sandbox_notice(root: &Path, report: &mut Value) -> Result<()> {
@@ -1252,9 +1242,6 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
             writeln!(output, "  Sign-in failure at {phase} ({log})")?;
         }
     }
-    if let Some(notice) = report["previewSignInNotice"].as_str() {
-        writeln!(output, "  {notice}")?;
-    }
     if let Some(projects) = report["bregClientDeclarations"].as_object() {
         let clients = projects
             .iter()
@@ -1277,13 +1264,6 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
             })
             .collect::<Vec<_>>();
         writeln!(output, "  Scope-free BReg clients {}", clients.join(", "))?;
-    }
-    for (name, origin) in report["previewActors"].as_object().into_iter().flatten() {
-        writeln!(
-            output,
-            "  Actor {name} {}",
-            origin.as_str().unwrap_or_default()
-        )?;
     }
     for substitution in report["substitutions"].as_array().into_iter().flatten() {
         writeln!(
@@ -2283,7 +2263,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
     if issuer_listener.is_some() {
         write_private(&root.join("input.json"), &capture_input(&input)?)?;
     }
-    if input.session_binary.is_none() && (input.plan.runs_evidence() || input.preview.is_some()) {
+    if input.session_binary.is_none() && input.plan.runs_evidence() {
         if let Some(listener) = issuer_listener.take() {
             products.hold_issuer_listener(listener);
         }
@@ -2301,7 +2281,6 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         .as_ref()
         .map(|_| root.join("application-preview"));
     let mut preview_signer = None;
-    let mut preview_actors = None;
     let mut function_reload = None;
     let prepared = catch_startup(|| {
         function_reload = reload::Watcher::start(root, &input)?;
@@ -2456,8 +2435,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             let authorization =
                 products.preview_authorization(&issuer, clock()? + input.ttl_seconds)?;
             let prepared = products.prepare_application(&urls, Some((artifact, &authorization)))?;
-            let running = products.start_session_preview(prepared, &urls)?;
-            Some((authorization, running))
+            Some(products.start_session_preview(prepared, &urls)?)
         } else {
             None
         };
@@ -2494,10 +2472,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                         journey,
                         early_preview
                             .as_ref()
-                            .map(|(authorization, _)| authorization),
-                        early_preview
-                            .as_ref()
-                            .map(|(_, running)| running.origin.as_str()),
+                            .map(|running| running.origin.as_str()),
                     )
                     .context("cannot run the journey")?,
             )?;
@@ -2538,18 +2513,14 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                 .preview
                 .as_ref()
                 .context("missing preview page")?;
-            let products::RunningPreview { origin, actors } = match early_preview {
-                Some((_, running)) => running,
+            let products::RunningPreview { origin } = match early_preview {
+                Some(running) => running,
                 None => {
                     let authorization =
                         products.preview_authorization(&issuer, clock()? + input.ttl_seconds)?;
-                    if input.session_binary.is_some() {
-                        let prepared = products
-                            .prepare_application(&urls, Some((artifact, &authorization)))?;
-                        products.start_session_preview(prepared, &urls)?
-                    } else {
-                        products.start_preview_application(&urls, artifact, &authorization)?
-                    }
+                    let prepared =
+                        products.prepare_application(&urls, Some((artifact, &authorization)))?;
+                    products.start_session_preview(prepared, &urls)?
                 }
             };
             let page = &preview.page;
@@ -2558,16 +2529,10 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             if input.public_origin.is_some() {
                 preview_upstream = Some(origin);
             }
-            preview_actors = (!actors.is_empty()).then(|| {
-                actors
-                    .iter()
-                    .map(|(name, origin)| (name.clone(), format!("{origin}{page}")))
-                    .collect::<BTreeMap<_, _>>()
-            });
-            if input.session_binary.is_none()
-                || input.preview.as_ref().is_some_and(|build| {
-                    build.plan.local_service_authorities(true).next().is_some()
-                })
+            if input
+                .preview
+                .as_ref()
+                .is_some_and(|build| build.plan.local_service_authorities(true).next().is_some())
             {
                 preview_signer = Some(issuer);
             }
@@ -2638,9 +2603,6 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             report["previewUpstream"] = json!(upstream);
         }
         products.report_client_credentials(&mut report, expires_at);
-        if let Some(actors) = &preview_actors {
-            add_preview_actors(&mut report, actors);
-        }
         if input.session_binary.is_some() {
             let preview = input
                 .plan
@@ -2648,10 +2610,6 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                 .as_ref()
                 .context("missing preview people")?;
             report["signInAs"] = json!(preview.browser_actors(&input.plan).collect::<Vec<_>>());
-        } else if input.preview_review_source.is_some() {
-            report["previewSignInNotice"] = json!(
-                "This preview uses actor addresses because Casework reads live BReg context."
-            );
         }
         if input
             .preview
@@ -4571,46 +4529,6 @@ mod tests {
         let text = String::from_utf8(output).unwrap();
         assert!(text.contains("Issuer http://127.0.0.1:4200"), "{text}");
         assert!(text.contains("Application http://127.0.0.1:4201"), "{text}");
-    }
-
-    #[test]
-    fn preview_actors_append_the_development_substitution_and_print_each_origin() {
-        let mut report = json!({
-            "run_id": RUN_ID, "status": "ready",
-            "application": "http://127.0.0.1:4201/",
-            "substitutions": ["earlier substitution"],
-        });
-        add_preview_actors(
-            &mut report,
-            &BTreeMap::from([
-                ("applicant".to_owned(), "http://127.0.0.1:4201/".to_owned()),
-                ("officer".to_owned(), "http://127.0.0.1:4202/".to_owned()),
-            ]),
-        );
-        assert_eq!(
-            report["substitutions"],
-            json!(["earlier substitution", PREVIEW_ACTOR_SUBSTITUTION])
-        );
-        assert_eq!(
-            report["previewActors"],
-            json!({"applicant": "http://127.0.0.1:4201/", "officer": "http://127.0.0.1:4202/"})
-        );
-        let mut output = Vec::new();
-        emit(&mut output, &report, false).unwrap();
-        let text = String::from_utf8(output).unwrap();
-        assert!(
-            text.contains("  Actor applicant http://127.0.0.1:4201/\n"),
-            "{text}"
-        );
-        assert!(
-            text.contains("  Actor officer http://127.0.0.1:4202/\n"),
-            "{text}"
-        );
-        assert!(
-            text.contains("  Substitution earlier substitution\n")
-                && text.contains("  Substitution per-actor gateway origin (development)\n"),
-            "{text}"
-        );
     }
 
     #[test]

@@ -2089,20 +2089,6 @@ test('direct Session product calls carry allowed Session context headers on norm
   assert.deepEqual(contextHeadersOf(product.calls[4].headers), ['stub-txn-marker', 'stub-party-marker', null])
   assert.equal(product.calls[4].headers['x-checked-extra'], undefined)
 
-  // Without Session, caller-sent context headers never reach the product.
-  const noSessionGateway = await startPreviewGateway({
-    origin: null, port: 0, productId: 'permits', breg: product.origin, profile: 'permit-applicant',
-    authorization: () => 'Bearer local-preview-marker',
-    generations: { current: () => ({ id: 1, staticFiles }) },
-    preview: { page: '/', functions: [], breg: { get: ['/v1/records/permits'] } },
-  })
-  t.after(() => noSessionGateway.close())
-  assert.equal((await fetch(noSessionGateway.origin + '/registry/permits/v1/records/permits', {
-    headers: { 'registry-client': 'page', ...callerContextMarkers },
-  })).status, 200)
-  assert.equal(product.calls.length, 6)
-  assert.deepEqual(contextHeadersOf(product.calls[5].headers), [null, null, null])
-
   await t.test('direct preview preserves BReg parties pagination without adding accessProfile', async () => {
     mode = 'ordinary'
     const before = product.calls.length
@@ -2200,23 +2186,6 @@ test('call context headers never reach function hosts, public functions, or prod
   assert.deepEqual(contextHeadersOf(host.calls[0].headers), [null, null, null])
   assert.deepEqual(contextHeadersOf(host.calls[1].headers), [null, null, null])
 
-  // No-session preview function calls also drop caller context headers before the host.
-  const localGateway = await startPreviewGateway({
-    origin: null, port: 0, productId: 'permits', breg: host.origin, profile: 'permit-applicant',
-    authorization: () => 'Bearer local-preview-marker',
-    application: host.origin, publicDirectory: root,
-    person: { subject: 'applicant-subject', issuer: 'http://issuer.example', signInKind: 'preview' },
-    preview: { page: '/', functions: ['who'], breg: {} },
-    functionProducts: { who: ['permits'] }, declarationDigest: 'd'.repeat(64),
-  })
-  t.after(() => localGateway.close())
-  const localFn = await fetch(localGateway.origin + '/api/functions/who', {
-    headers: { origin: localGateway.origin, 'registry-client': 'page', ...callerContextMarkers },
-  })
-  assert.equal(localFn.status, 204)
-  assert.equal(host.calls.length, 3)
-  assert.deepEqual(contextHeadersOf(host.calls[2].headers), [null, null, null])
-
   // Product-unrelated routes (/session/me, static page, events, dev UI) never forward or echo context headers.
   const me = await fetch(gateway.origin + '/session/me', { headers: { cookie: sessionCookie, ...callerContextMarkers } })
   assert.equal(me.status, 200)
@@ -2247,7 +2216,7 @@ test('call context headers never reach function hosts, public functions, or prod
   assert.equal((await fetch(liveGateway.origin + '/', { headers: { cookie: sessionCookie, ...callerContextMarkers } })).status, 200)
   assert.equal(devUi.calls.length, 1)
   assert.deepEqual(contextHeadersOf(devUi.calls[0].headers), [null, null, null])
-  assert.equal(host.calls.length, 3)
+  assert.equal(host.calls.length, 2)
 })
 
 test('Session-backed private page functions refuse caller context headers before actor lookup', async t => {
@@ -2391,13 +2360,13 @@ test('machine and Coordinator functions refuse caller context headers with 401 B
   }
   const logs = []
   const gateway = await startPreviewGateway({
-    origin: null, port: 0, productId: 'permits', breg: host.origin, profile: 'permit-applicant',
-    authorization: () => 'Bearer local-preview-marker',
+    origin: null, port: 0, productId: 'permits', breg: host.origin,
     application: host.origin, publicDirectory: root,
     passes,
     log: line => logs.push(line),
-    person: { subject: 'applicant-subject', issuer: 'http://issuer.example', signInKind: 'preview' },
-    preview: { page: '/', functions: ['draft'], coordinatorFunctions: ['workflow'], breg: {} },
+    // Machine and Coordinator calls never ask Session.
+    session: { check: () => assert.fail('A machine call must not reach Session.') },
+    preview: { page: '/', functions: ['draft'], coordinatorFunctions: ['workflow'], actor: 'applicant', breg: {} },
     machine: {
       issuer, audience, jwk: publicKey.export({ format: 'jwk' }),
       functions: {

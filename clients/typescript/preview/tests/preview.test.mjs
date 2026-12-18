@@ -9,18 +9,94 @@ import { createServer, request } from 'node:http'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { functionHostAuthorizer, maxRequestBodySize, startFunctionHost } from '../host.mjs'
-import { actorGatewayOptions, collectStaticFiles, compileRoutes, previewPolicy, startPreviewGateway } from '../gateway.mjs'
+import { collectStaticFiles, compileRoutes, previewPolicy, startPreviewGateway } from '../gateway.mjs'
 import {
-  configEnvironment, configure, functionPerson, functionProducts, healthPath, machineFunctions,
+  configEnvironment, configure, functionProducts, healthPath, machineFunctions,
   manifestFunctionLimits, prepareRuntimeConfig, readFunctionConnections, readHostKey,
 } from '../config.mjs'
 import { functionDiagnosticScrubber } from '../log.mjs'
 import { buildPreview, generationError, generatorArguments, previewManifest } from '../build.mjs'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 
 // The person a gateway names for a page function call, and the caller kind of a call's caller header.
 const pagePerson = { subject: 'holder-subject', issuer: 'https://issuer.example', signInKind: 'holder' }
 const callerVia = value => value == null ? value : JSON.parse(Buffer.from(value, 'base64url').toString('utf8')).via
+// The call headers Session adds when it admits a page function call.
+function pageCallHeaders(person = pagePerson, timeout = 10_000) {
+  const callId = randomBytes(16).toString('hex')
+  return {
+    'registry-call-pass': 'rsp1_preview2_' + randomBytes(32).toString('base64url'),
+    'registry-call-id': callId,
+    'registry-call-timeout': String(timeout),
+    'registry-call-caller': Buffer.from(JSON.stringify({ kind: 'person', via: 'page', person: { ...person, claims: {} } }))
+      .toString('base64url'),
+    traceparent: '00-' + callId + '-' + '1'.repeat(16) + '-01',
+  }
+}
+
+// A Session test double for one signed-in actor. A product route gets the
+// credential Session would swap in, and a page function call gets a pass.
+function signedIn(actor, { profile = null, authorization = () => 'Bearer synthetic.actor.token' } = {}) {
+  return {
+    async check({ target }) {
+      const headers = target.startsWith('/api/functions/') ? pageCallHeaders() : { authorization: await authorization(target) }
+      return { kind: 'allow', headers: new Headers(headers) }
+    },
+    accessActor: (_headers, productId) => ({ actor, profile: typeof profile === 'function' ? profile(productId) : profile }),
+    actor: async () => ({ kind: 'actor', actor }),
+    release: async () => true,
+    extendStreamPass() {},
+  }
+}
+
+// A Session peer on the public, check and pass check listeners a run file
+// names. It allows every check for the signed-in actor, admits a page function
+// call for the person with a fresh pass and the function's timeout, and
+// releases any pass.
+async function sessionPeer(t, actor, { person = pagePerson, timeouts = {} } = {}) {
+  const calls = []
+  const handle = (request, response) => {
+    calls.push(request.method + ' ' + request.url)
+    if (request.url === '/session/me') {
+      response.writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ signIn: 'preview', claims: { rstack_dev_actor: actor } }))
+      return
+    }
+    if (request.method === 'DELETE') {
+      response.writeHead(204).end()
+      return
+    }
+    response.writeHead(200, {
+      'x-envoy-auth-headers-to-remove': 'cookie',
+      ...(request.url.startsWith('/check/api/functions/')
+        && pageCallHeaders(person, timeouts[request.url.split('/')[4].split('?')[0]] ?? 10_000)),
+    }).end()
+  }
+  const origins = []
+  for (let index = 0; index < 3; index++) {
+    const server = createServer(handle)
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    t.after(() => new Promise(resolve => server.close(resolve)))
+    origins.push('http://127.0.0.1:' + server.address().port)
+  }
+  const [publicOrigin, checkOrigin, passCheckOrigin] = origins
+  return { calls, publicOrigin, checkOrigin, passCheckOrigin }
+}
+
+// Session listeners a run file names when no test calls through them.
+const unusedSession = {
+  publicOrigin: 'http://127.0.0.1:45691', checkOrigin: 'http://127.0.0.1:45692', passCheckOrigin: 'http://127.0.0.1:45693',
+}
+
+// The Session a single-actor run file names: its listeners, with the pass
+// check listener only for page functions, and the primary product.
+const runSession = (listeners, actor, productId, origin, { functions = false } = {}) => ({
+  publicOrigin: listeners.publicOrigin, checkOrigin: listeners.checkOrigin,
+  ...(functions && { passCheckOrigin: listeners.passCheckOrigin }),
+  actorProfiles: { [actor]: null },
+  products: { [productId]: { origin, actorProfiles: { [actor]: null } } },
+})
+
 // A function as the plan lists it for the bundle manifest, with the default limits.
 const manifestItem = id => ({
   id, entry: 'functions/' + id + '.mjs', secrets: [], timeoutSeconds: 10, bodyBytes: 1048576, concurrency: { perCaller: 8, total: 32 },
@@ -228,7 +304,7 @@ test('build stages a page-only preview without any function sources or bundles',
       product: { id: 'licenses', member: 'licenses', project: root, profile: 'holder' },
       ui: { project: ui, output: join(ui, 'dist') },
       functions: {},
-      preview: { page: '/', breg: {}, functions: [] },
+      preview: { page: '/', actor: 'holder', breg: {}, functions: [] },
     }, artifact)
   } finally {
     process.execPath = execPath
@@ -249,14 +325,16 @@ test('build stages a page-only preview without any function sources or bundles',
   await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve))
   const port = reservation.address().port
   const origin = 'http://127.0.0.1:' + port
-  const authorizationFile = join(root, 'authorization')
   const runFile = join(root, 'application-run.json')
   const configFile = join(root, 'config.json')
-  await writeFile(authorizationFile, 'Authorization: Bearer synthetic.actor.token\n', { mode: 0o600 })
+  const peer = await sessionPeer(t, 'holder')
   await writeFile(runFile, JSON.stringify({
     schema: 'registry-stack.local-service-preview/v1', runId: 'fixture-run', origin, port, insecureLocal: true,
     breg: { baseUrl: 'http://127.0.0.1:34567', audience: manifest.product.audience },
-    preview: { productId: 'licenses', profile: 'holder', declarationDigest: manifest.declarationDigest, authorizationFile },
+    preview: {
+      productId: 'licenses', profile: 'holder', declarationDigest: manifest.declarationDigest,
+      session: runSession(peer, 'holder', 'licenses', 'http://127.0.0.1:34567'),
+    },
   }))
   const prepared = await configure({ artifact: manifest, deployment: file, runFile })
   await writeFile(configFile, JSON.stringify(prepared))
@@ -277,6 +355,7 @@ test('build stages a page-only preview without any function sources or bundles',
     }
     assert.ok(response?.ok, stderr)
     assert.match(await response.text(), /app\.js/u)
+    assert.ok(peer.calls.includes('GET /check/'), peer.calls.join('\n'))
     await assert.rejects(stat(join(root, 'function-sandbox.json')), { code: 'ENOENT' })
   } finally {
     runner.kill()
@@ -293,14 +372,15 @@ test('prepare requires a host for Coordinator-only functions and omits it for fu
   const artifact = {
     declarationDigest,
     product: { id: 'licenses', member: 'licenses', audience: 'urn:preview', profile: 'holder' },
-    preview: { page: '/', breg: {}, functions: [] },
+    preview: { page: '/', actor: 'holder', breg: {}, functions: [] },
   }
   const run = {
     schema: 'registry-stack.local-service-preview/v1',
     runId: 'fixture-run', origin: 'http://127.0.0.1:23456', port: 23456, insecureLocal: true,
     breg: { baseUrl: 'http://127.0.0.1:34567', audience: 'urn:preview' },
     preview: {
-      productId: 'licenses', profile: 'holder', declarationDigest, authorizationFile: join(root, 'authorization'),
+      productId: 'licenses', profile: 'holder', declarationDigest,
+      session: runSession(unusedSession, 'holder', 'licenses', 'http://127.0.0.1:34567'),
     },
   }
   const config = await prepareRuntimeConfig({ artifact, deployment, run })
@@ -320,23 +400,21 @@ test('prepare binds the run to the declaration, product, audience and loopback a
   const root = await mkdtemp(join(tmpdir(), 'registry-preview-test-'))
   t.after(() => rm(root, { recursive: true }))
   const deployment = join(root, 'service.yaml')
-  const authorizationFile = join(root, 'authorization')
   await writeFile(deployment, 'service declaration')
-  await writeFile(authorizationFile, 'Authorization: Bearer synthetic.actor.token\n', { mode: 0o600 })
   const keyFile = join(root, 'function-host-key')
   const declarationDigest = createHash('sha256').update('service declaration').digest('hex')
   const artifact = {
     declarationDigest,
     product: { id: 'licenses', member: 'licenses', audience: 'urn:preview', profile: 'holder' },
-    preview: { page: '/', functions: ['renew'], breg: {} },
+    preview: { page: '/', actor: 'holder', functions: ['renew'], breg: {} },
   }
   const run = {
     schema: 'registry-stack.local-service-preview/v1',
     runId: 'fixture-run', origin: 'http://127.0.0.1:23456', port: 23456, insecureLocal: true,
     breg: { baseUrl: 'http://127.0.0.1:34567', audience: 'urn:preview' },
     preview: {
-      productId: 'licenses', profile: 'holder', authorizationFile, declarationDigest,
-      functionHost: { port: 45678, keyFile },
+      productId: 'licenses', profile: 'holder', declarationDigest, functionHost: { port: 45678, keyFile },
+      session: runSession(unusedSession, 'holder', 'licenses', 'http://127.0.0.1:34567', { functions: true }),
     },
   }
   const valid = await prepareRuntimeConfig({ artifact, deployment, run })
@@ -513,12 +591,11 @@ test('prepare accepts one checked Session gateway and exact authored actor profi
   await assert.rejects(configureRun(mixed, {
     ...withCredentials, preview: { ...withCredentials.preview, session: preparedFunction.preview.session },
   }), /Session.*service product/u)
-  const legacyArtifact = { ...serviceArtifact, preview: { ...serviceArtifact.preview, actor: 'applicant', actors: undefined } }
-  const legacy = { ...withCredentials, preview: { ...withCredentials.preview, session: undefined, authorizationFile } }
-  await configureRun(legacyArtifact, legacy)
-  await assert.rejects(configureRun(legacyArtifact, {
-    ...legacy, preview: { ...legacy.preview, functionServiceCredentials: undefined },
-  }), /credential for each declared service role and product/u)
+  // Every browser preview is Session-backed: a run without Session is refused.
+  const sessionless = { ...artifact.preview, actor: 'applicant', actors: undefined }
+  await assert.rejects(configureRun({ ...serviceArtifact, preview: { ...serviceArtifact.preview, ...sessionless } }, {
+    ...withCredentials, preview: { ...withCredentials.preview, session: undefined, authorizationFile },
+  }), { message: 'The preview needs Registry Session.' })
 })
 
 test('prepare requires Session with distinct webhook and pass check listeners for served webhook functions', async t => {
@@ -556,7 +633,7 @@ test('prepare requires Session with distinct webhook and pass check listeners fo
   assert.equal(prepared.preview.session.passCheckOrigin, session.passCheckOrigin)
   await assert.rejects(prepare({ session: undefined, authorizationFile: join(root, 'authorization') }, {
     ...artifact, preview: { ...artifact.preview, actors: undefined, actor: 'applicant' },
-  }), { message: 'A preview that serves webhook functions needs Registry Session.' })
+  }), { message: 'The preview needs Registry Session.' })
   await assert.rejects(prepare({ session: { ...session, webhookCheckOrigin: undefined } }),
     { message: 'The Session preview needs its webhook check listener for webhook functions.' })
   await assert.rejects(prepare({ session: { ...session, passCheckOrigin: undefined } }),
@@ -696,8 +773,8 @@ test('the preview gateway serves fonts and refuses unknown built assets', async 
     await writeFile(join(root, name), name)
   }
   const gateway = await startPreviewGateway({
-    port: 0, productId: 'registry', profile: null, breg: 'http://127.0.0.1:8000',
-    publicDirectory: root, preview: { page: '/', functions: [], breg: {} },
+    port: 0, productId: 'registry', breg: 'http://127.0.0.1:8000', session: signedIn('reader'),
+    publicDirectory: root, preview: { page: '/', functions: [], actor: 'reader', breg: {} },
   })
   t.after(gateway.close)
   for (const [name, type] of assets) {
@@ -768,8 +845,8 @@ test('built pages expose only the accepted generation through the protected relo
   await writeFile(join(root, 'index.html'), '<p>First</p>')
   let active = { id: 1, staticFiles: page('<p>First</p>') }
   const gateway = await startPreviewGateway({
-    port: 0, productId: 'registry', profile: null, breg: 'http://127.0.0.1:8000',
-    preview: { page: '/', functions: [], breg: {} },
+    port: 0, productId: 'registry', breg: 'http://127.0.0.1:8000', session: signedIn('reader'),
+    preview: { page: '/', functions: [], actor: 'reader', breg: {} },
     publicDirectory: root, generations: { current: () => active }, reloadPage: true,
   })
   t.after(gateway.close)
@@ -805,7 +882,7 @@ test('static output preserves its allowlist and aggregate byte limit', async t =
   await assert.rejects(collectStaticFiles(root), /exceeds 32 MiB/u)
 })
 
-test('gateway permits exact paths and sends a function a call pass, never the actor credential', async (t) => {
+test("gateway permits exact paths and sends a function a call pass, never the person's credential", async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'registry-preview-test-'))
   t.after(() => rm(root, { recursive: true }))
   const publicDirectory = join(root, 'public')
@@ -842,12 +919,13 @@ test('gateway permits exact paths and sends a function a call pass, never the ac
   await new Promise(resolve => product.listen(0, '127.0.0.1', resolve))
   t.after(() => new Promise(resolve => product.close(resolve)))
   const gateway = await startPreviewGateway({
-    origin: null, port: 0, productId: 'licenses', profile: 'holder',
+    origin: null, port: 0, productId: 'licenses',
     breg: 'http://127.0.0.1:' + product.address().port, application: privateHost.origin,
     functionKey: 'test-only-function-key',
-    authorization: () => token, publicDirectory,
-    preview: { page: '/page.html', breg: { get: ['/v1/records/licenses/{recordId}'], post: [] }, functions: ['renew'] },
-    person: pagePerson,
+    session: signedIn('holder', { profile: 'holder', authorization: () => token }), publicDirectory,
+    preview: {
+      page: '/page.html', actor: 'holder', breg: { get: ['/v1/records/licenses/{recordId}'], post: [] }, functions: ['renew'],
+    },
   })
   t.after(() => gateway.close())
   const headers = { origin: gateway.origin, 'registry-client': 'page', authorization: 'Bearer browser.value', cookie: 'Registry-Session=browser' }
@@ -1066,21 +1144,20 @@ test('preview build and run serve a page only page functions, and Coordinator on
   const origin = 'http://127.0.0.1:' + port
   const runFile = join(root, 'application-run.json')
   const configFile = join(root, 'config.json')
-  const authorizationFile = join(root, 'authorization')
   const keyFile = join(root, 'function-host-key')
   const key = 'synthetic-run-function-host-key-0123456789'
+  const peer = await sessionPeer(t, 'reader')
+  const bregOrigin = 'http://127.0.0.1:' + bregPort
   const run = {
     schema: 'registry-stack.local-service-preview/v1',
     runId: 'fixture-run', origin, port, insecureLocal: true,
-    breg: { baseUrl: 'http://127.0.0.1:' + bregPort, audience: plan.product.audience },
+    breg: { baseUrl: bregOrigin, audience: plan.product.audience },
     preview: {
       productId: 'permits', profile: 'reader', declarationDigest: plan.declarationDigest,
-      authorizationFile, functionHost: { port: hostPort, keyFile },
-      people: { reader: { subject: 'reader-subject', issuer: 'https://issuer.example' } },
+      functionHost: { port: hostPort, keyFile }, session: runSession(peer, 'reader', 'permits', bregOrigin, { functions: true }),
     },
   }
   try {
-    await writeFile(authorizationFile, 'Authorization: Bearer synthetic.actor.token\n', { mode: 0o600 })
     await writeFile(keyFile, key + '\n', { mode: 0o600 })
     await writeFile(runFile, JSON.stringify(run))
     const prepared = await configure({ artifact: manifest, deployment: file, runFile })
@@ -1377,11 +1454,9 @@ test('a run shares one store between the functions of its service, and the next 
   const origin = 'http://127.0.0.1:' + port
   const runFile = join(root, 'application-run.json')
   const configFile = join(root, 'config.json')
-  const authorizationFile = join(root, 'authorization')
   const keyFile = join(root, 'function-host-key')
   const key = 'synthetic-run-function-host-key-0123456789'
   try {
-    await writeFile(authorizationFile, 'Authorization: Bearer synthetic.actor.token\n', { mode: 0o600 })
     await writeFile(keyFile, key + '\n', { mode: 0o600 })
     await writeFile(runFile, JSON.stringify({
       schema: 'registry-stack.local-service-preview/v1',
@@ -1389,8 +1464,8 @@ test('a run shares one store between the functions of its service, and the next 
       breg: { baseUrl: 'http://127.0.0.1:' + bregPort, audience: plan.product.audience },
       preview: {
         productId: 'permits', profile: 'reader', declarationDigest: plan.declarationDigest,
-        authorizationFile, functionHost: { port: hostPort, keyFile },
-        people: { reader: { subject: 'reader-subject', issuer: 'https://issuer.example' } },
+        functionHost: { port: hostPort, keyFile },
+        session: runSession(unusedSession, 'reader', 'permits', 'http://127.0.0.1:' + bregPort),
       },
     }))
     await writeFile(configFile, JSON.stringify(await configure({ artifact: manifest, deployment: file, runFile })))
@@ -1663,9 +1738,12 @@ test('a run gives each function only its declared secrets, connections and produ
   const origin = 'http://127.0.0.1:' + port
   const runFile = join(root, 'application-run.json')
   const configFile = join(root, 'config.json')
-  const authorizationFile = join(root, 'authorization')
   const keyFile = join(root, 'function-host-key')
   const key = 'synthetic-run-function-host-key-0123456789'
+  const peer = await sessionPeer(t, 'officer', {
+    person: { subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer' },
+    timeouts: { draft: 20_000, hold: 20_000 },
+  })
   const secret = async (name, value, mode = 0o600) => {
     const path = join(root, name)
     await writeFile(path, value, { mode })
@@ -1684,7 +1762,8 @@ test('a run gives each function only its declared secrets, connections and produ
     breg: { baseUrl: 'http://127.0.0.1:' + bregPort, audience: plan.product.audience },
     preview: {
       productId: 'permits', profile: 'reader', declarationDigest: plan.declarationDigest,
-      authorizationFile, functionHost: { port: hostPort, keyFile },
+      functionHost: { port: hostPort, keyFile },
+      session: runSession(peer, 'officer', 'permits', 'http://127.0.0.1:' + bregPort, { functions: true }),
       functionSecrets: {
         draft: { 'sms-api-key': await secret('draft-api-key', 'draft secret#\n') },
         publish: { signing_key: await secret('publish-signing-key', 'publish-secret') },
@@ -1693,11 +1772,9 @@ test('a run gives each function only its declared secrets, connections and produ
         ledger: ledgerMapping,
         mainframe: tcp,
       },
-      people: { officer: { subject: 'officer-subject', issuer: 'https://issuer.example' } },
     },
   }
   try {
-    await writeFile(authorizationFile, 'Authorization: Bearer synthetic.actor.token\n', { mode: 0o600 })
     await writeFile(keyFile, key + '\n', { mode: 0o600 })
     await writeFile(runFile, JSON.stringify(run))
     for (const connections of [
@@ -1743,17 +1820,11 @@ test('a run gives each function only its declared secrets, connections and produ
       await writeFile(runFile, JSON.stringify({ ...run, preview: { ...run.preview, functionSecrets: { ...run.preview.functionSecrets, ...functionSecrets } } }))
       await assert.rejects(configure({ artifact: manifest, deployment: file, runFile }), message, JSON.stringify(functionSecrets))
     }
-    for (const people of [
-      [], { applicant: { subject: 'applicant', issuer: 'https://issuer.example' } }, { officer: 'officer-subject' },
-      { officer: {} }, { officer: { issuer: 'https://issuer.example' } }, { officer: { subject: 'officer-subject' } },
-      { officer: { subject: 7, issuer: 'https://issuer.example' } }, { officer: { subject: 'officer-subject', issuer: null } },
-      { officer: { subject: '', issuer: 'https://issuer.example' } }, { officer: { subject: 'officer-subject', issuer: '' } },
-      { officer: { subject: 'officer-subject', issuer: 'https://issuer.example', roles: ['officer'] } },
-    ]) {
-      await writeFile(runFile, JSON.stringify({ ...run, preview: { ...run.preview, people } }))
-      await assert.rejects(configure({ artifact: manifest, deployment: file, runFile }),
-        /Expected preview people as a subject and an issuer for actors the plan names\./u, JSON.stringify(people))
-    }
+    // Session names the person behind each call, so a run names no people.
+    await writeFile(runFile, JSON.stringify({ ...run, preview: { ...run.preview,
+      people: { officer: { subject: 'officer-subject', issuer: 'https://issuer.example' } } } }))
+    await assert.rejects(configure({ artifact: manifest, deployment: file, runFile }),
+      /The Session preview needs distinct checked listeners and one product mapping for each authored actor\./u)
     await writeFile(runFile, JSON.stringify({ ...run, preview: { ...run.preview, functionSecrets: null } }))
     await assert.rejects(configure({ artifact: manifest, deployment: file, runFile }),
       /Expected preview function secrets by function name/u)
@@ -1765,12 +1836,6 @@ test('a run gives each function only its declared secrets, connections and produ
       'unlisted-key': run.preview.functionSecrets.publish.signing_key } }
     await writeFile(runFile, JSON.stringify({ ...run, preview: { ...run.preview, functionSecrets: extra } }))
     await assert.rejects(configure({ artifact: manifest, deployment: file, runFile }), /draft does not declare secret unlisted-key/u)
-    // The run's subject and issuer for the actor, with the actor as the sign-in kind.
-    await writeFile(runFile, JSON.stringify(run))
-    const named = await configure({ artifact: manifest, deployment: file, runFile })
-    assert.deepEqual(functionPerson(named.preview, 'officer'),
-      { subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer' })
-    assert.deepEqual(functionPerson(named.preview, 'applicant'), null)
     await writeFile(runFile, JSON.stringify(run))
     const prepared = JSON.stringify(await configure({ artifact: manifest, deployment: file, runFile }))
     assert.ok([postgresFixture.authorUrl, postgresFixture.user, postgresFixture.password, postgresFixture.ca]
@@ -1836,7 +1901,7 @@ test('a run gives each function only its declared secrets, connections and produ
     assertDraftResponse(await coordinator('draft'), 'draft Coordinator')
     assert.deepEqual(await coordinator('publish'),
       { ...host('publish', 120), secrets: { signing_key: 'publish-secret' }, connections: mainframe, connectionsFrozen: true })
-    // A page call through the gateway names the person the run names for its actor.
+    // A page call through the gateway names the person Session names for the call.
     const page = await fetch(origin + '/api/functions/draft', { method: 'POST', headers: { origin, 'registry-client': 'page' } })
     assert.equal(page.status, 200)
     const { caller, timeout, productsUrl, ...rest } = await page.json()
@@ -1870,15 +1935,12 @@ test('a run gives each function only its declared secrets, connections and produ
     }
     assert.equal((await call('')).status, 200)
 
+    // Session holds the passes of page calls and bounds how many are live. The
+    // gateway relays each call it admits.
     const hold = () => fetch(origin + '/api/functions/hold', { headers: { 'registry-client': 'page' } })
     const activePasses = Array.from({ length: 16 }, hold)
     try {
       await Promise.race([held.promise, delay(3000).then(() => assert.fail('Calls did not enter the fixture barrier.'))])
-      const refusal = await fetch(origin + '/api/functions/hold', {
-        headers: { 'registry-client': 'page' }, signal: AbortSignal.timeout(2_000),
-      })
-      assert.deepEqual([refusal.status, refusal.headers.get('retry-after'), (await refusal.json()).code],
-        [503, '1', 'session.busy'])
     } finally {
       passBarrier.resolve()
       assert.deepEqual(await Promise.all(activePasses.map(async pending => {
@@ -2122,12 +2184,10 @@ test('buildPreview packages postgres migrations outside static and function path
   }
   assert.equal((await readdir(generationAlpha)).includes('run.mjs'), false)
 
-  const authorizationFile = join(root, 'authorization')
   const keyFile = join(root, 'function-host-key')
   const caFile = join(root, 'postgres-ca.crt')
   const credentialFile = join(root, 'connection-ledger')
   const runFile = join(root, 'application-run.json')
-  await writeFile(authorizationFile, 'Authorization: Bearer synthetic.actor.token\n', { mode: 0o600 })
   await writeFile(keyFile, 'synthetic-run-function-host-key-0123456789\n', { mode: 0o600 })
   await writeFile(caFile, 'fixture CA', { mode: 0o600 })
   await writeFile(credentialFile, JSON.stringify({ user: 'app', password: 'secret' }), { mode: 0o600 })
@@ -2143,8 +2203,11 @@ test('buildPreview packages postgres migrations outside static and function path
       productId: 'permits',
       profile: 'reader',
       declarationDigest,
-      authorizationFile,
       functionHost: { port: 41103, keyFile },
+      session: runSession({
+        publicOrigin: `http://${loopbackHost}:41104`, checkOrigin: `http://${loopbackHost}:41105`,
+        passCheckOrigin: `http://${loopbackHost}:41106`,
+      }, 'officer', 'permits', `http://${loopbackHost}:41102`, { functions: true }),
       functionConnections: {
         ledger: { kind: 'postgres', port: 5432, database: 'ledger', caFile, credentialFile },
       },
@@ -2288,11 +2351,10 @@ test('a Coordinator-only function refuses the page gateway, and Coordinator reac
   })
   t.after(() => host.close())
   const gateway = await startPreviewGateway({
-    origin: null, port: 0, productId: 'permits', profile: 'reader',
+    origin: null, port: 0, productId: 'permits',
     breg: 'http://127.0.0.1:12345', application: host.origin, functionKey: key,
-    authorization: () => 'Bearer synthetic-page', publicDirectory: root,
-    preview: { page: '/', functions: ['draft'], coordinatorFunctions: ['publish'], breg: {} },
-    person: pagePerson,
+    session: signedIn('reader', { authorization: () => 'Bearer synthetic-page' }), publicDirectory: root,
+    preview: { page: '/', functions: ['draft'], coordinatorFunctions: ['publish'], actor: 'reader', breg: {} },
   })
   t.after(() => gateway.close())
   const page = {
@@ -2517,10 +2579,8 @@ test('the run host key file must be owner-only, in the run directory, and well f
   const artifact = {
     declarationDigest,
     product: { id: 'licenses', member: 'licenses', audience: 'urn:preview', profile: 'holder' },
-    preview: { page: '/', functions: ['renew'], breg: {} },
+    preview: { page: '/', actor: 'holder', functions: ['renew'], breg: {} },
   }
-  const authorizationFile = join(root, 'authorization')
-  await writeFile(authorizationFile, 'Authorization: Bearer synthetic.actor.token\n', { mode: 0o600 })
   const keyFile = join(root, 'function-host-key')
   const key = 'synthetic-function-host-key-0123456789abcdefghij'
   const runFile = join(root, 'application-run.json')
@@ -2529,8 +2589,8 @@ test('the run host key file must be owner-only, in the run directory, and well f
     runId: 'fixture-run', origin: 'http://127.0.0.1:23456', port: 23456, insecureLocal: true,
     breg: { baseUrl: 'http://127.0.0.1:34567', audience: 'urn:preview' },
     preview: {
-      productId: 'licenses', profile: 'holder', authorizationFile, declarationDigest,
-      functionHost: { port: 45678, keyFile },
+      productId: 'licenses', profile: 'holder', declarationDigest, functionHost: { port: 45678, keyFile },
+      session: runSession(unusedSession, 'holder', 'licenses', 'http://127.0.0.1:34567', { functions: true }),
     },
   }))
   await writeFile(keyFile, key + '\n', { mode: 0o600 })
@@ -2603,22 +2663,25 @@ test('a gateway relays each product with its own credential, profile and routes'
   await new Promise(resolve => other.listen(0, '127.0.0.1', resolve))
   t.after(() => new Promise(resolve => other.close(resolve)))
   const origin = server => 'http://127.0.0.1:' + server.address().port
+  // Session swaps in the applicant's own credential and profile for each product.
+  const session = signedIn('applicant', {
+    profile: id => id === 'permit-review' ? 'permit-requester' : null,
+    authorization: target => target.startsWith('/registry/permit-review/') ? 'Bearer applicant.casework' : 'Bearer applicant.coordinator',
+  })
   const gateway = await startPreviewGateway({
-    origin: null, port: 0, application: 'http://127.0.0.1:1', publicDirectory: root,
-    preview: { page: '/', functions: ['assess-permit'], actors: { applicant: {} } },
-    actor: 'applicant', person: { ...pagePerson, signInKind: 'applicant' },
-    products: {
-      'permit-flow': { origin: origin(upstream), profile: null, authorization: () => 'Bearer applicant.coordinator',
-        allows: compileRoutes({ post: ['/v1/runs'] }) },
-      'permit-review': { origin: origin(other), profile: 'permit-requester', authorization: () => 'Bearer applicant.casework',
-        allows: compileRoutes({ post: ['/v1/review-tasks/{taskId}/decisions'] }) },
+    origin: null, port: 0, application: 'http://127.0.0.1:1', publicDirectory: root, session,
+    sessionProducts: {
+      'permit-flow': { origin: origin(upstream), kind: 'coordinator' },
+      'permit-review': { origin: origin(other), kind: 'casework' },
     },
+    preview: { page: '/', functions: ['assess-permit'], actors: { applicant: {
+      coordinator: { post: ['/v1/runs'] }, casework: { post: ['/v1/review-tasks/{taskId}/decisions'] },
+    } } },
   })
   t.after(() => gateway.close())
   const headers = { origin: gateway.origin, 'registry-client': 'page', 'content-type': 'application/json' }
   const post = path => fetch(gateway.origin + path, { method: 'POST', headers, body: '{}' })
   assert.equal((await post('/registry/permit-flow/v1/runs')).status, 200)
-  assert.equal((await post('/registry/permit-flow/v1/runs?accessProfile=x')).status, 404)
   assert.equal((await post('/registry/permit-flow/v1/other')).status, 404)
   const task = '00000000-0000-4000-8000-000000000002'
   const refused = await post('/registry/permit-review/v1/review-tasks/' + task + '/decisions')
@@ -2627,89 +2690,16 @@ test('a gateway relays each product with its own credential, profile and routes'
   assert.equal((await refused.json()).code, 'profile.not-authorized')
   assert.equal((await post('/registry/permit-review/v1/review-tasks/' + task + '/decisions?accessProfile=permit-officer')).status, 403)
   assert.equal((await post('/registry/unknown/v1/runs')).status, 404)
-  // The page learns which actor this origin serves, and nothing else.
-  const actor = await fetch(gateway.origin + '/_rstack/actor', { headers: { 'registry-client': 'page' } })
-  assert.equal(actor.status, 200)
-  assert.deepEqual(await actor.json(), { actor: 'applicant' })
-  assert.equal((await fetch(gateway.origin + '/_rstack/actor')).status, 403)
-  for (const foreign of [{ origin: 'http://127.0.0.1:1' }, { 'sec-fetch-site': 'cross-site' }]) {
-    const answer = await fetch(gateway.origin + '/_rstack/actor', { headers: { 'registry-client': 'page', ...foreign } })
-    assert.equal(answer.status, 403, JSON.stringify(foreign))
-  }
+  // Session names the signed-in actor. No origin serves a fixed one.
+  assert.equal((await fetch(gateway.origin + '/_rstack/actor', { headers: { 'registry-client': 'page' } })).status, 404)
   assert.deepEqual(seen.map(([, url, authorization]) => [url, authorization]), [
     ['/v1/runs', 'Bearer applicant.coordinator'],
     ['/v1/review-tasks/' + task + '/decisions?accessProfile=permit-requester', 'Bearer applicant.casework'],
   ])
 })
 
-test('prepare checks each actor origin, product, profile and credential against the plan', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'registry-preview-actors-'))
-  t.after(() => rm(root, { recursive: true }))
-  const deployment = join(root, 'service.yaml')
-  await writeFile(deployment, 'service declaration')
-  const declarationDigest = createHash('sha256').update('service declaration').digest('hex')
-  const artifact = {
-    declarationDigest,
-    product: { id: 'permits', member: 'permits', audience: 'urn:permits', profile: 'permit-applicant' },
-    routeProducts: [
-      { id: 'casework', kind: 'casework', audience: 'urn:review' },
-      { id: 'permit-flow', kind: 'coordinator', audience: 'urn:flow' },
-    ],
-    preview: { page: '/', functions: ['assess-permit'], actors: {
-      applicant: { breg: { post: ['/v1/actions/submit-application'] }, coordinator: { post: ['/v1/runs'] } },
-      officer: { casework: { get: ['/v1/review-tasks'] } },
-    } },
-  }
-  const file = name => join(root, name)
-  const run = {
-    schema: 'registry-stack.local-service-preview/v1',
-    runId: 'fixture-run', origin: 'http://127.0.0.1:23456', port: 23456, insecureLocal: true,
-    breg: { baseUrl: 'http://127.0.0.1:34567', audience: 'urn:permits' },
-    preview: {
-      productId: 'permits', profile: 'permit-applicant', declarationDigest,
-      functionHost: { port: 45678, keyFile: file('key') },
-      actors: [
-        { name: 'applicant', origin: 'http://127.0.0.1:23456', port: 23456, products: {
-          permits: { baseUrl: 'http://127.0.0.1:34567', audience: 'urn:permits', profile: 'permit-applicant', authorizationFile: file('a-breg') },
-          'permit-flow': { baseUrl: 'http://127.0.0.1:34568', audience: 'urn:flow', profile: null, authorizationFile: file('a-flow') },
-        } },
-        { name: 'officer', origin: 'http://127.0.0.1:23457', port: 23457, products: {
-          permits: { baseUrl: 'http://127.0.0.1:34567', audience: 'urn:permits', profile: 'permit-reader', authorizationFile: file('o-breg') },
-          casework: { baseUrl: 'http://127.0.0.1:34569', audience: 'urn:review', profile: 'permit-officer', authorizationFile: file('o-casework') },
-        } },
-      ],
-    },
-  }
-  const valid = await prepareRuntimeConfig({ artifact, deployment, run })
-  assert.equal(valid.preview.actors.length, 2)
-  const changed = change => {
-    const copy = structuredClone(run)
-    change(copy.preview.actors)
-    return copy
-  }
-  for (const [invalid, message] of [
-    [changed(actors => actors.reverse()), /actors differ from the checked plan/u],
-    [changed(actors => { actors[0].port = 23458; actors[0].origin = 'http://127.0.0.1:23458' }), /first preview actor must serve the run origin/u],
-    [changed(actors => { actors[1].port = 23456; actors[1].origin = 'http://127.0.0.1:23456' }), /own reserved loopback address/u],
-    [changed(actors => { actors[1].port = 45678; actors[1].origin = 'http://127.0.0.1:45678' }), /own reserved loopback address/u],
-    [changed(actors => { delete actors[1].products.casework }), /reaches a product it has no credential for/u],
-    [changed(actors => { actors[0].products['permit-flow'].profile = 'permit-starter' }), /actor product differs from the checked plan/u],
-    [changed(actors => { actors[1].products.casework.profile = null }), /actor product differs from the checked plan/u],
-    [changed(actors => { actors[1].products.casework.audience = 'urn:other' }), /actor product differs from the checked plan/u],
-    [changed(actors => { actors[1].products.casework.authorizationFile = 'relative' }), /actor product differs from the checked plan/u],
-    [changed(actors => { actors[1].products.casework.baseUrl = 'http://127.0.0.1:23457' }), /product on the actor's own origin/u],
-    [changed(actors => { actors[1].products.unknown = actors[1].products.casework }), /product the plan does not route/u],
-    [{ ...run, preview: { ...run.preview, authorizationFile: file('single') } }, /takes no single authorization file/u],
-  ]) {
-    await assert.rejects(prepareRuntimeConfig({ artifact, deployment, run: invalid }), message)
-  }
-  // The single-actor form takes no actors list.
-  const single = { ...artifact, preview: { page: '/', functions: [], breg: {} } }
-  await assert.rejects(prepareRuntimeConfig({ artifact: single, deployment, run }), /single-actor preview takes no actors/u)
-})
-
-test('configure refuses an actor credential file that is not owner-only or is a link', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'registry-preview-actor-files-'))
+test('prepare refuses a run without Session, and per-actor credentials beside Session', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-sessionless-'))
   t.after(() => rm(root, { recursive: true }))
   const deployment = join(root, 'service.yaml')
   await writeFile(deployment, 'service declaration')
@@ -2721,29 +2711,74 @@ test('configure refuses an actor credential file that is not owner-only or is a 
     preview: { page: '/', functions: [], actors: { applicant: { breg: { get: ['/v1/records/permits'] } } } },
   }
   const file = name => join(root, name)
+  const actors = [{ name: 'applicant', origin: 'http://127.0.0.1:23456', port: 23456, products: {
+    permits: { baseUrl: 'http://127.0.0.1:34567', audience: 'urn:permits', profile: 'permit-applicant', authorizationFile: file('a-breg') },
+  } }]
+  const run = {
+    schema: 'registry-stack.local-service-preview/v1',
+    runId: 'fixture-run', origin: 'http://127.0.0.1:23456', port: 23456, insecureLocal: true,
+    breg: { baseUrl: 'http://127.0.0.1:34567', audience: 'urn:permits' },
+    preview: {
+      productId: 'permits', profile: 'permit-applicant', declarationDigest,
+      session: runSession(unusedSession, 'applicant', 'permits', 'http://127.0.0.1:34567'),
+    },
+  }
+  await prepareRuntimeConfig({ artifact, deployment, run })
+  for (const preview of [
+    { ...run.preview, session: undefined, actors },
+    { ...run.preview, session: undefined, authorizationFile: file('single') },
+  ]) {
+    await assert.rejects(prepareRuntimeConfig({ artifact, deployment, run: { ...run, preview } }),
+      { message: 'The preview needs Registry Session.' })
+  }
+  for (const extra of [{ actors }, { authorizationFile: file('single') }, { people: { applicant: { subject: 's', issuer: 'i' } } }]) {
+    await assert.rejects(prepareRuntimeConfig({ artifact, deployment, run: { ...run, preview: { ...run.preview, ...extra } } }),
+      { message: 'The Session preview needs distinct checked listeners and one product mapping for each authored actor.' },
+      JSON.stringify(extra))
+  }
+})
+
+test('configure refuses a service credential file that is not owner-only or is a link', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-service-files-'))
+  t.after(() => rm(root, { recursive: true }))
+  const deployment = join(root, 'service.yaml')
+  await writeFile(deployment, 'service declaration')
+  const declarationDigest = createHash('sha256').update('service declaration').digest('hex')
+  const artifact = {
+    declarationDigest, serviceId: 'permits',
+    product: { id: 'permits', member: 'permits', audience: 'urn:permits', profile: 'permit-applicant' },
+    routeProducts: [],
+    preview: { page: '/', functions: [], coordinatorFunctions: ['publish'], actors: { applicant: { breg: {} } } },
+    machineFunctions: ['publish'],
+    functionServiceProducts: { publish: { role: 'writer', products: ['permits'] } },
+  }
+  const file = name => join(root, name)
   const runFile = file('application-run.json')
+  await writeFile(file('key'), 'fixture', { mode: 0o600 })
   await writeFile(runFile, JSON.stringify({
     schema: 'registry-stack.local-service-preview/v1',
     runId: 'fixture-run', origin: 'http://127.0.0.1:23456', port: 23456, insecureLocal: true,
     breg: { baseUrl: 'http://127.0.0.1:34567', audience: 'urn:permits' },
     preview: {
       productId: 'permits', profile: 'permit-applicant', declarationDigest,
-      actors: [{ name: 'applicant', origin: 'http://127.0.0.1:23456', port: 23456, products: {
-        permits: { baseUrl: 'http://127.0.0.1:34567', audience: 'urn:permits', profile: 'permit-applicant', authorizationFile: file('a-breg') },
-      } }],
+      functionHost: { port: 45678, keyFile: file('key') },
+      session: runSession(unusedSession, 'applicant', 'permits', 'http://127.0.0.1:34567'),
+      functionServiceCredentials: { writer: { permits: {
+        origin: 'http://127.0.0.1:34567', profile: 'permit-writer', authorizationFile: file('writer-breg'),
+      } } },
     },
   }))
-  await writeFile(file('a-breg'), 'Authorization: Bearer applicant.permits\n', { mode: 0o600 })
+  await writeFile(file('writer-breg'), 'Authorization: Bearer writer.permits\n', { mode: 0o600 })
   await configure({ artifact, deployment, runFile })
-  await chmod(file('a-breg'), 0o640)
+  await chmod(file('writer-breg'), 0o640)
   await assert.rejects(configure({ artifact, deployment, runFile }), /owner-only/u)
-  await rm(file('a-breg'))
-  await writeFile(file('elsewhere'), 'Authorization: Bearer applicant.permits\n', { mode: 0o600 })
-  await symlink(file('elsewhere'), file('a-breg'))
+  await rm(file('writer-breg'))
+  await writeFile(file('elsewhere'), 'Authorization: Bearer writer.permits\n', { mode: 0o600 })
+  await symlink(file('elsewhere'), file('writer-breg'))
   await assert.rejects(configure({ artifact, deployment, runFile }), /owner-only/u)
 })
 
-test('each actor gateway carries only its own credentials and routes', async t => {
+test('one Session gateway gives each signed-in actor only its own credentials and routes', async t => {
   const root = await mkdtemp(join(tmpdir(), 'registry-preview-isolation-'))
   t.after(() => rm(root, { recursive: true }))
   await writeFile(join(root, 'index.html'), '<p>Page</p>')
@@ -2755,57 +2790,56 @@ test('each actor gateway carries only its own credentials and routes', async t =
   await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
   t.after(() => new Promise(resolve => upstream.close(resolve)))
   const base = 'http://127.0.0.1:' + upstream.address().port
-  const artifact = {
-    product: { id: 'permits', audience: 'urn:permits', profile: 'permit-applicant' },
-    routeProducts: [
-      { id: 'casework', kind: 'casework', audience: 'urn:review' },
-      { id: 'permit-flow', kind: 'coordinator', audience: 'urn:flow' },
-    ],
-    preview: { page: '/', functions: ['assess-permit'], actors: {
-      applicant: { breg: { post: ['/v1/actions/submit-application'] }, coordinator: { post: ['/v1/runs'] } },
-      officer: { casework: { get: ['/v1/review-tasks'] } },
-    } },
+  const preview = { page: '/', functions: ['assess-permit'], actors: {
+    applicant: { breg: { post: ['/v1/actions/submit-application'] }, coordinator: { post: ['/v1/runs'] } },
+    officer: { casework: { get: ['/v1/review-tasks'] } },
+  } }
+  const profiles = {
+    applicant: { permits: 'permit-applicant', 'permit-flow': null },
+    officer: { permits: 'permit-reader', casework: 'permit-officer' },
   }
-  const credential = async (name, id) => {
-    const path = join(root, name + '-' + id)
-    await writeFile(path, 'Authorization: Bearer ' + name + '.' + id + '\n', { mode: 0o600 })
-    return path
+  // Session names the actor from the sign-in cookie and swaps in that actor's credential.
+  const signedInAs = headers => new Headers(headers).get('cookie')?.split('=')[1]
+  const session = {
+    async check({ target, headers }) {
+      const actor = signedInAs(headers)
+      const product = target.split('/')[2]
+      return { kind: 'allow', headers: new Headers(target.startsWith('/api/functions/')
+        ? pageCallHeaders({ ...pagePerson, signInKind: actor })
+        : { authorization: 'Bearer ' + actor + '.' + product, 'registry-test-actor': actor }) }
+    },
+    accessActor(headers, productId) {
+      const actor = headers.get('registry-test-actor')
+      return Object.hasOwn(profiles[actor] ?? {}, productId) ? { actor, profile: profiles[actor][productId] } : undefined
+    },
+    actor: async request => ({ kind: 'actor', actor: signedInAs(request.headers) }),
+    release: async () => true,
   }
-  const product = async (name, id, profile) => ({ baseUrl: base, audience: 'urn:' + id, profile, authorizationFile: await credential(name, id) })
-  const actors = [
-    { name: 'applicant', origin: null, port: 0, products: {
-      permits: await product('applicant', 'permits', 'permit-applicant'),
-      'permit-flow': await product('applicant', 'permit-flow', null),
-    } },
-    { name: 'officer', origin: null, port: 0, products: {
-      permits: await product('officer', 'permits', 'permit-reader'),
-      casework: await product('officer', 'casework', 'permit-officer'),
-    } },
-  ]
-  const options = actorGatewayOptions(artifact, actors)
-  assert.deepEqual(options.map(option => option.actor), ['applicant', 'officer'])
-  const gateways = {}
-  for (const option of options) {
-    gateways[option.actor] = await startPreviewGateway({
-      ...option, application: base, publicDirectory: root, preview: artifact.preview, functionKey: 'k'.repeat(32),
-      person: { ...pagePerson, signInKind: option.actor },
-    })
-    t.after(() => gateways[option.actor].close())
-  }
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, application: base, publicDirectory: root, preview, functionKey: 'k'.repeat(32), session,
+    productId: 'permits', sessionProducts: {
+      permits: { origin: base, kind: 'breg' },
+      'permit-flow': { origin: base, kind: 'coordinator' },
+      casework: { origin: base, kind: 'casework' },
+    },
+  })
+  t.after(() => gateway.close())
   const call = async (name, method, path) => {
-    const gateway = gateways[name]
     const response = await fetch(gateway.origin + path, {
-      method, headers: { origin: gateway.origin, 'registry-client': 'page', 'content-type': 'application/json' },
-      body: method === 'POST' ? '{}' : undefined,
+      method, body: method === 'POST' ? '{}' : undefined, headers: {
+        origin: gateway.origin, 'registry-client': 'page', 'content-type': 'application/json', cookie: 'registry-test=' + name,
+      },
     })
     return response.status
   }
   assert.equal(await call('applicant', 'POST', '/registry/permits/v1/actions/submit-application'), 200)
   assert.equal(await call('applicant', 'POST', '/registry/permit-flow/v1/runs'), 200)
-  assert.equal(await call('applicant', 'GET', '/registry/casework/v1/review-tasks'), 404)
+  // Session maps no actor to a product it has no credential for, and the plan
+  // authors no route for an actor on a product it does reach.
+  assert.equal(await call('applicant', 'GET', '/registry/casework/v1/review-tasks'), 403)
   assert.equal(await call('applicant', 'POST', '/api/functions/assess-permit'), 200)
   assert.equal(await call('officer', 'GET', '/registry/casework/v1/review-tasks'), 200)
-  assert.equal(await call('officer', 'POST', '/registry/permit-flow/v1/runs'), 404)
+  assert.equal(await call('officer', 'POST', '/registry/permit-flow/v1/runs'), 403)
   assert.equal(await call('officer', 'POST', '/registry/permits/v1/actions/submit-application'), 404)
   assert.equal(await call('officer', 'POST', '/api/functions/assess-permit'), 200)
   // A function call carries a pass, not either actor's credential.
@@ -2903,11 +2937,9 @@ test('an actors preview builds when only a service function can file a Proposal'
       })
       const gateway = await startPreviewGateway({
         origin: null, port: 0, application: base, publicDirectory: join(artifact, manifest.staticOutput),
-        preview: manifest.preview, actor: 'holder', person: pagePerson,
-        products: {
-          'licence-registry': { origin: base, profile: 'facility-correction-applier', authorization: () => 'Bearer fixture',
-            allows: compileRoutes(manifest.preview.actors.holder.breg) },
-        },
+        preview: manifest.preview,
+        session: signedIn('holder', { profile: 'facility-correction-applier', authorization: () => 'Bearer fixture' }),
+        productId: 'licence-registry', sessionProducts: { 'licence-registry': { origin: base, kind: 'breg' } },
       })
       subtest.after(() => gateway.close())
       const headers = { origin: gateway.origin, 'registry-client': 'page', 'content-type': 'application/json' }

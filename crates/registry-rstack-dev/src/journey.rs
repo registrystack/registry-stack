@@ -3,7 +3,7 @@
 
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, ETAG};
+use reqwest::header::{HeaderMap, AUTHORIZATION, ETAG};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -12,12 +12,10 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use zeroize::Zeroizing;
 
 use super::{
     issuer::Issuer,
     plan::{self, Capture, CapturedHeader, Check, Journey, Product, Step},
-    preview::PreviewAuthorization,
     RunInput,
 };
 
@@ -75,36 +73,6 @@ fn authored_current_source_review(input: &RunInput, step: &Step, url: &url::Url)
 
 fn checked_session_review(input: &RunInput, step: &Step, url: &url::Url) -> bool {
     input.session_binary.is_some() && authored_current_source_review(input, step, url)
-}
-
-fn legacy_current_source_profile<'a>(
-    input: &'a RunInput,
-    step: &Step,
-    url: &url::Url,
-) -> Option<&'a str> {
-    input
-        .session_binary
-        .is_none()
-        .then_some(input.preview_review_source.as_ref())
-        .flatten()
-        .filter(|_| authored_current_source_review(input, step, url))
-        .map(|source| source.profile.as_str())
-}
-
-fn preview_review_authorization<'a>(
-    input: &RunInput,
-    step: &Step,
-    preview: Option<&'a PreviewAuthorization>,
-) -> Option<&'a std::path::Path> {
-    // A page asService preview keeps the legacy two-token source path until
-    // Session can issue its service authority. Do not let its page credential
-    // bypass the native Casework plus BReg startup token pair below.
-    preview
-        .filter(|_| input.session_binary.is_some() || input.preview_review_source.is_none())
-        .filter(|_| step.product == Product::Casework)
-        .and_then(|preview| preview.actors.get(step.person.as_ref()?))
-        .and_then(|products| products.get(Product::Casework.name()))
-        .map(std::path::PathBuf::as_path)
 }
 
 #[derive(Serialize)]
@@ -203,7 +171,6 @@ pub(super) type SignInSubjects = BTreeMap<String, BTreeMap<String, String>>;
 
 #[derive(Default)]
 pub(super) struct PreviewContext<'a> {
-    pub(super) authorization: Option<&'a PreviewAuthorization>,
     pub(super) session: Option<super::journey_session::Config>,
     pub(super) sign_in_subjects: Option<&'a SignInSubjects>,
 }
@@ -242,7 +209,6 @@ pub(super) fn run(
                 issuer,
                 urls,
                 step,
-                preview.authorization,
                 preview.sign_in_subjects,
                 &mut sessions,
                 &captures,
@@ -320,7 +286,6 @@ fn execute_step(
     issuer: &Issuer,
     urls: &BTreeMap<Product, String>,
     step: &Step,
-    preview: Option<&PreviewAuthorization>,
     sign_in_subjects: Option<&SignInSubjects>,
     sessions: &mut super::journey_session::JourneySessions,
     captures: &BTreeMap<String, Value>,
@@ -343,8 +308,6 @@ fn execute_step(
     let path = expand_text(&step.path, lookup)?;
     let mut url = request_url(&urls[&step.product], &path)?;
     let person = step.person.as_ref().map(|alias| &input.plan.people[alias]);
-    // Casework's review door matches the exact bearer issued to a preview actor.
-    let review_authorization = preview_review_authorization(input, step, preview);
     if plan::uses_query_access_profile(step.product, &url) {
         if let Some(person) = person {
             let grant = &person.grants[&step.product];
@@ -403,9 +366,6 @@ fn execute_step(
         let sends_source_profile = headers
             .iter()
             .any(|(name, _)| name.eq_ignore_ascii_case("Registry-Source-Profile"));
-        let inferred_source_profile = (!sends_source_profile)
-            .then(|| legacy_current_source_profile(input, step, &url))
-            .flatten();
         if uses_checked_session_review {
             let actor = step
                 .person
@@ -420,18 +380,6 @@ fn execute_step(
             let authorization =
                 runtime.block_on(sessions.authorization(actor, &method, &target))?;
             request = request.header(AUTHORIZATION, authorization);
-        } else if let Some(file) = review_authorization {
-            let bytes = Zeroizing::new(
-                super::read_private(file)?.context("missing preview Casework credential")?,
-            );
-            let bearer = bytes
-                .strip_prefix(b"Authorization: ")
-                .and_then(|line| line.strip_suffix(b"\n"))
-                .filter(|line| line.starts_with(b"Bearer "))
-                .context("invalid preview Casework credential")?;
-            let mut value = HeaderValue::from_bytes(bearer)?;
-            value.set_sensitive(true);
-            request = request.header(AUTHORIZATION, value);
         } else if let Some(person) = person {
             let token = issuer.startup_token(input, person, step.product)?;
             request = request.bearer_auth(&*token);
@@ -439,10 +387,7 @@ fn execute_step(
                 let sends_source_auth = headers
                     .iter()
                     .any(|(name, _)| name.eq_ignore_ascii_case("Registry-Source-Authorization"));
-                if let Some(profile) = inferred_source_profile {
-                    request = request.header("Registry-Source-Profile", profile);
-                }
-                if (sends_source_profile || inferred_source_profile.is_some())
+                if sends_source_profile
                     && !sends_source_auth
                     && person.grants.contains_key(&Product::Breg)
                 {
@@ -1704,7 +1649,6 @@ mod tests {
                 &BTreeMap::from([(Product::Breg, server.url.clone())]),
                 &step,
                 None,
-                None,
                 &mut sessions,
                 &BTreeMap::new(),
                 &client,
@@ -1904,141 +1848,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_current_source_uses_the_native_token_pair_not_the_page_credential() {
-        let mut input = polling_input(1000, 50);
-        input.preview_review_source = Some(super::super::products::PreviewReviewSource {
-            action: "review".to_owned(),
-            profile: "reader".to_owned(),
-            actors: BTreeSet::from(["reader".to_owned()]),
-        });
-        let step: Step = serde_json::from_value(json!({
-            "id": "read",
-            "product": "casework",
-            "as": "reader",
-            "method": "GET",
-            "path": "/v1/review-tasks",
-            "expect": {"status": 200}
-        }))
-        .unwrap();
-        let credential = PathBuf::from("preview-casework-credential");
-        let preview = PreviewAuthorization {
-            single: None,
-            actors: BTreeMap::from([(
-                "reader".to_owned(),
-                BTreeMap::from([(Product::Casework.name().to_owned(), credential.clone())]),
-            )]),
-            services: BTreeMap::new(),
-        };
-
-        assert!(preview_review_authorization(&input, &step, Some(&preview)).is_none());
-        input.preview_review_source = None;
-        assert_eq!(
-            preview_review_authorization(&input, &step, Some(&preview)),
-            Some(credential.as_path())
-        );
-    }
-
-    #[test]
-    fn legacy_current_source_infers_the_native_source_pair() {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let captured = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 8192];
-            let n = stream.read(&mut buf).unwrap();
-            let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
-            stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
-                .unwrap();
-            raw
-        });
-
-        let root = tempfile::tempdir().unwrap();
-        let issuer = Issuer::create(root.path()).unwrap();
-        let mut input = polling_input(1000, 50);
-        input.plan.products.push(plan::ProductPlan {
-            id: None,
-            product: Product::Casework,
-            project: "casework".into(),
-            audience: "urn:dev:casework".to_owned(),
-        });
-        input.plan.people.get_mut("reader").unwrap().grants.insert(
-            Product::Casework,
-            plan::Grant {
-                breg_role: None,
-                additional_profiles: Vec::new(),
-                profile: "staff".to_owned(),
-                scopes: vec!["casework:staff".to_owned()],
-                claims: serde_json::Map::new(),
-            },
-        );
-        input.plan.preview = Some(
-            serde_json::from_value(json!({
-                "page": "/",
-                "actors": {"reader": {"casework": {"get": ["/v1/review-tasks"]}}}
-            }))
-            .unwrap(),
-        );
-        input.preview_review_source = Some(super::super::products::PreviewReviewSource {
-            action: "review".to_owned(),
-            profile: "reviewer".to_owned(),
-            actors: BTreeSet::from(["reader".to_owned()]),
-        });
-        input
-            .casework_principals
-            .insert("staff".to_owned(), "sub".to_owned());
-        let journey: Journey = serde_json::from_value(json!({
-            "id": "legacy-source-pair",
-            "steps": [{
-                "id": "list",
-                "product": "casework",
-                "as": "reader",
-                "method": "GET",
-                "path": "/v1/review-tasks",
-                "expect": {"status": 200}
-            }]
-        }))
-        .unwrap();
-        let preview = PreviewAuthorization {
-            single: None,
-            actors: BTreeMap::from([(
-                "reader".to_owned(),
-                BTreeMap::from([(
-                    Product::Casework.name().to_owned(),
-                    PathBuf::from("unused-page-credential"),
-                )]),
-            )]),
-            services: BTreeMap::new(),
-        };
-        let report = run(
-            &input,
-            &issuer,
-            &BTreeMap::from([(Product::Casework, format!("http://{addr}/"))]),
-            &journey,
-            PreviewContext {
-                authorization: Some(&preview),
-                ..Default::default()
-            },
-            || Ok(()),
-        )
-        .unwrap();
-        assert_eq!(report.result, "passed", "{:?}", report.steps[0].reason);
-
-        let raw = captured.join().unwrap().to_ascii_lowercase();
-        assert!(
-            raw.contains("registry-source-profile: reviewer\r\n"),
-            "{raw}"
-        );
-        assert!(
-            raw.contains("registry-source-authorization: bearer "),
-            "{raw}"
-        );
-    }
-
-    #[test]
     fn total_request_work_is_bounded_across_steps() {
         let mut attempts = 0;
         for _ in 0..JOURNEY_ATTEMPT_LIMIT {
@@ -2102,11 +1911,6 @@ mod tests {
         }))
         .unwrap();
         let urls = BTreeMap::from([(Product::Casework, format!("http://{addr}/"))]);
-        let preview = PreviewAuthorization {
-            single: None,
-            actors: BTreeMap::new(),
-            services: BTreeMap::new(),
-        };
         let session = super::super::journey_session::Config {
             gateway_upstream: None,
             public_origin: "http://127.0.0.1:1".to_owned(),
@@ -2124,7 +1928,6 @@ mod tests {
             &urls,
             &journey,
             PreviewContext {
-                authorization: Some(&preview),
                 session: Some(session),
                 ..Default::default()
             },

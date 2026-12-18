@@ -272,8 +272,6 @@ struct CoordinatorMachine {
 
 pub(super) struct PreparedApplication {
     pub(super) launch: ApplicationLaunch,
-    /// Each preview actor and the loopback origin its gateway serves.
-    pub(super) actors: Vec<(String, String)>,
     pub(super) client: Option<BrowserClient>,
     pub(super) session: Option<PreparedSession>,
 }
@@ -349,7 +347,6 @@ impl ExternalPreviewSession {
 
 pub(super) struct RunningPreview {
     pub(super) origin: String,
-    pub(super) actors: Vec<(String, String)>,
 }
 
 fn application_run_input(
@@ -1815,10 +1812,7 @@ impl<'a> ProductRunner<'a> {
         };
         let origin = self.launch_session_preview(session, prepared.launch)?;
         self.live_session_preview = Some(saved);
-        Ok(RunningPreview {
-            origin,
-            actors: prepared.actors,
-        })
+        Ok(RunningPreview { origin })
     }
 
     fn launch_session_preview(
@@ -1984,20 +1978,6 @@ impl<'a> ProductRunner<'a> {
             "Registry Session refused the staged runtime file; inspect the owner-only {name} log"
         );
         Ok(prepared)
-    }
-
-    pub(super) fn start_preview_application(
-        &mut self,
-        urls: &BTreeMap<String, String>,
-        artifact: &Path,
-        authorization: &super::preview::PreviewAuthorization,
-    ) -> Result<RunningPreview> {
-        let prepared = self.prepare_application(urls, Some((artifact, authorization)))?;
-        let origin = self.start_application(prepared.launch)?;
-        Ok(RunningPreview {
-            origin,
-            actors: prepared.actors,
-        })
     }
 
     pub(super) fn start_dev_ui(
@@ -2367,11 +2347,15 @@ impl<'a> ProductRunner<'a> {
         let origin = format!("http://{public_address}");
         let mut review_listener = None;
         let mut held = Vec::new();
-        let mut actor_origins = Vec::new();
         let mut session = None;
         let suffix = replacement.map_or_else(String::new, |stage| format!("-{}", stage.generation));
         let mut serves_functions = false;
         let (run, client) = if let Some((_, authorization)) = preview_artifact {
+            // Every browser preview signs its people in through Registry Session.
+            ensure!(
+                self.input.session_binary.is_some(),
+                "A browser preview needs Registry Session."
+            );
             let build = replacement
                 .map(|stage| stage.build)
                 .or_else(|| preview.map(|preview| &preview.plan))
@@ -2457,36 +2441,11 @@ impl<'a> ProductRunner<'a> {
                 run_preview["functionConnections"] =
                     serde_json::to_value(&self.function_connections)?;
             }
-            if self.input.session_binary.is_none() {
-                self.add_preview_people(&mut run_preview)?;
-            }
-            let client = if self.input.session_binary.is_some() {
-                let (prepared, config, function_door) =
-                    self.prepare_preview_session(build, &origin, urls, replacement)?;
-                held.extend(function_door);
-                session = Some(prepared);
-                run_preview["session"] = config;
-                None
-            } else if let Some(file) = &authorization.single {
-                run_preview["authorizationFile"] = json!(file);
-                None
-            } else {
-                let PreviewActorInputs {
-                    actors,
-                    origins,
-                    held: listeners,
-                } = preview_actor_inputs(
-                    &self.input.plan,
-                    build,
-                    authorization,
-                    urls,
-                    (&origin, address.port()),
-                )?;
-                held.extend(listeners);
-                actor_origins.extend(origins);
-                run_preview["actors"] = json!(actors);
-                None
-            };
+            let (prepared, config, function_door) =
+                self.prepare_preview_session(build, &origin, urls, replacement)?;
+            held.extend(function_door);
+            session = Some(prepared);
+            run_preview["session"] = config;
             (
                 json!({
                     "schema": plan.config_schema,
@@ -2500,7 +2459,7 @@ impl<'a> ProductRunner<'a> {
                     },
                     "preview": run_preview,
                 }),
-                client,
+                None,
             )
         } else {
             let secret = random_secret()?;
@@ -2611,7 +2570,6 @@ impl<'a> ProductRunner<'a> {
                 frontend,
             },
             client,
-            actors: actor_origins,
             session,
         })
     }
@@ -4376,33 +4334,6 @@ impl<'a> ProductRunner<'a> {
         Ok(())
     }
 
-    /// The person the run signs in as each preview actor: the subject of the
-    /// actor's tokens and the run issuer. The gateway names this person to a
-    /// function from these facts, never from a credential.
-    fn add_preview_people(&self, run_preview: &mut Value) -> Result<()> {
-        let preview = self
-            .input
-            .plan
-            .preview
-            .as_ref()
-            .context("missing preview")?;
-        let mut people = serde_json::Map::new();
-        for actor in preview.actor_names() {
-            let person = self
-                .input
-                .plan
-                .people
-                .get(actor)
-                .context("missing preview actor")?;
-            people.insert(
-                actor.to_owned(),
-                json!({"subject": person.subject, "issuer": self.input.plan.issuer}),
-            );
-        }
-        run_preview["people"] = Value::Object(people);
-        Ok(())
-    }
-
     fn function_host_input(&self) -> Result<Value> {
         let host = self
             .function_host
@@ -4603,7 +4534,6 @@ impl<'a> ProductRunner<'a> {
         issuer: &Issuer,
         urls: &BTreeMap<String, String>,
         journey: &plan::Journey,
-        preview: Option<&super::preview::PreviewAuthorization>,
         session_origin: Option<&str>,
     ) -> Result<super::journey::JourneyReport> {
         let needs_session = journey.steps.iter().any(|step| {
@@ -4653,7 +4583,6 @@ impl<'a> ProductRunner<'a> {
             &self.singleton_urls(urls),
             journey,
             super::journey::PreviewContext {
-                authorization: preview,
                 session,
                 sign_in_subjects: self
                     .external_preview_session
@@ -7720,85 +7649,6 @@ fn checked_coordinator_review_runtime(plan: &Plan, casework: &Path, runtime: &Va
         ));
     }
     Ok(())
-}
-
-/// The run input for each preview actor, in name order: one gateway origin
-/// per actor, the first on the run's reserved address and every further actor
-/// on its own reserved listener, with a credential file, audience and pinned
-/// profile (none for the Coordinator) for each product the actor reaches.
-pub(super) struct PreviewActorInputs {
-    /// The `preview.actors` run input.
-    pub actors: Vec<Value>,
-    /// Each actor's name and gateway origin.
-    pub origins: Vec<(String, String)>,
-    /// The further actors' reserved listeners, held until their gateways bind.
-    pub held: Vec<TcpListener>,
-}
-
-pub(super) fn preview_actor_inputs(
-    plan: &Plan,
-    build: &super::preview::BuildPlan,
-    authorization: &super::preview::PreviewAuthorization,
-    urls: &BTreeMap<String, String>,
-    first: (&str, u16),
-) -> Result<PreviewActorInputs> {
-    let mut actors = Vec::new();
-    let mut origins = Vec::new();
-    let mut held = Vec::new();
-    for (index, (name, files)) in authorization.actors.iter().enumerate() {
-        let (actor_origin, port) = if index == 0 {
-            (first.0.to_owned(), first.1)
-        } else {
-            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-                .context("reserve preview actor loopback listener")
-                .map_err(operational)?;
-            let address = listener.local_addr()?;
-            held.push(listener);
-            (format!("http://{address}"), address.port())
-        };
-        let person = plan.people.get(name).context("missing preview actor")?;
-        let mut products = serde_json::Map::new();
-        for (key, file) in files {
-            let entry = plan.entry(key).context("missing preview project")?;
-            let id = if entry.product == Product::Breg && key == plan.product(Product::Breg).key() {
-                build.product.id.as_str()
-            } else {
-                build
-                    .route_products
-                    .iter()
-                    .find(|route| {
-                        route
-                            .entry_in(plan)
-                            .is_some_and(|product| product.key() == key)
-                    })
-                    .context("missing preview route product")?
-                    .id
-                    .as_str()
-            };
-            let grant = person
-                .grant_for(entry)
-                .context("missing preview actor grant")?;
-            let profile = preview_profile(entry.product, &grant.profile);
-            products.insert(
-                id.to_owned(),
-                json!({
-                    "baseUrl": urls.get(key).context("missing preview product origin")?,
-                    "audience": entry.audience,
-                    "profile": profile,
-                    "authorizationFile": file,
-                }),
-            );
-        }
-        origins.push((name.clone(), actor_origin.clone()));
-        actors.push(json!({
-            "name": name, "origin": actor_origin, "port": port, "products": products,
-        }));
-    }
-    Ok(PreviewActorInputs {
-        actors,
-        origins,
-        held,
-    })
 }
 
 fn preview_profile(product: Product, profile: &str) -> Option<&str> {
@@ -11547,31 +11397,6 @@ exit 1
         let rebound = rebound.webhook.as_ref().expect("rebound webhook listener");
         assert_eq!(rebound.address, webhook);
         assert!(rebound.reservation.is_none());
-    }
-
-    #[test]
-    fn the_run_names_the_person_behind_each_preview_actor() {
-        let mut input =
-            function_preview_input(Some(crate::preview::BuildPlan::serving(&["lookup"], &[])));
-        input.plan.issuer = "http://127.0.0.1:41000".to_owned();
-        input.plan.people.insert(
-            "officer".to_owned(),
-            serde_json::from_value(json!({
-                "subject": "officer-7", "client": "console",
-                "grants": {"breg": {"profile": "reader", "scopes": ["read"]}}
-            }))
-            .unwrap(),
-        );
-        let run = tempfile::tempdir().unwrap();
-        let terminate = AtomicBool::new(false);
-        let runner = ProductRunner::new(Arc::new(input), run.path(), &terminate).unwrap();
-        let mut run_preview = json!({});
-        runner.add_preview_people(&mut run_preview).unwrap();
-        // Only the preview's own actor, never another person in dev.yaml.
-        assert_eq!(
-            run_preview["people"],
-            json!({"tester": {"subject": "tester", "issuer": "http://127.0.0.1:41000"}})
-        );
     }
 
     fn additional_runtime_fixture(root: &Path) -> (PathBuf, DatabaseUrls) {

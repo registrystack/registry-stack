@@ -22,11 +22,19 @@ async function listen(t, server) {
   return 'http://127.0.0.1:' + server.address().port
 }
 
+// A Session test double: every request arrives as the one signed-in person,
+// and Session's check supplies that person's product bearer.
+function signedIn(actor) {
+  return {
+    async check() { return { kind: 'allow', headers: new Headers({ authorization: 'Bearer actor-' + actor }) } },
+    accessActor() { return { actor, profile: null } },
+  }
+}
+
 function gatewayOptions(breg, overrides) {
   return {
-    port: 0, productId: 'registry', profile: null, breg,
-    authorization: () => 'Bearer actor-a',
-    preview: { page: '/', functions: [], breg: { get: ['/v1/items'] } },
+    port: 0, productId: 'registry', breg, session: signedIn('a'),
+    preview: { page: '/', functions: [], actors: { a: { breg: { get: ['/v1/items'] } }, b: { breg: { get: ['/v1/items'] } } } },
     ...overrides,
   }
 }
@@ -56,7 +64,7 @@ const browserHeaders = {
   connection: 'keep-alive, accept-language', 'accept-language': 'private',
 }
 
-test('two actor origins stream pages and framework assets from one pinned UI server', async t => {
+test('two preview origins stream pages and framework assets from one pinned UI server', async t => {
   const pages = []
   const upstream = await listen(t, createServer((req, res) => {
     pages.push({ url: req.url, method: req.method, headers: req.headers })
@@ -74,8 +82,8 @@ test('two actor origins stream pages and framework assets from one pinned UI ser
     res.end('product')
   }))
   const devUiUrl = new URL(upstream + '/staff/')
-  const a = await start(t, gatewayOptions(product, { devUiUrl, actor: 'a' }))
-  const b = await start(t, gatewayOptions(product, { devUiUrl, actor: 'b', authorization: () => 'Bearer actor-b' }))
+  const a = await start(t, gatewayOptions(product, { devUiUrl }))
+  const b = await start(t, gatewayOptions(product, { devUiUrl, session: signedIn('b') }))
 
   const root = await pageRequest(a.origin, '/', { headers: browserHeaders })
   assert.equal(root.body, 'dev page')
@@ -106,9 +114,6 @@ test('two actor origins stream pages and framework assets from one pinned UI ser
       headers: { 'registry-client': 'page', origin: actor.origin, authorization: 'Bearer from-browser' },
     })
     assert.equal(response.body, 'product')
-    assert.equal((await pageRequest(actor.origin, '/_rstack/actor', {
-      headers: { 'registry-client': 'page', origin: actor.origin },
-    })).body, JSON.stringify({ actor: actor === a ? 'a' : 'b' }))
   }
   assert.deepEqual(products, ['Bearer actor-a', 'Bearer actor-b'])
   assert.equal(pages.length, 3)
