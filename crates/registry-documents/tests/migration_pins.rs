@@ -23,7 +23,7 @@ const PINS: &[(&str, &str)] = &[
     ),
     (
         "0103_performance_indexes.sql",
-        "cfa1da72ba4a6ec29d2c37b68c82b5b2e8feabf422f621885e0ea695580f9d50",
+        "6151c44726b40815a340444595bb0eb18c76db9d031ad873829daca5a3641c95",
     ),
 ];
 

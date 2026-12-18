@@ -396,8 +396,7 @@ grants the runtime role. Re-applying the active package records nothing only whe
 grant was pending, so run `apply` on every upgrade even if the package digest has not changed.
 Check with `status` that your package's digest is active, the schema version is `103`, and the
 runtime role mode is `split` when migration and runtime roles are separate. Migration `102` adds
-the register and party fields and leaves existing documents without a party, and migration `103`
-adds the party and dead-letter indexes. `serve` never migrates
+the register and party fields and leaves existing documents without a party. `serve` never migrates
 the schema, refuses mismatched runtime files, unactivated or mismatched packages, wrong schema versions, or
 missing runtime grants before binding, and exits with status 1 if any background worker stops, so
 run it under a restarting supervisor. Uploads wake the local verification worker immediately, and

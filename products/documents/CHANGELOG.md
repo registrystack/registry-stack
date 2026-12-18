@@ -5,8 +5,10 @@
 - Additive schema migration `0103_performance_indexes.sql` adds an index on
   `documents_documents (party_register, party, created_at, document_id)` for
   representative document listings and partial dead-letter indexes on the
-  verification and erasure job tables (with a 5-second transaction
-  `lock_timeout`). On upgrade, run `documentsctl apply` even if the package
+  verification and erasure job tables for operator listings. The apply
+  transaction's 5-second `lock_timeout` bounds the wait for each lock, not the
+  upgrade. Writes to these tables wait while the indexes build, so apply in a
+  quiet window. On upgrade, run `documentsctl apply` even if the package
   digest is unchanged and confirm schema version `103` with `documentsctl
   status` before restarting.
 - Content verification and erasure workers reuse their open fenced PostgreSQL
