@@ -176,6 +176,11 @@
 - The Session guide gives sizing guidance for `session.maximumSessions` and
   `session.maximumPendingSignIns`, measured by hand at 10,000 and 1,000,000
   stored rows. No query or index changed.
+- BREAKING (Rust API, no configuration change): `registry-platform-oidc`
+  `ClaimNames` no longer implements `Deserialize` or `Serialize`, so no
+  configuration format can read it. Every product reads the task-grant and
+  contextual claims under the fixed `registry_*` names of
+  `ClaimNames::default()`.
 - [Tokens, claims and headers](../../docs/site/src/content/docs/reference/tokens-claims-and-headers.mdx)
   lists each token type, claim, grant and identity header the products read,
   what it may decide and the key that renames it. A drift check generates its

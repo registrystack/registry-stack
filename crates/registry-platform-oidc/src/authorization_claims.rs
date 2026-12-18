@@ -75,8 +75,10 @@ const REGISTERED_OR_AUTHENTICATION_CLAIMS: &[&str] = &[
 ///
 /// A dot is a valid character in a claim name and remains literal. This keeps
 /// the direct-claim behavior of existing Registry Stack resource servers.
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+///
+/// Every product reads the [`Default`] names. No configuration format reads
+/// this type, so a deployment cannot rename these claims.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ClaimNames {
     pub actor_kind: String,
     pub purpose: String,
@@ -1088,23 +1090,6 @@ mod tests {
             assertion_provenance.validate(),
             Err(ClaimError::InvalidNames)
         );
-    }
-
-    #[test]
-    fn claim_name_deserialization_rejects_unknown_fields() {
-        let value = serde_json::to_value(ClaimNames::default()).expect("serializes");
-        let mut object = value.as_object().cloned().expect("object");
-        object.insert("legacyGrant".to_owned(), json!("legacy_grant"));
-        assert!(serde_json::from_value::<ClaimNames>(Value::Object(object)).is_err());
-    }
-
-    #[test]
-    fn partial_claim_name_configuration_keeps_fixed_defaults() {
-        let names: ClaimNames = serde_json::from_value(json!({"grantId":"foreign_grant"}))
-            .expect("known partial override is accepted");
-        assert_eq!(names.grant_id, "foreign_grant");
-        assert_eq!(names.purpose, "registry_purpose");
-        assert_eq!(names.grant_bounds, "registry_grant_bounds");
     }
 
     #[test]
