@@ -1095,6 +1095,55 @@ async fn assert_withdrawn_proposal_readable(
 }
 
 #[tokio::test]
+async fn retention_list_names_the_block_of_a_current_version_only() {
+    let authority = Authority::start(false, true).await;
+    let (fixture, source) = automatic_fixture(&authority).await;
+    let submitted_id = submitted(&fixture, "retention-list-blocked-submitted").await;
+    let draft_id = draft(&fixture, "retention-list-blocked-draft").await;
+    let listed = |page: registry_breg::proposal_retention::ProposalRetentionListPage| {
+        page.proposals
+            .into_iter()
+            .map(|item| {
+                let json = serde_json::to_value(&item).unwrap();
+                assert_eq!(
+                    json.get("blockedReason").and_then(Value::as_str),
+                    item.blocked_reason.as_deref(),
+                    "the JSON names exactly the stored block"
+                );
+                (item.proposal_id.clone(), item.blocked_reason)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = listed(
+        retention(&fixture, &fixture.registry, &fixture.identity)
+            .list(Some("correct-name"), None, 100)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(before.len(), 2);
+    assert!(
+        before.values().all(Option::is_none),
+        "an unblocked Proposal omits blockedReason: {before:?}"
+    );
+
+    let (package, active) = activate(&fixture, &source, &authority).await;
+    let after = listed(
+        retention(&fixture, package.registry(), &active)
+            .list(Some("correct-name"), None, 100)
+            .await
+            .unwrap(),
+    );
+    for id in [submitted_id, draft_id] {
+        assert_eq!(
+            after[&id.to_string()].as_deref(),
+            Some("package-changed"),
+            "the activation block is listed on the current version"
+        );
+    }
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn activation_blocked_resubmit_names_package_change_instead_of_resending() {
     let authority = Authority::start(false, true).await;
     let (fixture, source) = automatic_fixture(&authority).await;
