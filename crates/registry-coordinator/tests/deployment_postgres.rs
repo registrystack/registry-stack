@@ -4772,6 +4772,50 @@ async fn initial_only_apply_refuses_an_activation_since_plan_and_keeps_ordinary_
     f.stop().await;
 }
 
+/// A runtime file with more state key versions than custody can hold is
+/// refused at plan and at apply before apply registers any of them.
+#[tokio::test]
+async fn more_than_sixteen_state_key_versions_are_refused_before_registration() {
+    let mut f = TwoFlowFixture::start().await;
+    let pin = f.pin(&f.delayed_project, "delayed");
+    let (path, _, _) = f.runtime("state-keys.yaml", json!([pin.clone()]));
+    local_cli(&path, "apply", true);
+    let query = format!("SELECT state_key_commitments FROM {}.control", f.namespace);
+    let before: Value = f.admin.query_one(&query, &[]).await.unwrap().get(0);
+    assert_eq!(before.as_object().unwrap().len(), 1);
+
+    for version in 2..=17u8 {
+        let file = format!("state-key-{version}");
+        private(&f.root_path.join(&file), &[version + 100; 32]);
+        f.doc["deployment"]["stateKeys"][version.to_string()] =
+            json!({"keyRef": format!("secret:file/{file}")});
+    }
+    let workflow_id = deployment::load_package(&PackageConfig {
+        root: std::path::PathBuf::from(pin["root"].as_str().unwrap()),
+        expected_digest: pin["expectedDigest"].as_str().map(ToOwned::to_owned),
+    })
+    .unwrap()
+    .definition
+    .workflow
+    .id
+    .clone();
+    let seventeen = f.write_runtime_file("state-keys-17.yaml", &[(workflow_id.as_str(), &pin)]);
+    for command in ["plan", "apply"] {
+        let refused = local_cli(&seventeen, command, false);
+        assert!(
+            refused["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|diagnostic| diagnostic.to_string().contains("deployment.stateKeys")),
+            "{command}: {refused:#}"
+        );
+    }
+    let after: Value = f.admin.query_one(&query, &[]).await.unwrap().get(0);
+    assert_eq!(after, before);
+    f.stop().await;
+}
+
 /// Apply registers every configured state key version in the control row,
 /// permanently, so a version the database has not registered needs a person
 /// at plan even while the active version stays registered.
