@@ -27,8 +27,15 @@ fn secret(path: &Path, value: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
-#[tokio::test]
-async fn doctor_warns_for_one_distinct_member_and_clears_after_a_second_joins() {
+struct Deployment {
+    _root: tempfile::TempDir,
+    runtime: std::path::PathBuf,
+    scoped: String,
+}
+
+/// A packaged standalone deployment in its own schema of the disposable
+/// database. `issuer` is the authored OIDC issuer entry.
+async fn deployment(policy_edit: impl FnOnce(&mut Value), issuer: Value) -> Deployment {
     let base = std::env::var("CASEWORK_TEST_DATABASE_URL")
         .expect("an explicitly disposable Casework operator database is required");
     let schema = format!("doctor_staffing_{}", Uuid::new_v4().simple());
@@ -51,12 +58,7 @@ async fn doctor_warns_for_one_distinct_member_and_clears_after_a_second_joins() 
     ]);
     let policy_path = project.join("casework.yaml");
     let mut policy: Value = serde_norway::from_slice(&fs::read(&policy_path).unwrap()).unwrap();
-    policy["teams"] = json!({"review-team":{"label":"Review team","serves":["decisions"],
-        "memberProfiles":["staff"],"supervisorProfiles":["supervisor"]}});
-    policy["reviewPolicies"]["decision"]["purpose"] = json!("approval");
-    policy["reviewPolicies"]["decision"]["stages"][0]["requiredApprovals"] = json!(2);
-    policy["reviewPolicies"]["decision"]["outcomes"] = json!({"approved":{
-        "label":"Approve","settlement":"approved","reasonRequired":false,"publicReason":"optional"}});
+    policy_edit(&mut policy);
     fs::write(&policy_path, serde_norway::to_string(&policy).unwrap()).unwrap();
     let package = root_path.join("package");
     ctl(&[
@@ -79,12 +81,37 @@ async fn doctor_warns_for_one_distinct_member_and_clears_after_a_second_joins() 
         "listener":{"bind":"127.0.0.1:8100","tlsTermination":"loopback-plaintext","networkExposure":"private-address"},
         "secretProviders":{"file":{"root":secrets}},
         "database":{"runtimeUrlRef":"secret:file/database","migrationUrlRef":"secret:file/database","transport": "loopback-plaintext"},
-        "authentication":{"oidc":{"issuers":{"main":{"issuer":"https://identity.example.test","audience":"urn:example:casework",
-            "allowedClients":["staff"]}}}},
+        "authentication":{"oidc":{"issuers":{"main":issuer}}},
         "audit":{"path":root_path.join("audit.ndjson"),"hashKeyRef":"secret:file/audit-key"}
     });
     let runtime = root_path.join("runtime.yaml");
     fs::write(&runtime, serde_norway::to_string(&config).unwrap()).unwrap();
+    Deployment {
+        _root: root,
+        runtime,
+        scoped,
+    }
+}
+
+#[tokio::test]
+async fn doctor_warns_for_one_distinct_member_and_clears_after_a_second_joins() {
+    let Deployment {
+        _root,
+        runtime,
+        scoped,
+    } = deployment(
+        |policy| {
+            policy["teams"] = json!({"review-team":{"label":"Review team","serves":["decisions"],
+                "memberProfiles":["staff"],"supervisorProfiles":["supervisor"]}});
+            policy["reviewPolicies"]["decision"]["purpose"] = json!("approval");
+            policy["reviewPolicies"]["decision"]["stages"][0]["requiredApprovals"] = json!(2);
+            policy["reviewPolicies"]["decision"]["outcomes"] = json!({"approved":{
+                "label":"Approve","settlement":"approved","reasonRequired":false,"publicReason":"optional"}});
+        },
+        json!({"issuer":"https://identity.example.test","audience":"urn:example:casework",
+            "allowedClients":["staff"]}),
+    )
+    .await;
     let initial = ctl(&["doctor", "--runtime-config", runtime.to_str().unwrap()]);
     assert_eq!(
         initial["ok"], true,
@@ -125,4 +152,32 @@ async fn doctor_warns_for_one_distinct_member_and_clears_after_a_second_joins() 
         .to_string()
         .contains("casework.staffing.insufficient-distinct-approvers"));
     assert!(!ready.to_string().contains("staff-two-canary"));
+}
+
+#[tokio::test]
+async fn doctor_reports_the_plain_http_issuer_opt_in_in_development() {
+    let Deployment { _root, runtime, .. } = deployment(
+        |_| {},
+        json!({"issuer":"http://identity.example.test","allowInsecureHttp":true,
+            "audience":"urn:example:casework","allowedClients":["staff"]}),
+    )
+    .await;
+    let report = ctl(&[
+        "doctor",
+        "--runtime-config",
+        runtime.to_str().unwrap(),
+        "--posture",
+        "development",
+    ]);
+    assert_eq!(report["ok"], true, "{report}");
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    let advisory = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic["code"] == "platform.posture.insecure-issuer-http")
+        .unwrap_or_else(|| panic!("doctor must report the plain-HTTP issuer opt-in: {report}"));
+    assert_eq!(advisory["severity"], "warning", "{report}");
+    assert_eq!(
+        advisory["path"], "/authentication/oidc/issuers/main/allowInsecureHttp",
+        "{report}"
+    );
 }
