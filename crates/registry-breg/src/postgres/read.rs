@@ -1094,8 +1094,8 @@ impl PostgresRecordReadService {
                             .push(crate::api::ActingForPartySource {
                                 record_type: source.source_record_type.clone(),
                                 profiles: source.admitted_profiles.clone(),
-                                valid_from,
-                                valid_until,
+                                valid_from: valid_from.filter(|_| source.discloses_valid_from),
+                                valid_until: valid_until.filter(|_| source.discloses_valid_until),
                             });
                     }
                 }

@@ -1844,7 +1844,8 @@ async fn real_postgres_acting_for_parties_endpoint_lists_active_in_window_partie
         )
         .await;
 
-    // 1. Lists ONLY active in-window parties, no display labels, omits unset validFrom/validUntil.
+    // 1. Lists ONLY active in-window parties, no display labels, and no
+    //    validity: none of the caller's profiles reads the membership fields.
     let (s, headers, all) = fixture
         .send(Method::GET, "/v1/acting-for/parties", &member, &[], None)
         .await;
@@ -1879,8 +1880,6 @@ async fn real_postgres_acting_for_parties_endpoint_lists_active_in_window_partie
             "sources": [{
                 "recordType": "membership",
                 "profiles": ["limited", "member", "observer"],
-                "validFrom": "2020-01-01T00:00:00Z",
-                "validUntil": "2099-01-01T00:00:00Z",
             }],
         }),
         "{windowed_entry}"
@@ -2020,6 +2019,103 @@ async fn real_postgres_acting_for_parties_endpoint_lists_active_in_window_partie
             && e["record"]["resultCount"] == 0
     }));
 
+    fixture.database.cleanup().await;
+}
+
+/// The party list applies the caller's field grants on the membership source
+/// and names only sources and profiles that a grant of the caller uses.
+#[tokio::test]
+async fn real_postgres_acting_for_parties_apply_field_grants_and_list_only_used_sources() {
+    let mut project = acting_for_project();
+    // `member-no-prov` may read its own membership rows, including valid-from
+    // but not valid-until.
+    project["accessProfiles"]["member-no-prov"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "recordType": "membership",
+            "operations": ["get"],
+            "rowBoundaries": [{"field": "principal", "claim": "sub", "operator": "equals"}],
+            "readableFields": ["organization", "valid-from"]
+        }));
+    // `unused-membership` lists `member`, but no grant is bounded by it.
+    let mut unused = project["recordTypes"]["scoped-membership"].clone();
+    unused["route"] = json!("unused-memberships");
+    unused.as_object_mut().unwrap().remove("accessRequirements");
+    unused["membership"]["profiles"] = json!(["member"]);
+    project["recordTypes"]["unused-membership"] = unused;
+    let mut unused_grant =
+        project["accessProfiles"]["scoped-admin"]["permissions"]["records"][2].clone();
+    unused_grant["recordType"] = json!("unused-membership");
+    project["accessProfiles"]["scoped-admin"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .push(unused_grant);
+    let fixture = ActingForFixture::create_with(project).await;
+    let steward = fixture.token("steward", "records:manage membership:use");
+    let scoped_admin = fixture.token("steward", "records:manage scoped:extra");
+    let plain = fixture.token("p-fg", "membership:use");
+    let granted = fixture.token("p-fg", "membership:use membership:no-prov");
+
+    let org = fixture.create_org(&steward, "Windowed", "p-fg-org").await;
+    let org_unused = fixture.create_org(&steward, "Unused", "p-fg-unused").await;
+    fixture
+        .create_membership(
+            &steward,
+            &org,
+            "p-fg",
+            true,
+            Some("2020-01-01T00:00:00Z"),
+            Some("2099-01-01T00:00:00Z"),
+            "p-fg-m",
+        )
+        .await;
+    let (s, _, body) = fixture
+        .send(
+            Method::POST,
+            "/v1/records/unused-memberships?accessProfile=scoped-admin",
+            &scoped_admin,
+            &[("idempotency-key", "p-fg-unused-m")],
+            Some(
+                json!({"data": {"organization": org_unused, "principal": "p-fg", "active": true}}),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+
+    let listed = |sources: Value| {
+        json!({
+            "register": AUDIENCE,
+            "parties": [{"party": &org, "recordType": "organization", "sources": sources}],
+            "pageInfo": {"hasMore": false, "nextCursor": null},
+        })
+    };
+    // Without the field grant the window is withheld, and the unused
+    // source's party is not listed.
+    let (s, _, page) = fixture
+        .send(Method::GET, "/v1/acting-for/parties", &plain, &[], None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{page}");
+    assert_eq!(
+        page,
+        listed(json!([{
+            "recordType": "membership",
+            "profiles": ["limited", "member", "observer"],
+        }])),
+    );
+    // A profile that reads valid-from discloses it, and only it.
+    let (s, _, page) = fixture
+        .send(Method::GET, "/v1/acting-for/parties", &granted, &[], None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{page}");
+    assert_eq!(
+        page,
+        listed(json!([{
+            "recordType": "membership",
+            "profiles": ["limited", "member", "member-no-prov", "observer"],
+            "validFrom": "2020-01-01T00:00:00Z",
+        }])),
+    );
     fixture.database.cleanup().await;
 }
 

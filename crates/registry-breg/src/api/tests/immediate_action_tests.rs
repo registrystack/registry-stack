@@ -1371,6 +1371,119 @@ fn party_list_excludes_statement_grants_from_ordinary_service_authority() {
     }
 }
 
+fn guardian_party_sources(project: &Value) -> Vec<crate::api::ActingForSourceQuery> {
+    let caller = claims("sub", ["registry:guardianship:act"], None, false)
+        .with_contextual_authority(
+            Some(registry_platform_oidc::ActorKind::Human),
+            None,
+            None,
+            None,
+            BTreeMap::new(),
+        )
+        .unwrap();
+    let source = parse_project_yaml(&serde_json::to_vec(project).unwrap()).unwrap();
+    let registry = compile_project(&source, &[], CompileProfile::Authoring).unwrap();
+    acting_for::eligible_party_sources(&registry, &caller)
+}
+
+fn guardian_project() -> Value {
+    registry_platform_yaml::Reader::new("registry.yaml")
+        .decode::<Value>(
+            include_bytes!(
+                "../../../../../products/breg/examples/guardian-for-child/registry.yaml"
+            ),
+            &registry_platform_yaml::Expect::one(&crate::contract::PROJECT_FORMAT),
+        )
+        .unwrap()
+        .value
+}
+
+#[test]
+fn party_list_discloses_validity_only_under_a_field_grant() {
+    let project = guardian_project();
+    let disclosed = |project: &Value| {
+        let sources = guardian_party_sources(project);
+        assert_eq!(sources.len(), 1, "{sources:?}");
+        assert_eq!(sources[0].source_record_type, "guardianship");
+        (
+            sources[0].discloses_valid_from,
+            sources[0].discloses_valid_until,
+        )
+    };
+    // The guardian holds no grant on the guardianship rows themselves.
+    assert_eq!(disclosed(&project), (false, false));
+    let read_own_rows = |fields: Value| {
+        let mut project = project.clone();
+        project["accessProfiles"]["guardian"]["permissions"]["records"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "recordType": "guardianship",
+                "rowBoundaries": [{"field": "guardian-principal", "claim": "sub", "operator": "equals"}],
+                "operations": ["get"],
+                "readableFields": fields,
+            }));
+        project
+    };
+    assert_eq!(
+        disclosed(&read_own_rows(json!(["person", "active"]))),
+        (false, false)
+    );
+    assert_eq!(
+        disclosed(&read_own_rows(json!(["person", "valid-from"]))),
+        (true, false)
+    );
+    assert_eq!(
+        disclosed(&read_own_rows(json!(["person", "valid-until"]))),
+        (false, true)
+    );
+    assert_eq!(
+        disclosed(&read_own_rows(json!([
+            "person",
+            "valid-from",
+            "valid-until"
+        ]))),
+        (true, true)
+    );
+}
+
+#[test]
+fn party_list_names_only_sources_and_profiles_a_grant_uses() {
+    let mut project = guardian_project();
+    // `viewer` reaches the caller and is listed by the source, but no grant
+    // of it is bounded by guardianship.
+    project["accessProfiles"]["viewer"] = json!({
+        "principalClaim": "sub",
+        "actorKind": "human",
+        "requiredScopes": ["registry:guardianship:act"],
+        "permissions": {"records": [{
+            "recordType": "enrolment",
+            "rowBoundaries": "unrestricted",
+            "operations": ["get"],
+            "readableFields": ["status"],
+        }]},
+    });
+    project["recordTypes"]["guardianship"]["membership"]["profiles"] =
+        json!(["guardian", "viewer"]);
+    // `proxy` lists the guardian, whose grants use only guardianship.
+    let mut proxy = project["recordTypes"]["guardianship"].clone();
+    proxy["route"] = json!("proxies");
+    proxy["membership"]["profiles"] = json!(["guardian", "viewer"]);
+    project["recordTypes"]["proxy"] = proxy;
+    let sources = guardian_party_sources(&project);
+    assert_eq!(sources.len(), 1, "{sources:?}");
+    assert_eq!(sources[0].source_record_type, "guardianship");
+    assert_eq!(sources[0].admitted_profiles, ["guardian"]);
+
+    // A Proposal or Action grant bounded by the source uses it too.
+    let mut action_only = project.clone();
+    let guardian = &mut action_only["accessProfiles"]["guardian"]["permissions"];
+    guardian["records"] = json!([]);
+    let sources = guardian_party_sources(&action_only);
+    assert_eq!(sources.len(), 1, "{sources:?}");
+    assert_eq!(sources[0].admitted_profiles, ["guardian"]);
+}
+
 #[test]
 fn acting_for_grants_cannot_be_used_as_ordinary_service_grants() {
     use crate::{model::ProposalOperation, postgres::ProposalAuthorityOperation};
