@@ -12,7 +12,8 @@ function comparisonFile(config) {
 
 function collectConnectionPasswords(config, passwords) {
   const directory = join(config, 'connection-credentials')
-  const files = fs.readdirSync(directory).filter(name => name.startsWith('connection-'))
+  // service-store is the generated credential of a declared service store.
+  const files = fs.readdirSync(directory).filter(name => name.startsWith('connection-') || name === 'service-store')
   for (const file of files) {
     const { password } = JSON.parse(fs.readFileSync(join(directory, file), 'utf8'))
     if (typeof password !== 'string' || !password) throw new Error('Missing password')

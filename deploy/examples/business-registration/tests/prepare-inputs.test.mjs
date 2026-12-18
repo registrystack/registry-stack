@@ -35,6 +35,9 @@ const adminInput = 'connections-admin/admin-database-url'
 const mappedLedger = {
   host: 'ledger.example.test', port: 5432, database: 'ledger', credentialRef: 'secret:file/ledger-db',
 }
+const mappedStore = {
+  host: 'store.example.test', port: 5432, database: 'store', credentialRef: 'secret:file/store-db',
+}
 
 function inputRoot(t, profile) {
   const root = mkdtempSync(join(tmpdir(), `reference-${profile}-inputs-`))
@@ -66,8 +69,10 @@ async function stagePreview(root, { chartReview, claim, ledger }) {
     assert.equal(proof.status, 0, 'Could not stage the BReg proof preview.')
   }
   if (ledger && !ledger.provided) {
+    // A mapped ledger maps the proof's connection named store too.
     const mapping = parse(readFileSync(join(root, 'connections.yaml'), 'utf8'))
     mapping.connections.ledger = ledger
+    mapping.connections.store = mappedStore
     writeFileSync(join(root, 'connections.yaml'), stringify(mapping))
   }
   return project
@@ -247,7 +252,7 @@ test('the staged stream fixtures use the registrar and only late calls reach bus
   const service = read('service.yaml')
   assert.deepEqual(service, read('preview/service.yaml'))
   const { 'register-business': registration, ...streams } = service.functions
-  assert.deepEqual(registration.connections, ['ledger'])
+  assert.deepEqual(registration.connections, ['ledger', 'store'])
 
   // First byte, idle and total seconds. An omitted stream keeps the whole-answer timeout.
   const clocks = {
@@ -306,9 +311,9 @@ test('the BReg proof binds register-business to one migrated PostgreSQL ledger',
   const read = await stage(t, 'breg', { root, ledger: { provided: true } })
   const service = read('preview/service.yaml')
   assert.equal(service.connections?.ledger?.kind, 'postgres')
-  assert.deepEqual(Object.keys(service.connections), ['ledger'])
-  assert.deepEqual(read('connections.yaml').connections, { ledger: { provided: true } })
-  assert.deepEqual(service.functions['register-business'].connections, ['ledger'])
+  assert.deepEqual(Object.keys(service.connections), ['ledger', 'store'])
+  assert.deepEqual(read('connections.yaml').connections, { ledger: { provided: true }, store: { provided: true } })
+  assert.deepEqual(service.functions['register-business'].connections, ['ledger', 'store'])
   assert.equal(service.functions['register-business'].limits.timeoutSeconds, 22)
   const { kind, migrations } = service.connections.ledger
   assert.equal(typeof migrations, 'string')
@@ -346,6 +351,27 @@ test('the BReg proof binds register-business to one migrated PostgreSQL ledger',
   const write = handler.indexOf('postgres(ctx.connections.ledger)')
   assert.ok(person >= 0 && person < invoke && invoke < result && result < write && write < handler.indexOf('return { recordId }'))
   assert.match(handler, /finally \{\s*await sql\.end\(\)/u)
+})
+
+test('the BReg proof declares a service store beside a provided connection named store', {
+  skip: !yamlModule,
+}, async t => {
+  const read = await stage(t, 'breg', { ledger: { provided: true } })
+  const service = read('preview/service.yaml')
+  assert.deepEqual(service.store, { collections: ['notes'] })
+  assert.deepEqual(service.connections.store, { kind: 'postgres' })
+  const registration = service.functions['register-business']
+  assert.deepEqual(registration.store, ['notes'])
+  const handler = read('preview/functions/register-business/index.ts', text => text)
+  // Registration puts the entry once, after its ledger write, and keeps it on replay.
+  const ledgerWrite = handler.indexOf('postgres(ctx.connections.ledger)')
+  const put = handler.indexOf('await ctx.store.notes.put(recordId, { recordId }, { ifAbsent: true })')
+  assert.ok(ledgerWrite >= 0 && ledgerWrite < put && put < handler.indexOf('return { recordId }'))
+  // The probe reads the entry and the store connection's database, before any registration work.
+  const probe = handler.indexOf("const storeProbe = '/api/functions/register-business/__reference-store/'")
+  assert.ok(probe >= 0 && probe < handler.indexOf("if (ctx.caller.kind !== 'person')"))
+  assert.ok(handler.includes('postgres(ctx.connections.store)'))
+  assert.ok(handler.includes('await ctx.store.notes.get('))
 })
 
 test('only a provided ledger gets a separate owner-only administrator input', { skip: !yamlModule }, async t => {

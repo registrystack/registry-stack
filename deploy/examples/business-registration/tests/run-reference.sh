@@ -391,6 +391,16 @@ if ! "$rstack" dev export-preview "$preview" --output "$REFERENCE_ROLLOUT_BUNDLE
 fi
 export REFERENCE_ROLLOUT_SHA256
 REFERENCE_ROLLOUT_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest | select(test("^[0-9a-f]{64}$"))' "$scratch/rollout-export.json")
+if [[ "$profile" == breg ]] && ! "$claim"; then
+  # The README's logical backup listing names the store's database beside the
+  # connection named store, even without --store.
+  phase 'list the provided databases for a logical backup'
+  "$rstack" service provision --manifest "$REGISTRY_FUNCTIONS_BUNDLE/manifest.json" \
+    --provided ledger --provided store --print-sql --format json >"$scratch/backup-listing.json"
+  jq -e '[.databases[].connection] == ["_store", "ledger", "store"]
+    and ([.databases[].database | select(test("^db_[A-Za-z0-9_]+$"))] | unique | length) == 3' \
+    "$scratch/backup-listing.json" >/dev/null || refuse 'The backup listing does not name the store database.'
+fi
 
 install -d "$REFERENCE_CONFIG"/{app-tls,issuer-tls,postgres/schema,trust,browser-passwords}
 install -d "$REFERENCE_CONFIG"/{session/secrets,session/audit,breg/audit,breg/runtime,casework/audit,casework/runtime,casework/project}
