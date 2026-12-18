@@ -3,8 +3,9 @@
 // stand-in for Session's machine check and pass door. The bundle is built with the client
 // package's own preview build from BReg's list fixture contract with the statistics read
 // operations BReg publishes for one dataset (the statistical artifacts module of the registry-breg crate).
-// No release under BReg's cell bound reaches 5 MiB, so the double makes the large documents.
-import { createHash, generateKeyPairSync, sign } from 'node:crypto'
+// No release under BReg's cell bound reaches 5 MiB, so the double pads the large documents in
+// their population text; everything else it sends is what BReg's statistics routes send.
+import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
 import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -32,9 +33,14 @@ function statisticsPaths() {
     properties: {
       dataset: {
         type: 'object', additionalProperties: false,
-        required: ['id', 'unit', 'periodKind', 'granularity', 'population', 'definitionDigest'],
+        required: ['id', 'unit', 'measures', 'periodKind', 'granularity', 'population', 'definitionDigest'],
         properties: {
-          id: { type: 'string' }, unit: { type: 'string' }, periodKind: { type: 'string', enum: ['flow', 'stock'] },
+          id: { type: 'string' }, unit: { type: 'string' },
+          measures: { type: 'array', minItems: 1, items: {
+            type: 'object', additionalProperties: false, required: ['id', 'type'],
+            properties: { id: { type: 'string', pattern: '^[a-z][a-z0-9_-]{0,63}$' }, type: { const: 'count' } },
+          } },
+          periodKind: { type: 'string', enum: ['flow', 'stock'] },
           granularity: { type: 'string', enum: ['day', 'month', 'quarter', 'year'] }, population: { type: 'string' },
           definitionDigest: sha,
         },
@@ -51,7 +57,10 @@ function statisticsPaths() {
             } },
         },
       } },
-      dimensions: { type: 'array', items: { type: 'object' } },
+      dimensions: { type: 'array', items: {
+        type: 'object', additionalProperties: false, required: ['field', 'vocabulary', 'codes'],
+        properties: { field: { type: 'string' }, vocabulary: { type: 'string' }, codes: { type: 'array', items: { type: 'string' } } },
+      } },
       cells: { type: 'array', items: {
         type: 'object', additionalProperties: false, required: ['period', 'dimensions', 'measure', 'value', 'status'],
         properties: {
@@ -69,6 +78,14 @@ function statisticsPaths() {
       },
       exact: { type: 'object', additionalProperties: false, required: ['evaluatedAt', 'accessProfile'],
         properties: { evaluatedAt: { type: 'string' }, accessProfile: { type: 'string' } } },
+      disclosure: {
+        type: 'object', additionalProperties: false, required: ['method', 'minimumCount', 'roundingBase', 'roundingRule', 'totals'],
+        properties: {
+          method: { const: 'minimum-count-and-rounding' }, minimumCount: { type: 'integer', minimum: 2 },
+          roundingBase: { type: 'integer', minimum: 2 }, roundingRule: { const: 'nearest-multiple-halves-up' },
+          totals: { const: 'rounded-independently' },
+        },
+      },
     },
   }
   const header = {
@@ -120,10 +137,10 @@ function statisticsPaths() {
 // function returns a small summary of what it read, never the document.
 const summaryFunction = name => `import { defineFunction } from '../../generated/server.js'
 
-type Version = { version: number; status: string; contentDigest: string }
 type StatisticsDocument = {
   dataset: { definitionDigest: string }
-  periods: { code: string; version?: Version }[]
+  periods: { code: string }[]
+  dimensions: { field: string; codes: string[] }[]
   cells: unknown[]
   release?: { period: string; version: number; status: string }
 }
@@ -134,7 +151,7 @@ async function digestOf(text: string): Promise<string> {
 }
 
 // What one document read gave: the release and content identity of the document as it arrived,
-// with BReg's integrity headers, or the status that refused it.
+// with BReg's integrity header, or the status that refused it.
 async function summary(read: () => Promise<{ data: unknown; headers: Headers }>) {
   try {
     const { data, headers } = await read()
@@ -143,11 +160,11 @@ async function summary(read: () => Promise<{ data: unknown; headers: Headers }>)
       status: 200,
       release: document.release ?? null,
       definitionDigest: document.dataset.definitionDigest,
-      periods: document.periods.map(period => ({ code: period.code, contentDigest: period.version?.contentDigest ?? null })),
+      periods: document.periods.map(period => period.code),
+      dimensions: document.dimensions.map(dimension => ({ field: dimension.field, codes: dimension.codes })),
       cells: document.cells.length,
       digest: await digestOf(JSON.stringify(document)),
       reprDigest: headers.get('repr-digest'),
-      etag: headers.get('etag'),
     }
   } catch (error) {
     const failure = error as { name?: string; status?: number; reason?: string }
@@ -162,13 +179,18 @@ export default defineFunction('${name}', async (request, ctx) => {
   const period = query.get('period') ?? ''
   switch (query.get('read')) {
     case 'pages': {
-      const first = await births.statistics_births_list_releasesPage({ query: { limit: 1 } })
-      const second = await births.statistics_births_list_releasesPage({ query: { limit: 1 } }, first.nextCursor ?? undefined)
-      const headers = [first, second].map(page => page.items.map(item => ({
-        period: item.period, version: item.version, status: item.status, definitionDigest: item.definitionDigest,
-        contentDigest: item.contentDigest ?? null, withdrawn: item.withdrawal !== undefined,
-      })))
-      return Response.json({ pages: headers, more: second.nextCursor !== null })
+      // Every page of two headers, following BReg's cursor, at most five pages.
+      const pages = []
+      let cursor: string | undefined
+      do {
+        const page = await births.statistics_births_list_releasesPage({ query: { limit: 2 } }, cursor)
+        pages.push(page.items.map(item => ({
+          period: item.period, version: item.version, status: item.status, definitionDigest: item.definitionDigest,
+          contentDigest: item.contentDigest ?? null, withdrawn: item.withdrawal !== undefined,
+        })))
+        cursor = page.nextCursor ?? undefined
+      } while (cursor !== undefined && pages.length < 5)
+      return Response.json({ pages, more: cursor !== undefined })
     }
     case 'version':
       return Response.json(await summary(() => births.call('statistics.births.read-release-version', {
@@ -259,57 +281,95 @@ export async function statisticsBundle(scratch) {
   return { bundle, manifest }
 }
 
-const timestamp = '2026-04-02T09:00:00Z'
+// BReg writes a release's and a withdrawal's instants with chrono's to_rfc3339.
+export const timestamp = '2026-04-02T09:00:00+00:00'
 
-// A release header as BReg lists it. A withdrawn version keeps its header with the withdrawal.
-function releaseHeader(period, version, { withdrawn = false } = {}) {
+// JSON with every object's keys in sorted order: BReg's canonical document bytes (RFC 8785) for
+// documents holding only ASCII strings, integers, booleans and null, as these do.
+const canonicalJson = value => JSON.stringify(value, (_key, item) =>
+  item !== null && typeof item === 'object' && !Array.isArray(item)
+    ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]))
+    : item)
+
+// A quarter's period as BReg's document lists it: its first day, the first day of the next
+// quarter, and its last day as the reference date.
+function quarter(code) {
+  const [year, number] = code.split('-Q').map(Number)
+  const first = new Date(Date.UTC(year, (number - 1) * 3, 1))
+  const next = new Date(Date.UTC(year, number * 3, 1))
+  const day = date => date.toISOString().slice(0, 10)
+  return { code, start: day(first), end: day(next), referenceDate: day(new Date(next - 86_400_000)), ended: true }
+}
+
+// Each dimension's codes, then BReg's total code `_T`, which every dimension's domain ends with.
+// Neither field is optional, so neither carries the unknown code `_U`.
+const dimensions = [
+  { field: 'district', vocabulary: 'districts', codes: ['north', 'south', '_T'] },
+  { field: 'sex', vocabulary: 'sexes', codes: ['f', 'm', '_T'] },
+]
+const counts = { north: { f: 12, m: 17 }, south: { f: 21, m: 6 } }
+const countOf = (district, sex) => [district === '_T' ? ['north', 'south'] : [district]]
+  .flatMap(districts => districts)
+  .reduce((total, name) => total + (sex === '_T' ? counts[name].f + counts[name].m : counts[name][sex]), 0)
+
+// A statistical document of exactly `size` bytes, as BReg sends it: canonical JSON with one cell
+// for each combination of codes, totals included. A released version carries its release and
+// disclosure method and rounds every count to a multiple of 5; an exact read carries neither and
+// its counts are exact. The population text pads the document to its size.
+export function statisticalDocument(size, { period = '2026-Q1', version, exact } = {}) {
+  const cells = dimensions[0].codes.flatMap(district => dimensions[1].codes.map(sex => {
+    const count = countOf(district, sex)
+    return {
+      period, dimensions: { district, sex }, measure: 'births',
+      value: exact ? count : Math.floor((count + 2.5) / 5) * 5, status: exact ? 'exact' : 'rounded',
+    }
+  }))
+  const document = {
+    dataset: {
+      id: dataset, unit: 'birth', measures: [{ id: 'births', type: 'count' }], periodKind: 'flow', granularity: 'quarter',
+      population: '', definitionDigest,
+    },
+    periods: [quarter(period)],
+    dimensions,
+    cells,
+    ...version !== undefined && {
+      release: { period, version, status: 'final', snapshot: null, computedAt: timestamp, packageDigest: digestOf('package ' + period + ' ' + version) },
+      disclosure: { method: 'minimum-count-and-rounding', minimumCount: 5, roundingBase: 5, roundingRule: 'nearest-multiple-halves-up', totals: 'rounded-independently' },
+    },
+    ...exact && { exact: { evaluatedAt: '2026-04-02', accessProfile: exact } },
+  }
+  const short = size - Buffer.byteLength(canonicalJson(document))
+  if (short < 0) throw new Error('The statistical document fixture cannot be that small.')
+  document.dataset.population = 'p'.repeat(short)
+  return Buffer.from(canonicalJson(document))
+}
+
+// A release header as BReg lists it: a stored version names its document by the digest of its
+// canonical bytes, and a withdrawn version keeps its header with the withdrawal and no digest.
+function releaseHeader(period, version, document) {
   return {
     dataset, period, version, status: 'final', definitionDigest, snapshot: null, computedAt: timestamp,
     packageDigest: digestOf('package ' + period + ' ' + version),
-    ...withdrawn
+    ...document === undefined
       ? { withdrawal: { withdrawnAt: timestamp, reason: 'computation-error' } }
-      : { contentDigest: digestOf('content ' + period + ' ' + version) },
+      : { contentDigest: 'sha256:' + createHash('sha256').update(document).digest('hex') },
   }
 }
 
-// A statistical document of exactly `size` bytes of JSON, for one released period or an exact
-// read, padded in the population description so the size is exact.
-export function statisticalDocument(size, { period = '2026-Q1', version, exact } = {}) {
-  const cells = []
-  const cell = index => ({ period, dimensions: { district: 'd' + (index % 97), sex: index % 2 ? 'f' : 'm' }, measure: 'births', value: index % 1000, status: 'exact' })
-  const document = {
-    dataset: { id: dataset, unit: 'birth', periodKind: 'flow', granularity: 'quarter', population: '', definitionDigest },
-    periods: [{
-      code: period, start: '2026-01-01', end: '2026-04-01', referenceDate: '2026-03-31', ended: true,
-      ...version !== undefined && { version: { version, status: 'final', contentDigest: digestOf('content ' + period + ' ' + version), snapshot: null } },
-    }],
-    dimensions: [],
-    cells,
-    ...version !== undefined && { release: {
-      period, version, status: 'final', snapshot: null, computedAt: timestamp, packageDigest: digestOf('package ' + period + ' ' + version),
-    } },
-    ...exact && { exact: { evaluatedAt: '2026-04-02', accessProfile: exact } },
-  }
-  // Each cell adds its own JSON and, after the first, a comma.
-  let length = Buffer.byteLength(JSON.stringify(document))
-  for (;;) {
-    const next = cell(cells.length)
-    const added = Buffer.byteLength(JSON.stringify(next)) + (cells.length ? 1 : 0)
-    if (length + added >= size) break
-    cells.push(next)
-    length += added
-  }
-  const short = size - length
-  if (short < 0) throw new Error('The statistical document fixture cannot be that small.')
-  document.dataset.population = 'p'.repeat(short)
-  return Buffer.from(JSON.stringify(document))
+// The problem titles and details BReg's catalogue gives the codes this double answers.
+const problems = {
+  'query.cursor-invalid': [400, 'Bad Request', 'The query cursor is invalid.'],
+  'profile.not-authorized': [403, 'Forbidden', 'No access profile admits this caller for this request.'],
+  'resource.not-found': [404, 'Not Found', 'The requested resource was not found.'],
+  'statistical-dataset.version-withdrawn': [410, 'Gone', 'The statistical dataset version was withdrawn.'],
 }
 
 // A BReg double for the births statistics. It admits each read only under the access profile
 // that holds its grant, as BReg's statistics routes do, records each call, and answers a
 // released version from the size named by the period: version 1 of 2026-Q1 is small,
 // 2026-Q2 is 5 MiB, 2026-Q3 exactly 8 MiB and 2026-Q4 one byte over. Version 2 of 2026-Q1 is
-// withdrawn, and any other version is missing.
+// withdrawn, and any other version is missing. BReg never stores a document over 8 MiB, so the
+// listing names no 2026-Q4 version: that read exists only to prove the 8 MiB cap.
 export async function statisticsBreg() {
   const calls = []
   const sizes = { '2026-Q1': 4096, '2026-Q2': 5 * mebibyte, '2026-Q3': 8 * mebibyte, '2026-Q4': 8 * mebibyte + 1 }
@@ -319,12 +379,35 @@ export async function statisticsBreg() {
     if (!documents.has(key)) documents.set(key, statisticalDocument(sizes[period], { period, ...options }))
     return documents.get(key)
   }
-  const headers = [releaseHeader('2026-Q1', 1), releaseHeader('2026-Q1', 2, { withdrawn: true }), releaseHeader('2026-Q2', 1)]
-  const problem = (response, status, code) => response.writeHead(status, { 'content-type': 'application/problem+json' })
-    .end(JSON.stringify({ type: 'https://id.registrystack.org/problems/registry-breg/' + code.replace('.', '/'), title: code, status, code }))
+  // BReg lists the dataset's versions by period, then version, both descending.
+  const headers = [
+    releaseHeader('2026-Q3', 1, documentFor('2026-Q3', { version: 1 })),
+    releaseHeader('2026-Q2', 1, documentFor('2026-Q2', { version: 1 })),
+    releaseHeader('2026-Q1', 2),
+    releaseHeader('2026-Q1', 1, documentFor('2026-Q1', { version: 1 })),
+  ]
+  // BReg's cursor is opaque and names the last header of a page. This one is the JSON of its
+  // period and version, base64url encoded.
+  const cursorAfter = header => Buffer.from(JSON.stringify([header.period, header.version])).toString('base64url')
+  const openCursor = token => {
+    try {
+      const [period, version] = JSON.parse(Buffer.from(token, 'base64url').toString())
+      return typeof period === 'string' && Number.isInteger(version) ? { period, version } : undefined
+    } catch {
+      return undefined
+    }
+  }
+  const problem = (response, code, extra = {}) => {
+    const [status, title, detail] = problems[code]
+    response.writeHead(status, { 'content-type': 'application/problem+json', 'cache-control': 'no-store' })
+      .end(JSON.stringify({
+        type: 'https://id.registrystack.org/problems/registry-breg/' + code.replace('.', '/'), title, status, detail, code,
+        traceId: randomBytes(16).toString('hex'), ...extra,
+      }))
+  }
+  const answer = { 'content-type': 'application/json', 'cache-control': 'no-store', vary: 'authorization, accept' }
   const send = (response, body) => response.writeHead(200, {
-    'content-type': 'application/json', etag: '"' + createHash('sha256').update(body).digest('hex').slice(0, 16) + '"',
-    'repr-digest': 'sha-256=:' + createHash('sha256').update(body).digest('base64') + ':',
+    ...answer, 'repr-digest': 'sha-256=:' + createHash('sha256').update(body).digest('base64') + ':',
   }).end(body)
   const base = '/v1/statistics/' + dataset
   const server = createServer((request, response) => {
@@ -333,23 +416,30 @@ export async function statisticsBreg() {
     calls.push([request.method, url.pathname, profile, request.headers.authorization ?? null])
     const grant = url.pathname === base + ':exact' ? 'exact-reader' : 'release-reader'
     if (request.method !== 'GET' || profile !== grant || request.headers.authorization !== 'Bearer service.' + grant) {
-      problem(response, 403, 'profile.not-authorized')
+      problem(response, 'profile.not-authorized')
       return
     }
     if (url.pathname === base + '/releases') {
-      const start = Number(url.searchParams.get('cursor') ?? 0)
+      const token = url.searchParams.get('cursor')
+      const after = token === null ? undefined : openCursor(token)
+      if (token !== null && after === undefined) {
+        problem(response, 'query.cursor-invalid')
+        return
+      }
       const limit = Number(url.searchParams.get('limit') ?? 50)
-      const items = headers.slice(start, start + limit)
-      const next = start + limit < headers.length ? String(start + limit) : null
-      response.writeHead(200, { 'content-type': 'application/json' })
-        .end(JSON.stringify({ items, pageInfo: { hasMore: next !== null, nextCursor: next } }))
+      const remaining = after === undefined ? headers : headers.filter(header =>
+        header.period < after.period || (header.period === after.period && header.version < after.version))
+      const items = remaining.slice(0, limit)
+      const hasMore = remaining.length > limit
+      response.writeHead(200, answer)
+        .end(JSON.stringify({ items, pageInfo: { hasMore, nextCursor: hasMore ? cursorAfter(items.at(-1)) : null } }))
       return
     }
     const released = new RegExp('^' + base + '/releases/([0-9Q-]+)/versions/([0-9]+)$', 'u').exec(url.pathname)
     if (released) {
       const [, period, version] = released
-      if (period === '2026-Q1' && version === '2') problem(response, 410, 'statistical-dataset.version-withdrawn')
-      else if (version !== '1' || !Object.hasOwn(sizes, period)) problem(response, 404, 'resource.not-found')
+      if (period === '2026-Q1' && version === '2') problem(response, 'statistical-dataset.version-withdrawn', { reasonCode: 'computation-error' })
+      else if (version !== '1' || !Object.hasOwn(sizes, period)) problem(response, 'resource.not-found')
       else send(response, documentFor(period, { version: 1 }))
       return
     }
@@ -358,11 +448,11 @@ export async function statisticsBreg() {
       send(response, documentFor(url.searchParams.get('from'), { exact: profile }))
       return
     }
-    problem(response, 404, 'resource.not-found')
+    problem(response, 'resource.not-found')
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   return {
-    calls, documentFor, origin: 'http://127.0.0.1:' + server.address().port,
+    calls, documentFor, headers, origin: 'http://127.0.0.1:' + server.address().port,
     close: () => new Promise(resolve => {
       server.closeAllConnections()
       server.close(resolve)
