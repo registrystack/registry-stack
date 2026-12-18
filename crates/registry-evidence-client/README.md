@@ -1,7 +1,8 @@
 # registry-evidence-client
 
 Relying-party client for requesting and verifying signed Evidence Version 1
-responses.
+responses. It also carries the operator calls for the credential status
+routes.
 
 This is adopter tooling beside the Evidence runtime. It sits outside the frozen Version 1 runtime contract and
 it re-implements no part of evaluation, signing, or verification: every

@@ -70,10 +70,6 @@ fn to_napi_error(value: serde_json::Value) -> NapiError {
     NapiError::from_reason(message)
 }
 
-/// A serialization failure on a value this crate itself constructed (a
-/// definitions document, a policy document, a verified payload) is not a
-/// caller mistake; it has no `kind` of its own among the stable response error kinds, so
-/// it is reported as a plain reason rather than forced into that envelope.
 /// A status change report as a JavaScript value, or the mapped failure.
 fn status_change_report(
     report: std::result::Result<
@@ -86,6 +82,10 @@ fn status_change_report(
         .map_err(|error| to_napi_serialization_error("the status change report", error))
 }
 
+/// A serialization failure on a value this crate itself constructed (a
+/// definitions document, a policy document, a verified payload) is not a
+/// caller mistake; it has no `kind` of its own among the stable response error kinds, so
+/// it is reported as a plain reason rather than forced into that envelope.
 fn to_napi_serialization_error(what: &str, error: serde_json::Error) -> NapiError {
     NapiError::from_reason(format!("{what} could not be described: {error}"))
 }

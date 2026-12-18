@@ -1117,11 +1117,6 @@ pub fn evidence_to_json(evidence: &Evidence) -> Result<Value, ConversionError> {
     })
 }
 
-/// A shape-level failure reports the same stable envelope every mapped
-/// failure uses, so a caller need not special-case where a failure
-/// originated. There is no dedicated "shape" kind among the ten the runtime
-/// client defines; a JS caller that supplied an unusable shape is, from the
-/// caller's side, exactly the "the client cannot be used as configured" case.
 /// One credential status change from `{entry, caseReference, reason}`: the
 /// shape is checked here, and every value by the Rust client, before any
 /// request. No refusal repeats a value.
@@ -1157,6 +1152,11 @@ pub fn pending_limit_from_number(limit: Option<f64>) -> Result<Option<u32>, Conv
         .transpose()
 }
 
+/// A shape-level failure reports the same stable envelope every mapped
+/// failure uses, so a caller need not special-case where a failure
+/// originated. There is no dedicated "shape" kind among the ten the runtime
+/// client defines; a JS caller that supplied an unusable shape is, from the
+/// caller's side, exactly the "the client cannot be used as configured" case.
 pub fn map_conversion_error(error: &ConversionError) -> Value {
     serde_json::json!({
         "kind": "configuration",
