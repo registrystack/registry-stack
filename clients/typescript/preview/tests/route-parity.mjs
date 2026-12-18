@@ -932,14 +932,14 @@ test('the preview checks the declaration digest and one explicit authority like 
   assert.equal(forwarded, 3)
 })
 
-test('the preview pass door charges the person once, on the first service swap', async t => {
+test('the preview pass door forwards each authority only to the products its pass declares', async t => {
   const calls = []
-  const passes = createCallPasses({ serviceCallsPerPerson: { requestsPerMinute: 1, burst: 1 } })
+  const passes = createCallPasses()
   const door = await startCallListener({ passes, log() {} })
   t.after(() => door.close())
   const declarationDigest = 'd'.repeat(64)
-  const mint = person => passes.mint({
-    owner: person ?? 'machine', person, functionName: 'draft', callId: 'f'.repeat(32), deadline: performance.now() + 3000,
+  const pass = passes.mint({
+    owner: 'machine', functionName: 'draft', callId: 'f'.repeat(32), deadline: performance.now() + 3000,
     products: ['caller-registry'], serviceProducts: ['records'], declarationDigest,
     forward: (_request, response, product, _path, _query, authority) => {
       calls.push([product, authority])
@@ -947,23 +947,16 @@ test('the preview pass door charges the person once, on the first service swap',
       return Promise.resolve()
     },
   })
-  const swap = (pass, product, authority = 'service', digest = declarationDigest) => fetch(door.origin + '/products/' + product + '/v1/records', {
+  const swap = (product, authority = 'service', digest = declarationDigest) => fetch(door.origin + '/products/' + product + '/v1/records', {
     headers: { authorization: 'Bearer ' + pass, 'registry-function-authority': authority,
       'registry-declaration-digest': digest, 'registry-bundle-digest': 'b'.repeat(64) },
   })
-  const first = mint('person')
-  const second = mint('person')
-  assert.equal((await swap(first, 'wrong')).status, 403)
-  assert.equal((await swap(first, 'records', 'service', 'e'.repeat(64))).status, 409)
-  assert.equal((await swap(first, 'caller-registry', 'caller')).status, 204)
-  assert.equal((await swap(first, 'records')).status, 204)
-  assert.equal((await swap(first, 'records')).status, 204)
-  const limited = await swap(second, 'records')
-  assert.deepEqual([limited.status, (await limited.json()).code, limited.headers.get('retry-after'),
-    limited.headers.get('registry-session-answer'), limited.headers.get('cache-control')],
-  [429, 'session.rate-limited', '60', '1', 'no-store'])
-  assert.equal((await swap(mint('another-person'), 'records')).status, 204)
-  assert.equal((await swap(mint(undefined), 'records')).status, 204)
-  assert.deepEqual(calls, [['caller-registry', 'caller'], ['records', 'service'], ['records', 'service'],
-    ['records', 'service'], ['records', 'service']])
+  assert.equal((await swap('wrong')).status, 403)
+  assert.equal((await swap('caller-registry')).status, 403)
+  assert.equal((await swap('records', 'caller')).status, 403)
+  assert.equal((await swap('records', 'service', 'e'.repeat(64))).status, 409)
+  assert.equal((await swap('caller-registry', 'caller')).status, 204)
+  assert.equal((await swap('records')).status, 204)
+  assert.equal((await swap('records')).status, 204)
+  assert.deepEqual(calls, [['caller-registry', 'caller'], ['records', 'service'], ['records', 'service']])
 })
