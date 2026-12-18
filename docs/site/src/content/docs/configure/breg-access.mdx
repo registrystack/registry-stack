@@ -65,6 +65,9 @@ Every [row boundary](../../reference/glossary/#row-boundary) on a permission mus
 - Shared sets: declare reusable lists under `rowBoundarySets` and reference them via `rowBoundaries: { rowBoundarySet: <name> }`. Sets are local to their file and cannot be empty or `unrestricted`.
 - Registry-wide access: write `rowBoundaries: unrestricted` explicitly.
 
+The compiler indexes the boundary fields of each profile that lists, so a bounded list or count reads only the caller's rows.
+A successor activation builds that index under the registry's exclusive lock (`bregctl plan` shows `index-added`), which stops every record read and write until it commits, so on a large Record type time the build on a restored copy and set `operationalTimeouts.migrationStatementMilliseconds` (60 seconds by default) above it.
+
 ```yaml title="registry.yaml" test-excerpt="facility/registry.yaml"
 rowBoundarySets:
   same-jurisdiction:

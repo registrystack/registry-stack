@@ -1248,6 +1248,19 @@ pub struct CompiledMembershipBoundary {
 /// [`CompiledEntity::indexes`]. Authored index ids cannot contain `:`.
 pub const REFERENCE_INDEX_PREFIX: &str = "reference:";
 
+/// Member-id prefix of the compiler-owned index on the fields of a profile's
+/// row boundary, followed by the record id, in [`CompiledEntity::indexes`].
+/// Authored index ids cannot contain `:`.
+pub const ROW_BOUNDARY_INDEX_PREFIX: &str = "row-boundary:";
+
+/// Whether an index member is compiler-owned: it comes and goes with the
+/// model, so adding or removing it needs no reviewed SQL.
+#[cfg(feature = "runtime")]
+pub(crate) fn compiler_owned_index(member_id: &str) -> bool {
+    member_id.starts_with(REFERENCE_INDEX_PREFIX)
+        || member_id.starts_with(ROW_BOUNDARY_INDEX_PREFIX)
+}
+
 /// Member-id prefix of a compiler-owned current-link index used by targeted
 /// external projection refresh. Authored index ids cannot contain `:`.
 pub const EXTERNAL_LINK_INDEX_PREFIX: &str = "external-link:";

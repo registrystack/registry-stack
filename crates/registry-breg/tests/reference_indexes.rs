@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Reference columns carry a compiler-owned btree index, and list filters or
-//! sorts without a leading index produce an authoring-only finding.
+//! Reference columns carry a compiler-owned btree index, the row-boundary
+//! fields of a profile that lists carry another, and list filters or sorts
+//! without a leading index produce an authoring-only finding.
 
 #[path = "support/consent_fixture.rs"]
 mod consent_fixture;
@@ -26,7 +27,7 @@ fn source() -> Value {
         "accessProfiles":{"reader": {"principalClaim":"registry_principal","requiredScopes":["asset:read"],
           "permissions":{"records":[{"recordType":"asset","operations":["get","list"],
             "readableFields":["site","owner","code"],"filterableFields":[],"sortableFields":[],
-            "rowBoundaries":[{"field":"code","claim":"codes","operator":"in"}]}]}}}
+            "rowBoundaries":[{"field":"id","claim":"asset_id","operator":"equals"}]}]}}}
     })
 }
 
@@ -106,6 +107,81 @@ fn every_reference_column_gets_a_btree_index_after_its_foreign_key() {
     assert!(
         asset.module_origins.indexes.is_empty(),
         "a compiler-owned index has no authored origin"
+    );
+}
+
+#[test]
+fn a_listing_profile_indexes_its_row_boundary_fields_before_the_record_id() {
+    // A boundary on the record id is served by the primary key.
+    assert!(
+        !compile(&source(), CompileProfile::Authoring).entities()["asset"]
+            .indexes
+            .keys()
+            .any(|member| member.starts_with("row-boundary:"))
+    );
+
+    let mut bounded = source();
+    bounded["accessProfiles"]["reader"]["permissions"]["records"][0]["rowBoundaries"] =
+        json!([{"field":"code","claim":"codes","operator":"in"}]);
+    let registry = compile(&bounded, CompileProfile::Authoring);
+    let asset = &registry.entities()["asset"];
+    assert_eq!(
+        asset.indexes.get("row-boundary:code"),
+        Some(&vec!["code".to_owned()])
+    );
+    let name = &registry.physical_names().entities["asset"].indexes["row-boundary:code"];
+    assert!(name.starts_with("breg_bi_asset_code_"), "{name}");
+    assert_eq!(
+        statement_sql(&registry, "entity.asset.index.row-boundary:code"),
+        Some(
+            format!(
+                "CREATE INDEX \"{name}\" ON registry_data.\"{}\" (\"{}\", record_id)",
+                asset.physical_table, asset.fields["code"].physical_name
+            )
+            .as_str()
+        )
+    );
+
+    // A profile that does not list seeks its own index for every read.
+    let mut get_only = bounded.clone();
+    get_only["accessProfiles"]["reader"]["permissions"]["records"][0]["operations"] =
+        json!(["get"]);
+    let registry = compile(&get_only, CompileProfile::Authoring);
+    assert!(!registry.entities()["asset"]
+        .indexes
+        .keys()
+        .any(|member| member.starts_with("row-boundary:")));
+
+    // An authored index on exactly the boundary fields already has the shape.
+    let mut authored = bounded;
+    asset_mut(&mut authored)["indexes"] = json!([{"id":"by-code","fields":["code"]}]);
+    let registry = compile(&authored, CompileProfile::Authoring);
+    let asset = &registry.entities()["asset"];
+    assert!(asset.indexes.contains_key("by-code"));
+    assert!(!asset
+        .indexes
+        .keys()
+        .any(|member| member.starts_with("row-boundary:")));
+}
+
+#[test]
+fn a_row_boundary_index_on_a_reference_field_replaces_its_reference_index() {
+    let mut bounded = source();
+    bounded["accessProfiles"]["reader"]["permissions"]["records"][0]["rowBoundaries"] =
+        json!([{"field":"site","claim":"sites","operator":"in"}]);
+    let registry = compile(&bounded, CompileProfile::Authoring);
+    let asset = &registry.entities()["asset"];
+    assert_eq!(
+        asset.indexes.get("row-boundary:site"),
+        Some(&vec!["site".to_owned()])
+    );
+    assert!(
+        !asset.indexes.contains_key("reference:site"),
+        "the row-boundary index leads with the reference column"
+    );
+    assert_eq!(
+        asset.indexes.get("reference:owner"),
+        Some(&vec!["owner".to_owned()])
     );
 }
 

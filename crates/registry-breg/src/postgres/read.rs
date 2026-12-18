@@ -687,6 +687,9 @@ impl PostgresRecordReadService {
                         .iter()
                         .map(|value| (value.as_parameter(), value.postgres_type()))
                         .collect::<Vec<_>>();
+                    #[cfg(feature = "postgres-test")]
+                    self.observe_query_plan(transaction, &count_sql, &refs)
+                        .await?;
                     total_count = Some(
                         transaction
                             .query_typed_one(&count_sql, &refs)

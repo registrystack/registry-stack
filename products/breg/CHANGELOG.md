@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Fixed: a list or count by a caller held to a row boundary scanned the whole
+  Record type table, so its time grew with the table rather than with the
+  caller's rows. The compiler indexes the boundary fields of each profile that
+  lists, followed by the record id, and the policies' own boundary comparisons
+  read the caller's rows through that index. A page still reads and sorts
+  every row the caller may see, so a caller bounded to a large share of the
+  table gains less. Row-level security still decides which rows a caller
+  reads. An already activated package gets the index when a successor package
+  is activated, which `bregctl plan` lists as an `index-added` change with
+  lock-or-rewrite risk. The upgrade builds one index for every bounded Record
+  type that lists, without the author asking, and the activation holds the
+  registry's exclusive lock while it builds, so no record read or write on any
+  Record type is served until it commits. On a large Record type, time the
+  build on a restored copy first and set
+  `operationalTimeouts.migrationStatementMilliseconds` (60 seconds by default)
+  above it, because an activation that times out stays in maintenance until
+  the apply is retried. Fixes #3423.
 - Added: a statistical dataset can declare `hooks` that notify a url
   destination when one of its releases is published or withdrawn. The event
   is captured in the release transaction, so a refused, rolled-back or

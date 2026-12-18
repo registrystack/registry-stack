@@ -3,7 +3,8 @@
 //! Compiler-owned reference indexes on real PostgreSQL: the catalog carries
 //! them after activation, catalog verification refuses a database without
 //! them, a successor package adds them to a database activated without them,
-//! and a reference filter reaches them.
+//! and a reference filter reaches them. A successor adds a compiler-owned
+//! row-boundary index the same way.
 
 #![cfg(all(feature = "postgres-test", feature = "tooling"))]
 
@@ -193,6 +194,44 @@ async fn activation_installs_reference_indexes_and_verification_refuses_their_ab
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_successor_adds_reference_indexes_to_a_database_activated_without_them() {
+    successor_adds_compiler_owned_index(
+        "reference:",
+        "reference:site",
+        &[
+            "entity.asset.index.by-owner.drop",
+            "entity.asset.index.by-owner",
+            "entity.asset.index.reference:site",
+            "entity.asset.source-view",
+            "entity.site.source-view",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_successor_adds_row_boundary_indexes_to_a_database_activated_without_them() {
+    successor_adds_compiler_owned_index(
+        "row-boundary:",
+        "row-boundary:code",
+        &[
+            "entity.asset.index.by-owner.drop",
+            "entity.asset.index.by-owner",
+            "entity.asset.index.row-boundary:code",
+            "entity.asset.source-view",
+            "entity.site.source-view",
+        ],
+    )
+    .await;
+}
+
+/// An engine that did not emit the compiler-owned indexes under `prefix`
+/// activated the database: a successor package adds the `member` index as a
+/// compatible addition, without reviewed SQL.
+async fn successor_adds_compiler_owned_index(
+    prefix: &str,
+    member: &str,
+    expected_statements: &[&str],
+) {
     let database = TestDatabase::create(2).await;
     let registry = compile_registry();
     let fingerprint = rehearsed_fingerprint(&database, &registry).await;
@@ -213,14 +252,13 @@ async fn a_successor_adds_reference_indexes_to_a_database_activated_without_them
     .await
     .expect("initial package activates");
 
-    // An engine that did not index reference columns activated this database:
-    // the index is absent and the recorded fingerprint describes that catalog.
-    let site_index = reference_index_name(&registry, "site");
+    // The index is absent and the recorded fingerprint describes that catalog.
+    let index = registry.physical_names().entities["asset"].indexes[member].clone();
     database
         .admin
-        .batch_execute(&format!("DROP INDEX registry_data.\"{site_index}\""))
+        .batch_execute(&format!("DROP INDEX registry_data.\"{index}\""))
         .await
-        .expect("test administrator removes the reference index");
+        .expect("test administrator removes the compiler-owned index");
     let (migration, task) = database.connect_migration().await;
     let prior_fingerprint = managed_schema_fingerprint(
         &migration,
@@ -241,19 +279,15 @@ async fn a_successor_adds_reference_indexes_to_a_database_activated_without_them
         .expect("test administrator records the prior engine's fingerprint");
     active.schema_fingerprint = prior_fingerprint.clone();
 
-    // The predecessor baseline an older package yields carries no reference
-    // index members, so the successor plan adds them as ordinary indexes.
+    // The predecessor baseline an older package yields carries no such index
+    // members, so the successor plan adds them as ordinary indexes.
     let mut baseline =
         CompiledRegistryMigrationBaseline::from_compiled(&active.package_digest, &registry);
     for entity in baseline.entities.values_mut() {
-        entity
-            .indexes
-            .retain(|member, _| !member.starts_with("reference:"));
+        entity.indexes.retain(|id, _| !id.starts_with(prefix));
     }
     for names in baseline.physical_names.entities.values_mut() {
-        names
-            .indexes
-            .retain(|member, _| !member.starts_with("reference:"));
+        names.indexes.retain(|id, _| !id.starts_with(prefix));
     }
     let successor_registry = compile_registry();
     let change_set = compiled_registry_change_set_from_baseline(
@@ -292,13 +326,7 @@ async fn a_successor_adds_reference_indexes_to_a_database_activated_without_them
             .iter()
             .map(|statement| statement.id.as_str())
             .collect::<Vec<_>>(),
-        vec![
-            "entity.asset.index.by-owner.drop",
-            "entity.asset.index.by-owner",
-            "entity.asset.index.reference:site",
-            "entity.asset.source-view",
-            "entity.site.source-view",
-        ],
+        expected_statements,
         "the baseline states a script this compiler does not generate for its \
          model, so the plan also refreshes the authored index and source views"
     );
@@ -310,7 +338,7 @@ async fn a_successor_adds_reference_indexes_to_a_database_activated_without_them
     .await
     .expect("the successor activates on the index-free database");
     assert_eq!(upgraded.schema_fingerprint, fingerprint);
-    assert!(index_definitions(&database).await.contains_key(&site_index));
+    assert!(index_definitions(&database).await.contains_key(&index));
     startup(&database, &successor)
         .await
         .expect("startup accepts the upgraded catalog");
@@ -529,7 +557,9 @@ const MODULE: &[u8] = br#"{"apiVersion":"id.registrystack.org/formats/breg/modul
              {"id":"code","type":"string","maximumLength":16,"required":true,"classification":"internal"}],
    "indexes":[{"id":"by-owner","fields":["owner","code"]}],
    "accessProfiles":{"reader": {"requiredScopes":"unrestricted","rowBoundaries":"unrestricted","principalClaim":"principal","operations":["get","list"],
-     "readableFields":["site","owner","code"],"filterableFields":["site"]}}}}}"#;
+     "readableFields":["site","owner","code"],"filterableFields":["site"]},
+    "regional": {"requiredScopes":"unrestricted","rowBoundaries":[{"field":"code","claim":"code","operator":"equals"}],"principalClaim":"principal","operations":["get","list"],
+     "readableFields":["site","code"]}}}}}"#;
 
 fn project_bytes(digest: &str) -> Vec<u8> {
     format!(
