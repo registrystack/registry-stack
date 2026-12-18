@@ -7499,11 +7499,11 @@
       "description": "Evidence frozen Version 1 contract and configuration schemas, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/bundle.schema.yaml",
-        "sha256": "16118ed175d4182cee6280499143250763c4ba29255bb8125d06f9ef1aa28348"
+        "sha256": "3587f524e844e770e7e23539cc3f1cf9a99bd6e1c6b06e8778a591906885f750"
       },
       "artifact": {
         "path": "products/evidence/contracts/bundle.schema.yaml",
-        "sha256": "16118ed175d4182cee6280499143250763c4ba29255bb8125d06f9ef1aa28348",
+        "sha256": "3587f524e844e770e7e23539cc3f1cf9a99bd6e1c6b06e8778a591906885f750",
         "mediaType": "application/yaml"
       }
     },
@@ -7598,6 +7598,24 @@
       }
     },
     {
+      "uri": "https://id.registrystack.org/schemas/evidence/holder-bound-verification-policy/holder-bound-verification-policy.v2.schema.json",
+      "kind": "schema",
+      "status": "active",
+      "compatibilityLine": "v2",
+      "owner": "evidence",
+      "title": "Evidence relying-procedure holder-bound presentation verification policy Version 2",
+      "description": "Evidence version 2 relying-procedure verification policy schemas for credentials that carry a status reference, written as YAML.",
+      "source": {
+        "path": "products/evidence/contracts/holder-bound-verification-policy-v2.schema.yaml",
+        "sha256": "28ebbd55e83adde1947135421b5b3809e3864ad3fbe3cb09a8037beafd3ac055"
+      },
+      "artifact": {
+        "path": "products/evidence/contracts/holder-bound-verification-policy-v2.schema.yaml",
+        "sha256": "28ebbd55e83adde1947135421b5b3809e3864ad3fbe3cb09a8037beafd3ac055",
+        "mediaType": "application/yaml"
+      }
+    },
+    {
       "uri": "https://id.registrystack.org/schemas/evidence/mock-plan/mock-plan.v1alpha1.schema.json",
       "kind": "schema",
       "status": "active",
@@ -7679,11 +7697,11 @@
       "description": "Evidence frozen Version 1 contract and configuration schemas, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/runtime.schema.yaml",
-        "sha256": "7ca025f955c51720b391e65d3a700fa662b21daa943b742d10398b5c42bc5431"
+        "sha256": "49e94c8f8f4f0edaf721eaa92705dcf144d8fa60657e6898789aa92cb34beb5b"
       },
       "artifact": {
         "path": "products/evidence/contracts/runtime.schema.yaml",
-        "sha256": "7ca025f955c51720b391e65d3a700fa662b21daa943b742d10398b5c42bc5431",
+        "sha256": "49e94c8f8f4f0edaf721eaa92705dcf144d8fa60657e6898789aa92cb34beb5b",
         "mediaType": "application/yaml"
       }
     },
@@ -7774,6 +7792,24 @@
       "artifact": {
         "path": "products/evidence/contracts/verification-policy.schema.yaml",
         "sha256": "d54c2e60d478680238197bd57d5d5baf83975cf6f30a359d0d331d31f333495f",
+        "mediaType": "application/yaml"
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/schemas/evidence/verification-policy/verification-policy.v2.schema.json",
+      "kind": "schema",
+      "status": "active",
+      "compatibilityLine": "v2",
+      "owner": "evidence",
+      "title": "Evidence relying-procedure verification policy Version 2",
+      "description": "Evidence version 2 relying-procedure verification policy schemas for credentials that carry a status reference, written as YAML.",
+      "source": {
+        "path": "products/evidence/contracts/verification-policy-v2.schema.yaml",
+        "sha256": "5a358f30ce3b226954968a3587416f206dd0b7169fd96d2d5d50923ab4ba3b08"
+      },
+      "artifact": {
+        "path": "products/evidence/contracts/verification-policy-v2.schema.yaml",
+        "sha256": "5a358f30ce3b226954968a3587416f206dd0b7169fd96d2d5d50923ab4ba3b08",
         "mediaType": "application/yaml"
       }
     },
