@@ -210,7 +210,7 @@ class Run {
       }
       throw new Attention('release-state-uncertain')
     }
-    const document = checkRelease(this.#mapping, header, read.data)
+    const document = await checkRelease(this.#mapping, header, read.data)
     const desired = desiredValues(this.#mapping, document)
     const outcome = await this.apply(header.period, receipt, entry,
       { version: header.version, contentDigest: header.contentDigest ?? null, action: 'deliver', desired })

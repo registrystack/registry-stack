@@ -67,8 +67,10 @@ Each call is one bounded run. The run:
    on up to 12 periods. It saves its position in the store, so the next run
    resumes there. A full pass starts again from the first page.
 5. Before sending, it reads the pinned final version and verifies its source,
-   definition, period, version, status, package, content and disclosure
-   against the header and the mapping.
+   definition, period, version, status, package and disclosure against the
+   header and the mapping. It confirms the content by the SHA-256 of the
+   document's canonical JSON (RFC 8785), which is how the header's
+   `contentDigest` names it.
 6. Maps the cells. Missing, suppressed and not-applicable cells are never sent
    as zero, and a withheld cell is never rebuilt from totals. Unmapped keys,
    colliding keys, unknowns that hold records, and missing cells refuse the

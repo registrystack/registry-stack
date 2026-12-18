@@ -4,12 +4,14 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { RegistryError } from '@registrystack/client/core'
+import { canonicalJson } from './mapping.ts'
 
 export const digestOf = text => 'sha256:' + createHash('sha256').update(text).digest('hex')
 export const definitionDigest = digestOf('births definition')
 export const origin = 'http://127.0.0.1:9'
 export const user = 'births-publisher'
-const timestamp = '2026-04-02T09:00:00Z'
+// BReg writes its times with chrono's to_rfc3339, which states UTC as +00:00.
+const timestamp = '2026-04-02T09:00:00+00:00'
 
 export const ids = {
   dataSet: 'BrthMnthly1', aoc: 'HllvX50cXC0', element: 'BrthLive001',
@@ -41,7 +43,7 @@ const sexes = ['female', 'male']
  * up the stated detail, rounded to the base of 5 as BReg rounds totals
  * independently; a withheld detail cell adds nothing here.
  */
-export function releaseDocument(period, version, { cells = {}, variant = '', dimensions, extraCells = [], unknown } = {}) {
+export function releaseDocument(period, version, { cells = {}, dimensions, extraCells = [], unknown } = {}) {
   const rows = unknown ? [...districts, '_U'] : districts
   const detail = {}
   for (const district of rows) {
@@ -65,16 +67,20 @@ export function releaseDocument(period, version, { cells = {}, variant = '', dim
       all.push(cell(district, sex, district !== '_T' && sex !== '_T' ? detail[district + ',' + sex] : sum(district, sex)))
     }
   }
-  const [start, end] = [period + '-01', period + '-28']
+  // A month's end is exclusive and its reference date is its last day
+  // (period_for_code in crates/registry-breg/src/statistics.rs).
+  const [year, month] = period.split('-').map(Number)
+  const day = date => date.toISOString().slice(0, 10)
+  const end = day(new Date(Date.UTC(year, month, 1)))
+  const referenceDate = day(new Date(Date.UTC(year, month, 0)))
+  // A stored release names no version or digest of itself in `periods`
+  // (document_for in crates/registry-breg/src/postgres/statistics.rs).
   return {
     dataset: {
       id: 'births', unit: 'birth', measures: [{ id: 'count', type: 'count' }], periodKind: 'flow', granularity: 'month',
       population: 'district ne null', definitionDigest,
     },
-    periods: [{
-      code: period, start, end, referenceDate: end, ended: true,
-      version: { version, status: 'final', contentDigest: digestOf('content ' + period + ' ' + version + variant), snapshot: null },
-    }],
+    periods: [{ code: period, start: period + '-01', end, referenceDate, ended: true }],
     // BReg appends the total code to every dimension's codes
     // (DimensionDomain::document in crates/registry-breg/src/statistics.rs).
     dimensions: dimensions ?? [
@@ -83,18 +89,25 @@ export function releaseDocument(period, version, { cells = {}, variant = '', dim
     ],
     cells: [...all, ...extraCells],
     release: { period, version, status: 'final', snapshot: null, computedAt: timestamp, packageDigest: digestOf('package ' + period + ' ' + version) },
-    disclosure: { method: 'minimum-count-and-rounding', minimumCount: 5, roundingBase: 5, roundingRule: 'nearest', totals: 'rounded-independently' },
+    // DisclosureDocument::for_release in crates/registry-breg/src/statistics.rs.
+    disclosure: { method: 'minimum-count-and-rounding', minimumCount: 5, roundingBase: 5, roundingRule: 'nearest-multiple-halves-up', totals: 'rounded-independently' },
   }
 }
 
-/** A release header as BReg lists it; a withdrawn version keeps its header with the withdrawal. */
-export function releaseHeader(period, version, { withdrawn = false, status = 'final', variant = '' } = {}) {
+/**
+ * A release header as BReg lists it (ReleaseVersionHeader in
+ * crates/registry-breg/src/statistics.rs): `contentDigest` is the SHA-256 of
+ * the document's canonical bytes, and a withdrawn version keeps its header
+ * with the withdrawal and without a content digest. `options` are the
+ * document's, as releaseDocument takes them.
+ */
+export function releaseHeader(period, version, { withdrawn = false, status = 'final', ...options } = {}) {
   return {
-    dataset: 'births', period, version, status, definitionDigest, snapshot: null, computedAt: timestamp,
-    packageDigest: digestOf('package ' + period + ' ' + version),
+    dataset: 'births', period, version, status, snapshot: null, computedAt: timestamp,
+    packageDigest: digestOf('package ' + period + ' ' + version), definitionDigest,
     ...withdrawn
       ? { withdrawal: { withdrawnAt: timestamp, reason: 'computation-error' } }
-      : { contentDigest: digestOf('content ' + period + ' ' + version + variant) },
+      : { contentDigest: digestOf(canonicalJson(releaseDocument(period, version, options))) },
   }
 }
 
