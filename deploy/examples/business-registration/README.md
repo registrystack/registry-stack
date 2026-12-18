@@ -109,6 +109,32 @@ The status already sent stands, even a 200. Treat an
 incomplete answer as an unknown outcome and keep the same idempotency key
 if the call could have made a change.
 
+A webhook delivery is a service call too. If its function misses the
+deadline before the first byte, the provider gets 503 `function.timeout`
+with `Retry-After: 1`, the signal a provider needs to send the delivery
+again. A redelivery keeps its `webhook-id`, so the function sees the same
+`ctx.webhook.eventId` and call key and can recognise work it already did.
+A stream that stops after its first byte is different: the provider has
+already received the status, often 200, and then sees the body end early.
+It gets no `Retry-After`, so treat a cut answer as an unknown outcome.
+
+To read how a call ended, look at two places. The function host logs one
+line per call, such as `{"function":"receive","caller":"webhook","status":503}`.
+Session's audit journal under `session/audit/` holds one `function-end`
+entry per page, machine, Coordinator or webhook call. It names the `door`
+(`cookie`, `machine` or `webhook`), the `callerKind`, the product calls the
+pass made (`swaps`), and `ended`, how Session learned the call was over:
+
+- `released`: the host reported the end in time. The entry also carries
+  the `status` the function answered and `answerEnded` (`completed`,
+  `timeout`, `idle`, `max`, `caller-gone` or `failed`).
+- `deadline`: no report reached Session by the call's deadline. Session
+  does not know how the answer ended. The host can still report late.
+  Session accepts that report but records none of it, so the entry has no
+  `status` or `answerEnded`. Check the host's log line for the status.
+- `session-ended` or `stopped`: the person signed out, or Session stopped,
+  while the call was running.
+
 With the [Coordinator overlay](coordinator/compose.yaml), Session checks the
 Coordinator's OAuth token at the public machine route. It admits the exact
 function and caller configured in its runtime file, gives the call a fresh
