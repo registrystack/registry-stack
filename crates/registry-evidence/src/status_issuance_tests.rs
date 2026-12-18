@@ -23,7 +23,7 @@ use registry_evidence_verifier::{
 };
 
 use crate::status::{
-    EntryStatus, Provenance, ProvenanceText, ReasonCategory, StatusEntry, StatusListId,
+    EntryStatus, Provenance, ProvenanceText, ReasonCategory, ServedList, StatusEntry, StatusListId,
     TransitionOutcome, TransitionRequest,
 };
 
@@ -441,6 +441,61 @@ fn issued_credentials_carry_status_that_a_transition_reaches() {
     assert_no_canary("the audit journal", &audit, &thumbprints);
     let logs = serde_json::to_string(&logs).expect("the logs serialize");
     assert_no_canary("the logs", &logs, &thumbprints);
+}
+
+/// The first credential on a freshly opened list reads at once: its
+/// issuance wakes the publication task, which publishes the new list long
+/// before the publication interval ends.
+#[test]
+fn a_freshly_opened_list_is_served_without_waiting_for_the_publication_interval() {
+    let database_url = status_database_url();
+    let _logs = capture_evidence_logs(move || async move {
+        let prepared = status_acceptance(&database_url).await;
+        mount_canary_source(&prepared.server).await;
+        let runtime = runtime_for(&prepared).await;
+        let http = TestServer::new(build_app(Arc::clone(&runtime)));
+        let publisher = Arc::clone(runtime.status_lists().expect("a publisher is attached"));
+        assert!(publisher.settings().publication_interval >= Duration::from_secs(60));
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn({
+            let runtime = Arc::clone(&runtime);
+            async move {
+                runtime
+                    .run_status_list_publication(async {
+                        let _ = stopped.await;
+                    })
+                    .await;
+            }
+        });
+        // The task's first publication finds no list; wait until it has
+        // listed, so only a wake can publish the list the issuance opens.
+        let unlisted = StatusListId::generate().unwrap();
+        while publisher.served(&unlisted, Utc::now()) != ServedList::Unknown {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let issued = issue(&http, EVIDENCE_SD_JWT_VC_MEDIA_TYPE, batch_holder_keys(1)).await;
+        issued.assert_status_ok();
+        let status = status_of(&issued.text());
+        let (entry, _) = entry_of(&status);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !matches!(
+            publisher.served(entry.list_id(), Utc::now()),
+            ServedList::Token { .. }
+        ) {
+            assert!(
+                Instant::now() < deadline,
+                "the fresh list was not published after its first issuance"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            relying_party_reads(&http, &runtime, &status).await,
+            StatusOutcome::Valid
+        );
+        stop.send(()).unwrap();
+        task.await.unwrap();
+    });
 }
 
 /// With the ledger unreachable, issuance answers 503, releases no

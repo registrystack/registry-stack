@@ -112,6 +112,8 @@ pub struct IssuanceTransaction<'l> {
     state: State,
     /// What the commit needs to apply the inherited status to the batch.
     inheritance: Option<Inheritance>,
+    /// Whether the allocation opened a fresh list.
+    opened_list: bool,
 }
 
 /// The allocated batch and the requirement and subject keys its inherited
@@ -162,6 +164,7 @@ impl StatusLedger {
             idle_timeout: idle_timeout.to_string(),
             state: State::Idle,
             inheritance: None,
+            opened_list: false,
         })
     }
 }
@@ -210,6 +213,7 @@ impl IssuanceTransaction<'_> {
                     lock_keys: rows.lock_keys,
                     source_read: fields.source_read,
                 });
+                self.opened_list = allocated.opened_list;
                 self.state = State::Open;
                 Ok(allocated.references)
             }
@@ -218,6 +222,13 @@ impl IssuanceTransaction<'_> {
                 Err(error)
             }
         }
+    }
+
+    /// Whether the allocation opened a fresh list, which no publication has
+    /// served yet: once committed, the publisher should publish it at once.
+    #[must_use]
+    pub const fn opened_list(&self) -> bool {
+        self.opened_list
     }
 
     /// Apply the inherited status to the batch, then commit, and return the
@@ -362,6 +373,7 @@ struct Allocated {
     list_id: StatusListId,
     indices: Vec<i32>,
     references: Vec<StatusReference>,
+    opened_list: bool,
 }
 
 /// The `lock_timeout` setting that ends a lock wait when the deadline
@@ -393,7 +405,8 @@ async fn allocate_rows(
     rows: &AllocationRows,
 ) -> Result<Allocated, StatusError> {
     let count = rows.holder_digests.len();
-    let (list_id, entry_count) = reserve(ledger, client, deadline, idle_timeout, count).await?;
+    let ((list_id, entry_count), opened_list) =
+        reserve(ledger, client, deadline, idle_timeout, count).await?;
     let failed = |error: tokio_postgres::Error| issuance_failure(&error);
     begin_transaction_with_backstops(client, deadline, idle_timeout).await?;
     // Every entry starts VALID; the commit applies the inherited status.
@@ -445,6 +458,7 @@ async fn allocate_rows(
         list_id,
         indices,
         references,
+        opened_list,
     })
 }
 
@@ -542,16 +556,17 @@ async fn inherit_and_commit(
 }
 
 /// Reserve `count` entries on the open list, rotating to a fresh list when
-/// the open one would pass half its entries or has reached its age. The
-/// reservation commits on its own, so a rolled-back issuance leaves its
-/// entries counted and a list is never filled past half.
+/// the open one would pass half its entries or has reached its age, and say
+/// whether this reservation opened that list. The reservation commits on its
+/// own, so a rolled-back issuance leaves its entries counted and a list is
+/// never filled past half.
 async fn reserve(
     ledger: &StatusLedger,
     client: &Object,
     deadline: Instant,
     idle_timeout: &str,
     count: usize,
-) -> Result<(StatusListId, u32), StatusError> {
+) -> Result<((StatusListId, u32), bool), StatusError> {
     let failed = |error: tokio_postgres::Error| issuance_failure(&error);
     let count =
         i32::try_from(count).map_err(|_| StatusError::BatchTooLarge { requested: count })?;
@@ -568,11 +583,12 @@ async fn reserve(
     let open = reserve_open(ledger, client, count, maximum_age).await?;
     client.batch_execute("COMMIT").await.map_err(failed)?;
     if let Some(reserved) = open {
-        return Ok(reserved);
+        return Ok((reserved, false));
     }
     begin_transaction_with_backstops(client, deadline, idle_timeout).await?;
     let (reserved, rotation) = rotate(ledger, client, count, maximum_age).await?;
     client.batch_execute("COMMIT").await.map_err(failed)?;
+    let opened_list = rotation.is_some();
     if let Some((closed, opened)) = rotation {
         match closed {
             Some(closed) => tracing::info!(
@@ -583,7 +599,7 @@ async fn reserve(
             None => tracing::info!(opened_list = %opened, "status list opened"),
         }
     }
-    Ok(reserved)
+    Ok((reserved, opened_list))
 }
 
 type Rotation = Option<(Option<StatusListId>, StatusListId)>;
