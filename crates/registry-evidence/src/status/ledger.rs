@@ -246,9 +246,22 @@ impl StatusLedger {
         })
     }
 
-    /// Create the schema if needed and apply the migrations it lacks.
-    pub async fn migrate(&self, pool: &ReservedPool) -> Result<(), StatusError> {
-        schema::migrate(&self.schema, pool).await
+    /// Create the schema if needed and apply the migrations it lacks, over
+    /// the `migration` login. When the `runtime` pool logs in as another
+    /// role, that role is granted what the runtime reads and writes.
+    pub async fn migrate(
+        &self,
+        migration: &ReservedPool,
+        runtime: &ReservedPool,
+    ) -> Result<(), StatusError> {
+        let runtime_role: String = runtime
+            .client()
+            .await?
+            .query_one("SELECT current_user::text", &[])
+            .await
+            .map_err(|error| StatusError::database(&error))?
+            .get(0);
+        schema::migrate(&self.schema, migration, &runtime_role).await
     }
 
     /// The publication URI of a list.

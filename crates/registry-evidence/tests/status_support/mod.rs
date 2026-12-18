@@ -112,13 +112,76 @@ pub async fn ledger_with(
     .expect("test ledger configuration is valid");
     let issuance = IssuancePool::new(pool(DEFAULT_ISSUANCE_POOL_SIZE, issuance_application_name));
     let reserved = ReservedPool::new(pool(DEFAULT_RESERVED_POOL_SIZE, None));
-    ledger.migrate(&reserved).await.expect("ledger migrates");
+    ledger
+        .migrate(&reserved, &reserved)
+        .await
+        .expect("ledger migrates");
     TestLedger {
         ledger,
         issuance,
         reserved,
         schema,
     }
+}
+
+/// A ledger migrated over its own login whose issuance and reserved pools
+/// log in as a separate runtime login, as `evidencectl provision` sets up:
+/// the migration login may create schemas, the runtime login only connect.
+/// Returns the runtime login's role name with the ledger.
+pub async fn split_login_ledger() -> (TestLedger, String) {
+    let admin = inspector().await;
+    let suffix = Uuid::new_v4().simple().to_string();
+    let migration_role = format!("evidence_migration_{suffix}");
+    let runtime_role = format!("evidence_runtime_{suffix}");
+    let password = Uuid::new_v4().simple().to_string();
+    let database: String = admin
+        .query_one("SELECT current_database()::text", &[])
+        .await
+        .expect("read the test database name")
+        .get(0);
+    admin
+        .batch_execute(&format!(
+            "CREATE ROLE \"{migration_role}\" LOGIN PASSWORD '{password}'; \
+             CREATE ROLE \"{runtime_role}\" LOGIN PASSWORD '{password}'; \
+             GRANT CONNECT, CREATE ON DATABASE \"{database}\" TO \"{migration_role}\"; \
+             GRANT CONNECT ON DATABASE \"{database}\" TO \"{runtime_role}\";"
+        ))
+        .await
+        .expect("create the two logins");
+    let login = |role: &str, size: usize| {
+        let mut config = database_config();
+        config.user(role).password(password.as_str());
+        let manager = Manager::from_config(
+            config,
+            NoTls,
+            ManagerConfig {
+                recycling_method: RecyclingMethod::Verified,
+            },
+        );
+        Pool::builder(manager)
+            .max_size(size)
+            .runtime(Runtime::Tokio1)
+            .build()
+            .expect("test pool builds")
+    };
+    let schema = format!("evidence_status_{suffix}");
+    let ledger = ledger_on(&schema, pseudonym_keys());
+    let migration = ReservedPool::new(login(&migration_role, 1));
+    let reserved = ReservedPool::new(login(&runtime_role, DEFAULT_RESERVED_POOL_SIZE));
+    let issuance = IssuancePool::new(login(&runtime_role, DEFAULT_ISSUANCE_POOL_SIZE));
+    ledger
+        .migrate(&migration, &reserved)
+        .await
+        .expect("ledger migrates");
+    (
+        TestLedger {
+            ledger,
+            issuance,
+            reserved,
+            schema,
+        },
+        runtime_role,
+    )
 }
 
 /// A ledger whose issuance and reserved sessions default to REPEATABLE READ,
