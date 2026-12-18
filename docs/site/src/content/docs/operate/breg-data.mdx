@@ -173,7 +173,7 @@ See [Monitor and recover](../breg-monitor/) for diagnostic codes.
 `data status-extract` writes one Record type's selector fields, status field and record revision as a status reconciliation extract.
 Evidence reads this file to keep the status of the credentials it issued from that register current.
 The command reads every current record of the type from one snapshot through the `:snapshot` route, so the whole file describes one committed position.
-Tombstoned records are left out, and Evidence reads a record missing from a complete extract as removed.
+Tombstoned records are left out, and Evidence suspends, never revokes, the credentials of a record missing from a complete extract.
 
 The file is UTF-8 JSON Lines (`application/vnd.registrystack.evidence.status-extract+jsonl`), with a header, one line for each record, and a trailer:
 

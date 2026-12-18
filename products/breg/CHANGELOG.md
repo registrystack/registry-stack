@@ -10,7 +10,9 @@
   the content digest, the withdrawal reason or the requester. Its envelope
   `id` is fixed per hook, release, version and transition, so receivers
   deduplicate retries and replays on it. A release hook is an observer: an
-  answer carrying a proposal is dead-lettered. Fixes #3362.
+  answer carrying a proposal is dead-lettered. A receiver that verifies the
+  envelope with a Registry Stack client needs the v0.61.0 client, the first
+  that accepts the release subject. Fixes #3362.
 - Fixed: an Evidence retention or Proposal detail erasure whose COMMIT
   returned an error is recorded with the outcome the database holds. The
   read-back waits, under the lock timeout, for a commit still in flight, and
@@ -29,12 +31,15 @@
   A project that declares 2 sets 3 or more and rebuilds its package, which
   gives the dataset a new definition digest and a new release series. A package
   sealed with 2 still reads as the predecessor for that upgrade and stored
-  releases still verify, but the runtime does not serve it. A `roundingBase`
-  above twice `minimumCount` is reported as the finding
+  releases still verify, but the runtime does not serve it. Releases published
+  under 2 are no longer served and cannot be withdrawn, so publish again each
+  period you still serve. A `roundingBase` above twice `minimumCount` is
+  reported as the finding
   `breg.statistical-dataset.disclosure-rounding-hides-counts`. Fixes #1901.
-- BREAKING: BReg no longer reads a package sealed by v0.58.x directly. From a
-  v0.58.x or v0.59.x seal, activate a v0.60.0 successor first, then upgrade to
-  this release. The predecessor refusal and `bregctl check` name v0.60.0 as
+- BREAKING: BReg no longer reads a package sealed by v0.58.x directly, unless
+  this release rebuilds its sources to the same bytes. From a v0.58.x or
+  v0.59.x seal that does not, activate a v0.60.0 successor first, then upgrade
+  to this release. The predecessor refusal and `bregctl check` name v0.60.0 as
   the next release for a v0.58.x seal. Refs #3172.
 - Fixed: a package sealed by a later release whose compiler identity carries a
   member this release does not know is refused as sealed by that later
@@ -55,8 +60,9 @@
   bounded, audited, and answered as its own GET, and refuses a batch whose
   reads together predict more than 10,000 cells before any read runs. The
   Rust and Python clients add `statistics_read` and `statistics_batch_read`,
-  and the Node client `statisticsRead` and `statisticsBatchRead`. Fixes
-  #3050. Fixes #3049.
+  and the Node client `statisticsRead` and `statisticsBatchRead`. Both
+  request and response shapes sit on the experimental statistics surface and
+  are expected to change in the next version. Fixes #3050. Fixes #3049.
 - Added: `bregctl data status-extract` writes the status reconciliation
   extract Evidence checks its credential status ledger against. It reads
   every live Record of one type from one snapshot, under one export-enabled
@@ -64,7 +70,7 @@
   `--status-field` field, and its revision, keyed by compiled field id as a
   Record hook carries them. It refuses encrypted fields, a profile that could
   leave a Record out, and a local package that differs from the one BReg
-  serves, and a refused or interrupted run leaves no file. Fixes #3380.
+  serves, and a refused or interrupted run leaves no file. Refs #3380.
 - Fixed: a Record mutation, Batch, or immediate Action whose caller is canceled
   after its COMMIT was sent, as when a deadline passes during a deferred
   trigger, no longer answers its audit attempt `unfinished` when the change
