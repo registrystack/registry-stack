@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fixed: `bregctl status` reports `instanceClaim.matches`, and its text output
+  leads with `bregctl instance-claim adopt` when the instance claim names
+  another database. A logically restored copy reported `ready` with no sign
+  that it refuses to serve until adopted. The answer and the exit code are
+  unchanged, so a restore can still be compared with its backup before the
+  adopt. Fixes #2764.
 - BREAKING: a statistical dataset under `minimum-count-and-rounding` needs a
   `minimumCount` of 3 or more. At 2, a suppressed cell always holds exactly 1.
   A project that declares 2 sets 3 or more and rebuilds its package, which

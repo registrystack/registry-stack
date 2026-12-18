@@ -154,7 +154,9 @@ A copy restored from `pg_dump` carries the instance claim of the database it was
 it refuses to serve: `breg` exits at startup with `the Registry database is not the instance its
 claim names`, and `bregctl doctor` reports `startup.instance-claim.mismatch`. A runtime that is
 already serving checks the claim on every readiness probe as well, and answers `GET /ready` with
-`503` once the claim no longer names its database.
+`503` once the claim no longer names its database. `bregctl status` still reports the restored
+activation, so you can compare it with the backup, and shows `instanceClaim.matches: false` until
+the copy is adopted.
 
 Point the restored runtime file at the new database and change nothing else in it. Keep
 `identity.instanceId` in particular: the webhook deliveries pending at the backup point were

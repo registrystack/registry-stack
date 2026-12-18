@@ -2696,7 +2696,13 @@ struct StatusReport {
     schema_fingerprint: String,
     maintenance_status: String,
     maintenance_target_package_digest: Option<String>,
+    instance_claim: StatusInstanceClaim,
     ledger: Vec<StatusLedgerEntry>,
+}
+
+#[derive(Serialize)]
+struct StatusInstanceClaim {
+    matches: bool,
 }
 
 #[derive(Serialize)]
@@ -7526,6 +7532,9 @@ fn status(posture: DeclaredPosture, args: &StatusArgs) -> Result<StatusReport, F
         schema_fingerprint: status.identity.schema_fingerprint,
         maintenance_status: status.maintenance_status,
         maintenance_target_package_digest: status.maintenance_target_package_digest,
+        instance_claim: StatusInstanceClaim {
+            matches: status.instance_claim_matches,
+        },
         ledger: status
             .ledger
             .into_iter()
@@ -15803,7 +15812,9 @@ fn write_status(
             .map_err(io::Error::other)
             .and_then(|()| writeln!(stdout))
     } else {
-        let lead = if report.maintenance_status == "ready" {
+        let lead = if !report.instance_claim.matches {
+            "The instance claim names another database. This is a restored copy, and `breg` refuses to serve it until `bregctl instance-claim adopt` moves the claim.".to_owned()
+        } else if report.maintenance_status == "ready" {
             if report.diagnostics.is_empty() {
                 "The database runs its active package and is ready.".to_owned()
             } else {
@@ -15837,6 +15848,15 @@ fn write_status(
         if let Some(target) = &report.maintenance_target_package_digest {
             pairs.push(("maintenance target", target.clone()));
         }
+        pairs.push((
+            "instance claim",
+            if report.instance_claim.matches {
+                "names this database"
+            } else {
+                "names another database"
+            }
+            .to_owned(),
+        ));
         lines.pairs(&pairs);
         for entry in &report.ledger {
             lines.blank();
@@ -19131,6 +19151,65 @@ mod tests {
         ] {
             assert!(message.contains(hint), "missing {hint:?}: {message}");
         }
+    }
+
+    #[test]
+    fn status_reports_a_restored_copy_whose_claim_names_another_database() {
+        let report = |matches: bool| StatusReport {
+            diagnostics: Vec::new(),
+            ok: true,
+            command: "status",
+            package_id: "example".to_owned(),
+            database_id: "registry-test-db".to_owned(),
+            active_package_digest: format!("sha256:{}", "a".repeat(64)),
+            activation_id: "activation-1".to_owned(),
+            registry_revision: None,
+            role_mode: Some("split".to_owned()),
+            schema_fingerprint: format!("sha256:{}", "b".repeat(64)),
+            maintenance_status: "ready".to_owned(),
+            maintenance_target_package_digest: None,
+            instance_claim: StatusInstanceClaim { matches },
+            ledger: Vec::new(),
+        };
+
+        for matches in [true, false] {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            assert_eq!(
+                write_status(&report(matches), OutputFormat::Json, &mut out, &mut err),
+                ExitCode::SUCCESS,
+                "a claim that names another database keeps the exit code"
+            );
+            assert!(err.is_empty());
+            let json: Value = serde_json::from_slice(&out).expect("report is JSON");
+            assert_eq!(json["ok"], true);
+            assert_eq!(json["instanceClaim"], json!({"matches": matches}));
+        }
+
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        assert_eq!(
+            write_status(&report(false), OutputFormat::Human, &mut out, &mut err),
+            ExitCode::SUCCESS
+        );
+        let human = plain(&out);
+        assert!(
+            human.starts_with(
+                "The instance claim names another database. This is a restored copy, and `breg` \
+                 refuses to serve it until `bregctl instance-claim adopt` moves the claim."
+            ),
+            "{human}"
+        );
+        assert!(human.contains("names another database"), "{human}");
+
+        let mut out = Vec::new();
+        write_status(&report(true), OutputFormat::Human, &mut out, &mut err);
+        let human = plain(&out);
+        assert!(
+            human.starts_with("The database runs its active package and is ready."),
+            "{human}"
+        );
+        assert!(!human.contains("instance-claim adopt"), "{human}");
     }
 
     #[test]
