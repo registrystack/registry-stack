@@ -1608,6 +1608,51 @@ test('a declared stream without a release holds capacity until two seconds after
   assert.equal((await call('other')).status, 204)
 })
 
+// A statistical release reaches a machine function's service pass whole up to BReg's 8 MiB
+// document cap, under the service role's own credential and access profile. The gateway
+// refuses a larger answer as a failed upstream call, and the function sees that refusal.
+test('a machine function reads a statistical release of up to 8 MiB through its service pass', async t => {
+  const mebibyte = 1024 * 1024
+  const sizes = { 1: 5 * mebibyte, 2: 8 * mebibyte, 3: 8 * mebibyte + 1 }
+  const machine = feedMachine(['feed'])
+  const births = await product(t, call => ({ status: 200, body: deterministicBytes(sizes[call.url.split(/[/?]/u)[7]], 0x5741_0001) }))
+  const run = await functionRun(t, {
+    handlers: {
+      feed: async request => {
+        const pass = request.headers.get(functionCallHeaders.pass)
+        const read = []
+        for (const version of Object.keys(sizes)) {
+          const answer = await run.internalCall(pass, '/products/births/v1/statistics/births/releases/2026-Q1/versions/' + version,
+            { headers: { [functionDoorHeaders.authority]: 'service' } })
+          const bytes = Buffer.from(await answer.arrayBuffer())
+          read.push({ status: answer.status, bytes: answer.ok ? bytes.length : JSON.parse(bytes).code,
+            whole: answer.ok && bytes.equals(deterministicBytes(sizes[version], 0x5741_0001)) })
+        }
+        return Response.json(read)
+      },
+    },
+    products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'), machine: machine.config,
+    functionServiceProducts: { feed: { role: 'release-reader', products: ['births'] } },
+    serviceProducts: { 'release-reader': { births: {
+      origin: births.origin, kind: 'breg', profile: 'release-reader', audience: 'urn:example:births',
+      authorization: () => 'Bearer service.release-reader',
+    } } },
+  })
+  const answer = await fetch(run.gateway.origin + '/api/machine/functions/feed', {
+    method: 'POST', headers: { authorization: machine.authorization, 'idempotency-key': 'feed' },
+  })
+  assert.equal(answer.status, 200)
+  assert.deepEqual(await answer.json(), [
+    { status: 200, bytes: 5 * mebibyte, whole: true },
+    { status: 200, bytes: 8 * mebibyte, whole: true },
+    { status: 502, bytes: 'function.upstream-failed', whole: false },
+  ])
+  assert.deepEqual(births.seen.map(call => [call.url, call.headers.authorization]), Object.keys(sizes).map(version =>
+    ['/v1/statistics/births/releases/2026-Q1/versions/' + version + '?accessProfile=release-reader', 'Bearer service.release-reader']))
+  assert.equal(run.logs.length, 1)
+  assert.match(run.logs[0], /^Function feed call [0-9a-f]{32}: a call to births could not complete\.$/u)
+})
+
 test('an early stream release frees its slot and a duplicate leaves the next call alone', async t => {
   const { run, pass, call } = await streamPassRun(t, { perFunction: 1 })
   assert.equal((await run.release(pass)).status, 204)

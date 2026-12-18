@@ -8,6 +8,7 @@
 // stand-in for Session's check to the reference host's page listener, which Session's relay
 // reaches in Compose.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { channel } from 'node:diagnostics_channel'
 import { once } from 'node:events'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -25,6 +26,9 @@ import {
   clientPackage, deadlineFunctions, defaultBodyBytes, deterministicEncodedPayload, manifestTimeoutsMs, permitReviewBundle,
   probeHeaders, startSession, stubBreg, transportHeaders, webhookCaller,
 } from './service-bundle.mjs'
+import {
+  definitionDigest, mebibyte, startServiceSession, statisticsBreg, statisticsBundle, statisticsFunctions, statisticsMachine,
+} from './statistics-bundle.mjs'
 import { assertClockAnswer, assertCut, assertLargeDownload, assertNextBytes, assertSseAnswer } from './stream-answers.mjs'
 
 const skip = !clientPackage && 'Set REFERENCE_CLIENT_PACKAGE to the installed and built client package.'
@@ -165,6 +169,7 @@ before(async () => {
 
 
 after(async () => {
+  await closeStatistics()
   await webhookGateway?.close()
   await webhookHost?.close()
   await gateway?.close()
@@ -1223,4 +1228,193 @@ test('a store operation and a conflicting update through a function answer alike
     conflict: null, conflictingDelete: false, absent: null,
     final: { value: { text: 'second' }, version: '<updated>' },
   })
+})
+
+// Machine functions that read BReg statistics as a service role through the generated
+// ctx.asService client, on each side's own pass door: rstack dev's gateway with its machine
+// route and internal listener, and Session's machine check and pass door, here the stand-in in
+// statistics-bundle.mjs. Each side reaches one BReg double under the role's own credential and
+// access profile, so the release role reads releases and the exact role reads :exact only.
+let statistics
+// What the statistics sides started, closed last first even when the setup fails part way.
+const opened = []
+async function closeStatistics() {
+  while (opened.length) await opened.pop().close()
+}
+async function statisticsSides() {
+  statistics ??= (async () => {
+    const { bundle, manifest } = await statisticsBundle(scratch)
+    const births = await statisticsBreg()
+    opened.push(births)
+    const deployed = await startServiceSession({ manifest, breg: births.origin })
+    opened.push(deployed)
+    const reference = await startHost(bundle, await bundleDigest(bundle), {
+      functionsPort: 0, pagesPort: 0, publicOrigin, productsUrl: deployed.productsUrl, report: () => {},
+    })
+    opened.push(reference)
+    const preview = pathToFileURL(join(clientPackage, 'preview') + '/')
+    const { functionHostAuthorizer, previewMachineHeader, startFunctionHost } = await import(new URL('host.mjs', preview).href)
+    const { startPreviewGateway } = await import(new URL('gateway.mjs', preview).href)
+    const { createCallPasses, startCallListener } = await import(new URL('call-pass.mjs', preview).href)
+    const { manifestFunctionLimits, machineFunctions } = await import(new URL('config.mjs', preview).href)
+    const devBundle = join(scratch, 'statistics-development-bundle')
+    await cp(bundle, devBundle, { recursive: true })
+    const passes = createCallPasses()
+    const logs = []
+    const internal = await startCallListener({ passes, log: message => logs.push(message) })
+    opened.push(internal)
+    const handlers = new Map()
+    for (const { id: name, timeoutSeconds, bodyBytes } of manifest.functions) {
+      const hostCall = Object.freeze({
+        productsUrl: new URL(internal.origin).host, secrets: Object.freeze({}), bundleDigest: await bundleDigest(devBundle),
+        declarationDigest: manifest.declarationDigest, serviceId: manifest.serviceId,
+        limits: Object.freeze({ timeoutSeconds, bodyBytes }), log: () => {}, dev: Object.freeze({ showErrors: true }),
+      })
+      const { default: module } = await import(pathToFileURL(join(devBundle, 'functions', name + '.mjs')).href)
+      handlers.set(name, { handle: request => module.handle(request, hostCall), notStarted: module.notStarted })
+    }
+    const functionLimits = manifestFunctionLimits(manifest.preview, manifest.functions)
+    const host = await startFunctionHost(handlers, {
+      authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(manifest.preview.coordinatorFunctions),
+      machineFunctions: new Set(machineFunctions(manifest)), functionLimits, functionTimeouts: manifestTimeoutsMs(manifest),
+    })
+    opened.push(host)
+    assert.equal(previewMachineHeader, 'x-registry-preview-machine')
+    const machine = statisticsMachine()
+    const roleProduct = role => ({ births: {
+      origin: births.origin, kind: 'breg', profile: role, audience: manifest.product.audience,
+      authorization: () => 'Bearer service.' + role,
+    } })
+    // The gateway reads its page calls through Session's local check. These functions have none.
+    const pageSession = await startSession({ manifest, breg: births.origin, credential, person: signedIn, passes })
+    opened.push(pageSession)
+    const devGateway = await startPreviewGateway({
+      origin: null, port: 0, productId: manifest.product.id, breg: births.origin, application: host.origin, functionKey: hostKey,
+      publicDirectory: join(devBundle, manifest.staticOutput), preview: manifest.preview,
+      declarationDigest: manifest.declarationDigest, passes, functionLimits, functionTimeouts: manifestTimeoutsMs(manifest),
+      machine: machine.config, functionServiceProducts: manifest.functionServiceProducts,
+      serviceProducts: Object.fromEntries(Object.values(statisticsFunctions).map(role => [role, roleProduct(role)])),
+      log: message => logs.push(message), session: pageSession.gatewaySession(),
+    })
+    opened.push(devGateway)
+    return { births, deployed, reference, devGateway, machine, logs }
+  })()
+  return statistics
+}
+
+// One statistics read on each side: a machine client's call through rstack dev's gateway, and
+// the same call as Session's machine check admits it to the reference host.
+async function statisticsRead(sides, name, query) {
+  const search = '?' + new URLSearchParams(query)
+  const init = { method: 'POST', headers: { 'idempotency-key': 'statistics-' + search } }
+  const read = async (sending, label) => {
+    const before = sides.births.calls.length
+    const response = await sending
+    const body = await response.text()
+    assert.ok(body.length < 2048, label + ': the function answers a small summary')
+    return { status: response.status, body: JSON.parse(body), breg: sides.births.calls.slice(before).map(([, path, profile, credential]) => [path, profile, credential]) }
+  }
+  const dev = await read(fetch(sides.devGateway.origin + '/api/machine/functions/' + name + search, {
+    ...init, headers: { ...init.headers, authorization: sides.machine.authorization },
+  }), 'rstack dev ' + name)
+  const ref = await read(fetch(sides.reference.functionsOrigin + '/api/functions/' + name + search, {
+    ...init, headers: { ...init.headers, ...sides.deployed.machineCall(name, 'statistics-client') },
+  }), 'reference ' + name)
+  return { dev, ref }
+}
+
+// What the function must find in a released or exact document: the release, the definition
+// and content identity, and the bytes BReg sent, as the full BReg response carries them.
+function documentIdentity(bytes) {
+  const document = JSON.parse(bytes)
+  return {
+    status: 200,
+    release: document.release ?? null,
+    definitionDigest,
+    periods: document.periods.map(period => ({ code: period.code, contentDigest: period.version?.contentDigest ?? null })),
+    cells: document.cells.length,
+    digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex'),
+    reprDigest: 'sha-256=:' + createHash('sha256').update(bytes).digest('base64') + ':',
+    etag: '"' + createHash('sha256').update(bytes).digest('hex').slice(0, 16) + '"',
+  }
+}
+
+const releaseRole = ['release-reader', 'Bearer service.release-reader']
+const exactRole = ['exact-reader', 'Bearer service.exact-reader']
+const statisticsBase = '/v1/statistics/births'
+
+test('a machine function lists two release header pages and reads a pinned final version through its service role', { skip }, async () => {
+  const sides = await statisticsSides()
+  const pages = await statisticsRead(sides, 'release-summary', { read: 'pages' })
+  assert.deepEqual(pages.ref, pages.dev)
+  assert.deepEqual(pages.dev.body, { more: true, pages: [
+    [{ period: '2026-Q1', version: 1, status: 'final', definitionDigest, contentDigest: pages.dev.body.pages[0][0].contentDigest, withdrawn: false }],
+    [{ period: '2026-Q1', version: 2, status: 'final', definitionDigest, contentDigest: null, withdrawn: true }],
+  ] })
+  assert.deepEqual(pages.dev.breg, [[statisticsBase + '/releases', ...releaseRole], [statisticsBase + '/releases', ...releaseRole]])
+
+  const pinned = await statisticsRead(sides, 'release-summary', { read: 'version', period: '2026-Q1', version: '1' })
+  assert.deepEqual(pinned.ref, pinned.dev)
+  const bytes = sides.births.documentFor('2026-Q1', { version: 1 })
+  assert.deepEqual(pinned.dev.body, documentIdentity(bytes))
+  // The version the listing names is the one the function read.
+  assert.deepEqual(pinned.dev.body.release, { period: '2026-Q1', version: 1, status: 'final', snapshot: null,
+    computedAt: '2026-04-02T09:00:00Z', packageDigest: pinned.dev.body.release.packageDigest })
+  assert.equal(pinned.dev.body.periods[0].contentDigest, pages.dev.body.pages[0][0].contentDigest)
+  assert.deepEqual(pinned.dev.breg, [[statisticsBase + '/releases/2026-Q1/versions/1', ...releaseRole]])
+})
+
+test('a machine function tells a withdrawn release version from a missing one', { skip }, async () => {
+  const sides = await statisticsSides()
+  const withdrawn = await statisticsRead(sides, 'release-summary', { read: 'version', period: '2026-Q1', version: '2' })
+  const missing = await statisticsRead(sides, 'release-summary', { read: 'version', period: '2026-Q1', version: '3' })
+  assert.deepEqual(withdrawn.ref, withdrawn.dev)
+  assert.deepEqual(missing.ref, missing.dev)
+  assert.deepEqual([withdrawn.dev.status, withdrawn.dev.body], [200, { status: 410, reason: 'status' }])
+  assert.deepEqual([missing.dev.status, missing.dev.body], [200, { status: 404, reason: 'status' }])
+})
+
+test('the exact role reads an ended period exactly, and the release role is refused :exact', { skip }, async () => {
+  const sides = await statisticsSides()
+  const exact = await statisticsRead(sides, 'exact-summary', { read: 'exact', period: '2026-Q1' })
+  assert.deepEqual(exact.ref, exact.dev)
+  assert.deepEqual(exact.dev.body, documentIdentity(sides.births.documentFor('2026-Q1', { exact: 'exact-reader' })))
+  assert.deepEqual(exact.dev.breg, [[statisticsBase + ':exact', ...exactRole]])
+
+  const refused = await statisticsRead(sides, 'release-summary', { read: 'exact', period: '2026-Q1' })
+  assert.deepEqual(refused.ref, refused.dev)
+  assert.deepEqual(refused.dev.body, { status: 403, reason: 'status' })
+  assert.deepEqual(refused.dev.breg, [[statisticsBase + ':exact', ...releaseRole]])
+  // Nor does the exact role read releases.
+  const releases = await statisticsRead(sides, 'exact-summary', { read: 'version', period: '2026-Q1', version: '1' })
+  assert.deepEqual(releases.ref, releases.dev)
+  assert.deepEqual(releases.dev.body, { status: 403, reason: 'status' })
+})
+
+test('a 5 MiB and an 8 MiB statistical document reach the function whole on both sides', { skip }, async () => {
+  const sides = await statisticsSides()
+  for (const period of ['2026-Q2', '2026-Q3']) {
+    const read = await statisticsRead(sides, 'release-summary', { read: 'version', period, version: '1' })
+    assert.deepEqual(read.ref, read.dev, period)
+    const bytes = sides.births.documentFor(period, { version: 1 })
+    assert.equal(bytes.length, period === '2026-Q2' ? 5 * mebibyte : 8 * mebibyte)
+    assert.deepEqual(read.dev.body, documentIdentity(bytes), period)
+  }
+})
+
+// Over BReg's 8 MiB document cap the two sides refuse in different places, and both before the
+// function sees a document. rstack dev's gateway reads a product answer whole up to 8 MiB and
+// answers a larger one 502 function.upstream-failed, which the generated client reports as the
+// status it got. Session's pass door is an Envoy check that streams the answer, so the
+// generated client's own 8 MiB response limit refuses it as too large. The difference is kept.
+test('a statistical document over 8 MiB is refused on both sides before the function reads it', { skip }, async () => {
+  const sides = await statisticsSides()
+  const before = sides.logs.length
+  const over = await statisticsRead(sides, 'release-summary', { read: 'version', period: '2026-Q4', version: '1' })
+  assert.equal(sides.births.documentFor('2026-Q4', { version: 1 }).length, 8 * mebibyte + 1)
+  assert.deepEqual(over.dev.breg, over.ref.breg)
+  assert.deepEqual([over.dev.status, over.dev.body], [200, { status: 502, reason: 'status' }])
+  assert.deepEqual([over.ref.status, over.ref.body], [200, { status: 200, reason: 'too-large' }])
+  assert.deepEqual(sides.logs.slice(before).map(line => line.replace(/[0-9a-f]{32}/u, '<call id>')),
+    ['Function release-summary call <call id>: a call to births could not complete.'])
 })
