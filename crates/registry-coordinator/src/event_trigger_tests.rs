@@ -384,6 +384,20 @@ fn an_event_refusal_carries_its_check_in_the_response_extensions() {
 }
 
 #[test]
+fn an_authentic_release_subject_is_refused_by_name() {
+    let mut value = event();
+    value["subject"] = json!({"releaseReference":"births/2026-11","releaseVersion":3});
+    let (body, headers) = signed(&value);
+    let error = verify(&body, &headers).err().unwrap();
+    assert_eq!(error.code, "event-invalid");
+    assert!(
+        error.message.contains("statistical release subject"),
+        "the refusal names the subject family: {}",
+        error.message
+    );
+}
+
+#[test]
 fn an_authentic_noncanonical_body_is_refused() {
     let value = event();
     let (mut body, _) = signed(&value);

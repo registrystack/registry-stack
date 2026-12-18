@@ -460,6 +460,14 @@ pub fn verify_delivery(
     {
         return Err(unauthenticated(FailedCheck::DeliveryBinding));
     }
+    // A Run reads its event as a change to a Record or a Proposal. A
+    // statistical release names neither, so it starts no Run.
+    if matches!(
+        envelope.subject,
+        registry_platform_hooks::EventSubject::Release { .. }
+    ) {
+        return Err(release_subject_refused());
+    }
     let event_source = envelope.source.as_str();
     let value = serde_json::to_value(&envelope).map_err(|_| invalid_event())?;
     crate::functions::check_value(&value).map_err(|error| {
@@ -587,6 +595,12 @@ fn invalid_event() -> CoordinatorError {
     CoordinatorError::new(
         "event-invalid",
         "the committed event does not satisfy the accepted canonical envelope and typed contract",
+    )
+}
+fn release_subject_refused() -> CoordinatorError {
+    CoordinatorError::new(
+        "event-invalid",
+        "Coordinator admits Record and Proposal event subjects only and refuses a statistical release subject",
     )
 }
 fn event_too_large() -> CoordinatorError {
