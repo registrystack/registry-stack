@@ -246,8 +246,7 @@ ends, and never verifies a credential, decides issuer trust, or signs. Evidence
 reads it over its public HTTP contract through a fixed source binding and
 verifies the credential itself with `registry-evidence-presentation`; no
 Evidence crate depends on the protocol service. The optional credential
-status module inside `registry-evidence` (its ledger is library code the
-served runtime does not call yet) follows these rules: it is the only
+status module inside `registry-evidence` follows these rules: it is the only
 writer of its PostgreSQL ledger; allocation happens inside the signing
 transaction; nothing outside Evidence reads the ledger; hook intake and the
 operator endpoints are the only mutation surface; with status disabled there is
