@@ -7343,6 +7343,22 @@ def _synthetic_breaking_warning(**overrides: object) -> dict[str, object]:
     return entry
 
 
+class PublicationRecordTest(TestCase):
+    def test_reference_chart_app_version_names_the_newest_published_release(self) -> None:
+        # Recording a publication moves the chart's appVersion with the
+        # manifest status, as release/OPERATIONS.md lists.
+        released = []
+        for path in (ROOT / "release/manifests").glob("registry-stack-*.yaml"):
+            stack = yaml.safe_load(path.read_text(encoding="utf-8"))["stack"]
+            if stack.get("status") == "released":
+                released.append(tuple(int(part) for part in stack["version"].split(".")))
+        newest = ".".join(str(part) for part in max(released))
+        chart = yaml.safe_load(
+            (ROOT / "deploy/helm/registry-stack/Chart.yaml").read_text(encoding="utf-8")
+        )
+        self.assertEqual(newest, chart["appVersion"])
+
+
 class WarningsValidationTest(TestCase):
     """Validation coverage for structured release manifest warnings from 0.60.0 onward."""
 

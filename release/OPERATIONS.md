@@ -1840,7 +1840,17 @@ docset rebuilt archives mark indexable.
    set every product `ref` to the same commit, except a product the manifest
    lists under `external`, which keeps its own pinned ref. Leave the archive
    lock and every other docset unchanged.
-4. From `docs/site`, run `npm test`, `npm run check:docset`, and
+4. In `deploy/helm/registry-stack/Chart.yaml`, set `appVersion` to
+   `"<version>"`. In `deploy/examples/local-breg/values.json`, set the BReg
+   image `digest` to the published `v<version>` image's digest:
+
+   ```sh
+   docker buildx imagetools inspect "ghcr.io/registrystack/breg:v<version>"
+   ```
+
+   The release tooling tests refuse a chart `appVersion` that differs from
+   the newest released manifest.
+5. From `docs/site`, run `npm test`, `npm run check:docset`, and
    `npm run check:release-manifests`. Then, from the repository root, check the
    selector against the live release list:
 
