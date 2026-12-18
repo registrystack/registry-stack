@@ -734,7 +734,7 @@ pub fn proposal_lifecycle() -> LifecycleDescription {
                 event: "retry",
                 to: "submitted",
                 guard: "The Proposal remains submitted; schedule another eligible review or application attempt without changing the frozen plan.",
-                recovery_reasons: &["dependency-outage", "lease-expired"],
+                recovery_reasons: &["dependency-outage", "evidence-not-accepted", "lease-expired"],
             },
             LifecycleTransition {
                 from: "submitted",
@@ -894,7 +894,11 @@ mod tests {
             .expect("retry transition exists");
         assert_eq!(
             retry.recovery_reasons,
-            ["dependency-outage", "lease-expired"]
+            [
+                "dependency-outage",
+                "evidence-not-accepted",
+                "lease-expired"
+            ]
         );
         assert!(lifecycle
             .transitions

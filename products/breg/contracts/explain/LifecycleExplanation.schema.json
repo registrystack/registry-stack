@@ -281,6 +281,7 @@
               "guard": "The Proposal remains submitted; schedule another eligible review or application attempt without changing the frozen plan.",
               "recoveryReasons": [
                 "dependency-outage",
+                "evidence-not-accepted",
                 "lease-expired"
               ],
               "to": "submitted"

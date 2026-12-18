@@ -429,6 +429,8 @@ async fn application_recovery_is_bound_to_its_reason_in_current_and_retained_rea
         ("target-outside-party", "cancel"),
         ("transfer-refused", "cancel"),
         ("dependency-outage", "retry"),
+        ("evidence-not-accepted", "retry"),
+        ("evidence-not-accepted", "revise"),
         ("lease-expired", "retry"),
     ] {
         let (current, submission) = reads(status(reason, recovery));
@@ -457,6 +459,8 @@ async fn application_recovery_is_bound_to_its_reason_in_current_and_retained_rea
         ("target-outside-party", "rebase"),
         ("transfer-refused", "revise"),
         ("dependency-outage", "correct-input"),
+        ("evidence-not-accepted", "rebase"),
+        ("evidence-not-accepted", "correct-input"),
         ("lease-expired", "correct-input"),
     ] {
         let (current, submission) = reads(status(reason, recovery));

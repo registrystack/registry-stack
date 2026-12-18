@@ -548,8 +548,9 @@ class BRegProposalAutomaticRetry(TypedDict):
 
 class _BRegProposalApplicationProgress(TypedDict):
     state: Literal["awaiting-review", "pending", "applying", "blocked", "applied", "cancelled", "rejected"]
-    reason: NotRequired[Literal["package-changed", "dependency-outage", "lease-expired", "application-refused",
-                                "target-outside-party", "transfer-refused", "attempts-exhausted"]]
+    reason: NotRequired[Literal["package-changed", "dependency-outage", "evidence-not-accepted", "lease-expired",
+                                "application-refused", "target-outside-party", "transfer-refused",
+                                "attempts-exhausted"]]
     recovery: NotRequired[Literal["retry", "rebase", "revise", "cancel", "correct-input"]]
     automaticRetry: NotRequired[BRegProposalAutomaticRetry]
 

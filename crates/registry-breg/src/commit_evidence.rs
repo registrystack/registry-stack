@@ -128,3 +128,76 @@ pub(crate) fn verify(
     }
     Ok(())
 }
+
+/// Whether a frozen guard names a capability that the active guards also
+/// name under a different Evidence configuration revision. Evidence signs
+/// its current revision, so a request built from such a frozen guard can
+/// never be accepted; only a new submission under the active guards can be.
+pub(crate) fn configuration_revision_changed(
+    frozen: &[CompiledCommitEvidence],
+    active: &[CompiledCommitEvidence],
+) -> bool {
+    frozen.iter().any(|frozen| {
+        active.iter().any(|active| {
+            active.capability.id == frozen.capability.id
+                && active.capability.definition.configuration_revision
+                    != frozen.capability.definition.configuration_revision
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn guard(id: &str, revision: char) -> CompiledCommitEvidence {
+        serde_json::from_value(serde_json::json!({
+            "capability": {
+                "id":id, "provider":"provider", "contractFingerprint":"sha256:closed",
+                "assuranceProfile":"local", "audience":"urn:example:audience", "issuedBy":"urn:example:issuer", "providedBy":"urn:example:provider",
+                "outputs":["status"], "maximumObservationAgeSeconds":60, "subjectResolution":"trusted-provider-exact-selector",
+                "definition": {
+                    "handle":"status", "requirement":"urn:example:requirement",
+                    "configurationRevision":format!("sha256:{}", revision.to_string().repeat(64)),
+                    "kind":"criterion", "evidenceType":"urn:example:type", "purpose":"registration",
+                    "responseFormats":["signed-jws"], "referenceFrameworks":[],
+                    "subjects":[{"role":"subject", "cardinality":"one", "selector":{"profile":"exact", "valueOrigin":"request", "maximumAggregateBytes":64, "fields":[{"type":"string","name":"reference","minimumBytes":1,"maximumBytes":64}]}}],
+                    "concepts":[{"handle":"status","concept":"urn:example:concept","required":true,"form":{"type":"boolean"}}]
+                }
+            },
+            "subjects": {},
+            "requires": []
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_changed_revision_for_the_same_capability_is_detected() {
+        let frozen = [guard("status", '1'), guard("category", '1')];
+        assert!(!configuration_revision_changed(&frozen, &frozen));
+        assert!(configuration_revision_changed(
+            &frozen,
+            &[guard("status", '1'), guard("category", '2')]
+        ));
+        assert!(configuration_revision_changed(
+            &[guard("status", '1')],
+            &[guard("status", '2')]
+        ));
+    }
+
+    #[test]
+    fn a_capability_only_one_side_names_is_not_a_revision_change() {
+        assert!(!configuration_revision_changed(
+            &[guard("status", '1')],
+            &[guard("category", '2')]
+        ));
+        assert!(!configuration_revision_changed(
+            &[],
+            &[guard("status", '2')]
+        ));
+        assert!(!configuration_revision_changed(
+            &[guard("status", '1')],
+            &[]
+        ));
+    }
+}

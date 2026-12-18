@@ -387,7 +387,14 @@ impl PostgresRecordMutationService {
             };
             let (retry, code) = match evidence {
                 Some(EvidenceRecoveryClass::Outage) => (true, "dependency-outage"),
-                Some(EvidenceRecoveryClass::NotAccepted) => (false, "dependency-outage"),
+                // Evidence signs its current configuration revision, so a
+                // frozen guard under an earlier one fails on every retry.
+                Some(EvidenceRecoveryClass::NotAccepted)
+                    if frozen_evidence_revision_changed(&self.registry, &action_id, &frozen) =>
+                {
+                    (false, "evidence-revision-changed")
+                }
+                Some(EvidenceRecoveryClass::NotAccepted) => (false, "evidence-not-accepted"),
                 Some(EvidenceRecoveryClass::NotSatisfied) => (false, "application-refused"),
                 None if matches!(
                     error,
@@ -2257,6 +2264,30 @@ impl PostgresRecordMutationService {
         }
         Ok(())
     }
+}
+
+/// Whether the frozen Evidence guards name a capability that the active
+/// Action declares under another configuration revision. An Action the
+/// active package no longer declares compares as unchanged.
+fn frozen_evidence_revision_changed(
+    registry: &crate::model::CompiledRegistry,
+    action_id: &str,
+    frozen: &crate::proposal_workflow::ProposalSnapshot,
+) -> bool {
+    let Some(guards) = frozen.application_preconditions() else {
+        return false;
+    };
+    registry
+        .actions()
+        .actions
+        .iter()
+        .find(|action| action.id == action_id)
+        .is_some_and(|action| {
+            crate::commit_evidence::configuration_revision_changed(
+                &guards.evidence,
+                &action.commit_evidence,
+            )
+        })
 }
 
 fn proposal_page_items_budget(query: &ProposalListQuery) -> usize {
