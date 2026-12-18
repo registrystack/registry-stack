@@ -7499,11 +7499,11 @@
       "description": "Evidence frozen Version 1 contract and configuration schemas, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/bundle.schema.yaml",
-        "sha256": "7119ff00129545ace515040dadbb09e960c9d2dfe6e15d87ce743a736be05f3f"
+        "sha256": "bc8f23230ff9ebad8df43d2602770bf43b879e78bf6d79bae7f0d2123b681a80"
       },
       "artifact": {
         "path": "products/evidence/contracts/bundle.schema.yaml",
-        "sha256": "7119ff00129545ace515040dadbb09e960c9d2dfe6e15d87ce743a736be05f3f",
+        "sha256": "bc8f23230ff9ebad8df43d2602770bf43b879e78bf6d79bae7f0d2123b681a80",
         "mediaType": "application/yaml"
       }
     },
@@ -7683,7 +7683,7 @@
       },
       "artifact": {
         "path": "crates/registry-evidencectl/schemas/authoring/project.schema.json",
-        "sha256": "9d7f0b31eb5eac462bd6a60229d0f316c0800a0cb9ac80df4d915fed01dab588",
+        "sha256": "eb2aeb217ec7b46bedd7e9113f0db3e13c7c81f343e214ec6c62ea95550df03c",
         "mediaType": "application/schema+json"
       }
     },
@@ -7697,11 +7697,11 @@
       "description": "Evidence frozen Version 1 contract and configuration schemas, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/runtime.schema.yaml",
-        "sha256": "08488c82e4750419957c22568e79d7232a28f86a9ab0abb1589336687640d1ae"
+        "sha256": "d1cf58c5d567734603c76acd5302f8120f8b43efc512fb8f252ab7f80d2d1230"
       },
       "artifact": {
         "path": "products/evidence/contracts/runtime.schema.yaml",
-        "sha256": "08488c82e4750419957c22568e79d7232a28f86a9ab0abb1589336687640d1ae",
+        "sha256": "d1cf58c5d567734603c76acd5302f8120f8b43efc512fb8f252ab7f80d2d1230",
         "mediaType": "application/yaml"
       }
     },
