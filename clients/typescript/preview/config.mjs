@@ -210,21 +210,10 @@ export async function prepareRuntimeConfig({ artifact, deployment, run }) {
     || run.preview.productId !== artifact.product.id || run.preview.profile !== artifact.product.profile) {
     throw new Error('The preview product or audience differs from the checked plan.')
   }
-  const { authorizationFile, functionHost, actors, session } = run.preview
-  // Only Session's check verifies a webhook delivery.
-  if (session === undefined && (artifact.preview.webhookFunctions ?? []).length > 0) {
-    throw new Error('A preview that serves webhook functions needs Registry Session.')
-  }
-  if (session !== undefined) {
-    checkSession(artifact, run)
-  } else if (artifact.preview?.actors === undefined) {
-    if (actors !== undefined) throw new Error('A single-actor preview takes no actors.')
-    if (typeof authorizationFile !== 'string' || !isAbsolute(authorizationFile)) {
-      throw new Error('The preview needs an owner-only run authorization file.')
-    }
-  } else {
-    checkActors(artifact, run, actors)
-  }
+  const { functionHost, session } = run.preview
+  // Session signs people in and holds their tokens for every browser preview.
+  if (session === undefined) throw new Error('The preview needs Registry Session.')
+  checkSession(artifact, run)
   if (servedFunctions(artifact.preview).length > 0) {
     if (run.preview.bundleDigest !== undefined && !/^[0-9a-f]{64}$/u.test(run.preview.bundleDigest)) {
       throw new Error('Expected the preview bundle digest.')
@@ -248,10 +237,8 @@ export async function prepareRuntimeConfig({ artifact, deployment, run }) {
   } else if (functionHost !== undefined) {
     throw new Error('A preview without functions takes no function host.')
   }
-  if (run.preview.reviewDoor !== undefined) checkReviewDoor(artifact, run)
   checkFunctionSecrets(artifact, run.preview.functionSecrets)
   checkFunctionConnections(artifact, run.preview.functionConnections)
-  checkPeople(artifact, run.preview.people)
   return { schema, runId: run.runId, origin, port, breg: run.breg, preview: run.preview }
 }
 
@@ -465,55 +452,6 @@ export async function readFunctionConnections(preview, item) {
   return Object.freeze(Object.fromEntries(entries))
 }
 
-function checkReviewDoor(artifact, run) {
-  const { reviewDoor, actors, functionHost } = run.preview
-  const casework = (artifact.routeProducts ?? []).find(product => product.kind === 'casework')
-  const origin = 'http://127.0.0.1:' + reviewDoor?.port
-  const products = actors?.flatMap(actor => Object.values(actor.products)) ?? []
-  if (!casework || !Number.isInteger(reviewDoor?.port) || reviewDoor.port < 1 || reviewDoor.port > 65535
-    || reviewDoor.port === run.port || reviewDoor.port === functionHost?.port || origin === run.breg.baseUrl
-    || actors?.some(actor => actor.port === reviewDoor.port) || products.some(product => product.baseUrl === origin)
-    || typeof reviewDoor.profile !== 'string' || !localId.test(reviewDoor.profile) || !plainObject(reviewDoor.actors)
-    || !Object.values(reviewDoor.actors).includes(true)
-    || Object.entries(reviewDoor.actors).some(([name, hasSource]) => {
-      const actor = actors?.find(candidate => candidate.name === name)
-      const prefix = 'application-preview-actor-authorization-' + name.length + '-' + name + '-'
-      const actorFile = product => product !== undefined && basename(product.authorizationFile).startsWith(prefix)
-      const breg = actor?.products[artifact.product.id]
-      // The runner checks the source profile against the paired Action. The
-      // actor's BReg product profile belongs to its ordinary page routes.
-      return !actorFile(actor?.products[casework.id]) || typeof hasSource !== 'boolean'
-        || (hasSource && !actorFile(breg))
-    })) {
-    throw new Error('The preview review door needs its own loopback address and checked actor credentials.')
-  }
-}
-
-// The person behind each actor, as the run names them: a subject and the
-// issuer. The run knows these from its own sign-in setup, so a function's
-// context names that person and never reads one from a credential.
-function checkPeople(artifact, people) {
-  if (people === undefined) return
-  const actors = artifact.preview.actors === undefined
-    ? [artifact.preview.actor].filter(actor => actor !== undefined)
-    : Object.keys(artifact.preview.actors)
-  const text = value => typeof value === 'string' && value !== ''
-  if (!plainObject(people) || Object.entries(people).some(([actor, person]) => !actors.includes(actor)
-    || !plainObject(person) || Object.keys(person).some(key => key !== 'subject' && key !== 'issuer')
-    || !text(person.subject) || !text(person.issuer))) {
-    throw new Error('Expected preview people as a subject and an issuer for actors the plan names.')
-  }
-}
-
-// The person behind one actor's gateway: the run's subject and issuer for
-// that actor, with the actor as the sign-in kind. Null when the run names no
-// person for the actor.
-export function functionPerson(preview, actor) {
-  if (actor === null || !Object.hasOwn(preview.people ?? {}, actor)) return null
-  const { subject, issuer } = preview.people[actor]
-  return { subject, issuer, signInKind: actor }
-}
-
 // Each function's own secrets, as secret names and the absolute files that
 // hold their values, for functions the preview serves.
 function checkFunctionSecrets(artifact, secrets) {
@@ -555,50 +493,6 @@ export async function readFunctionSecrets(preview, name) {
   return Object.freeze(secrets)
 }
 
-// Each actor has its own loopback origin, and for each product it may reach
-// the product's origin and audience as checked, the access profile the
-// gateway pins when the product selects one by query, and its own credential file.
-function checkActors(artifact, run, actors) {
-  const names = Object.keys(artifact.preview.actors)
-  const products = new Map((artifact.routeProducts ?? []).map(product => [product.id, product]))
-  products.set(artifact.product.id, { id: artifact.product.id, kind: 'breg', audience: artifact.product.audience })
-  if (run.preview.authorizationFile !== undefined) {
-    throw new Error('An actors preview takes no single authorization file.')
-  }
-  if (!Array.isArray(actors) || actors.map(actor => actor?.name).join() !== names.join()) {
-    throw new Error('The preview actors differ from the checked plan.')
-  }
-  const ports = new Set([run.preview.functionHost?.port, URL.parse(run.breg.baseUrl)?.port])
-  actors.forEach((actor, index) => {
-    if (index === 0 && (actor.origin !== run.origin || actor.port !== run.port)) {
-      throw new Error('The first preview actor must serve the run origin.')
-    }
-    if (loopbackOrigin(actor.origin) !== `http://127.0.0.1:${actor.port}` || !Number.isInteger(actor.port)
-      || ports.has(actor.port) || ports.has(String(actor.port))) {
-      throw new Error('Each preview actor needs its own reserved loopback address.')
-    }
-    ports.add(actor.port)
-    const routes = artifact.preview.actors[actor.name]
-    const entries = typeof actor.products === 'object' && actor.products !== null ? Object.entries(actor.products) : []
-    const kinds = entries.map(([id]) => products.get(id)?.kind)
-    if (Object.keys(routes).some(kind => !kinds.includes(kind))) {
-      throw new Error('A preview actor reaches a product it has no credential for.')
-    }
-    for (const [id, product] of entries) {
-      const checked = Object.hasOwn(Object.fromEntries(products), id) ? products.get(id) : undefined
-      if (!checked) throw new Error('A preview actor has a credential for a product the plan does not route.')
-      if (loopbackOrigin(product.baseUrl) === actor.origin) {
-        throw new Error("A preview actor reaches a product on the actor's own origin.")
-      }
-      if (product.audience !== checked.audience
-        || (['breg', 'casework', 'scheduling'].includes(checked.kind) ? typeof product.profile !== 'string' : product.profile !== null)
-        || typeof product.authorizationFile !== 'string' || !isAbsolute(product.authorizationFile)) {
-        throw new Error('A preview actor product differs from the checked plan.')
-      }
-    }
-  })
-}
-
 async function checkCredentialPath(path, runFile) {
   const file = await lstat(path)
   if (dirname(path) !== dirname(runFile) || !file.isFile() || file.isSymbolicLink()
@@ -619,17 +513,9 @@ async function checkSecretPath(path, directory, label = 'function secret files')
 
 export async function configure({ artifact, deployment, runFile }) {
   const config = await prepareRuntimeConfig({ artifact, deployment, run: await readJson(runFile) })
-  if (config.preview.session !== undefined) {
-    // Session owns browser credentials in memory. There are no actor bearer files.
-  } else if (config.preview.actors === undefined) {
-    await checkCredentialPath(config.preview.authorizationFile, runFile)
-  } else {
-    for (const actor of config.preview.actors) {
-      for (const product of Object.values(actor.products)) await checkCredentialPath(product.authorizationFile, runFile)
-    }
-  }
-  const localFunctions = config.preview.session === undefined ? callableFunctions(artifact.preview) : machineFunctions(artifact)
-  const expected = serviceProductBindings(artifact, new Set(localFunctions))
+  // Session owns browser credentials in memory. Only machine functions hold
+  // service credential files here.
+  const expected = serviceProductBindings(artifact, new Set(machineFunctions(artifact)))
   const credentials = config.preview.functionServiceCredentials ?? {}
   const actual = Object.entries(credentials).flatMap(([role, products]) => Object.keys(products).map(id => [role, id]))
   if ([...expected.values()].reduce((count, roles) => count + roles.size, 0) !== actual.length

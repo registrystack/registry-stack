@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { createHash, generateKeyPairSync, sign } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { createServer, request } from 'node:http'
@@ -12,9 +12,11 @@ import { parse } from 'yaml'
 import {
   applyClaimSession, claimServiceClient, claimServiceScope,
 } from '../../../../deploy/examples/business-registration/tests/claim-config.mjs'
-import { actorGatewayOptions, compileRoutes, startPreviewGateway } from '../gateway.mjs'
+import { createSessionPassForwarder, startPreviewGateway } from '../gateway.mjs'
 import { functionHostAuthorizer, startFunctionHost } from '../host.mjs'
-import { createCallPasses, startCallListener, functionCallHeaders, functionDoorHeaders } from '../call-pass.mjs'
+import {
+  callerHeader, callTraceparent, createCallPasses, startCallListener, functionCallHeaders, functionDoorHeaders,
+} from '../call-pass.mjs'
 import {
   deployments, registrarReference, sessionFunctionNotFound, sessionFunctionOutcome, sessionFunctionPaths, sessionFunctionReadOrigins,
   sessionFunctionRefused, sessionFunctionWriteOrigins,
@@ -32,8 +34,30 @@ const caseworkOpenApi = join(root, 'products/casework/generated/registry-casewor
 // - /apply/ serves the reference UI. Page and asset routes are outside the browser API.
 const developmentOnly = new Map([
   ['GET /_rstack/ready', 'The development supervisor checks preview readiness.'],
-  ['GET /_rstack/actor', 'The development-only permit-review page uses this to select its synthetic actor. Deployed pages obtain identity through Session.'],
 ])
+
+// A Session test double for one signed-in person, standing in for Session once
+// Envoy has admitted the request. A product route gets the person's synthetic
+// credential, and a page function call gets a fresh pass.
+function signedInSession(person, profile = () => null) {
+  return {
+    async check({ target }) {
+      if (!target.startsWith('/api/functions/')) return { kind: 'allow', headers: new Headers({ authorization: 'Bearer synthetic' }) }
+      const callId = randomBytes(16).toString('hex')
+      return { kind: 'allow', headers: new Headers({
+        [functionCallHeaders.pass]: 'rsp1_parity22_' + randomBytes(32).toString('base64url'),
+        [functionCallHeaders.id]: callId,
+        [functionCallHeaders.timeout]: '10000',
+        [functionCallHeaders.caller]: callerHeader({ kind: 'person', via: 'page', person: { ...person, claims: {} } }),
+        traceparent: callTraceparent(callId),
+      }) }
+    },
+    accessActor: (_headers, productId) => ({ actor: person.signInKind, profile: profile(productId) }),
+    actor: async () => ({ kind: 'actor', actor: person.signInKind }),
+    release: async () => true,
+    extendStreamPass() {},
+  }
+}
 
 function route(method, path) {
   return { method, path, parameters: Array.from(path.matchAll(/\{([^{}]+)\}/gu), match => match[1]) }
@@ -240,11 +264,11 @@ async function developmentRoutes(t, scratch, name, { caseworkShapes = [] } = {})
     routeProducts: Object.entries(ids).map(([kind, id]) => ({ kind, id })),
   }
 
-  // The real rstack dev actor inputs are assembled during startup from product
-  // grants, credentials and reserved listeners. Use synthetic inputs here so
-  // the route check runs without a product or database startup. The probes
-  // cover declared routes across actors. Undeclared routes and per-actor
-  // authorization are outside this check's scope.
+  // The real rstack dev run checks each call with Registry Session. Use a
+  // Session double here so the route check runs without a product, database
+  // or Session startup. The probes cover declared routes across actors.
+  // Undeclared routes and per-actor authorization are outside this check's
+  // scope.
   const observedTargets = []
   const observedCredentials = []
   const upstream = createServer((request, response) => {
@@ -263,8 +287,8 @@ async function developmentRoutes(t, scratch, name, { caseworkShapes = [] } = {})
     upstream.closeAllConnections()
   })
   const origin = 'http://127.0.0.1:' + upstream.address().port
-  const authorizationFile = join(scratch, 'authorization')
-  await writeFile(authorizationFile, 'Authorization: Bearer synthetic\n')
+  const sessionProducts = Object.fromEntries(Object.entries(ids).map(([kind, id]) => [id, { origin, kind }]))
+  const kinds = Object.fromEntries(Object.entries(ids).map(([kind, id]) => [id, kind]))
   const publicDirectory = join(scratch, 'public')
   await mkdir(publicDirectory)
   await writeFile(join(publicDirectory, preview.page === '/' ? 'index.html' : preview.page.slice(1)), '<title>Parity</title>')
@@ -272,28 +296,21 @@ async function developmentRoutes(t, scratch, name, { caseworkShapes = [] } = {})
   const operations = await caseworkOperations()
   const takesBody = (kind, method, path) => kind === 'casework'
     && operations.some(operation => operation.method === method && operation.path === path && operation.body)
-  const actorOptions = (actor, planned = artifact) => actorGatewayOptions(planned, [{
-    name: actor,
-    port: 0,
-    products: Object.fromEntries(Object.entries(ids).map(([kind, id]) => [
-      id, { baseUrl: origin, profile: ['breg', 'casework'].includes(kind) ? actor : null, authorizationFile },
-    ])),
-  }])[0]
-  // The person a gateway signs in as, whom its page functions act for.
-  const person = actor => ({ subject: actor + '-subject', issuer: 'https://issuer.example', signInKind: actor })
+  // The person Session signs in, with BReg and Casework profiles named after the actor.
+  const session = actor => signedInSession(
+    { subject: actor + '-subject', issuer: 'https://issuer.example', signInKind: actor },
+    id => ['breg', 'casework'].includes(kinds[id]) ? actor : null)
+  const gatewayOptions = actor => ({ port: 0, productId: ids.breg, sessionProducts, session: session(actor) })
   const routes = []
   for (const [actor, products] of Object.entries(preview.actors ?? { [preview.actor]: { breg: preview.breg } })) {
-    const options = preview.actors ? actorOptions(actor) : {
-      port: 0, productId: ids.breg, profile: actor, breg: origin, authorization: async () => 'Bearer synthetic',
-    }
     const gateway = await startPreviewGateway({
-      ...options, application: origin, publicDirectory, preview, person: person(actor),
+      ...gatewayOptions(actor), application: origin, publicDirectory, preview,
     })
     t.after(() => gateway.close())
     const headers = { origin: gateway.origin, 'registry-client': 'page' }
-    for (const local of ['/_rstack/ready', ...(preview.actors ? ['/_rstack/actor'] : [])]) {
+    for (const local of ['/_rstack/ready']) {
       const response = await fetch(gateway.origin + local, { headers })
-      assert.equal(response.status, local.endsWith('/ready') ? 204 : 200, local)
+      assert.equal(response.status, 204, local)
       await response.text()
       routes.push(route('GET', local))
     }
@@ -335,8 +352,7 @@ async function developmentRoutes(t, scratch, name, { caseworkShapes = [] } = {})
     const prober = 'prober'
     const probing = { ...preview, actors: { [prober]: { casework } } }
     const gateway = await startPreviewGateway({
-      ...actorOptions(prober, { ...artifact, preview: probing }), application: origin, publicDirectory, preview: probing,
-      person: person(prober),
+      ...gatewayOptions(prober), application: origin, publicDirectory, preview: probing,
     })
     t.after(() => gateway.close())
     const headers = { origin: gateway.origin, 'registry-client': 'page' }
@@ -346,9 +362,7 @@ async function developmentRoutes(t, scratch, name, { caseworkShapes = [] } = {})
       assert.deepEqual(observedCredentials.pop(), ['Bearer synthetic', undefined, undefined], describeRoute(entry))
     }
   }
-  const exceptions = new Map(developmentOnly)
-  if (!preview.actors) exceptions.delete('GET /_rstack/actor')
-  return { routes, exceptions }
+  return { routes, exceptions: new Map(developmentOnly) }
 }
 
 test('shipped development routes agree with their declared browser API contracts under checked Session prefixes', async t => {
@@ -438,9 +452,14 @@ test('function doors return the Session statuses, codes and headers', async t =>
   const passes = createCallPasses({ limit: 1 })
   const gateway = await startPreviewGateway({
     application: 'http://127.0.0.1:' + peer.address().port, publicDirectory: root,
-    preview: { page: '/', breg: {}, functions: ['draft', 'page-only'], coordinatorFunctions: ['workflow', 'default-only'] }, origin: null, port: 0, passes, log: line => logs.push(line),
-    products: { records: { origin: 'http://127.0.0.1:9', profile: null, allows: compileRoutes({}), authorization: () => 'unused' } },
-    person: { subject: person.decoded.person.subject, issuer: person.decoded.person.issuer, signInKind: person.decoded.person.signInKind },
+    preview: {
+      page: '/', actor: person.decoded.person.signInKind, breg: {}, functions: ['draft', 'page-only'],
+      coordinatorFunctions: ['workflow', 'default-only'],
+    }, origin: null, port: 0, passes, log: line => logs.push(line),
+    productId: 'records', sessionProducts: { records: { origin: 'http://127.0.0.1:9', kind: 'breg' } },
+    session: signedInSession({
+      subject: person.decoded.person.subject, issuer: person.decoded.person.issuer, signInKind: person.decoded.person.signInKind,
+    }),
     machine: { issuer, audience, jwk: publicKey.export({ format: 'jwk' }),
       functions: {
         draft: { [named.clientId]: { kind: named.via, role: named.role }, 'clock-client': { kind: named.via, role: named.role } },
@@ -576,9 +595,9 @@ async function pageFunctionParity(t, options, answer = (_request, response) => r
   t.after(() => new Promise(resolve => peer.close(resolve)))
   const gateway = await startPreviewGateway({
     port: 0, application: 'http://127.0.0.1:' + peer.address().port, publicDirectory: directory,
-    preview: { page: '/', breg: {}, functions: ['draft'] },
-    products: { records: { origin: 'http://127.0.0.1:9', profile: null, allows: compileRoutes({}), authorization: () => 'unused' } },
-    person: { subject: 'person', issuer: 'https://issuer.example', signInKind: 'reviewer' },
+    preview: { page: '/', actor: 'reviewer', breg: {}, functions: ['draft'] },
+    productId: 'records', sessionProducts: { records: { origin: 'http://127.0.0.1:9', kind: 'breg' } },
+    session: signedInSession({ subject: 'person', issuer: 'https://issuer.example', signInKind: 'reviewer' }),
     ...options,
   })
   t.after(() => gateway.close())
@@ -750,16 +769,28 @@ test('the preview pass door streams uploads and preserves an unmarked 413 from t
   const door = await startCallListener({ passes, log() {} })
   t.after(() => door.close())
   const declarationDigest = 'd'.repeat(64)
-  const { gateway, seen } = await pageFunctionParity(t, {
-    passes, declarationDigest, functionProducts: { draft: ['records'] }, functionLimits: { draft: { bodyBytes: 32 } },
-    products: { records: { origin: 'http://127.0.0.1:' + product.address().port, profile: null,
-      allows: compileRoutes({}), authorization: () => 'synthetic' } },
+  // Session's pass check swaps the page pass for the person's credential.
+  const forward = createSessionPassForwarder({
+    session: {
+      passCheck: async ({ headers }) => {
+        const checked = new Headers(headers)
+        checked.set('authorization', 'synthetic')
+        checked.set(functionCallHeaders.id, 'f'.repeat(32))
+        checked.set(functionCallHeaders.timeout, '10000')
+        checked.set('traceparent', callTraceparent('f'.repeat(32)))
+        return { kind: 'allow', headers: checked }
+      },
+      accessActor: () => ({ actor: 'reviewer', profile: null }),
+    },
+    products: { records: { origin: 'http://127.0.0.1:' + product.address().port, kind: 'breg' } },
   })
-  const admitted = await fetch(gateway.origin + '/api/functions/draft', { headers: { 'registry-client': 'page' } })
-  assert.equal(admitted.status, 204)
+  const pass = passes.mint({
+    owner: 'reviewer', functionName: 'draft', callId: 'f'.repeat(32), products: ['records'],
+    declarationDigest, deadline: performance.now() + 10_000, forward,
+  })
   const swap = body => fetch(door.origin + '/products/records/v1/records', {
     method: 'POST', body, duplex: 'half', signal: AbortSignal.timeout(5000), headers: {
-      authorization: 'Bearer ' + seen[0].headers[functionCallHeaders.pass],
+      authorization: 'Bearer ' + pass,
       [functionDoorHeaders.authority]: 'caller',
       [functionDoorHeaders.declarationDigest]: declarationDigest,
     },

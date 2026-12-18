@@ -92,6 +92,70 @@ const peerDispatch = (method, statusCode = 204, headers) => {
 }
 `
 
+// A Session double for a person's page calls. Session holds a page call's
+// pass, so the double mints it in the run's pass store and answers each
+// product swap through the run's Session pass forwarder. swap(authority)
+// returns the bearer Session would attach, or the Response Session answers.
+// A real run's functions run in a child process, so a swap's relay is never a
+// handler's own traffic: here, in one process, the double marks it as host
+// traffic, as the gateway marks its own relays.
+const pageSessionFixture = String.raw`
+async function pageSession(previewUrl, { passes, sessionProducts, serviceProducts = {}, functionProducts = {},
+  functionServiceProducts = {}, actorProducts = Object.keys(sessionProducts), swap = () => assert.fail('no product swap expected') }) {
+  const { callTraceparent, callerHeader, functionCallHeaders, functionDoorHeaders, newCallId } =
+    await import(new URL('call-pass.mjs', previewUrl))
+  const { createSessionPassForwarder } = await import(new URL('gateway.mjs', previewUrl))
+  const relayTraces = new Map()
+  const relay = (request, response) => {
+    const trace = callTraceparent(newCallId())
+    relayTraces.set(request.headers.authorization, trace)
+    const tracker = globalThis[Symbol.for('@registrystack/client/functions/dispatch')]
+    const send = () => forwarder(request, response)
+    return tracker === undefined ? send() : tracker.sendOwned(trace, send)
+  }
+  const session = {
+    async actor() { return { kind: 'actor', actor: 'holder' } },
+    async check({ target }) {
+      const [path] = target.split('?')
+      if (!path.startsWith('/api/functions/')) return { kind: 'allow', headers: new Headers() }
+      const name = path.split('/')[3]
+      const callId = newCallId()
+      const pass = passes.mint({
+        owner: 'holder', functionName: name, callId, deadline: performance.now() + 10_000, declarationDigest: 'd'.repeat(64),
+        products: functionProducts[name] ?? [], serviceProducts: functionServiceProducts[name]?.products,
+        forward: relay,
+      })
+      return { kind: 'allow', headers: new Headers({
+        [functionCallHeaders.pass]: pass, [functionCallHeaders.id]: callId, [functionCallHeaders.timeout]: '10000',
+        [functionCallHeaders.caller]: callerHeader(person), traceparent: callTraceparent(callId),
+      }) }
+    },
+    async passCheck({ headers }) {
+      const trace = relayTraces.get(headers.get('authorization'))
+      relayTraces.delete(headers.get('authorization'))
+      const call = passes.find(headers.get('authorization').slice('Bearer '.length))
+      const answer = await swap(headers.get(functionDoorHeaders.authority))
+      if (answer instanceof Response) return { kind: 'answer', response: answer }
+      const checked = new Headers(headers)
+      checked.set('authorization', answer)
+      checked.set(functionCallHeaders.id, call.callId)
+      checked.set(functionCallHeaders.timeout, String(Math.max(1, Math.ceil(call.deadline - performance.now()))))
+      checked.set('traceparent', trace)
+      return { kind: 'allow', headers: checked }
+    },
+    accessActor(_headers, id) { return actorProducts.includes(id) ? { actor: 'holder', profile: null } : undefined },
+    accessService(_headers, id) { return Object.hasOwn(serviceProducts, id) ? { profile: null } : undefined },
+    async release(pass) { passes.end(pass) },
+  }
+  const forwarder = createSessionPassForwarder({ session, products: sessionProducts, serviceProducts })
+  return session
+}
+// A Session problem answer, marked as Session's own.
+const sessionAnswer = (status, kind, headers = {}) => Response.json({
+  type: 'https://id.registrystack.org/problems/registry-platform/session/' + kind, status, code: 'session.' + kind,
+}, { status, headers: { 'content-type': 'application/problem+json', 'registry-session-answer': '1', ...headers } })
+`
+
 test('a public binding uses service authority, suppresses request logs, and reports product refusals', t => {
   const { generate, compile } = previewProject(t)
   const result = generate('--author-profile', 'licences=licence-holder', '--preview-public-function', 'find',
@@ -1599,7 +1663,7 @@ test('a marked service swap rate limit becomes a function problem based on dispa
     '--preview-function', 'renew=notifications:messaging', '--preview-service-function', 'renew=notifications:messaging')
   assert.equal(result.status, 0, result.stderr)
   const compiled = compile()
-  runScript(callFixtures + String.raw`
+  runScript(callFixtures + pageSessionFixture + String.raw`
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { writeFile } from 'node:fs/promises'
@@ -1684,12 +1748,28 @@ const product = createServer(async (request, answer) => {
 product.listen(0, '127.0.0.1')
 await once(product, 'listening')
 const origin = 'http://127.0.0.1:' + product.address().port
-const localProduct = { origin, profile: null, allows: () => true, authorization: () => 'Bearer synthetic-page' }
-const passes = createCallPasses({ serviceCallsPerPerson: { requestsPerMinute: 1, burst: 1 } })
+const passes = createCallPasses()
 const listener = await startCallListener({ passes, log() {} })
 const functionKey = crypto.randomUUID()
 const atDoor = Promise.withResolvers()
 const allowRelay = Promise.withResolvers()
+// Session allows the person one service swap a minute: it holds the first at
+// the door, then answers each later swap with its marked rate-limit refusal.
+let serviceSwaps = 0
+const sessionProducts = { permits: { origin: 'http://127.0.0.1:9', kind: 'breg' }, notifications: { origin, kind: 'messaging' } }
+const session = await pageSession(preview, {
+  passes, sessionProducts, serviceProducts: { notifications: { origin, kind: 'messaging' } },
+  functionProducts: { renew: ['notifications'] },
+  functionServiceProducts: { renew: { role: 'writer', products: ['notifications'] } },
+  async swap(authority) {
+    if (authority === 'caller') return 'Bearer synthetic-page'
+    serviceSwaps += 1
+    if (serviceSwaps > 1) return sessionAnswer(429, 'rate-limited', { 'retry-after': '60' })
+    atDoor.resolve()
+    await allowRelay.promise
+    return 'Bearer synthetic-service'
+  },
+})
 const seed = defineFunction('renew', async (_request, ctx) => {
   await submit(ctx.asService.messaging)
   return new Response(null, { status: 204 })
@@ -1703,14 +1783,8 @@ const host = await startFunctionHost(new Map([['renew', request => handler.handl
 const gateway = await startPreviewGateway({
   origin: null, port: 0, application: host.origin, publicDirectory: process.argv[2],
   preview: { page: '/', functions: ['renew'], breg: {} },
-  person: { subject: person.person.subject, issuer: person.person.issuer, signInKind: person.person.signInKind },
-  products: { notifications: localProduct }, passes, functionKey, declarationDigest: 'd'.repeat(64),
+  productId: 'permits', sessionProducts, session, passes, functionKey, declarationDigest: 'd'.repeat(64),
   functionProducts: { renew: ['notifications'] }, functionServiceProducts: { renew: { role: 'writer', products: ['notifications'] } },
-  serviceProducts: { writer: { notifications: { ...localProduct, authorization: async () => {
-    atDoor.resolve()
-    await allowRelay.promise
-    return 'Bearer synthetic-service'
-  } } } },
 })
 try {
   const page = query => fetch(gateway.origin + '/api/functions/renew?' + query, {
@@ -1764,7 +1838,7 @@ test('preview credential and relay refusals map through a generated handler like
     '--preview-function', 'renew=notifications:messaging', '--preview-service-function', 'renew=notifications:messaging')
   assert.equal(result.status, 0, result.stderr)
   const compiled = compile()
-  runScript(callFixtures + String.raw`
+  runScript(callFixtures + pageSessionFixture + String.raw`
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
@@ -1790,17 +1864,22 @@ const host = await startFunctionHost(new Map([['renew', request => handler.handl
 }))]]), {
   authorize: functionHostAuthorizer(functionKey, {}), coordinatorOnly: new Set(), machineFunctions: new Set(),
 })
+// Session answers a service swap whose credential it cannot read as
+// unavailable, and refuses a product the person has no mapping for.
+const unreached = { origin: 'http://127.0.0.1:9', kind: 'messaging' }
+const sessionProducts = { permits: { origin: 'http://127.0.0.1:9', kind: 'breg' }, notifications: unreached }
+const session = await pageSession(preview, {
+  passes, sessionProducts, serviceProducts: { notifications: unreached }, actorProducts: ['permits'],
+  functionProducts: { renew: ['notifications'] },
+  functionServiceProducts: { renew: { role: 'writer', products: ['notifications'] } },
+  swap: authority => authority === 'service' ? sessionAnswer(503, 'unavailable') : 'Bearer synthetic-page',
+})
 const gateway = await startPreviewGateway({
   origin: null, port: 0, application: host.origin, publicDirectory: process.argv[2],
   preview: { page: '/', functions: ['renew'], breg: {} },
-  person: { subject: person.person.subject, issuer: person.person.issuer, signInKind: person.person.signInKind },
-  products: { notifications: { origin: 'http://127.0.0.1:9', profile: null, allows: () => true,
-    authorization: () => assert.fail('an unbound product must not receive the call') } },
-  passes, functionKey, declarationDigest: 'd'.repeat(64), log() {},
-  functionProducts: { renew: ['notifications'] }, functionProductAliases: new Map([['notifications', 'missing-product']]),
+  productId: 'permits', sessionProducts, session, passes, functionKey, declarationDigest: 'd'.repeat(64), log() {},
+  functionProducts: { renew: ['notifications'] },
   functionServiceProducts: { renew: { role: 'writer', products: ['notifications'] } },
-  serviceProducts: { writer: { notifications: { origin: 'http://127.0.0.1:9', profile: null,
-    audience: 'urn:fixture:notifications', authorization: () => { throw Object.assign(new Error('fixture'), { code: 'EACCES' }) } } } },
 })
 try {
   for (const [authority, status, code, retryAfter] of [
@@ -1829,7 +1908,7 @@ test('preview can relay a second browser POST while a read-only handler stays re
   const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'read-only',
     '--preview-function', 'other')
   assert.equal(result.status, 0, result.stderr)
-  runScript(callFixtures + String.raw`
+  runScript(callFixtures + pageSessionFixture + String.raw`
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { writeFile } from 'node:fs/promises'
@@ -1863,13 +1942,13 @@ const handlers = [
 const host = await startFunctionHost(new Map(handlers.map(handler => [handler.name, request =>
   handler.handle(request, hostCall({ productsUrl: new URL(listener.origin).host })),
 ])), { authorize: functionHostAuthorizer(functionKey, {}), coordinatorOnly: new Set(), machineFunctions: new Set() })
+// Neither handler calls a product, so the Session double swaps nothing.
+const sessionProducts = { permits: { origin: 'http://127.0.0.1:9', kind: 'breg' } }
+const session = await pageSession(preview, { passes, sessionProducts })
 const gateway = await startPreviewGateway({
   origin: null, port: 0, application: host.origin, publicDirectory: process.argv[2],
   preview: { page: '/', functions: handlers.map(handler => handler.name), breg: {} },
-  person: { subject: person.person.subject, issuer: person.person.issuer, signInKind: person.person.signInKind },
-  products: { unused: { origin: listener.origin, profile: null, allows: () => false,
-    authorization: () => assert.fail('neither handler calls a product') } },
-  passes, functionKey, declarationDigest: 'd'.repeat(64),
+  productId: 'permits', sessionProducts, session, passes, functionKey, declarationDigest: 'd'.repeat(64),
 })
 // Keep browser traffic outside the preview process, just like a real page.
 const browser = async name => {

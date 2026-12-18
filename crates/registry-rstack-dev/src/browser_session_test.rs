@@ -395,8 +395,6 @@ fn public_origin_signs_in_reads_writes_and_signs_out_via_the_preview_gateway() {
         .prepare_preview_browser(issuer_listener, issuer)
         .unwrap();
     let authorization = crate::preview::PreviewAuthorization {
-        single: None,
-        actors: BTreeMap::new(),
         services: BTreeMap::new(),
     };
     let urls = BTreeMap::from([("breg".to_owned(), product_origin)]);

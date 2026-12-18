@@ -31,14 +31,12 @@ async function makeConfigureFixture(t, root, connections) {
   const declaration = 'fixture declaration\n'
   const declarationDigest = createHash('sha256').update(declaration).digest('hex')
   const deployment = join(root, 'service.yaml')
-  const authorizationFile = join(root, 'authorization')
   const keyFile = join(root, 'function-host-key')
   const caFile = join(root, 'postgres-ca.crt')
   const credentialFile = join(root, 'connection-ledger')
   const runFile = join(root, 'application-run.json')
 
   await writeFile(deployment, declaration, { mode: 0o600 })
-  await writeFile(authorizationFile, 'Authorization: Bearer synthetic.actor.token\n', { mode: 0o600 })
   await writeFile(keyFile, 'synthetic-run-function-host-key-0123456789\n', { mode: 0o600 })
   await writeFile(caFile, 'fixture CA', { mode: 0o600 })
   await writeFile(credentialFile, JSON.stringify({ user: 'app', password: 'secret' }), { mode: 0o600 })
@@ -70,7 +68,13 @@ async function makeConfigureFixture(t, root, connections) {
       productId: 'permits',
       profile: 'reader',
       declarationDigest,
-      authorizationFile,
+      session: {
+        publicOrigin: `http://${loopbackHost}:41004`,
+        checkOrigin: `http://${loopbackHost}:41005`,
+        passCheckOrigin: `http://${loopbackHost}:41006`,
+        actorProfiles: { officer: 'reader' },
+        products: { permits: { origin: `http://${loopbackHost}:41002`, actorProfiles: { officer: 'reader' } } },
+      },
       functionHost: { port: 41003, keyFile },
       functionConnections: {
         ledger: { kind: 'postgres', port: 5432, database: 'ledger', caFile, credentialFile },

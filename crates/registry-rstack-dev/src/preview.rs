@@ -28,7 +28,6 @@ pub(super) const VERSION: &str = concat!("registry-preview ", env!("CARGO_PKG_VE
 pub(super) const CONFIG_SCHEMA: &str = "registry-stack.local-service-preview/v1";
 pub(super) const CONFIG_ENVIRONMENT: &str = "RSTACK_PREVIEW_CONFIG";
 pub(super) const AUTHORIZATION_FILE: &str = "application-preview-authorization";
-const ACTOR_AUTHORIZATION_PREFIX: &str = "application-preview-actor-authorization";
 pub(super) const HEALTH: &str = "/_rstack/ready";
 /// Prefix of the owner-only run files that hold function secret values.
 pub(super) const SECRET_FILE_PREFIX: &str = "preview-secret-";
@@ -1695,11 +1694,10 @@ fn check_actors(
     Ok(())
 }
 
-/// The authorization files a preview run writes: one for the single actor's
-/// BReg grant, or one per actor and product it reaches.
+/// The authorization files a preview run writes: one per function service
+/// role and product it reaches. Registry Session holds every browser person's
+/// credentials, so a preview writes none for them.
 pub(super) struct PreviewAuthorization {
-    pub single: Option<PathBuf>,
-    pub actors: BTreeMap<String, BTreeMap<String, PathBuf>>,
     pub services: BTreeMap<String, BTreeMap<String, PathBuf>>,
 }
 
@@ -1757,7 +1755,7 @@ pub(super) fn authorization(
     run_expires: u64,
     service_credential: impl Fn(&str, &str, u64) -> Result<PrivateKeyJwtConfig>,
 ) -> Result<PreviewAuthorization> {
-    let preview = input.plan.preview.as_ref().context("missing preview")?;
+    ensure!(input.plan.preview.is_some(), "missing preview");
     let expires = issuer::token_expiry(run_expires, clock()?);
     let write = |path: PathBuf, person, entry: &plan::ProductPlan| -> Result<PathBuf> {
         let bearer = signer.token_for_project(input, person, entry, expires)?;
@@ -1768,58 +1766,8 @@ pub(super) fn authorization(
         Ok(path)
     };
     let mut written = PreviewAuthorization {
-        single: None,
-        actors: BTreeMap::new(),
         services: BTreeMap::new(),
     };
-    let legacy = input.session_binary.is_none();
-    if let Some(actor) = preview.actor.as_ref().filter(|_| legacy) {
-        let person = input
-            .plan
-            .people
-            .get(actor.as_str())
-            .context("missing preview actor")?;
-        written.single = Some(write(
-            root.join(AUTHORIZATION_FILE),
-            person,
-            input.plan.product(Product::Breg),
-        )?);
-    }
-    for (name, routes) in preview.actors.iter().filter(|_| legacy).flatten() {
-        let person = input
-            .plan
-            .people
-            .get(name.as_str())
-            .context("missing preview actor")?;
-        let mut used: BTreeSet<&str> = routes
-            .by_product()
-            .into_iter()
-            .filter(|(kind, routes)| *kind == Product::Breg || !routes.is_empty())
-            .map(|(kind, _)| input.plan.product(kind).key())
-            .collect();
-        if let Some(build) = &input.preview {
-            used.extend(
-                build
-                    .plan
-                    .actor_function_products(name.as_str(), &input.plan)
-                    .map(plan::ProductPlan::key),
-            );
-        }
-        let mut files = BTreeMap::new();
-        for key in used {
-            let entry = input.plan.entry(key).context("missing preview project")?;
-            if person.grant_for(entry).is_some() {
-                let file = format!(
-                    "{ACTOR_AUTHORIZATION_PREFIX}-{}-{}-{}",
-                    name.as_str().len(),
-                    name.as_str(),
-                    entry.resource_name()
-                );
-                files.insert(key.to_owned(), write(root.join(file), person, entry)?);
-            }
-        }
-        written.actors.insert(name.as_str().to_owned(), files);
-    }
     if let Some(build) = &input.preview {
         let mut token_runtime = None;
         for (role, person) in &input.plan.function_identities {
@@ -3154,38 +3102,6 @@ functions:
             ]),
         );
         assert_eq!(build.route_products.len(), 8);
-
-        let mut input = run_input();
-        input.plan.products = plan.products;
-        input.plan.people = plan.people;
-        input
-            .plan
-            .people
-            .get_mut("applicant")
-            .unwrap()
-            .grants
-            .insert(
-                Product::Render,
-                serde_json::from_value(grant("render-reader")).unwrap(),
-            );
-        input.preview = Some(Build {
-            helper: root.path().join("preview.mjs"),
-            plan: build,
-        });
-        let signer = Issuer::create(root.path()).unwrap();
-        let files = authorization(
-            root.path(),
-            &input,
-            &signer,
-            clock().unwrap() + 1800,
-            unexpected_scoped_credential,
-        )
-        .unwrap();
-        assert_eq!(
-            claims(&files.actors["officer"][Product::Render.name()])["aud"],
-            "urn:render"
-        );
-        assert!(!files.actors["applicant"].contains_key(Product::Render.name()));
     }
 
     #[test]
@@ -4089,30 +4005,15 @@ functions:
     }
 
     #[test]
-    fn preview_actor_and_service_authorization_files_do_not_collide() {
+    fn preview_authorization_writes_only_owner_only_service_files() {
+        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
         let signer = Issuer::create(root.path()).unwrap();
         let mut input = run_input();
-        let actor = LocalId::new("service-7-auditor").unwrap();
-        let actors = input
-            .plan
-            .preview
-            .as_mut()
-            .unwrap()
-            .actors
-            .as_mut()
-            .unwrap();
-        let original = actors.remove(&LocalId::new("officer").unwrap()).unwrap();
-        actors.insert(actor.clone(), original);
-        let reviewer = input.plan.people.remove("officer").unwrap();
-        let mut service = serde_json::to_value(&reviewer).unwrap();
+        let mut service = serde_json::to_value(&input.plan.people["officer"]).unwrap();
         service["subject"] = json!("synthetic-service");
         service["client"] = json!("synthetic-client");
         service["grants"]["breg"]["scopes"] = json!([]);
-        input
-            .plan
-            .people
-            .insert(actor.as_str().to_owned(), reviewer);
         let product = attach_preview_service_role(&mut input, service);
 
         let written = authorization(
@@ -4123,11 +4024,21 @@ functions:
             unexpected_scoped_credential,
         )
         .unwrap();
-        let human = &written.actors[actor.as_str()]["breg"];
-        let service = &written.services["auditor"][&product];
-        assert_ne!(human, service);
-        assert_eq!(claims(human)["sub"], "officer");
-        assert_eq!(claims(service)["sub"], "synthetic-service");
+        let file = &written.services["auditor"][&product];
+        assert_eq!(claims(file)["sub"], "synthetic-service");
+        assert_eq!(
+            fs::metadata(file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        // Registry Session holds each browser person's credentials: the run
+        // writes no file for a preview actor.
+        let mut files = fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("application-preview-"))
+            .collect::<Vec<_>>();
+        files.sort();
+        assert_eq!(files, [file.file_name().unwrap().to_str().unwrap()]);
     }
 
     #[test]
@@ -4178,155 +4089,6 @@ functions:
             .path()
             .join(format!("{AUTHORIZATION_FILE}-service-7-auditor-breg"))
             .exists());
-    }
-
-    #[test]
-    fn authorization_writes_one_owner_only_file_per_actor_and_reached_product() {
-        use std::os::unix::fs::PermissionsExt;
-        let root = tempfile::tempdir().unwrap();
-        let signer = Issuer::create(root.path()).unwrap();
-        let mut input = run_input();
-        // The officer reaches BReg only through its always-present grant.
-        input
-            .plan
-            .preview
-            .as_mut()
-            .unwrap()
-            .actors
-            .as_mut()
-            .unwrap()
-            .get_mut(&LocalId::new("officer").unwrap())
-            .unwrap()
-            .breg = Routes::default();
-        let written = authorization(
-            root.path(),
-            &input,
-            &signer,
-            clock().unwrap() + 1800,
-            unexpected_scoped_credential,
-        )
-        .unwrap();
-        assert!(written.single.is_none());
-        let expected = [
-            ("applicant", Product::Breg, "urn:permits", "applicant"),
-            ("applicant", Product::Casework, "urn:review", "applicant"),
-            ("applicant", Product::Coordinator, "urn:flow", "applicant"),
-            ("officer", Product::Breg, "urn:permits", "officer"),
-            ("officer", Product::Casework, "urn:review", "officer"),
-        ];
-        let listed: Vec<(&str, Product)> = written
-            .actors
-            .iter()
-            .flat_map(|(name, files)| {
-                files
-                    .keys()
-                    .map(move |product| (name.as_str(), Product::from_name(product).unwrap()))
-            })
-            .collect();
-        assert_eq!(
-            listed,
-            expected
-                .iter()
-                .map(|(name, product, ..)| (*name, *product))
-                .collect::<Vec<_>>()
-        );
-        for (name, product, audience, subject) in expected {
-            let file = &written.actors[name][product.name()];
-            assert_eq!(
-                file,
-                &root.path().join(format!(
-                    "{ACTOR_AUTHORIZATION_PREFIX}-{}-{name}-{}",
-                    name.len(),
-                    product.name()
-                ))
-            );
-            assert_eq!(
-                fs::metadata(file).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-            let claims = claims(file);
-            assert_eq!(claims["aud"], audience, "{name} {product:?}");
-            assert_eq!(claims["sub"], subject, "{name} {product:?}");
-        }
-    }
-
-    #[test]
-    fn each_actor_run_input_carries_its_own_origin_products_and_profiles() {
-        let build = build(actors()).unwrap();
-        let plan = native(actors());
-        let file = |name: &str| PathBuf::from(format!("/run/{name}"));
-        let authorization = PreviewAuthorization {
-            single: None,
-            services: BTreeMap::new(),
-            actors: BTreeMap::from([
-                (
-                    "applicant".to_owned(),
-                    BTreeMap::from([
-                        (Product::Breg.name().to_owned(), file("a-breg")),
-                        (Product::Coordinator.name().to_owned(), file("a-flow")),
-                    ]),
-                ),
-                (
-                    "officer".to_owned(),
-                    BTreeMap::from([
-                        (Product::Breg.name().to_owned(), file("o-breg")),
-                        (Product::Casework.name().to_owned(), file("o-casework")),
-                    ]),
-                ),
-            ]),
-        };
-        let urls = BTreeMap::from([
-            (
-                Product::Breg.name().to_owned(),
-                "http://127.0.0.1:34567".to_owned(),
-            ),
-            (
-                Product::Casework.name().to_owned(),
-                "http://127.0.0.1:34568".to_owned(),
-            ),
-            (
-                Product::Coordinator.name().to_owned(),
-                "http://127.0.0.1:34569".to_owned(),
-            ),
-        ]);
-        let super::super::products::PreviewActorInputs {
-            actors,
-            origins,
-            held,
-        } = super::super::products::preview_actor_inputs(
-            &plan,
-            &build,
-            &authorization,
-            &urls,
-            ("http://127.0.0.1:23456", 23456),
-        )
-        .unwrap();
-        assert_eq!(held.len(), 1);
-        let officer = format!("http://{}", held[0].local_addr().unwrap());
-        assert_eq!(
-            origins,
-            [
-                ("applicant".to_owned(), "http://127.0.0.1:23456".to_owned()),
-                ("officer".to_owned(), officer.clone()),
-            ]
-        );
-        assert_eq!(
-            Value::from(actors),
-            json!([
-                {"name": "applicant", "origin": "http://127.0.0.1:23456", "port": 23456, "products": {
-                    "permits": {"baseUrl": "http://127.0.0.1:34567", "audience": "urn:permits",
-                        "profile": "permit-applicant", "authorizationFile": "/run/a-breg"},
-                    "permit-flow": {"baseUrl": "http://127.0.0.1:34569", "audience": "urn:flow",
-                        "profile": null, "authorizationFile": "/run/a-flow"},
-                }},
-                {"name": "officer", "origin": officer, "port": held[0].local_addr().unwrap().port(), "products": {
-                    "permits": {"baseUrl": "http://127.0.0.1:34567", "audience": "urn:permits",
-                        "profile": "permit-reader", "authorizationFile": "/run/o-breg"},
-                    "casework": {"baseUrl": "http://127.0.0.1:34568", "audience": "urn:review",
-                        "profile": "permit-officer", "authorizationFile": "/run/o-casework"},
-                }},
-            ])
-        );
     }
 
     #[test]

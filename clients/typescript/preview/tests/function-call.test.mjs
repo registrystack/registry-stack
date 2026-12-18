@@ -14,13 +14,15 @@ import { assertRawBytesEqual, deterministicBytes, rawHttpRequest } from '../../.
 import {
   functionCallHeaders as clientCallHeaders, functionDoorHeaders as clientDoorHeaders, createFunctionInvoker,
 } from '../../core.ts'
-import { createCallPasses, functionCallHeaders, functionDoorHeaders, startCallListener } from '../call-pass.mjs'
-import { compileRoutes, startPreviewGateway } from '../gateway.mjs'
+import {
+  callTraceparent, callerHeader, createCallPasses, functionCallHeaders, functionDoorHeaders, newCallId, startCallListener,
+} from '../call-pass.mjs'
+import { createSessionPassForwarder, startPreviewGateway } from '../gateway.mjs'
 import { functionHostAuthorizer, maxRequestBodySize, previewNotStartedHeader, startFunctionHost } from '../host.mjs'
 
-// A function the gateway admits gets a call pass, never the actor's token. It
+// A function the gateway admits gets a call pass, never the person's token. It
 // reaches its declared products on the run's internal listener with that pass,
-// and the gateway swaps it for the actor's own credential for each product.
+// and Session swaps it for the person's own credential for each product.
 
 const hostKey = 'synthetic-function-host-key-0123456789abcdefghij'
 // A credential shaped as a token that names someone. The gateway never reads a person from it.
@@ -28,9 +30,7 @@ const officerToken = 'Bearer ' + [{ alg: 'none' }, { sub: 'credential-subject', 
   .map(part => typeof part === 'string' ? part : Buffer.from(JSON.stringify(part)).toString('base64url')).join('.')
 // A call ID is 32 lower-case hex, the call's W3C trace ID.
 const callIdShape = /^[0-9a-f]{32}$/u
-// The person the run names for the officer gateway, and the caller the gateway sends for them, as
-// the session service does. The preview stores no sign-in claims.
-const officer = { subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer' }
+// The signed-in officer, as Session names them in a page call's caller.
 const officerCaller = {
   kind: 'person', via: 'page',
   person: { subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer', claims: {} },
@@ -68,9 +68,75 @@ async function product(t, answer = () => ({ status: 200, body: '{}' })) {
   return { origin, seen }
 }
 
+// A Session test double for the signed-in officer. Its check admits a page
+// function call with a pass from the run's pass store, as Session admits one
+// with its own, and the swap of that pass runs through the run's Session pass
+// forwarder with the officer's own credential and profile for each product.
+function officerSession({ passes, products, sessionProducts, functionProducts = {}, functionTimeouts = {}, aliases = new Map(), declarationDigest }) {
+  const timeoutFor = name => Object.hasOwn(functionTimeouts, name) ? functionTimeouts[name] : 10_000
+  const product = target => {
+    const reference = target.split('?')[0].split('/')[2]
+    const id = aliases.get(reference) ?? reference
+    return Object.hasOwn(products, id) ? products[id] : undefined
+  }
+  const session = {
+    async actor() { return { kind: 'actor', actor: 'officer' } },
+    async check({ target }) {
+      const [path] = target.split('?')
+      if (!path.startsWith('/api/functions/')) {
+        return { kind: 'allow', headers: new Headers({ authorization: officerToken }) }
+      }
+      const name = path.split('/')[3]
+      const callId = newCallId()
+      const deadline = performance.now() + timeoutFor(name)
+      const pass = passes.mint({
+        owner: 'officer', functionName: name, callId, deadline, declarationDigest,
+        products: Object.hasOwn(functionProducts, name) ? functionProducts[name] : [],
+        forward: (request, response) => forwarder(request, response),
+      })
+      if (pass === undefined) {
+        return { kind: 'answer', response: Response.json({
+          type: 'https://id.registrystack.org/problems/registry-platform/session/busy', title: 'Busy', status: 503, code: 'session.busy',
+        }, { status: 503, headers: { 'retry-after': '1', 'registry-session-answer': '1', 'content-type': 'application/problem+json' } }) }
+      }
+      return { kind: 'allow', headers: new Headers({
+        [functionCallHeaders.pass]: pass, [functionCallHeaders.id]: callId, [functionCallHeaders.timeout]: String(timeoutFor(name)),
+        [functionCallHeaders.caller]: callerHeader(officerCaller), traceparent: callTraceparent(callId),
+      }) }
+    },
+    async passCheck({ target, headers }) {
+      const call = passes.find(headers.get('authorization').slice('Bearer '.length))
+      const checked = new Headers(headers)
+      const credential = product(target)?.authorization
+      if (credential) checked.set('authorization', await credential())
+      checked.set(functionCallHeaders.id, call.callId)
+      checked.set(functionCallHeaders.timeout, String(Math.max(1, Math.ceil(call.deadline - performance.now()))))
+      checked.set('traceparent', callTraceparent(call.callId))
+      return { kind: 'allow', headers: checked }
+    },
+    accessActor(_headers, id) {
+      return Object.hasOwn(products, id) ? { actor: 'officer', profile: products[id].profile } : undefined
+    },
+    async release(pass) { passes.end(pass) },
+  }
+  const forwarder = createSessionPassForwarder({ session, products: sessionProducts, aliases })
+  return session
+}
+
+// Each product's runtime target, as the run names it to the gateway and the pass forwarder.
+const runtimeProducts = products => Object.fromEntries(Object.entries(products).map(([id, entry]) =>
+  [id, { origin: entry.origin, kind: entry.kind ?? (id === 'permits' ? 'breg' : id) }]))
+
+// The gateway options for the signed-in officer, with products that are never reached.
+function signedInOfficer(products = officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9')) {
+  const passes = createCallPasses()
+  const sessionProducts = runtimeProducts(products)
+  return { productId: 'permits', sessionProducts, passes, session: officerSession({ passes, products, sessionProducts }) }
+}
+
 // A run with one officer gateway, its function host and the internal listener.
 async function functionRun(t, {
-  handlers, products, functionProducts, functionProductAliases, functionTimeouts, functionActors, person = officer, passes = createCallPasses(),
+  handlers, products, functionProducts, functionProductAliases, functionTimeouts, functionActors, passes = createCallPasses(),
   functionServiceProducts, serviceProducts, declarationDigest = declaration, functionLimits, machine,
 }) {
   const root = await mkdtemp(join(tmpdir(), 'registry-preview-call-pass-'))
@@ -90,8 +156,11 @@ async function functionRun(t, {
     preview: {
       page: '/', functions: Object.keys(handlers), actors: { officer: {}, applicant: {} }, ...(functionActors && { functionActors }),
     },
-    actor: 'officer', products, passes, functionProducts, functionProductAliases, functionTimeouts, person, log,
-    functionServiceProducts, serviceProducts, declarationDigest, functionLimits, machine,
+    session: officerSession({
+      passes, products, sessionProducts: runtimeProducts(products), functionProducts, functionTimeouts,
+      aliases: functionProductAliases, declarationDigest,
+    }),
+    productId: 'permits', sessionProducts: runtimeProducts(products), passes, functionTimeouts, log, functionServiceProducts, serviceProducts, declarationDigest, functionLimits, machine,
   })
   t.after(() => gateway.close())
   const page = (path, { method = 'POST', headers = {}, body, redirect } = {}) => fetch(gateway.origin + path, {
@@ -107,8 +176,10 @@ async function functionRun(t, {
 test('a service identity read failure logs its cause and audience without the credential', async t => {
   const declarationDigest = 'd'.repeat(64)
   const unavailable = Object.assign(new Error('synthetic-credential-should-stay-private'), { code: 'EACCES' })
-  const product = { origin: 'http://127.0.0.1:9', profile: null, allows: () => true, authorization: () => 'synthetic' }
+  const product = { origin: 'http://127.0.0.1:9', profile: null, authorization: () => 'synthetic' }
+  const machine = feedMachine(['draft'])
   const run = await functionRun(t, {
+    machine: machine.config,
     handlers: { draft: async request => {
       const refused = await fetch(run.internal.origin + '/products/permits/v1/records', {
         headers: {
@@ -127,20 +198,23 @@ test('a service identity read failure logs its cause and audience without the cr
       return new Response(null, { status: 204 })
     } },
     products: { permits: product }, functionProducts: {}, declarationDigest,
-    functionServiceProducts: { draft: { role: 'writer', products: ['permits'] } },
-    serviceProducts: { writer: { permits: { ...product, audience: 'urn:example:\r\n\t\u009b\u2029permits',
+    functionServiceProducts: { draft: { role: 'reader', products: ['permits'] } },
+    serviceProducts: { reader: { permits: { ...product, audience: 'urn:example:\r\n\t\u009b\u2029permits',
       authorization: () => { throw unavailable } } } },
   })
-  assert.equal((await run.page('/api/functions/draft')).status, 204)
+  const answer = await fetch(run.gateway.origin + '/api/machine/functions/draft', {
+    method: 'POST', headers: { authorization: machine.authorization, 'idempotency-key': 'draft' },
+  })
+  assert.equal(answer.status, 204)
   assert.equal(run.logs.length, 1)
-  assert.match(run.logs[0], /writer.*urn:example:permits.*EACCES/u)
+  assert.match(run.logs[0], /reader.*urn:example:permits.*EACCES/u)
   assert.doesNotMatch(run.logs[0], /[\p{Cc}\u2028\u2029]|synthetic-credential-should-stay-private/u)
 })
 
 const officerProducts = (bregOrigin, caseworkOrigin, extra = {}) => ({
-  permits: { origin: bregOrigin, profile: 'permit-reader', authorization: () => officerToken, allows: compileRoutes({}) },
+  permits: { origin: bregOrigin, profile: 'permit-reader', authorization: () => officerToken },
   casework: { origin: caseworkOrigin, profile: 'permit-officer', authorization: () => 'Bearer officer.casework',
-    allows: compileRoutes({}), ...extra },
+    ...extra },
 })
 
 test('the preview distinguishes a missing function host from a lost answer', async t => {
@@ -151,8 +225,8 @@ test('the preview distinguishes a missing function host from a lost answer', asy
   await new Promise(resolve => peer.listen(0, '127.0.0.1', resolve))
   const application = 'http://127.0.0.1:' + peer.address().port
   const gateway = await startPreviewGateway({
-    origin: null, port: 0, application, publicDirectory: root, preview: { page: '/', functions: ['draft'], breg: {} },
-    person: officer, products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'), log() {},
+    origin: null, port: 0, application, publicDirectory: root, preview: { page: '/', functions: ['draft'], actor: 'officer', breg: {} },
+    ...signedInOfficer(), log() {},
   })
   t.after(() => gateway.close())
   const call = () => fetch(gateway.origin + '/api/functions/draft', {
@@ -239,7 +313,7 @@ test('a function declaring two products calls both through its pass', async t =>
   // The time left, in milliseconds, which the host reads on its own clock.
   const timeLeft = Number(headers[functionCallHeaders.timeout])
   assert.ok(Number.isSafeInteger(timeLeft) && timeLeft > 9_000 - (receivedAt - sentAt) && timeLeft <= 10_000, String(timeLeft))
-  // The person is the one the run names, never the subject of the actor's credential.
+  // The person is the one Session names, never the subject of a product credential.
   assert.deepEqual(callerOf(headers[functionCallHeaders.caller]), officerCaller)
   assert.deepEqual(Object.keys(headers).filter(name => name.startsWith('registry-call-')).sort(),
     Object.values(functionCallHeaders).sort())
@@ -254,7 +328,7 @@ test('a function declaring two products calls both through its pass', async t =>
 
 test('the function door routes an authored product reference to that actor\'s checked runtime', async t => {
   const evidence = await product(t)
-  const route = { origin: evidence.origin, profile: null, allows: () => false,
+  const route = { origin: evidence.origin, profile: null,
     authorization: async () => 'Bearer synthetic.evidence' }
   const { page, internal } = await functionRun(t, {
     handlers: { check: async request => {
@@ -273,7 +347,7 @@ test('the function door routes an authored product reference to that actor\'s ch
   assert.equal((await page('/registry/resident-claims/.well-known/jwks.json', { method: 'GET' })).status, 404)
 })
 
-test('a local function pass preserves BReg parties pagination without adding accessProfile', async t => {
+test('a function pass preserves BReg parties pagination without adding accessProfile', async t => {
   const breg = await product(t)
   const path = '/v1/acting-for/parties?limit=5&cursor=next_page'
   const { page, internalCall, logs } = await functionRun(t, {
@@ -285,13 +359,13 @@ test('a local function pass preserves BReg parties pagination without adding acc
       const list = await internalCall(pass, parties)
       return Response.json([await refusal(denied), record.status, list.status])
     } },
-    products: { permits: { kind: 'breg', origin: breg.origin, profile: 'permit-reader', allows: () => false,
+    products: { permits: { kind: 'breg', origin: breg.origin, profile: 'permit-reader',
       authorization: () => officerToken } },
     functionProducts: { check: ['permits'] },
   })
   assert.deepEqual(await (await page('/api/functions/check')).json(), [[403, '1', 'session.refused'], 200, 200])
-  assert.equal(logs.length, 1)
-  assert.match(logs[0], /^Function check call [0-9a-f]{32}: a call to permits was refused\.$/u)
+  // Session's pass check refuses the other profile. The preview adds no log line of its own.
+  assert.deepEqual(logs, [])
   assert.ok(breg.seen.every(call => call.headers.authorization === officerToken))
   assert.deepEqual(breg.seen.map(call => [call.method, call.url]), [
     ['GET', '/v1/records/permit-applications?accessProfile=permit-reader'],
@@ -309,7 +383,7 @@ test('Scheduling receives its pinned profile only on routes that select one', as
       }
       return new Response(null, { status: 204 })
     } },
-    products: { scheduling: { kind: 'scheduling', origin: scheduling.origin, profile: 'scheduler', allows: () => false,
+    products: { scheduling: { kind: 'scheduling', origin: scheduling.origin, profile: 'scheduler',
       authorization: async () => 'Bearer synthetic.scheduling' } },
     functionProducts: { check: ['scheduling'] },
   })
@@ -318,7 +392,7 @@ test('Scheduling receives its pinned profile only on routes that select one', as
     ['/v1/availability?offering=clinic', '/v1/operational/appointments?service=clinic&accessProfile=scheduler'])
 })
 
-test('a page call names only the person the run names, and a page cannot send a call header', async t => {
+test('a page call names only the person Session names, and a page cannot send a call header', async t => {
   const breg = await product(t)
   const received = []
   const { page } = await functionRun(t, {
@@ -389,30 +463,16 @@ test('every answer to a page function call carries its call id, which the functi
   assert.deepEqual([callId(notFromPage), callId(unknown)], [null, null])
 })
 
-test('the gateway refuses to start with person facts it could not send', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'registry-preview-person-'))
+test('the gateway refuses to start without Registry Session', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-sessionless-'))
   t.after(() => rm(root, { recursive: true }))
   await writeFile(join(root, 'index.html'), '<p>Page</p>')
-  for (const person of [
-    {}, { issuer: 'https://issuer.example', signInKind: 'officer' }, { subject: 'officer-subject', signInKind: 'officer' },
-    { ...officer, signInKind: undefined }, { ...officer, subject: '' },
-    { ...officer, subject: 'officer\nsubject' }, { ...officer, issuer: 7 }, { ...officer, issuer: '' }, { ...officer, issuer: null },
-    { ...officer, issuer: undefined }, { ...officer, roles: ['officer'] }, { ...officer, iss: 'https://issuer.example' }, 'officer-subject',
-  ]) {
-    await assert.rejects(startPreviewGateway({
-      origin: null, port: 0, application: 'http://127.0.0.1:9', functionKey: hostKey, publicDirectory: root,
-      preview: { page: '/', functions: ['who'], actors: { officer: {} } }, actor: 'officer',
-      products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'), person,
-    }), /The preview person needs a subject, an issuer and a sign-in kind\./u, JSON.stringify(person))
-  }
-  // A page function acts for a person, so a gateway that serves one needs a person.
-  for (const person of [null, undefined]) {
-    await assert.rejects(startPreviewGateway({
-      origin: null, port: 0, application: 'http://127.0.0.1:9', functionKey: hostKey, publicDirectory: root,
-      preview: { page: '/', functions: ['who'], actors: { officer: {} } }, actor: 'officer',
-      products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'), person,
-    }), /A page function acts for the person the preview signs in as\. Name preview\.actor in dev\.yaml\./u)
-  }
+  const { session, ...options } = signedInOfficer()
+  assert.ok(session)
+  await assert.rejects(startPreviewGateway({
+    ...options, origin: null, port: 0, application: 'http://127.0.0.1:9', functionKey: hostKey, publicDirectory: root,
+    preview: { page: '/', functions: ['who'], actors: { officer: {} } },
+  }), { message: 'The preview gateway needs Registry Session.' })
 })
 
 test('the pass listener writes one log line per refusal or delivery failure', async t => {
@@ -833,7 +893,7 @@ test('the function relay drops hop-by-hop headers and preserves content-encoding
   const gateway = await startPreviewGateway({
     origin: null, port: 0, application: upstream, functionKey: hostKey, publicDirectory: root,
     preview: { page: '/', functions: ['encoded', 'empty'], actors: { officer: {} } },
-    actor: 'officer', products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'), person: officer, log() {},
+    ...signedInOfficer(), log() {},
   })
   t.after(() => gateway.close())
   const encoded = await rawHttpRequest(gateway.origin + '/api/functions/encoded', {
@@ -1000,7 +1060,7 @@ test('the public gateway reports the completed status once', async t => {
 })
 
 // A host without the binding's timers lets the gateway reach its own backstops.
-async function streamCall(t, limits, send, session) {
+async function streamCall(t, limits, send, session = feedSession(limits.timeoutSeconds * 1000)) {
   const root = await mkdtemp(join(tmpdir(), 'registry-preview-stream-'))
   t.after(() => rm(root, { recursive: true }))
   await writeFile(join(root, 'index.html'), '<p>Page</p>')
@@ -1012,9 +1072,9 @@ async function streamCall(t, limits, send, session) {
   const logs = []
   const budget = limits.timeoutSeconds * 1000
   const gateway = await startPreviewGateway({
-    port: 0, application, publicDirectory: root, person: officer, session,
+    port: 0, application, publicDirectory: root, session, productId: 'permits',
+    sessionProducts: runtimeProducts(officerProducts(application, application)),
     preview: { page: '/', functions: ['feed'], actors: { officer: {} } },
-    actor: 'officer', products: officerProducts(application, application),
     functionTimeouts: { feed: budget }, functionLimits: { feed: limits }, log: message => logs.push(message),
   })
   t.after(() => gateway.close())
@@ -1055,6 +1115,23 @@ async function assertFeedTimeout({ answer, logs }) {
   assert.deepEqual([problem.code, problem.traceId, problem.outcomeUnknown], ['function.timeout', callId, true])
   assert.equal(answer.headers.get(problemMarkers.header), problemMarkers.cases.deadlineAfterDispatch.marker)
   assert.deepEqual(logs, ['Function feed call ' + callId + ' did not answer in time.'])
+}
+
+// Session admits the feed call with its whole first-byte budget.
+function feedSession(budget) {
+  const callId = '9'.repeat(32)
+  return {
+    actor: async () => ({ kind: 'actor', actor: 'officer' }),
+    check: async () => ({ kind: 'allow', headers: new Headers({
+      [functionCallHeaders.pass]: 'rsp1_foreign2_' + 'F'.repeat(43),
+      [functionCallHeaders.id]: callId,
+      [functionCallHeaders.timeout]: String(budget),
+      [functionCallHeaders.caller]: callerHeader(officerCaller),
+      traceparent: callTraceparent(callId),
+    }) }),
+    release: async () => {},
+    extendStreamPass() {},
+  }
 }
 
 // Session leaves 400 ms of the configured second. Keep the host silent at
@@ -1414,26 +1491,29 @@ test('a gateway holds at most 16 live passes, and answers busy above that until 
   assert.equal((await run.page('/api/functions/keep')).status, 204)
 })
 
-function feedMachine() {
+function feedMachine(names = ['feed']) {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
   const issuer = 'https://preview-issuer.example'
   const audience = 'urn:registry:service:preview:functions'
   const now = Math.floor(Date.now() / 1000)
   const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
   const signed = encode({ alg: 'ES256', typ: 'at+jwt' }) + '.' + encode({
-    iss: issuer, aud: audience, client_id: 'reader', scope: 'function:feed',
+    iss: issuer, aud: audience, client_id: 'reader', scope: names.map(name => 'function:' + name).join(' '),
     iat: now, exp: now + 300, registry_actor_kind: 'service',
   })
   const signature = crypto.sign('sha256', Buffer.from(signed), { key: privateKey, dsaEncoding: 'ieee-p1363' })
   return {
     config: { issuer, audience, jwk: publicKey.export({ format: 'jwk' }),
-      functions: { feed: { reader: { kind: 'machine', role: 'reader' } } } },
+      functions: Object.fromEntries(names.map(name => [name, { reader: { kind: 'machine', role: 'reader' } }])) },
     authorization: 'Bearer ' + signed + '.' + signature.toString('base64url'),
   }
 }
 
-// Let the test send the host's DELETE independently of the answer.
-async function streamPassRun(t, capacity, limits = streamLimits(2, 3), machine) {
+// The gateway mints a pass of its own only for a machine caller: Session
+// holds the passes of page calls. Let the test send the host's DELETE
+// independently of the answer.
+async function streamPassRun(t, capacity, limits = streamLimits(2, 3)) {
+  const machine = feedMachine(['feed', 'other'])
   const clock = { now: 0 }
   t.mock.method(performance, 'now', () => clock.now)
   const permits = await product(t)
@@ -1450,7 +1530,7 @@ async function streamPassRun(t, capacity, limits = streamLimits(2, 3), machine) 
       },
       other: () => new Response(null, { status: 204 }),
     },
-    products, machine: machine?.config,
+    products, machine: machine.config,
     functionServiceProducts: { feed: { role: 'reader', products: ['permits'] } },
     serviceProducts: { reader: { permits: { ...products.permits, authorization: () => 'Bearer service.reader' } } },
     functionProducts: { feed: ['permits'] },
@@ -1463,46 +1543,41 @@ async function streamPassRun(t, capacity, limits = streamLimits(2, 3), machine) 
     clock.now += 250
     return iterator.call(this, options)
   }, { times: 1 })
-  const answer = machine
-    ? await fetch(run.gateway.origin + '/api/machine/functions/feed', {
-      method: 'POST', headers: { authorization: machine.authorization, 'idempotency-key': 'feed' },
-    })
-    : await run.page('/api/functions/feed')
+  const call = name => fetch(run.gateway.origin + '/api/machine/functions/' + name, {
+    method: 'POST', headers: { authorization: machine.authorization, 'idempotency-key': name },
+  })
+  const answer = await call('feed')
   assert.equal(answer.status, 204)
-  return { run, clock, pass, timeLeft, permits }
+  return { run, clock, pass, timeLeft, permits, call }
 }
 
-for (const caller of ['page', 'machine']) {
-  for (const productCalls of [true, false, undefined]) {
-    test(`local ${caller} stream product access with productCalls ${productCalls ?? 'omitted'}`, async t => {
-      const limits = streamLimits(30, 900)
-      if (productCalls === undefined) delete limits.stream.productCalls
-      else limits.stream.productCalls = productCalls
-      const machine = caller === 'machine' ? feedMachine() : undefined
-      const { run, clock, pass, timeLeft, permits } = await streamPassRun(t, {}, limits, machine)
-      assert.equal(timeLeft, 750)
-      const headers = { [functionDoorHeaders.authority]: machine ? 'service' : 'caller' }
-      const swap = () => run.internalCall(pass, permitsPath, { headers })
-      // Observe the product relay's budget without racing a real one-millisecond timer.
-      const timeout = t.mock.method(AbortSignal, 'timeout', () => new AbortController().signal)
-      const deadline = productCalls ? 900_000 : 1000
-      const times = productCalls ? [400, 1500, deadline - 1] : [400, deadline - 1]
-      const statuses = []
-      for (const at of times) {
-        clock.now = at
-        statuses.push((await swap()).status)
-      }
-      clock.now = deadline
-      assert.deepEqual(await refusal(await swap()), [403, '1', 'session.call-ended'])
-      assert.deepEqual({ statuses, budgets: timeout.mock.calls.map(call => call.arguments[0]) }, {
-        statuses: times.map(() => 200), budgets: times.map(at => deadline - at),
-      })
-      const credential = machine ? 'Bearer service.reader' : officerToken
-      assert.equal(permits.seen.length, times.length)
-      assert.ok(permits.seen.every(call => call.headers.authorization === credential))
-      assert.deepEqual(run.logs, [])
+for (const productCalls of [true, false, undefined]) {
+  test(`machine stream product access with productCalls ${productCalls ?? 'omitted'}`, async t => {
+    const limits = streamLimits(30, 900)
+    if (productCalls === undefined) delete limits.stream.productCalls
+    else limits.stream.productCalls = productCalls
+    const { run, clock, pass, timeLeft, permits } = await streamPassRun(t, {}, limits)
+    assert.equal(timeLeft, 750)
+    const headers = { [functionDoorHeaders.authority]: 'service' }
+    const swap = () => run.internalCall(pass, permitsPath, { headers })
+    // Observe the product relay's budget without racing a real one-millisecond timer.
+    const timeout = t.mock.method(AbortSignal, 'timeout', () => new AbortController().signal)
+    const deadline = productCalls ? 900_000 : 1000
+    const times = productCalls ? [400, 1500, deadline - 1] : [400, deadline - 1]
+    const statuses = []
+    for (const at of times) {
+      clock.now = at
+      statuses.push((await swap()).status)
+    }
+    clock.now = deadline
+    assert.deepEqual(await refusal(await swap()), [403, '1', 'session.call-ended'])
+    assert.deepEqual({ statuses, budgets: timeout.mock.calls.map(call => call.arguments[0]) }, {
+      statuses: times.map(() => 200), budgets: times.map(at => deadline - at),
     })
-  }
+    assert.equal(permits.seen.length, times.length)
+    assert.ok(permits.seen.every(call => call.headers.authorization === 'Bearer service.reader'))
+    assert.deepEqual(run.logs, [])
+  })
 }
 
 for (const [slot, capacity, next] of [
@@ -1511,36 +1586,36 @@ for (const [slot, capacity, next] of [
   ['total', { total: 1 }, 'other'],
 ]) {
   test(`a declared stream refuses swaps at timeout but holds its ${slot} slot until late release`, async t => {
-    const { run, clock, pass } = await streamPassRun(t, capacity)
-    const admit = () => run.page('/api/functions/' + next)
-    assert.equal((await run.internalCall(pass, permitsPath)).status, 200)
+    const { run, clock, pass, call } = await streamPassRun(t, capacity)
+    const admit = () => call(next)
+    const swap = () => run.internalCall(pass, permitsPath, { headers: { [functionDoorHeaders.authority]: 'service' } })
+    assert.equal((await swap()).status, 200)
     clock.now = 1000
-    assert.deepEqual(await refusal(await run.internalCall(pass, permitsPath)), [403, '1', 'session.call-ended'])
+    assert.deepEqual(await refusal(await swap()), [403, '1', 'session.call-ended'])
     clock.now = 1500
-    const busy = await admit()
-    assert.equal(busy.status, 503)
-    assert.deepEqual(await refusal(busy), [503, '1', 'session.busy'])
+    assert.deepEqual(await refusal(await admit()), [429, '1', 'session.rate-limited'])
     assert.equal((await run.release(pass)).status, 204)
     assert.equal((await admit()).status, 204)
   })
 }
 
 test('a declared stream without a release holds capacity until two seconds after its maximum', async t => {
-  const { run, clock } = await streamPassRun(t, { total: 1 })
+  const { clock, call } = await streamPassRun(t, { total: 1 })
   // No swap looks up the expired pass. Admission alone must reclaim the slot.
   clock.now = 4999
-  assert.equal((await run.page('/api/functions/other')).status, 503)
+  assert.equal((await call('other')).status, 429)
   clock.now = 5000
-  assert.equal((await run.page('/api/functions/other')).status, 204)
+  assert.equal((await call('other')).status, 204)
 })
 
 test('an early stream release frees its slot and a duplicate leaves the next call alone', async t => {
-  const { run, pass } = await streamPassRun(t, { perFunction: 1 })
+  const { run, pass, call } = await streamPassRun(t, { perFunction: 1 })
   assert.equal((await run.release(pass)).status, 204)
-  assert.equal((await run.page('/api/functions/feed')).status, 204)
-  assert.deepEqual(await refusal(await run.internalCall(pass, permitsPath)), [403, '1', 'session.call-ended'])
+  assert.equal((await call('feed')).status, 204)
+  assert.deepEqual(await refusal(await run.internalCall(pass, permitsPath, { headers: { [functionDoorHeaders.authority]: 'service' } })),
+    [403, '1', 'session.call-ended'])
   assert.equal((await run.release(pass)).status, 204)
-  assert.equal((await run.page('/api/functions/feed')).status, 503)
+  assert.equal((await call('feed')).status, 429)
 })
 
 test('the page invoker calls a function through the gateway, and tries a busy call once more under its key', async t => {
@@ -1687,8 +1762,8 @@ test('the gateway and the host refuse a function timeout they would not run at',
   })
   const gateway = functionTimeouts => startPreviewGateway({
     origin: null, port: 0, application: 'http://127.0.0.1:9', functionKey: hostKey, publicDirectory: root,
-    preview: { page: '/', functions: ['who'], actors: { officer: {} } }, actor: 'officer',
-    products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'), functionTimeouts, person: officer,
+    preview: { page: '/', functions: ['who'], actors: { officer: {} } },
+    ...signedInOfficer(), functionTimeouts,
   })
   for (const functionTimeouts of [{ who: 0 }, { who: 1.5 }, { who: '300' }, { who: 900_001 }, []]) {
     const message = /Expected each function's timeout as whole milliseconds up to 900 seconds\./u
@@ -1718,10 +1793,9 @@ test('the gateway transport allows the longest function budget and keeps a tight
     { functionTimeouts: { page: 1000, workflow: 60_000 }, functionLimits: { page: streamLimits(30, 120) } },
   ]) {
     const gateway = await startPreviewGateway({
-      port: 0, application: 'http://127.0.0.1:9', publicDirectory: root, person: officer,
+      port: 0, application: 'http://127.0.0.1:9', publicDirectory: root,
       preview: { page: '/', functions: ['page'], coordinatorFunctions: ['workflow'], actors: { officer: {} } },
-      actor: 'officer', functionLimits,
-      products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'), functionTimeouts,
+      functionLimits, ...signedInOfficer(), functionTimeouts,
     })
     await gateway.close()
   }
@@ -1733,7 +1807,7 @@ test('the gateway transport allows the longest function budget and keeps a tight
   ])
 })
 
-test('an actor without a credential for a declared product is refused that product, and still served the function', async t => {
+test('a person without a credential for a declared product is refused that product, and still served the function', async t => {
   const casework = await product(t)
   const statuses = []
   const run = await functionRun(t, {
@@ -1753,7 +1827,6 @@ test('an actor without a credential for a declared product is refused that produ
   assert.equal((await run.page('/api/functions/both')).status, 204)
   assert.deepEqual(statuses, [403, 200])
   assert.equal(casework.seen.length, 1)
-  assert.ok(run.logs.some(line => /^Function both call [0-9a-f]{32}: a call to permits was refused\.$/u.test(line)), run.logs.join('\n'))
 })
 
 test('the pass store forgets a pass at its end or its deadline, and bounds the live passes of each owner', () => {

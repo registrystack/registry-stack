@@ -7,11 +7,11 @@ import http, { createServer } from 'node:http'
 import { isIP } from 'node:net'
 import { join } from 'node:path'
 import {
-  callTraceparent, callerHeader, createCallPasses, functionCallHeaders, functionDoorHeaders, functionTimeoutFor, isCallHeader, newCallId, pageCaller,
+  callTraceparent, callerHeader, createCallPasses, functionCallHeaders, functionDoorHeaders, functionTimeoutFor, isCallHeader, newCallId,
   plainSegment, publicCallerHeader, releasePath,
 } from './call-pass.mjs'
 import {
-  defaultFunctionBodyBytes, functionActors, healthPath, localId, loopbackOrigin, maxFunctionTimeoutSeconds, maxPageFunctionTimeoutSeconds, readAuthorization,
+  defaultFunctionBodyBytes, functionActors, healthPath, localId, loopbackOrigin, maxFunctionTimeoutSeconds, maxPageFunctionTimeoutSeconds,
 } from './config.mjs'
 import { createDevUiForwarder, devUiRequestPath, rejectUpgrade } from './dev-ui.mjs'
 import { coordinatorHeaders, coordinatorRun, machineTokenVerifier } from './function-identity.mjs'
@@ -127,40 +127,6 @@ export function compileRoutes(routes = {}) {
       }),
     ))
   }
-}
-
-// The gateway options for each actor, in plan order. An actor's gateway gets
-// only that actor's credential files, and for each product only the routes the
-// actor declares for its kind. A function call gets a pass, not a credential:
-// its product calls reach only the products it declares that the actor holds
-// a credential for.
-export function actorGatewayOptions(artifact, actors) {
-  const policy = previewPolicy(artifact.preview)
-  const kinds = new Map((artifact.routeProducts ?? []).map(product => [product.id, product.kind]))
-  kinds.set(artifact.product.id, 'breg')
-  const functionProductAliases = new Map((artifact.routeProducts ?? [])
-    .filter(product => product.functionReference !== undefined).map(product => [product.functionReference, product.id]))
-  const none = compileRoutes({})
-  return actors.map(actor => {
-    const routes = policy.actors.get(actor.name)
-    const products = Object.fromEntries(Object.entries(actor.products).map(([id, product]) => {
-      const kind = kinds.get(id)
-      return [id, {
-        origin: product.baseUrl,
-        kind,
-        profile: product.profile,
-        authorization: () => readAuthorization(product.authorizationFile),
-        allows: kind !== undefined && (kind !== 'breg' || id === artifact.product.id) && Object.hasOwn(routes, kind) ? routes[kind] : none,
-      }]
-    }))
-    return {
-      origin: actor.origin,
-      port: actor.port,
-      actor: actor.name,
-      products,
-      functionProductAliases,
-    }
-  })
 }
 
 // A product reference can outlive the Session target set when only a machine
@@ -606,33 +572,19 @@ function functionRequestHeaders(request, machineCall, publicCall) {
   return headers
 }
 
-// The products one gateway reaches, keyed by service product ID. Each carries
-// its loopback origin, the access profile the gateway pins (or null for a
-// product that selects no profile by query), the routes the actor may use,
-// and the actor's own credential for that product.
-function gatewayProducts({ productId, profile, breg, authorization, preview, products, sessionProducts }) {
+// The products one gateway reaches, keyed by runtime ID. Each carries its
+// loopback origin and kind. Session supplies the credential and the access
+// profile for each call.
+function gatewayProducts({ productId, breg, sessionProducts }) {
   if (sessionProducts !== undefined) {
     const entries = Object.entries(sessionProducts)
     if (!entries.length || entries.some(([id, product]) => !localId.test(id) || !localId.test(product.kind))) {
       throw new Error('Expected checked Session products by runtime ID.')
     }
-    return new Map(entries.map(([id, product]) => [id, {
-      origin: loopbackOrigin(product.origin), kind: product.kind, profile: null, allows: () => false,
-    }]))
-  }
-  if (products !== undefined) {
-    const entries = Object.entries(products)
-    if (!entries.length || entries.some(([id, product]) => !localId.test(id)
-      || typeof product.allows !== 'function' || typeof product.authorization !== 'function'
-      || !(product.profile === null || typeof product.profile === 'string'))) {
-      throw new Error('Expected preview products with routes, a profile and a credential.')
-    }
-    return new Map(entries.map(([id, product]) => [id, { ...product, origin: loopbackOrigin(product.origin) }]))
+    return new Map(entries.map(([id, product]) => [id, { origin: loopbackOrigin(product.origin), kind: product.kind }]))
   }
   if (!localId.test(productId)) throw new Error('The preview needs a local product ID.')
-  return new Map([[productId, {
-    origin: loopbackOrigin(breg), kind: 'breg', profile, authorization, allows: compileRoutes(preview.breg),
-  }]])
+  return new Map([[productId, { origin: loopbackOrigin(breg), kind: 'breg' }]])
 }
 
 // Session decides the pass and supplies the product access token. The gateway
@@ -736,16 +688,12 @@ export async function startPreviewGateway({
   runId,
   port,
   productId,
-  profile,
   breg,
-  products: declaredProducts,
   sessionProducts,
   sessionRoutes,
   sessionPages = [],
   privateSourceRelay = false,
-  actor = null,
   application,
-  authorization,
   publicDirectory,
   devUiUrl,
   preview,
@@ -754,24 +702,19 @@ export async function startPreviewGateway({
   reloadPage = false,
   // The run's live call passes, shared with its internal listener.
   passes = createCallPasses(),
-  // The product IDs each function declares, by function name.
-  functionProducts = {},
   functionServiceProducts = {},
   serviceProducts = {},
   declarationDigest,
   machine,
-  functionProductAliases = new Map(),
   // Each function's timeout in milliseconds, by function name.
   functionTimeouts,
   functionLimits = {},
-  // The person behind this gateway as the run names them: a subject, an
-  // issuer and the sign-in kind. A gateway that serves a page function needs one.
-  person = null,
-  // Registry Session's bounded local check and public-route client. When
-  // present, it owns browser authentication and actor selection.
+  // Registry Session's bounded local check and public-route client. It owns
+  // browser authentication and actor selection.
   session,
   log: writeLog = message => console.error(message),
 }) {
+  if (session === undefined) throw new Error('The preview gateway needs Registry Session.')
   const log = message => writeLog(singleLogLine(message))
   const initialTimeoutFor = functionTimeoutFor(functionTimeouts)
   // A reload can add a long stream even to a gateway serving only pages.
@@ -782,10 +725,7 @@ export async function startPreviewGateway({
   }
   const transportTimeout = Math.max(timeout, longestBudget + functionTransportMarginMs)
   const verifyMachineToken = machine === undefined ? undefined : machineTokenVerifier(machine)
-  // The actor this gateway signs in as: its own in an actors preview, or the
-  // plan's one actor.
-  const signedIn = actor ?? preview.actor ?? null
-  const products = gatewayProducts({ productId, profile, breg, authorization, preview, products: declaredProducts, sessionProducts })
+  const products = gatewayProducts({ productId, breg, sessionProducts })
   const moduleRoutes = sessionRoutes?.slice().sort((first, second) => second.prefix.length - first.prefix.length)
   const pages = sessionPages.map(page => typeof page === 'string'
     ? { prefix: page, match: 'prefix', signIn: null, public: false }
@@ -812,7 +752,7 @@ export async function startPreviewGateway({
     return prefixes
   })()
   const scopedSessionPage = path => pages.some(page => page.prefix !== '/' && holdsPage(page, path))
-  const privateDevUiPath = path => (session !== undefined && (holdsPrefix('/session', path) || holdsPrefix(releasePath, path)))
+  const privateDevUiPath = path => holdsPrefix('/session', path) || holdsPrefix(releasePath, path)
     || (privateSourceRelay && holdsPrefix('/source/v1', path))
   function moduleRoute(path) {
     const module = moduleRoutes?.find(route => holdsPrefix(route.prefix, path))
@@ -840,20 +780,11 @@ export async function startPreviewGateway({
     return firstAnswer ?? { kind: 'answer', response: new Response(null, { status: 403 }) }
   }
   const policy = previewPolicy(preview)
-  if (session === undefined && policy.publicFunctions.size) {
-    throw new Error('Public preview functions require Registry Session.')
-  }
   // A page caller waits at most 60 seconds for the first byte. Machine callers can wait longer.
   if ([...policy.functions].some(name => initialTimeoutFor(name) > maxPageFunctionTimeoutSeconds * 1000)) {
     throw new Error("Expected each page function's timeout as whole milliseconds up to 60 seconds.")
   }
   const applicationOrigin = application === undefined && !policy.functions.size ? null : loopbackOrigin(application)
-  // A page function runs for the person the gateway signs in as.
-  if (session === undefined && applicationOrigin && policy.functions.size && person === null) {
-    throw new Error('A page function acts for the person the preview signs in as. Name preview.actor in dev.yaml.')
-  }
-  const caller = session === undefined && applicationOrigin && person !== null ? callerHeader(pageCaller(person)) : undefined
-  const callerKey = caller === undefined ? undefined : personCallerKey(person)
   const devUi = devUiUrl === undefined ? undefined : createDevUiForwarder(devUiUrl, timeout)
   const initialFiles = devUi || generations?.current()?.staticFiles ? undefined : await collectStaticFiles(publicDirectory)
   if (initialFiles && !initialFiles.has(policy.page)) throw new Error('The preview output is missing the configured HTML page.')
@@ -863,8 +794,6 @@ export async function startPreviewGateway({
   const issuer = issuerUpstream === undefined ? undefined : loopbackOrigin(issuerUpstream)
   const issuerPrefix = '/_rstack/issuer'
   const issuerCookie = (publicOrigin !== undefined ? '__Secure-' : '') + 'rstack_dev_session_' + runId + '='
-  // The gateway owns the passes it mints, and holds a bounded number at once.
-  const passOwner = Symbol('gateway')
 
   function sendFunctionHttp(target, { method, headers, body, signal }) {
     const wireHeaders = Object.fromEntries(headers)
@@ -993,8 +922,7 @@ export async function startPreviewGateway({
     const answerDeadline = deadline + answerMarginMs
     const callBound = stream ? streamDeadline + answerMarginMs : deadline
     const verifiedCaller = sessionCall === undefined ? undefined : checkedPersonCaller(sessionCall.get(functionCallHeaders.caller))
-    const pageCallerKey = publicCall ? 'public' : serviceCall ? undefined : sessionCall === undefined
-      ? callerKey : verifiedCaller && personCallerKey(verifiedCaller.person)
+    const pageCallerKey = publicCall ? 'public' : serviceCall ? undefined : verifiedCaller && personCallerKey(verifiedCaller.person)
     if (!serviceCall && pageCallerKey === undefined) {
       if (sessionCall !== undefined) await session.release(sessionCall.get(functionCallHeaders.pass), 503)
       sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
@@ -1059,17 +987,15 @@ export async function startPreviewGateway({
       if (abortUpload) signal.removeEventListener('abort', abortUpload)
     }
     const serviceMapping = generation?.functionServiceProducts ?? functionServiceProducts
-    const productMapping = generation?.functionProducts ?? functionProducts
     const service = Object.hasOwn(serviceMapping, name) ? serviceMapping[name] : undefined
     const localPass = sessionCall === undefined
     const pass = localPass ? passes.mint({
-      owner: machineCall?.client ?? passOwner, functionName: name, callId, deadline: passDeadline, callBound,
+      owner: machineCall.client, functionName: name, callId, deadline: passDeadline, callBound,
       declarationDigest: generation?.declarationDigest ?? declarationDigest,
-      person: machineCall ? undefined : callerKey,
-      products: machineCall || !Object.hasOwn(productMapping, name) ? [] : productMapping[name],
+      products: [],
       serviceProducts: service?.products,
-      forward: (request, response, id, path, query, authority) =>
-        forwardProductCall(name, callId, passDeadline, request, response, id, path, query, authority === 'service' ? service.role : undefined),
+      forward: (request, response, id, path, query) =>
+        forwardProductCall(name, callId, passDeadline, request, response, id, path, query, service.role),
     }) : sessionCall.get(functionCallHeaders.pass)
     if (pass === undefined) {
       if (machineCall) sendSessionProblem(response, 429, ['rate-limited', 'Too many requests'], { 'retry-after': '1' })
@@ -1093,9 +1019,8 @@ export async function startPreviewGateway({
       traceparent = callTraceparent(callId)
       headers.set('traceparent', traceparent)
       headers.set(functionCallHeaders.timeout, String(Math.max(0, Math.floor(deadline - performance.now()))))
-      headers.set(functionCallHeaders.caller, machineCall
-        ? callerHeader({ kind: 'service', via: machineCall.kind, role: machineCall.role, clientId: machineCall.client })
-        : caller)
+      headers.set(functionCallHeaders.caller,
+        callerHeader({ kind: 'service', via: machineCall.kind, role: machineCall.role, clientId: machineCall.client }))
     } else {
       for (const name of Object.values(functionCallHeaders)) headers.set(name, sessionCall.get(name))
       for (const name of webhookCall ? webhookCallHeaders : []) {
@@ -1181,19 +1106,17 @@ export async function startPreviewGateway({
     }
   }
 
-  // Forwards one product call a function made with its pass, from the
-  // internal listener, with this actor's own credential for that product and
-  // the access profile the gateway pins. Each call carries the pass's trace
-  // context. Refusals are marked, with no detail.
+  // Forwards one product call a machine function made with its pass, from the
+  // internal listener, with its service role's own credential for that
+  // product and the access profile the gateway pins. Each call carries the
+  // pass's trace context. Refusals are marked, with no detail.
   async function forwardProductCall(name, callId, deadline, request, response, id, path, rawQuery, role) {
     const refuse = () => {
       log('Function ' + name + ' call ' + callId + ': a call to ' + id + ' was refused.')
       sendSessionProblem(response, 403)
     }
-    const runtimeId = functionProductAliases.get(id) ?? id
-    const roleProducts = role !== undefined && Object.hasOwn(serviceProducts, role) ? serviceProducts[role] : undefined
-    const product = role === undefined ? products.get(runtimeId)
-      : roleProducts && Object.hasOwn(roleProducts, id) ? roleProducts[id] : undefined
+    const roleProducts = Object.hasOwn(serviceProducts, role) ? serviceProducts[role] : undefined
+    const product = roleProducts && Object.hasOwn(roleProducts, id) ? roleProducts[id] : undefined
     // The pass listener already checked each product path segment.
     if (!product || path.length + rawQuery.length > 8192) {
       refuse()
@@ -1211,18 +1134,15 @@ export async function startPreviewGateway({
           url.searchParams.set('accessProfile', product.profile)
         }
       }
-      let credential = product.authorization
-      if (role !== undefined) {
-        try {
-          const bearer = await product.authorization()
-          credential = () => bearer
-        } catch (error) {
-          const cause = ['ENOENT', 'EACCES', 'EPERM', 'EIO'].includes(error?.code) ? error.code : 'invalid authorization file'
-          log('Function ' + name + ' call ' + callId + ': could not read the credential for service role '
-            + role + ' and audience ' + product.audience + ' (' + cause + ').')
-          sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
-          return
-        }
+      let credential
+      try {
+        credential = await product.authorization()
+      } catch (error) {
+        const cause = ['ENOENT', 'EACCES', 'EPERM', 'EIO'].includes(error?.code) ? error.code : 'invalid authorization file'
+        log('Function ' + name + ' call ' + callId + ': could not read the credential for service role '
+          + role + ' and audience ' + product.audience + ' (' + cause + ').')
+        sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
+        return
       }
       await relay(request, response, product.origin + path + url.search, credential, {
         streamUpload: true, timeoutMs: Math.max(1, Math.ceil(deadline - performance.now())),
@@ -1397,7 +1317,7 @@ export async function startPreviewGateway({
       return
     }
     const sessionRequest = (target = rawTarget) => ({ method, target, headers: new Headers(request.headers) })
-    if (session !== undefined && (rawPath === '/session' || rawPath.startsWith('/session/'))) {
+    if (rawPath === '/session' || rawPath.startsWith('/session/')) {
       const body = ['GET', 'HEAD'].includes(method) ? undefined : await readRequestBody(request, maxProductBodySize)
       await sendFetchResponse(response, await session.public({ ...sessionRequest(), body }))
       return
@@ -1428,20 +1348,19 @@ export async function startPreviewGateway({
     }
     const [, prefix, legacyId, ...rest] = rawPath.split('/')
     const id = moduleRoutes === undefined ? legacyId : authoredModule?.product
-    const legacyProduct = prefix !== 'registry' ? undefined
-      : session === undefined ? products.get(legacyId) : browserProduct(products, legacyId, productId)
+    const legacyProduct = prefix !== 'registry' ? undefined : browserProduct(products, legacyId, productId)
     const product = moduleRoutes === undefined ? legacyProduct : products.get(id)
     const readablePageRequest = headers['registry-client'] === 'page'
       && (headers.origin === undefined || headers.origin === browserOrigin())
       && (headers['sec-fetch-site'] === undefined || headers['sec-fetch-site'] === 'same-origin')
-    if ((eventsRequest || authoredModule !== undefined || (session !== undefined && rawPath.startsWith('/registry/'))) && !readablePageRequest) {
+    if ((eventsRequest || authoredModule !== undefined || rawPath.startsWith('/registry/')) && !readablePageRequest) {
       throw new RequestError(403, 'Open the service page to make this request')
     }
-    if (session !== undefined && moduleRoutes === undefined && prefix === 'registry'
+    if (moduleRoutes === undefined && prefix === 'registry'
       && products.has(id) && product === undefined) {
       throw new RequestError(404, 'Unknown preview route')
     }
-    if (session !== undefined && rawTarget === '/_rstack/actor') {
+    if (rawTarget === '/_rstack/actor') {
       throw new RequestError(404, 'Unknown preview route')
     }
     // Envoy runs its CSRF filter before Session for signed page functions.
@@ -1470,8 +1389,8 @@ export async function startPreviewGateway({
       response.writeHead(403, { ...responseSecurity, 'content-type': 'text/plain' }).end('Invalid origin')
       return
     }
-    let selectedFunctionActor
-    if (session !== undefined && functionPrefix === pageFunctionPrefix && !publicCall) {
+    let selectedActor
+    if (functionPrefix === pageFunctionPrefix && !publicCall) {
       if (!cleanFunctionPath(rawPath)) {
         sendSessionProblem(response, 403, ['refused', 'Forbidden'])
         return
@@ -1505,9 +1424,9 @@ export async function startPreviewGateway({
         await sendFetchResponse(response, selected.response)
         return
       }
-      selectedFunctionActor = selected.actor
+      selectedActor = selected.actor
       const admitted = functionPolicy.functionActors.get(name)
-      if (admitted !== undefined && !admitted.has(selectedFunctionActor)) {
+      if (admitted !== undefined && !admitted.has(selectedActor)) {
         response.setHeader(functionCallHeaders.id, newCallId())
         sendSessionProblem(response, 403)
         return
@@ -1516,16 +1435,13 @@ export async function startPreviewGateway({
     const assetType = files?.get(rawPath)?.type
     const publicAsset = !devUi && method === 'GET' && rawPath !== '/' && !isApi
       && !scopedSessionPage(rawPath) && assetType !== undefined && assetType !== 'text/html; charset=utf-8'
-    if (publicCall) {
-      if (session === undefined) throw new RequestError(503, 'Session service unavailable')
-      if (!cleanFunctionPath(rawPath)) throw new RequestError(403, 'Invalid public function path')
-    }
+    if (publicCall && !cleanFunctionPath(rawPath)) throw new RequestError(403, 'Invalid public function path')
     const check = sessionRequest(liveRoute?.target)
     if (publicCall) {
       check.headers.delete('cookie')
       for (const header of sourceHeaders) check.headers.delete(header)
     }
-    const sessionChecked = session === undefined || publicAsset
+    const sessionChecked = publicAsset
       || rawPath === machineFunctionPrefix || rawPath.startsWith(machineFunctionPrefix + '/')
       ? undefined
       : liveRoute !== undefined
@@ -1546,12 +1462,10 @@ export async function startPreviewGateway({
       return
     }
     const checkedHeaders = sessionChecked?.headers
-    const actorRequest = actor !== null && method === 'GET' && rawTarget === '/_rstack/actor'
-    if (actorRequest || eventsRequest) {
+    if (eventsRequest) {
       if (!readablePageRequest) throw new RequestError(403, 'Open the service page to make this request')
       if (method !== 'GET') throw new RequestError(404, 'Unknown preview route')
-      response.writeHead(200, { ...responseSecurity, 'content-type': 'application/json' })
-        .end(JSON.stringify(actorRequest ? { actor } : active.id))
+      response.writeHead(200, { ...responseSecurity, 'content-type': 'application/json' }).end(JSON.stringify(active.id))
       return
     }
     if (built && reloadPage && method === 'GET' && rawPath === reloadScriptPath) {
@@ -1665,14 +1579,14 @@ export async function startPreviewGateway({
       // Every answer to the call names it, its refusals and failures included,
       // as the session service names each function call it decides on, so a
       // page can report the call.
-      if (session !== undefined && !validSessionCall(checkedHeaders, publicCall)) {
+      if (!validSessionCall(checkedHeaders, publicCall)) {
         await session.release(checkedHeaders?.get(functionCallHeaders.pass), 503)
         sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
         return
       }
-      const callId = session === undefined ? newCallId() : checkedHeaders.get(functionCallHeaders.id)
+      const callId = checkedHeaders.get(functionCallHeaders.id)
       if (typeof callId !== 'string' || !/^[0-9a-f]{32}$/u.test(callId)) {
-        if (session !== undefined) await session.release(checkedHeaders?.get(functionCallHeaders.pass), 503)
+        await session.release(checkedHeaders?.get(functionCallHeaders.pass), 503)
         sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
         return
       }
@@ -1683,23 +1597,22 @@ export async function startPreviewGateway({
       const dispatchGeneration = generations?.current()
       const dispatchPolicy = dispatchGeneration?.policy ?? policy
       if (!applicationOrigin || !dispatchPolicy.functions.has(name) || (dispatchPolicy.publicFunctions?.has(name) ?? false) !== publicCall) {
-        if (session !== undefined) await session.release(checkedHeaders.get(functionCallHeaders.pass), 404)
+        await session.release(checkedHeaders.get(functionCallHeaders.pass), 404)
         sendSessionProblem(response, 404, ['not-found', 'Not found'])
         return
       }
       // A function the plan names actors for admits only those, as the session
       // service admits only the page caller roles a function declares, and
       // refuses the others before it mints a pass.
-      const selectedActor = session === undefined ? signedIn : selectedFunctionActor
       const admitted = dispatchPolicy.functionActors.get(name)
       if (!publicCall && ((moduleRoutes !== undefined && session.callActor(checkedHeaders) !== selectedActor)
         || (admitted !== undefined && !admitted.has(selectedActor)))) {
-        if (session !== undefined) await session.release(checkedHeaders.get(functionCallHeaders.pass), 403)
+        await session.release(checkedHeaders.get(functionCallHeaders.pass), 403)
         sendSessionProblem(response, 403)
         return
       }
       const serviceMapping = dispatchGeneration?.functionServiceProducts ?? functionServiceProducts
-      if (session !== undefined && !publicCall && Object.hasOwn(serviceMapping, name)) {
+      if (!publicCall && Object.hasOwn(serviceMapping, name)) {
         const caller = checkedPersonCaller(checkedHeaders.get(functionCallHeaders.caller))
         // Local claimants historically used the actor alias as their sign-in kind.
         if (caller.person.signInKind === 'preview') {
@@ -1720,30 +1633,21 @@ export async function startPreviewGateway({
       ? authoredModule.rewrite + rawPath.slice(authoredModule.prefix.length)
       : authoredModule !== undefined ? rawPath : '/' + rest.join('/')
     if (product && productPath.startsWith('/v1/')) {
-      let allows = product.allows
-      let selectedProfile = product.profile
-      let authorization = product.authorization
-      let contextHeaders
-      if (session !== undefined) {
-        authorization = checkedHeaders?.get('authorization')
-        if (authoredModule === undefined && typeof authorization !== 'string') {
-          sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
-          return
-        }
-        const selected = session.accessActor(checkedHeaders, sessionProducts === undefined ? undefined : id)
-        if (selected === undefined || !policy.actors.has(selected.actor)) {
-          sendSessionProblem(response, 403, ['refused', 'Forbidden'])
-          return
-        }
-        allows = policy.actors.get(selected.actor)?.[product.kind] ?? (() => false)
-        selectedProfile = selected.profile
-        contextHeaders = sessionCallContext(checkedHeaders)
+      const authorization = checkedHeaders?.get('authorization')
+      if (authoredModule === undefined && typeof authorization !== 'string') {
+        sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
+        return
       }
+      const selected = session.accessActor(checkedHeaders, sessionProducts === undefined ? undefined : id)
+      if (selected === undefined || !policy.actors.has(selected.actor)) {
+        sendSessionProblem(response, 403, ['refused', 'Forbidden'])
+        return
+      }
+      const allows = policy.actors.get(selected.actor)?.[product.kind] ?? (() => false)
+      const selectedProfile = selected.profile
+      const contextHeaders = sessionCallContext(checkedHeaders)
       if (allows(method, productPath)) {
-        if (session === undefined && (selectedProfile === null || selectedProfile === undefined)) {
-          // A product that selects no profile by query takes no query at all.
-          if (url.search) throw new RequestError(404, 'Unknown preview route')
-        } else if (selectedProfile !== null) {
+        if (selectedProfile !== null) {
           const requestedProfiles = url.searchParams.getAll('accessProfile')
           if (requestedProfiles.length > 1 || requestedProfiles.some(value => value !== selectedProfile)) {
             throw new RequestError(403, 'The request selects another access profile')
@@ -1799,15 +1703,13 @@ export async function startPreviewGateway({
           rejectUpgrade(socket, 403)
           return
         }
-        if (session !== undefined) {
-          const decision = await checkLiveDevRoute(
-            { method: request.method, target: route.target, headers: new Headers(request.headers) },
-            route.path,
-          )
-          if (decision.kind !== 'allow') {
-            rejectUpgrade(socket, decision.kind === 'answer' ? decision.response.status : 504)
-            return
-          }
+        const decision = await checkLiveDevRoute(
+          { method: request.method, target: route.target, headers: new Headers(request.headers) },
+          route.path,
+        )
+        if (decision.kind !== 'allow') {
+          rejectUpgrade(socket, decision.kind === 'answer' ? decision.response.status : 504)
+          return
         }
         devUi.upgrade(request, socket, head)
       })().catch(() => rejectUpgrade(socket, 503))
