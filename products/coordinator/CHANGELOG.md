@@ -10,6 +10,25 @@
   updates and deletes batches with set-based `ANY($1)` queries; and
   `deployment::check` classifies closed or terminated database connections as
   `store-unavailable` rather than `deployment.refused`.
+- Calendar trigger admission and reschedule (`admit_calendar_due`) now release
+  the probe lock before writing durable audit and acquire `admission_lock`
+  before locking `calendar_cursors`, matching `retire_calendar_cursors` so the
+  two paths cannot deadlock.
+- Admission live-binding verification (`check_live_bindings`) now queries only
+  distinct `(definition_digest, binding_digest)` pairs under `admission_lock
+  FOR UPDATE` and reuses cached definitions in `DefinitionCache` by semantic
+  revision instead of transferring and decrypting every live run's snapshot on
+  every admission, while keeping active, restore-review, and recoverable
+  `failed` runs in scope.
+- Readiness checks (`/ready`, `is_ready`), `deployment-status`, and admission
+  transactions now set a bounded `SET LOCAL lock_timeout = '2s'` before taking
+  locks so lock saturation fails fast (`503 service.unavailable`) instead of
+  piling up past probe timeouts or exhausting the connection pool (#3252).
+- Initial step job inserts now write `jobs.pure` directly on `INSERT` instead
+  of issuing a follow-up `UPDATE`, and fresh `POST /v1/runs` admissions build
+  their initial `RunStatus` from the committed insert without a trailing
+  read-only query or snapshot decryption while preserving idempotent replay
+  reads and the `"status"` audit pair.
 - `coordinatorctl apply` accepts `--operator-reference <REFERENCE>`, the change or ticket identifier of the person who activates the packages, as `bregctl apply` does. The activation ledger and the `activation.apply` audit request record it only as a keyed hash scoped to that activation. An apply without it records no reference. The Helm `apply` and `apply-initial` Jobs pass `coordinator.operation.operatorReference` when set. A reviewed service-bundle `install` that activates Coordinator needs `--operator-reference` again, as in 0.60.0, and passes it to the initial Job, so a bundle generated with an earlier chart must be generated again.
 - The operator refusals for a failed initial apply Job, a Coordinator served outside a reviewed bundle, and a bundle generated without `--coordinator-runtime` now name the remedy (#3220).
 - `coordinatorctl plan` no longer says apply would register a state key version the database already registers with other key bytes or under another database identity. It says apply would refuse and names the custody to restore (#3303).

@@ -1108,3 +1108,101 @@ async fn an_audit_outage_admits_and_reschedules_nothing() {
     assert_eq!(row.get::<_, i64>(2), 0);
     assert_eq!(fixture.runs().await, 0);
 }
+
+/// Calendar admission and reschedule acquire `admission_lock` before locking
+/// `calendar_cursors`, matching `retire_calendar_cursors`, so concurrent cursor
+/// retirement under `admission_lock` cannot deadlock.
+#[cfg(feature = "postgres-test")]
+#[tokio::test]
+async fn calendar_admission_acquires_admission_lock_before_cursor_lock() {
+    let fixture = Fixture::new().await;
+    let definition = fixture.definition(&project());
+    let workflow = definition.workflow.id.clone();
+    let store = fixture.store().await;
+    let lock_query = format!(
+        "SELECT id FROM {}.admission_lock WHERE id FOR UPDATE",
+        fixture.namespace
+    );
+
+    // Exercise both due admission and schedule-change reschedule while an
+    // external transaction holds `admission_lock` and retires the cursor row.
+    let mut changed_project = project();
+    changed_project["workflow"]["calendarTriggers"]["month-end"]["cron"] = json!("5 8 1 * *");
+    let changed = fixture.definition(&changed_project);
+
+    for (label, candidate) in [("admit", &definition), ("reschedule", &changed)] {
+        assert_eq!(
+            store
+                .admit_calendar_due(&definition, "month-end", &fixture.runtime)
+                .await
+                .unwrap(),
+            CalendarCheck::Idle,
+            "{label}: seed fresh cursor"
+        );
+        fixture
+            .set_cursor(&workflow, fixture.now().await - chrono::Duration::days(40))
+            .await;
+
+        let mut locker = client(&fixture.url).await;
+        let lock = locker.transaction().await.unwrap();
+        lock.query_one(&lock_query, &[]).await.unwrap();
+
+        let pending = tokio::spawn({
+            let store = store.clone();
+            let candidate = candidate.clone();
+            let runtime = fixture.runtime.clone();
+            async move {
+                store
+                    .admit_calendar_due(&candidate, "month-end", &runtime)
+                    .await
+            }
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let waiting: bool = fixture
+                    .sql
+                    .query_one(
+                        "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE query=$1 AND wait_event_type='Lock')",
+                        &[&lock_query],
+                    )
+                    .await
+                    .unwrap()
+                    .get(0);
+                if waiting {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("calendar write transaction must wait on admission_lock");
+
+        // Same lock order as `retire_calendar_cursors`: holding `admission_lock`,
+        // delete the cursor row. Opposite lock order in `admit_calendar_due`
+        // would trigger a PostgreSQL deadlock here.
+        let deleted = lock
+            .execute(
+                &format!(
+                    "DELETE FROM {}.calendar_cursors WHERE workflow_id=$1 AND trigger_id='month-end'",
+                    fixture.namespace
+                ),
+                &[&workflow],
+            )
+            .await
+            .expect("retiring a cursor while holding admission_lock must never deadlock");
+        assert_eq!(deleted, 1, "{label}: cursor row removed");
+        lock.commit().await.unwrap();
+
+        let outcome = pending
+            .await
+            .unwrap()
+            .expect("calendar check should finish cleanly after cursor retirement");
+        assert_eq!(
+            outcome,
+            CalendarCheck::Idle,
+            "{label}: retired cursor must admit or reschedule nothing"
+        );
+        assert_eq!(fixture.runs().await, 0, "{label}: no run admitted");
+    }
+}

@@ -558,7 +558,7 @@ async fn ready(s: HttpState, bindings: Arc<BindingReadiness>) -> Response {
             .is_ok()
         && s.store.is_ready().await.unwrap_or(false)
         && bindings
-            .check(|| s.store.check_runtime_bindings(&s.runtime))
+            .check(|| s.store.check_runtime_bindings_for_readiness(&s.runtime))
             .await
     {
         (StatusCode::OK, Json(ready_body(s.runtime.posture.as_ref()))).into_response()
@@ -1976,9 +1976,9 @@ async fn start(State(s): State<HttpState>, headers: HeaderMap, body: BoundedBody
             .suggest("name a workflow whose package this deployment lists")
         })?;
         let key = idempotency_key(&headers)?;
-        let id = s
+        let status = s
             .store
-            .admit_owned_with_binding(
+            .admit_owned_with_binding_status(
                 &package.definition,
                 body.input,
                 &c.actor,
@@ -1992,10 +1992,8 @@ async fn start(State(s): State<HttpState>, headers: HeaderMap, body: BoundedBody
                 &body.workflow_revision,
             )
             .await?;
-        s.store.status_owned(id, &c.actor).await.and_then(|v| {
-            serde_json::to_value(v)
-                .map_err(|_| CoordinatorError::new("status-unavailable", "cannot encode status"))
-        })
+        serde_json::to_value(status)
+            .map_err(|_| CoordinatorError::new("status-unavailable", "cannot encode status"))
     }
     .await;
     answer(result)

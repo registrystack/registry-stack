@@ -12,11 +12,7 @@ use registry_platform_audit::AuditRequest;
 use registry_platform_authcommon::FailedCheck;
 use registry_platform_oidc::call_context::{CallContextVerificationError, VerifiedCallContext};
 use serde_json::json;
-use std::future::Future;
-
-/// How long `plan` waits for the admission lock before it answers that it
-/// could not verify the deployment.
-const PLAN_ADMISSION_LOCK_TIMEOUT: &str = "2s";
+use std::{collections::HashMap, future::Future};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -386,6 +382,76 @@ impl Store {
         runtime: Option<&crate::runtime::RuntimeConfig>,
         expected_revision: &str,
     ) -> Result<Uuid> {
+        self.admit_owned_with_binding_inner(
+            definition,
+            input,
+            actor,
+            context,
+            key,
+            binding,
+            runtime,
+            expected_revision,
+        )
+        .await
+        .map(|(run, _)| run)
+    }
+
+    /// Admit an owned run and return its `RunStatus`. On a fresh insert,
+    /// returns the status constructed from the committed admission values while
+    /// preserving the `"status"` audit pair and skipping the trailing read-only
+    /// transaction and snapshot decryption. On an idempotent replay, reads
+    /// `status_owned` so progressed state and `terminal_output` are preserved.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Admission binds caller identity, command, runtime and expected revision independently"
+    )]
+    pub(crate) async fn admit_owned_with_binding_status<B: AsRef<str>>(
+        &self,
+        definition: &Definition,
+        input: Value,
+        actor: &Actor,
+        context: Option<&VerifiedCallContext>,
+        key: &str,
+        binding: impl Future<Output = Result<B>>,
+        runtime: Option<&crate::runtime::RuntimeConfig>,
+        expected_revision: &str,
+    ) -> Result<RunStatus> {
+        let (run, fresh_status) = self
+            .admit_owned_with_binding_inner(
+                definition,
+                input,
+                actor,
+                context,
+                key,
+                binding,
+                runtime,
+                expected_revision,
+            )
+            .await?;
+        match fresh_status {
+            Some(status) => {
+                self.audited("status", actor, Some(run), None, async move { Ok(status) })
+                    .await
+            }
+            None => self.status_owned(run, actor).await,
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Admission binds caller identity, command, runtime and expected revision independently"
+    )]
+    async fn admit_owned_with_binding_inner<B: AsRef<str>>(
+        &self,
+        definition: &Definition,
+        input: Value,
+        actor: &Actor,
+        context: Option<&VerifiedCallContext>,
+        key: &str,
+        binding: impl Future<Output = Result<B>>,
+        runtime: Option<&crate::runtime::RuntimeConfig>,
+        expected_revision: &str,
+    ) -> Result<(Uuid, Option<RunStatus>)> {
         // Check the signed register before the request record consumes the
         // context. Return the refusal inside the audit pair, before binding.
         let pair = ActingForPair::for_start(definition, actor, &input, context, runtime);
@@ -399,7 +465,7 @@ impl Store {
             let owner = self.owner(actor)?;
             let pair = pair?;
             let binding = binding.await?;
-            self.admit_bound(
+            self.admit_bound_status(
                 definition,
                 input,
                 &owner,
@@ -863,15 +929,47 @@ impl Store {
     pub(super) fn terminal_retention_predicate(&self) -> String {
         format!("(r.state IN ('finished','cancelled','cancelled-after-effect','expired') OR (r.state='failed' AND EXISTS(SELECT 1 FROM {0}.jobs current_job WHERE current_job.run_id=r.run_id AND current_job.step=r.step AND current_job.state='delivered'))) AND NOT EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND (j.uncertain OR j.state IN ('pending','leased','unknown')))", self.namespace)
     }
-    /// Serialize service startup and readiness checks with activation and
-    /// admission, then hold each retained run whose definition this version
-    /// refuses.
+
+    // Boolean-equivalent negation of `terminal_retention_predicate` OR
+    // `r.restore_review_required`, ordered so active (`running`, `attention`)
+    // and restore-review runs short-circuit without touching `{ns}.jobs`, while
+    // keeping recoverable `failed` runs and runs with active/uncertain jobs in
+    // scope.
+    pub(super) fn live_runs_predicate(&self) -> String {
+        format!("r.restore_review_required OR r.state NOT IN ('finished','cancelled','cancelled-after-effect','expired','failed') OR (r.state='failed' AND NOT EXISTS(SELECT 1 FROM {0}.jobs current_job WHERE current_job.run_id=r.run_id AND current_job.step=r.step AND current_job.state='delivered')) OR EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND (j.uncertain OR j.state IN ('pending','leased','unknown')))", self.namespace)
+    }
+
+    /// Serialize service startup checks with activation and admission, then
+    /// hold each retained run whose definition this version refuses.
     pub(crate) async fn check_runtime_bindings(
         &self,
         runtime: &crate::runtime::RuntimeConfig,
     ) -> Result<()> {
+        self.check_runtime_bindings_waiting(runtime, None).await
+    }
+
+    /// The same check for `/ready`, bounded by `ADMISSION_LOCK_TIMEOUT` so
+    /// probes fail fast instead of piling up past Kubernetes probe deadlines.
+    pub(crate) async fn check_runtime_bindings_for_readiness(
+        &self,
+        runtime: &crate::runtime::RuntimeConfig,
+    ) -> Result<()> {
+        self.check_runtime_bindings_waiting(runtime, Some(ADMISSION_LOCK_TIMEOUT))
+            .await
+    }
+
+    async fn check_runtime_bindings_waiting(
+        &self,
+        runtime: &crate::runtime::RuntimeConfig,
+        lock_timeout: Option<&str>,
+    ) -> Result<()> {
         let mut client = self.client().await.map_err(unavailable)?;
         let tx = client.transaction().await.map_err(unavailable)?;
+        if let Some(lock_timeout) = lock_timeout {
+            tx.batch_execute(&format!("SET LOCAL lock_timeout = '{lock_timeout}'"))
+                .await
+                .map_err(unavailable)?;
+        }
         self.lock_admissions(&tx).await?;
         let refused = self
             .scan_live_definitions(&tx, Some(runtime), false)
@@ -888,25 +986,27 @@ impl Store {
 
     /// The same check for an operator's status report, which holds nothing:
     /// the report may observe a deployment an earlier version still serves.
-    /// It returns every live run whose retained definition this version
-    /// refuses, held or not.
+    /// Bounded by `ADMISSION_LOCK_TIMEOUT` so `deployment-status` fails fast
+    /// when `admission_lock` is saturated. Returns every live run whose
+    /// retained definition this version refuses, held or not.
     pub(crate) async fn observe_runtime_bindings(
         &self,
         runtime: &crate::runtime::RuntimeConfig,
     ) -> Result<Vec<HeldRun>> {
-        self.observe_runtime_bindings_waiting(runtime, None).await
+        self.observe_runtime_bindings_waiting(runtime, Some(ADMISSION_LOCK_TIMEOUT))
+            .await
     }
 
     /// The same observation for `plan`, which a controller may call on every
-    /// reconcile. It waits at most `PLAN_ADMISSION_LOCK_TIMEOUT` for the
-    /// admission lock and fails when another transaction holds it longer, so
-    /// the plan answers that it could not verify the deployment instead of
-    /// queueing behind an admission or an activation.
+    /// reconcile. It waits at most `ADMISSION_LOCK_TIMEOUT` for the admission
+    /// lock and fails when another transaction holds it longer, so the plan
+    /// answers that it could not verify the deployment instead of queueing
+    /// behind an admission or an activation.
     pub(crate) async fn observe_runtime_bindings_for_plan(
         &self,
         runtime: &crate::runtime::RuntimeConfig,
     ) -> Result<Vec<HeldRun>> {
-        self.observe_runtime_bindings_waiting(runtime, Some(PLAN_ADMISSION_LOCK_TIMEOUT))
+        self.observe_runtime_bindings_waiting(runtime, Some(ADMISSION_LOCK_TIMEOUT))
             .await
     }
 
@@ -931,19 +1031,129 @@ impl Store {
 
     /// Validate each retained live definition against its own logical bindings.
     /// Called after activation audit intent, while the activation transaction
-    /// holds admission_lock so new runs cannot invalidate the observation.
-    /// A run whose definition this version refuses does not stop the check
-    /// and is not held here: the serving check holds it, and admission and
-    /// apply proceed without it. Runs already held are not scanned again.
+    /// holds `admission_lock` so new runs cannot invalidate the observation.
+    /// Runs the full per-row live definition scan so `deployment::apply`
+    /// retains complete snapshot decryption and custody verification.
     pub(crate) async fn check_live_bindings(
         &self,
         tx: &Transaction<'_>,
         runtime: &crate::runtime::RuntimeConfig,
     ) -> Result<()> {
         self.lock_admissions(tx).await?;
-        self.scan_live_definitions(tx, Some(runtime), false)
+        let _ = self.scan_live_definitions(tx, Some(runtime), false).await?;
+        Ok(())
+    }
+
+    /// Validate live bindings across distinct `(definition_digest,
+    /// binding_digest)` pairs on hot-path admission under
+    /// `admission_lock FOR UPDATE`, avoiding per-run snapshot transfer and
+    /// AEAD decryption when the definition is already known or cached in
+    /// `self.definitions`. Falls back to opening a row for the exact
+    /// `(definition_digest, binding_digest)` pair whenever a cached definition
+    /// does not match (for example, two snapshots sharing `definition.digest`
+    /// with different unused `workflow.connections`).
+    pub(super) async fn check_live_bindings_with_known(
+        &self,
+        tx: &Transaction<'_>,
+        runtime: &crate::runtime::RuntimeConfig,
+        known: Option<&Definition>,
+    ) -> Result<()> {
+        const ADVICE: &str = "a live run requires its original connections; restore those bindings before normal serving or apply, or start --recovery-only to investigate without admissions or dispatch";
+        self.lock_admissions(tx).await?;
+        let pairs = tx
+            .query(
+                &format!(
+                    "SELECT DISTINCT r.definition_digest,r.binding_digest FROM {}.runs r WHERE r.payload_erased_at IS NULL AND r.failure_code IS DISTINCT FROM '{DEFINITION_REFUSED}' AND ({})",
+                    self.namespace,
+                    self.live_runs_predicate()
+                ),
+                &[],
+            )
             .await
-            .map(|_left_to_the_serving_check| ())
+            .map_err(unavailable)?;
+        type BindingDigestCache = HashMap<
+            (String, std::collections::BTreeMap<String, String>),
+            std::result::Result<String, ()>,
+        >;
+        let mut expected_by_connections = BindingDigestCache::new();
+        for row in &pairs {
+            let definition_digest: String = row.get(0);
+            let binding_digest: String = row.get(1);
+            let fast_match = |definition: &Definition, cache: &mut BindingDigestCache| -> bool {
+                let key = (
+                    definition.digest.clone(),
+                    definition.workflow.connections.clone(),
+                );
+                let expected = cache.entry(key).or_insert_with(|| {
+                    runtime
+                        .binding_digest_for(&definition.workflow)
+                        .map_err(|_| ())
+                });
+                expected
+                    .as_deref()
+                    .is_ok_and(|digest| digest == binding_digest)
+            };
+            if let Some(definition) =
+                known.filter(|definition| definition.digest == definition_digest)
+            {
+                if fast_match(definition, &mut expected_by_connections) {
+                    continue;
+                }
+            }
+            if let Some(definition) = self.definitions.get_by_digest(&definition_digest) {
+                if fast_match(&definition, &mut expected_by_connections) {
+                    continue;
+                }
+            }
+            let Some(definition) = self
+                .resolve_live_definition_for_digest(tx, &definition_digest, &binding_digest)
+                .await?
+            else {
+                continue;
+            };
+            if !fast_match(&definition, &mut expected_by_connections) {
+                return Err(refused("live-binding-conflict", ADVICE));
+            }
+        }
+        Ok(())
+    }
+
+    async fn resolve_live_definition_for_digest(
+        &self,
+        tx: &Transaction<'_>,
+        definition_digest: &str,
+        binding_digest: &str,
+    ) -> Result<Option<Arc<Definition>>> {
+        const ADVICE: &str = "a live run requires its original connections; restore those bindings before normal serving or apply, or start --recovery-only to investigate without admissions or dispatch";
+        let mut after = Uuid::nil();
+        loop {
+            let rows = tx
+                .query(
+                    &format!(
+                        "SELECT r.run_id,r.snapshot FROM {}.runs r WHERE r.definition_digest=$1 AND r.binding_digest=$2 AND r.run_id>$3 AND r.payload_erased_at IS NULL AND r.failure_code IS DISTINCT FROM '{DEFINITION_REFUSED}' AND ({}) ORDER BY r.run_id LIMIT 10",
+                        self.namespace,
+                        self.live_runs_predicate()
+                    ),
+                    &[&definition_digest, &binding_digest, &after],
+                )
+                .await
+                .map_err(unavailable)?;
+            if rows.is_empty() {
+                return Ok(None);
+            }
+            for row in &rows {
+                let id: Uuid = row.get(0);
+                after = id;
+                let snapshot: RunSnapshot =
+                    self.open_value(id, "snapshot", "", &row.get::<_, Value>(1))?;
+                if let Ok(definition) = self.definition(&snapshot) {
+                    if definition.digest != definition_digest {
+                        return Err(refused("live-binding-conflict", ADVICE));
+                    }
+                    return Ok(Some(definition));
+                }
+            }
+        }
     }
 
     async fn lock_admissions(&self, tx: &Transaction<'_>) -> Result<()> {
@@ -971,9 +1181,14 @@ impl Store {
         include_held: bool,
     ) -> Result<Vec<HeldRun>> {
         let mut found = Vec::new();
+        let mut expected_by_definition: HashMap<
+            (String, std::collections::BTreeMap<String, String>),
+            std::result::Result<String, ()>,
+        > = HashMap::new();
         let mut after = Uuid::nil();
+        let live = self.live_runs_predicate();
         loop {
-            let rows=tx.query(&format!("SELECT r.run_id,r.snapshot,r.binding_digest,r.workflow_id,r.definition_digest FROM {}.runs r WHERE r.run_id>$1 AND r.payload_erased_at IS NULL AND ($2 OR r.failure_code IS DISTINCT FROM '{DEFINITION_REFUSED}') AND (NOT ({}) OR r.restore_review_required) ORDER BY r.run_id LIMIT 100",self.namespace,self.terminal_retention_predicate()),&[&after,&include_held]).await.map_err(unavailable)?;
+            let rows=tx.query(&format!("SELECT r.run_id,r.snapshot,r.binding_digest,r.workflow_id,r.definition_digest FROM {}.runs r WHERE r.run_id>$1 AND r.payload_erased_at IS NULL AND ($2 OR r.failure_code IS DISTINCT FROM '{DEFINITION_REFUSED}') AND ({live}) ORDER BY r.run_id LIMIT 100",self.namespace),&[&after,&include_held]).await.map_err(unavailable)?;
             if rows.is_empty() {
                 break;
             }
@@ -991,9 +1206,19 @@ impl Store {
                 };
                 let Some(runtime) = runtime else { continue };
                 let advice = "a live run requires its original connections; restore those bindings before normal serving or apply, or start --recovery-only to investigate without admissions or dispatch";
-                let digest = runtime
-                    .binding_digest_for(&definition.workflow)
-                    .map_err(|_| refused("live-binding-conflict", advice))?;
+                let expected = expected_by_definition
+                    .entry((
+                        definition.digest.clone(),
+                        definition.workflow.connections.clone(),
+                    ))
+                    .or_insert_with(|| {
+                        runtime
+                            .binding_digest_for(&definition.workflow)
+                            .map_err(|_| ())
+                    });
+                let Ok(digest) = expected.as_deref() else {
+                    return Err(refused("live-binding-conflict", advice));
+                };
                 if digest != row.get::<_, String>(2) {
                     return Err(refused("live-binding-conflict", advice));
                 }

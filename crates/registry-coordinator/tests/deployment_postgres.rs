@@ -9505,3 +9505,115 @@ async fn retention_http_preview_erase_and_strict_dry_run_parsing() {
     drop(migration);
     f.stop().await;
 }
+
+/// Readiness (`/ready`), `deployment-status`, and admission each set a bounded
+/// `SET LOCAL lock_timeout` before waiting on `admission_lock`, so they fail
+/// fast under lock saturation instead of hanging past probe timeouts or
+/// exhausting the connection pool.
+#[tokio::test]
+async fn readiness_status_and_admission_fail_fast_under_held_admission_lock() {
+    let f = TwoFlowFixture::start().await;
+    let delayed = f.pin(&f.delayed_project, "lock-timeout-delayed");
+    let (path, runtime, workflows) = f.runtime("lock-timeout.yaml", json!([delayed]));
+    let migration = deployment::open_ctl(&runtime, true).await.unwrap();
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
+        .await
+        .unwrap();
+    let (origin, server) = serve_runtime(&runtime, &workflows).await;
+    let http = reqwest::Client::new();
+    let producer = f.token("producer-a", "owner-a", "coordinator:start");
+    let input = json!({
+        "applicationId": "00000000-0000-4000-8000-000000000001",
+        "sendAfter": (Utc::now() + chrono::Duration::minutes(20)).to_rfc3339(),
+    });
+
+    let (mut locker, locker_connection) =
+        tokio_postgres::connect(&f.database, tokio_postgres::NoTls)
+            .await
+            .unwrap();
+    let locker_task = tokio::spawn(async move {
+        let _ = locker_connection.await;
+    });
+    let lock = locker.transaction().await.unwrap();
+    lock.query_one(
+        &format!(
+            "SELECT id FROM {}.admission_lock WHERE id FOR UPDATE",
+            f.namespace
+        ),
+        &[],
+    )
+    .await
+    .unwrap();
+
+    // First `/ready` probe (cold BindingReadiness cache) must fail fast with 503.
+    let started = std::time::Instant::now();
+    let ready = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        http.get(format!("{origin}/ready")).send(),
+    )
+    .await
+    .expect("/ready must not hang under held admission_lock")
+    .unwrap();
+    assert_eq!(ready.status(), 503);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "/ready took {:?}",
+        started.elapsed()
+    );
+
+    // `deployment-status` must fail fast instead of queueing indefinitely.
+    let started = std::time::Instant::now();
+    let status_store = deployment::open_ctl(&runtime, false).await.unwrap();
+    let status_err = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        deployment::check_status(&status_store, &runtime, workflows.digest()),
+    )
+    .await
+    .expect("deployment-status must not hang under held admission_lock")
+    .unwrap_err();
+    assert_eq!(status_err.code, "store-unavailable", "{status_err:?}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+
+    // HTTP admission (`POST /v1/runs`) must fail fast with 503 instead of
+    // holding a pool slot indefinitely.
+    let started = std::time::Instant::now();
+    let (status, body) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        start_run(
+            &http,
+            &origin,
+            &producer,
+            "locked-start",
+            DELAYED,
+            input.clone(),
+        ),
+    )
+    .await
+    .expect("admission must not hang under held admission_lock");
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["code"], "service.unavailable", "{body}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+
+    lock.rollback().await.unwrap();
+    drop(locker);
+    locker_task.await.unwrap();
+
+    // After releasing `admission_lock`, `deployment-status` and admission recover.
+    deployment::check_status(&status_store, &runtime, workflows.digest())
+        .await
+        .unwrap();
+    drop(status_store);
+    drop(migration);
+    assert_eq!(
+        local_cli(&path, "deployment-status", true)["outcome"],
+        "checked"
+    );
+    let (status, body) =
+        start_run(&http, &origin, &producer, "unlocked-start", DELAYED, input).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["state"], "running", "{body}");
+
+    server.abort();
+    let _ = server.await;
+    f.stop().await;
+}

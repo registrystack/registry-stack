@@ -18,10 +18,10 @@ use deadpool_postgres::{Hook, HookError, Manager, ManagerConfig, Pool, Recycling
 use registry_platform_audit::{AuditEntry, AuditProfile, AuditRequest, AuditWriter};
 use registry_platform_crypto::domain_separated_sha256;
 use registry_platform_dispatch::postgres::{
-    enqueue, AttemptAudit, ClaimRefusal, Decoded, DispatchConfig, DispatchConnection,
-    DispatchEvent, DispatchSql, DispatchStore, Dispatcher, Disposition, ExpirySql, JobKey,
-    JobState, JobTable, LeasedJob, PooledClient, ReplayAudit, SelectSql, TargetAction, Transition,
-    TransitionAudit, TransitionOutcome,
+    AttemptAudit, ClaimRefusal, Decoded, DispatchConfig, DispatchConnection, DispatchEvent,
+    DispatchSql, DispatchStore, Dispatcher, Disposition, ExpirySql, JobKey, JobState, JobTable,
+    LeasedJob, PooledClient, ReplayAudit, SelectSql, TargetAction, Transition, TransitionAudit,
+    TransitionOutcome,
 };
 use registry_platform_dispatch::{
     AttemptTimeoutBound, Backoff, DispatchError, Jitter, JobPolicy, RetrySchedule, UncertainOutcome,
@@ -115,6 +115,11 @@ const POOL_SIZE: usize = 32;
 /// How long a caller waits for a free session, a new session takes to connect,
 /// and an idle session takes to prove it still answers before it is replaced.
 const POOL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long admission, readiness, status and plan transactions wait for
+/// `admission_lock` (or control locks) before failing fast instead of piling up
+/// past probe timeouts or exhausting the connection pool.
+pub(super) const ADMISSION_LOCK_TIMEOUT: &str = "2s";
 
 /// The run-level terms of the claim predicate, as `run` columns. The worker's
 /// claim and the oldest-due gauge both use them, so the gauge measures only
@@ -1432,6 +1437,11 @@ impl Store {
     }
 
     async fn lock_admission(&self, tx: &Transaction<'_>) -> Result<()> {
+        tx.batch_execute(&format!(
+            "SET LOCAL lock_timeout = '{ADMISSION_LOCK_TIMEOUT}'"
+        ))
+        .await
+        .map_err(unavailable)?;
         self.verify_transaction(tx).await.map_err(unavailable)?;
         tx.query_one(
             &format!(
@@ -1459,6 +1469,36 @@ impl Store {
         Ok(())
     }
 
+    /// Insert one initial `pending` job row with its `pure` flag directly on
+    /// `INSERT`, avoiding a follow-up `UPDATE`, and return PostgreSQL's
+    /// computed `next_attempt_at`.
+    async fn enqueue_step(
+        &self,
+        tx: &Transaction<'_>,
+        run: Uuid,
+        step: &str,
+        not_before: Option<SystemTime>,
+        pure: bool,
+    ) -> std::result::Result<Option<DateTime<Utc>>, DispatchError> {
+        let key = JobKey::new(run, step).map_err(|_| DispatchError::Unavailable)?;
+        let id = key.id();
+        let part = key.part();
+        let row = tx
+            .query_one(
+                &format!(
+                    "INSERT INTO {}.jobs
+                     (run_id, step, generation, state, attempt, next_attempt_at, pure)
+                     VALUES ($1, $2, 1, 'pending', 0,
+                             GREATEST(transaction_timestamp(), $3::timestamptz), $4)
+                     RETURNING next_attempt_at",
+                    self.namespace
+                ),
+                &[&id, &part, &not_before, &pure],
+            )
+            .await?;
+        Ok(row.try_get(0)?)
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "Admission binds caller identity, command, runtime and expected revision independently"
@@ -1475,6 +1515,37 @@ impl Store {
         expected_revision: &str,
         event: Option<(&str, &crate::event_trigger::EventTrigger)>,
     ) -> Result<Uuid> {
+        self.admit_bound_status(
+            definition,
+            input,
+            producer,
+            pair,
+            key,
+            binding_digest,
+            runtime,
+            expected_revision,
+            event,
+        )
+        .await
+        .map(|(run, _)| run)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Admission binds caller identity, command, runtime and expected revision independently"
+    )]
+    async fn admit_bound_status(
+        &self,
+        definition: &Definition,
+        input: Value,
+        producer: &str,
+        pair: Option<&ActingForPair>,
+        key: &str,
+        binding_digest: &str,
+        runtime: Option<&crate::runtime::RuntimeConfig>,
+        expected_revision: &str,
+        event: Option<(&str, &crate::event_trigger::EventTrigger)>,
+    ) -> Result<(Uuid, Option<RunStatus>)> {
         let mut client = self.client().await.map_err(unavailable)?;
         let tx = client.transaction().await.map_err(unavailable)?;
         self.lock_admission(&tx).await?;
@@ -1483,7 +1554,7 @@ impl Store {
             .await
             .map_err(unavailable)?
             .get(0);
-        let (run, inserted) = self
+        let (run, fresh_status) = self
             .admit_bound_locked(
                 &tx,
                 definition,
@@ -1499,10 +1570,10 @@ impl Store {
             )
             .await?;
         tx.commit().await.map_err(unavailable)?;
-        if inserted {
+        if fresh_status.is_some() {
             self.metrics.record_run_admitted();
         }
-        Ok(run)
+        Ok((run, fresh_status))
     }
 
     #[expect(
@@ -1522,7 +1593,7 @@ impl Store {
         expected_revision: &str,
         event: Option<(&str, &crate::event_trigger::EventTrigger)>,
         now: DateTime<Utc>,
-    ) -> Result<(Uuid, bool)> {
+    ) -> Result<(Uuid, Option<RunStatus>)> {
         let event_binding = event.map(|(binding, _)| binding);
         if binding_digest.is_empty() || binding_digest.len() > 256 {
             return Err(refused(
@@ -1566,14 +1637,15 @@ impl Store {
                     "this producer, workflow and idempotency key already names different admitted work",
                 ));
             }
-            return Ok((row.get(0), false));
+            return Ok((row.get(0), None));
         }
         if expected_revision != definition.digest {
             return Err(refused("workflow-revision-mismatch", "the expected Workflow revision is not active; discover the active contract before starting new work"));
         }
         let run = Uuid::new_v4();
         if let Some(runtime) = runtime {
-            self.check_live_bindings(tx, runtime).await?;
+            self.check_live_bindings_with_known(tx, runtime, Some(definition))
+                .await?;
         }
         let input = if let Some((_, trigger)) = event {
             trigger.map(definition, &input)?
@@ -1592,28 +1664,23 @@ impl Store {
         let sealed_input = self.seal(run, "input", "", &input)?;
         let sealed_outputs = self.seal(run, "outputs", "", &BTreeMap::<String, Value>::new())?;
         tx.execute(&format!("INSERT INTO {}.runs (run_id,start_identity,input_digest,workflow_id,workflow_version,definition_digest,snapshot,input,binding_digest,step,admitted_at,deadline_at,service_deadline_at,outputs,owner_hash,event_binding) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)", self.namespace), &[&run, &identity, &input_digest, &definition.workflow.id, &definition.workflow.version, &definition.digest, &sealed_snapshot, &sealed_input, &binding_digest, &definition.workflow.start, &now, &deadline, &service_deadline, &sealed_outputs, &producer,&event_binding]).await.map_err(unavailable)?;
-        enqueue(
-            tx,
-            &self.table,
-            &JobKey::new(run, definition.workflow.start.clone()).map_err(unavailable)?,
-            due.map(SystemTime::from),
-        )
-        .await
-        .map_err(unavailable)?;
         let pure = matches!(
             definition.workflow.steps.get(&definition.workflow.start),
             Some(Step::Choose { .. } | Step::Finish { .. })
         );
-        tx.execute(
-            &format!(
-                "UPDATE {}.jobs SET pure=$3 WHERE run_id=$1 AND step=$2",
-                self.namespace
-            ),
-            &[&run, &definition.workflow.start, &pure],
-        )
-        .await
-        .map_err(unavailable)?;
-        Ok((run, true))
+        let next_due_at = self
+            .enqueue_step(
+                tx,
+                run,
+                &definition.workflow.start,
+                due.map(SystemTime::from),
+                pure,
+            )
+            .await
+            .map_err(unavailable)?;
+        let status =
+            admitted_run_status(run, definition, binding_digest, now, deadline, next_due_at);
+        Ok((run, Some(status)))
     }
 
     /// Delete the cursor of every trigger not in `active` (Workflow id and
@@ -1657,7 +1724,7 @@ impl Store {
     }
 
     /// Check one calendar trigger and admit at most its latest due occurrence.
-    /// PostgreSQL is the clock and the replica fence: the check locks the
+    /// PostgreSQL is the clock and the replica fence: the check probes the
     /// trigger's durable cursor with `SKIP LOCKED`, so a cursor another
     /// replica is checking is left to it rather than waited on. A fresh
     /// trigger starts at its first observed database time, never by replaying
@@ -1666,14 +1733,22 @@ impl Store {
     /// cursor while the trigger's cron and time zone are unchanged; a changed
     /// schedule moves the cursor to the check's time and counts the previous
     /// schedule's due occurrences it does not run. An admission or reschedule
-    /// is audited before it is written, and takes the ordinary admission
-    /// fence only after its audit record is durable.
+    /// releases the probe before writing durable audit and then acquires
+    /// `admission_lock` before locking the cursor row, matching
+    /// `retire_calendar_cursors` so the two paths cannot deadlock.
     pub async fn admit_calendar_due(
         &self,
         definition: &Definition,
         trigger_id: &str,
         runtime: &crate::runtime::RuntimeConfig,
     ) -> Result<CalendarCheck> {
+        enum ProbeOutcome {
+            Idle,
+            Seed,
+            Reschedule,
+            Admit,
+        }
+
         let schedule = definition
             .workflow
             .calendar_triggers
@@ -1687,6 +1762,7 @@ impl Store {
             .schedule()
             .map_err(calendar_refused)?;
         let cron = schedule.expression();
+        let timezone = schedule.timezone();
         let binding_digest = runtime.binding_digest_for(&definition.workflow)?;
         let producer = self.security.keys.commitment(
             "calendar-owner",
@@ -1696,39 +1772,94 @@ impl Store {
                 trigger_id.as_bytes(),
             ],
         );
-        let mut client = self.client().await.map_err(unavailable)?;
-        let tx = client.transaction().await.map_err(unavailable)?;
-        let now: DateTime<Utc> = tx
-            .query_one("SELECT transaction_timestamp()", &[])
-            .await
-            .map_err(unavailable)?
-            .get(0);
-        let cursor = tx
-            .query_opt(
-                &format!(
-                    "SELECT schedule_cron,schedule_timezone,cursor_at FROM {}.calendar_cursors WHERE workflow_id=$1 AND trigger_id=$2 FOR UPDATE SKIP LOCKED",
-                    self.namespace
-                ),
-                &[&definition.workflow.id, &trigger_id],
-            )
-            .await
-            .map_err(unavailable)?;
-        let Some(cursor) = cursor else {
-            let exists: bool = tx
-                .query_one(
+        let outcome = {
+            let mut client = self.client().await.map_err(unavailable)?;
+            let tx = client.transaction().await.map_err(unavailable)?;
+            let now: DateTime<Utc> = tx
+                .query_one("SELECT transaction_timestamp()", &[])
+                .await
+                .map_err(unavailable)?
+                .get(0);
+            let cursor = tx
+                .query_opt(
                     &format!(
-                        "SELECT EXISTS(SELECT 1 FROM {}.calendar_cursors WHERE workflow_id=$1 AND trigger_id=$2)",
+                        "SELECT schedule_cron,schedule_timezone,cursor_at FROM {}.calendar_cursors WHERE workflow_id=$1 AND trigger_id=$2 FOR UPDATE SKIP LOCKED",
                         self.namespace
                     ),
                     &[&definition.workflow.id, &trigger_id],
                 )
                 .await
-                .map_err(unavailable)?
-                .get(0);
-            // An existing cursor the lock skipped is another replica's check.
-            if !exists {
+                .map_err(unavailable)?;
+            let outcome = match cursor {
+                None => {
+                    let exists: bool = tx
+                        .query_one(
+                            &format!(
+                                "SELECT EXISTS(SELECT 1 FROM {}.calendar_cursors WHERE workflow_id=$1 AND trigger_id=$2)",
+                                self.namespace
+                            ),
+                            &[&definition.workflow.id, &trigger_id],
+                        )
+                        .await
+                        .map_err(unavailable)?
+                        .get(0);
+                    // An existing cursor the lock skipped is another replica's check.
+                    if exists {
+                        ProbeOutcome::Idle
+                    } else {
+                        ProbeOutcome::Seed
+                    }
+                }
+                Some(cursor) => {
+                    let previous_cron: String = cursor.get(0);
+                    let previous_timezone: String = cursor.get(1);
+                    let cursor_at: DateTime<Utc> = cursor.get(2);
+                    if previous_cron != cron || previous_timezone != timezone {
+                        let previous = CalendarSchedule::parse(&previous_cron, &previous_timezone)
+                            .map_err(calendar_refused)?;
+                        let dropped = previous
+                            .latest_since(cursor_at, now)
+                            .map_err(calendar_refused)?;
+                        let skipped = dropped
+                            .skipped
+                            .checked_add(u64::from(dropped.latest.is_some()))
+                            .ok_or_else(|| calendar_refused(CalendarTriggerError::Overflow))?;
+                        let _ = calendar_count(skipped)?;
+                        self.require_calendar_unheld(&tx).await?;
+                        ProbeOutcome::Reschedule
+                    } else {
+                        let catch_up = schedule
+                            .latest_since(cursor_at, now)
+                            .map_err(calendar_refused)?;
+                        if catch_up.latest.is_none() {
+                            ProbeOutcome::Idle
+                        } else {
+                            let _ = calendar_count(catch_up.skipped)?;
+                            self.require_calendar_unheld(&tx).await?;
+                            ProbeOutcome::Admit
+                        }
+                    }
+                }
+            };
+            // Always release the cursor row lock before audit or taking
+            // `admission_lock`, so no transaction holds a cursor lock while
+            // waiting on `admission_lock`.
+            tx.rollback().await.map_err(unavailable)?;
+            outcome
+        };
+
+        match outcome {
+            ProbeOutcome::Idle => Ok(CalendarCheck::Idle),
+            ProbeOutcome::Seed => {
+                let mut client = self.client().await.map_err(unavailable)?;
+                let tx = client.transaction().await.map_err(unavailable)?;
                 self.lock_admission(&tx).await?;
                 self.require_unheld(&tx).await?;
+                let now: DateTime<Utc> = tx
+                    .query_one("SELECT transaction_timestamp()", &[])
+                    .await
+                    .map_err(unavailable)?
+                    .get(0);
                 tx.execute(
                     &format!(
                         "INSERT INTO {}.calendar_cursors (workflow_id,trigger_id,workflow_revision,schedule_cron,schedule_timezone,cursor_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
@@ -1739,134 +1870,204 @@ impl Store {
                         &trigger_id,
                         &definition.digest,
                         &cron,
-                        &schedule.timezone(),
-                        &now,
-                    ],
-                )
-                .await
-                .map_err(unavailable)?;
-            }
-            tx.commit().await.map_err(unavailable)?;
-            return Ok(CalendarCheck::Idle);
-        };
-        let previous_cron: String = cursor.get(0);
-        let previous_timezone: String = cursor.get(1);
-        let cursor_at: DateTime<Utc> = cursor.get(2);
-        if previous_cron != cron || previous_timezone != schedule.timezone() {
-            let previous = CalendarSchedule::parse(&previous_cron, &previous_timezone)
-                .map_err(calendar_refused)?;
-            let dropped = previous
-                .latest_since(cursor_at, now)
-                .map_err(calendar_refused)?;
-            let skipped = dropped
-                .skipped
-                .checked_add(u64::from(dropped.latest.is_some()))
-                .ok_or_else(|| calendar_refused(CalendarTriggerError::Overflow))?;
-            let durable_skipped = calendar_count(skipped)?;
-            self.require_calendar_unheld(&tx).await?;
-            let request = self
-                .begin_calendar_audit("calendar-reschedule", definition, trigger_id)
-                .await?;
-            let timezone = schedule.timezone();
-            let rescheduled = async move {
-                self.lock_admission(&tx).await?;
-                self.require_unheld(&tx).await?;
-                tx.execute(
-                    &format!(
-                        "UPDATE {}.calendar_cursors SET workflow_revision=$3,schedule_cron=$4,schedule_timezone=$5,cursor_at=GREATEST(cursor_at,$6),skipped_count=skipped_count+$7 WHERE workflow_id=$1 AND trigger_id=$2",
-                        self.namespace
-                    ),
-                    &[
-                        &definition.workflow.id,
-                        &trigger_id,
-                        &definition.digest,
-                        &cron,
                         &timezone,
                         &now,
-                        &durable_skipped,
                     ],
                 )
                 .await
                 .map_err(unavailable)?;
-                tx.commit().await.map_err(unavailable)
+                tx.commit().await.map_err(unavailable)?;
+                Ok(CalendarCheck::Idle)
             }
-            .await;
-            Self::finish_calendar_audit(request, "calendar-reschedule", &rescheduled, |()| {
-                serde_json::json!({"action":"calendar-reschedule","outcome":"accepted","skipped":skipped})
-            })
-            .await?;
-            rescheduled?;
-            return Ok(CalendarCheck::Rescheduled { skipped });
-        }
-        let catch_up = schedule
-            .latest_since(cursor_at, now)
-            .map_err(calendar_refused)?;
-        let Some(occurrence) = catch_up.latest else {
-            tx.commit().await.map_err(unavailable)?;
-            return Ok(CalendarCheck::Idle);
-        };
-        let durable_skipped = calendar_count(catch_up.skipped)?;
-        self.require_calendar_unheld(&tx).await?;
-        let request = self
-            .begin_calendar_audit("calendar-admit", definition, trigger_id)
-            .await?;
-        let scheduled_at = occurrence.scheduled_at;
-        let admitted = async move {
-            self.lock_admission(&tx).await?;
-            self.require_unheld(&tx).await?;
-            let key = scheduled_at.to_rfc3339();
-            let admitted = self
-                .admit_bound_locked(
-                    &tx,
-                    definition,
-                    occurrence.input(),
-                    &producer,
-                    None,
-                    &key,
-                    &binding_digest,
-                    Some(runtime),
-                    &definition.digest,
-                    None,
-                    now,
+            ProbeOutcome::Reschedule => {
+                let request = self
+                    .begin_calendar_audit("calendar-reschedule", definition, trigger_id)
+                    .await?;
+                let rescheduled: Result<Option<u64>> = async {
+                    let mut client = self.client().await.map_err(unavailable)?;
+                    let tx = client.transaction().await.map_err(unavailable)?;
+                    self.lock_admission(&tx).await?;
+                    self.require_unheld(&tx).await?;
+                    let now: DateTime<Utc> = tx
+                        .query_one("SELECT transaction_timestamp()", &[])
+                        .await
+                        .map_err(unavailable)?
+                        .get(0);
+                    let Some(cursor) = tx
+                        .query_opt(
+                            &format!(
+                                "SELECT schedule_cron,schedule_timezone,cursor_at FROM {}.calendar_cursors WHERE workflow_id=$1 AND trigger_id=$2 FOR UPDATE SKIP LOCKED",
+                                self.namespace
+                            ),
+                            &[&definition.workflow.id, &trigger_id],
+                        )
+                        .await
+                        .map_err(unavailable)?
+                    else {
+                        tx.rollback().await.map_err(unavailable)?;
+                        return Ok(None);
+                    };
+                    let previous_cron: String = cursor.get(0);
+                    let previous_timezone: String = cursor.get(1);
+                    let cursor_at: DateTime<Utc> = cursor.get(2);
+                    if previous_cron == cron && previous_timezone == timezone {
+                        tx.rollback().await.map_err(unavailable)?;
+                        return Ok(None);
+                    }
+                    let previous = CalendarSchedule::parse(&previous_cron, &previous_timezone)
+                        .map_err(calendar_refused)?;
+                    let dropped = previous
+                        .latest_since(cursor_at, now)
+                        .map_err(calendar_refused)?;
+                    let skipped = dropped
+                        .skipped
+                        .checked_add(u64::from(dropped.latest.is_some()))
+                        .ok_or_else(|| calendar_refused(CalendarTriggerError::Overflow))?;
+                    let durable_skipped = calendar_count(skipped)?;
+                    tx.execute(
+                        &format!(
+                            "UPDATE {}.calendar_cursors SET workflow_revision=$3,schedule_cron=$4,schedule_timezone=$5,cursor_at=GREATEST(cursor_at,$6),skipped_count=skipped_count+$7 WHERE workflow_id=$1 AND trigger_id=$2",
+                            self.namespace
+                        ),
+                        &[
+                            &definition.workflow.id,
+                            &trigger_id,
+                            &definition.digest,
+                            &cron,
+                            &timezone,
+                            &now,
+                            &durable_skipped,
+                        ],
+                    )
+                    .await
+                    .map_err(unavailable)?;
+                    tx.commit().await.map_err(unavailable)?;
+                    Ok(Some(skipped))
+                }
+                .await;
+                Self::finish_calendar_audit(
+                    request,
+                    "calendar-reschedule",
+                    &rescheduled,
+                    |skipped| {
+                        serde_json::json!({"action":"calendar-reschedule","outcome":"accepted","skipped":skipped})
+                    },
                 )
                 .await?;
-            tx.execute(
-                &format!(
-                    "UPDATE {}.calendar_cursors SET workflow_revision=$3,cursor_at=$4,skipped_count=skipped_count+$5 WHERE workflow_id=$1 AND trigger_id=$2",
-                    self.namespace
-                ),
-                &[
-                    &definition.workflow.id,
-                    &trigger_id,
-                    &definition.digest,
-                    &now,
-                    &durable_skipped,
-                ],
-            )
-            .await
-            .map_err(unavailable)?;
-            tx.commit().await.map_err(unavailable)?;
-            Ok(admitted)
+                match rescheduled? {
+                    Some(skipped) => Ok(CalendarCheck::Rescheduled { skipped }),
+                    None => Ok(CalendarCheck::Idle),
+                }
+            }
+            ProbeOutcome::Admit => {
+                let request = self
+                    .begin_calendar_audit("calendar-admit", definition, trigger_id)
+                    .await?;
+                let admitted: Result<Option<(CalendarAdmission, bool)>> = async {
+                    let mut client = self.client().await.map_err(unavailable)?;
+                    let tx = client.transaction().await.map_err(unavailable)?;
+                    self.lock_admission(&tx).await?;
+                    self.require_unheld(&tx).await?;
+                    let now: DateTime<Utc> = tx
+                        .query_one("SELECT transaction_timestamp()", &[])
+                        .await
+                        .map_err(unavailable)?
+                        .get(0);
+                    let Some(cursor) = tx
+                        .query_opt(
+                            &format!(
+                                "SELECT schedule_cron,schedule_timezone,cursor_at FROM {}.calendar_cursors WHERE workflow_id=$1 AND trigger_id=$2 FOR UPDATE SKIP LOCKED",
+                                self.namespace
+                            ),
+                            &[&definition.workflow.id, &trigger_id],
+                        )
+                        .await
+                        .map_err(unavailable)?
+                    else {
+                        tx.rollback().await.map_err(unavailable)?;
+                        return Ok(None);
+                    };
+                    let previous_cron: String = cursor.get(0);
+                    let previous_timezone: String = cursor.get(1);
+                    let cursor_at: DateTime<Utc> = cursor.get(2);
+                    if previous_cron != cron || previous_timezone != timezone {
+                        tx.rollback().await.map_err(unavailable)?;
+                        return Ok(None);
+                    }
+                    let catch_up = schedule
+                        .latest_since(cursor_at, now)
+                        .map_err(calendar_refused)?;
+                    let Some(occurrence) = catch_up.latest else {
+                        tx.rollback().await.map_err(unavailable)?;
+                        return Ok(None);
+                    };
+                    let durable_skipped = calendar_count(catch_up.skipped)?;
+                    let scheduled_at = occurrence.scheduled_at;
+                    let key = scheduled_at.to_rfc3339();
+                    let (run_id, fresh_status) = self
+                        .admit_bound_locked(
+                            &tx,
+                            definition,
+                            occurrence.input(),
+                            &producer,
+                            None,
+                            &key,
+                            &binding_digest,
+                            Some(runtime),
+                            &definition.digest,
+                            None,
+                            now,
+                        )
+                        .await?;
+                    tx.execute(
+                        &format!(
+                            "UPDATE {}.calendar_cursors SET workflow_revision=$3,cursor_at=$4,skipped_count=skipped_count+$5 WHERE workflow_id=$1 AND trigger_id=$2",
+                            self.namespace
+                        ),
+                        &[
+                            &definition.workflow.id,
+                            &trigger_id,
+                            &definition.digest,
+                            &now,
+                            &durable_skipped,
+                        ],
+                    )
+                    .await
+                    .map_err(unavailable)?;
+                    tx.commit().await.map_err(unavailable)?;
+                    Ok(Some((
+                        CalendarAdmission {
+                            run_id,
+                            scheduled_at,
+                            skipped: catch_up.skipped,
+                        },
+                        fresh_status.is_some(),
+                    )))
+                }
+                .await;
+                if let Ok(Some((_, true))) = admitted {
+                    self.metrics.record_run_admitted();
+                }
+                Self::finish_calendar_audit(
+                    request,
+                    "calendar-admit",
+                    &admitted,
+                    |(admission, _)| {
+                        serde_json::json!({
+                            "action":"calendar-admit",
+                            "outcome":"accepted",
+                            "runRef":self.reference("run-v1",&admission.run_id.to_string()),
+                            "skipped":admission.skipped
+                        })
+                    },
+                )
+                .await?;
+                match admitted? {
+                    Some((admission, _)) => Ok(CalendarCheck::Admitted(admission)),
+                    None => Ok(CalendarCheck::Idle),
+                }
+            }
         }
-        .await;
-        if let Ok((_, true)) = admitted {
-            self.metrics.record_run_admitted();
-        }
-        Self::finish_calendar_audit(request, "calendar-admit", &admitted, |(run, _)| {
-            serde_json::json!({
-                "action":"calendar-admit",
-                "outcome":"accepted",
-                "runRef":self.reference("run-v1",&run.to_string()),
-                "skipped":catch_up.skipped
-            })
-        })
-        .await?;
-        let (run, _) = admitted?;
-        Ok(CalendarCheck::Admitted(CalendarAdmission {
-            run_id: run,
-            scheduled_at,
-            skipped: catch_up.skipped,
-        }))
     }
 
     async fn require_unheld(&self, tx: &Transaction<'_>) -> Result<()> {
@@ -1946,16 +2147,17 @@ impl Store {
     }
 
     /// Finish a calendar audit request as `audited` does: `accepted` once the
-    /// cursor transaction committed, `unknown` otherwise.
+    /// cursor transaction committed an admission or reschedule, `unknown`
+    /// otherwise.
     async fn finish_calendar_audit<T>(
         request: AuditRequest,
         action: &str,
-        result: &Result<T>,
+        result: &Result<Option<T>>,
         accepted: impl FnOnce(&T) -> Value,
     ) -> Result<()> {
         let record = match result {
-            Ok(value) => accepted(value),
-            Err(_) => serde_json::json!({"action":action,"outcome":"unknown"}),
+            Ok(Some(value)) => accepted(value),
+            Ok(None) | Err(_) => serde_json::json!({"action":action,"outcome":"unknown"}),
         };
         request.finish(record).await.map_err(|_| {
             refused(
@@ -2846,13 +3048,11 @@ impl Store {
         }
         if !cancelled && failure.is_none() {
             if let Some(next) = &detail.next {
-                enqueue(
-                    tx,
-                    &self.table,
-                    &JobKey::new(id, next).map_err(|_| DispatchError::Unavailable)?,
-                    due,
-                )
-                .await?;
+                let pure = matches!(
+                    definition.workflow.steps.get(next),
+                    Some(Step::Choose { .. } | Step::Finish { .. })
+                );
+                self.enqueue_step(tx, id, next, due, pure).await?;
                 if let Some((key, timeout_seconds, follows)) = &wait {
                     let timeout_seconds =
                         i32::try_from(*timeout_seconds).map_err(|_| DispatchError::Unavailable)?;
@@ -2865,18 +3065,6 @@ impl Store {
                     )
                     .await?;
                 }
-                let pure = matches!(
-                    definition.workflow.steps.get(next),
-                    Some(Step::Choose { .. } | Step::Finish { .. })
-                );
-                tx.execute(
-                    &format!(
-                        "UPDATE {}.jobs SET pure=$3 WHERE run_id=$1 AND step=$2",
-                        self.namespace
-                    ),
-                    &[&id, &next, &pure],
-                )
-                .await?;
                 if let Some(wait_step) = pending_wait.filter(|_| deferred_to_wait) {
                     if !self
                         .route_authored_cancel(tx, id, wait_step, &definition, true)
@@ -2932,25 +3120,11 @@ impl Store {
             )
             .await?;
         }
-        enqueue(
-            tx,
-            &self.table,
-            &JobKey::new(run, next.clone()).map_err(|_| DispatchError::Unavailable)?,
-            None,
-        )
-        .await?;
         let pure = matches!(
             definition.workflow.steps.get(next),
             Some(Step::Choose { .. } | Step::Finish { .. })
         );
-        tx.execute(
-            &format!(
-                "UPDATE {}.jobs SET pure=$3 WHERE run_id=$1 AND step=$2",
-                self.namespace
-            ),
-            &[&run, next, &pure],
-        )
-        .await?;
+        self.enqueue_step(tx, run, next, None, pure).await?;
         self.end_waits(tx, run, step, true).await?;
         Ok(true)
     }
@@ -3213,6 +3387,48 @@ impl Store {
         .await
         .map_err(unavailable)?;
         tx.commit().await.map_err(unavailable)
+    }
+}
+
+/// Build the exact `RunStatus` for a freshly admitted run without a trailing
+/// `SELECT` or snapshot decryption. Idempotent replays still read `status_owned`
+/// because the existing run may have progressed or recorded `terminal_output`.
+fn admitted_run_status(
+    run_id: Uuid,
+    definition: &Definition,
+    binding_digest: &str,
+    admitted_at: DateTime<Utc>,
+    deadline_at: DateTime<Utc>,
+    next_due_at: Option<DateTime<Utc>>,
+) -> RunStatus {
+    let step = definition.workflow.start.clone();
+    let step_label = definition
+        .workflow
+        .presentation
+        .steps
+        .get(&step)
+        .and_then(|metadata| metadata.get("label"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    RunStatus {
+        run_id,
+        workflow: definition.workflow.id.clone(),
+        workflow_revision: definition.digest.clone(),
+        binding_digest: binding_digest.to_owned(),
+        step,
+        step_label,
+        state: "running".to_owned(),
+        outcome: None,
+        output: None,
+        failure_code: None,
+        failure_path: None,
+        admitted_at,
+        deadline_at,
+        next_due_at,
+        uncertain: false,
+        restore_review_required: false,
+        cancel_requested: false,
+        authored_cancel_requested: false,
     }
 }
 
@@ -4402,5 +4618,110 @@ mod tests {
             300_000,
             "a hint beyond five minutes is bounded"
         );
+    }
+
+    #[test]
+    fn admitted_run_status_matches_fresh_insert_shape_and_step_label() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("workflow.yaml"),
+            r#"apiVersion: id.registrystack.org/formats/coordinator/project/v1
+kind: CoordinatorProject
+project:
+  id: fresh-status-check
+  version: "1"
+workflow:
+  deadlineSeconds: 3600
+  input:
+    type: object
+    additionalProperties: false
+  start: complete
+  outcomes:
+    done:
+      type: "null"
+  steps:
+    complete:
+      type: finish
+      label: Complete immediately
+      outcome: done
+"#,
+        )
+        .unwrap();
+        let definition = Definition::load(dir.path()).unwrap();
+        let snapshot = definition.snapshot().unwrap();
+        let run_id = Uuid::new_v4();
+        let admitted_at = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let deadline_at = DateTime::from_timestamp(1_800_003_600, 0).unwrap();
+        let status = admitted_run_status(
+            run_id,
+            &definition,
+            "sha256:binding",
+            admitted_at,
+            deadline_at,
+            Some(admitted_at),
+        );
+        assert_eq!(status.run_id, run_id);
+        assert_eq!(status.workflow, "fresh-status-check");
+        assert_eq!(status.workflow_revision, definition.digest);
+        assert_eq!(status.binding_digest, "sha256:binding");
+        assert_eq!(status.step, "complete");
+        assert_eq!(
+            status.step_label,
+            crate::definition::snapshot_step_label(&snapshot, "complete").unwrap()
+        );
+        assert_eq!(status.step_label.as_deref(), Some("Complete immediately"));
+        assert_eq!(status.state, "running");
+        assert_eq!(status.outcome, None);
+        assert_eq!(status.output, None);
+        assert_eq!(status.failure_code, None);
+        assert_eq!(status.failure_path, None);
+        assert_eq!(status.admitted_at, admitted_at);
+        assert_eq!(status.deadline_at, deadline_at);
+        assert_eq!(status.next_due_at, Some(admitted_at));
+        assert!(!status.uncertain);
+        assert!(!status.restore_review_required);
+        assert!(!status.cancel_requested);
+        assert!(!status.authored_cancel_requested);
+    }
+
+    #[test]
+    fn live_runs_predicate_matches_non_terminal_or_restore_review_truth_table() {
+        for state in [
+            "running",
+            "attention",
+            "finished",
+            "cancelled",
+            "cancelled-after-effect",
+            "expired",
+            "failed",
+        ] {
+            for delivered_current in [false, true] {
+                for active_or_uncertain_job in [false, true] {
+                    for restore_review in [false, true] {
+                        let terminal = (matches!(
+                            state,
+                            "finished" | "cancelled" | "cancelled-after-effect" | "expired"
+                        ) || (state == "failed" && delivered_current))
+                            && !active_or_uncertain_job;
+                        let original = !terminal || restore_review;
+                        let rewritten = restore_review
+                            || !matches!(
+                                state,
+                                "finished"
+                                    | "cancelled"
+                                    | "cancelled-after-effect"
+                                    | "expired"
+                                    | "failed"
+                            )
+                            || (state == "failed" && !delivered_current)
+                            || active_or_uncertain_job;
+                        assert_eq!(
+                            rewritten, original,
+                            "mismatch for state={state} delivered={delivered_current} active={active_or_uncertain_job} restore={restore_review}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
