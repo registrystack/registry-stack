@@ -1361,9 +1361,12 @@ async fn run_credential_status_command(
             },
             Some(audit),
         ) => {
+            let mapped_requirements =
+                registry_evidence::status_source_changes::mapped_requirements(&bundle.config);
             let request = ReconcileRequest {
                 mapping: &mapping,
                 mapping_version,
+                mapped_requirements: &mapped_requirements,
                 extract: &extract,
                 accept_guard,
             };
