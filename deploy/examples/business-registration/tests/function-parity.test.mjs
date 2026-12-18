@@ -86,7 +86,7 @@ before(async () => {
   const { functionHostAuthorizer, startFunctionHost } = await import(new URL('host.mjs', preview).href)
   const { previewPolicy, startPreviewGateway } = await import(new URL('gateway.mjs', preview).href)
   const { createCallPasses } = await import(new URL('call-pass.mjs', preview).href)
-  const { manifestFunctionLimits, machineFunctions, functionProducts } = await import(new URL('config.mjs', preview).href)
+  const { manifestFunctionLimits, machineFunctions } = await import(new URL('config.mjs', preview).href)
   const functionLimits = manifestFunctionLimits(manifest.preview, manifest.functions)
   const limit = 16 + Object.values(functionLimits).reduce((sum, limits) => sum + limits.concurrency.perCaller, 0)
   const passes = createCallPasses({ limit })
@@ -120,12 +120,13 @@ before(async () => {
     functionLimits,
     functionTimeouts: timeouts,
   })
+  // The gateway takes each page call's pass and call headers from Session's check, here the
+  // stand-in's, which mints the pass the functions door works on.
   gateway = await startPreviewGateway({
-    port: 0, productId: manifest.product.id, profile: manifest.product.profile, breg: breg.origin,
-    authorization: async () => credential, application: development.origin, functionKey: hostKey,
+    port: 0, productId: manifest.product.id, breg: breg.origin, application: development.origin, functionKey: hostKey,
     publicDirectory: join(devBundle, manifest.staticOutput), preview: manifest.preview,
-    declarationDigest: manifest.declarationDigest,
-    passes, functionProducts: functionProducts(manifest), functionLimits, functionTimeouts: timeouts, person: signedIn,
+    declarationDigest: manifest.declarationDigest, passes, functionLimits, functionTimeouts: timeouts,
+    session: devSession.gatewaySession(),
   })
   assert.deepEqual(JSON.parse(await readFile(join(bundle, 'manifest.json'), 'utf8')).preview.coordinatorFunctions, ['digest-application'])
 })

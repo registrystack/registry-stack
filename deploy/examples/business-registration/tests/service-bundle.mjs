@@ -552,8 +552,30 @@ export async function startSession({ manifest, breg, credential, person, passes 
     return rawHttpRequest(url, { method, headers: Object.fromEntries(sent), body })
   }
 
+  // Session's local check, as rstack dev's gateway asks it: the signed-in person is the page's
+  // one actor, and each page function call it admits carries the call headers prepareCall sets,
+  // with a pass from this stand-in's store. A pass the gateway gives back ends here.
+  function gatewaySession() {
+    const callHeader = name => wire.isCallHeader(name) || name === 'traceparent'
+    return {
+      async actor() { return { kind: 'actor', actor: person.signInKind } },
+      async check({ target }) {
+        const name = /^\/api\/functions\/([a-z][a-z0-9_-]*)(?:[/?]|$)/u.exec(target)?.[1]
+        if (name === undefined) return { kind: 'allow', headers: new Headers() }
+        return { kind: 'allow', headers: new Headers([...prepareCall(name, {})].filter(([header]) => callHeader(header))) }
+      },
+      callActor: () => person.signInKind,
+      // prepareCall already gives a stream with product calls its whole pass.
+      extendStreamPass() {},
+      async release(pass) {
+        if (typeof pass === 'string' && store.find(pass) !== undefined) store.end(pass)
+        return true
+      },
+    }
+  }
+
   return {
-    productsUrl: new URL(door.origin).host, passes: store, refusals, prepareCall, call, rawCall,
+    productsUrl: new URL(door.origin).host, passes: store, refusals, prepareCall, call, rawCall, gatewaySession,
     close: async () => {
       await settled()
       await door.close()
