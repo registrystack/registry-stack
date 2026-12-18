@@ -296,7 +296,7 @@ pub struct SourceChanges {
         feature = "schema",
         schemars(extend("minProperties" = 1, "maxProperties" = 64))
     )]
-    pub status_values: BTreeMap<String, SourceStatus>,
+    pub status_values: BTreeMap<ExternalId, SourceStatus>,
     /// The reconciliation guard, in percent of live entries. Defaults to 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maximum_change_percent: Option<BoundedU32<1, 100>>,
@@ -1358,9 +1358,11 @@ fn validate_project_without_id_collisions(project: &EvidenceProject) -> Vec<Find
                         "credential-status-source-values",
                         "sourceChanges.statusValues must name between 1 and 64 source values",
                     );
-                } else if mapping.status_values.keys().any(|value| {
-                    value.is_empty() || value.len() > 256 || value.chars().any(char::is_control)
-                }) {
+                } else if mapping
+                    .status_values
+                    .keys()
+                    .any(|value| value.as_str().len() > 256)
+                {
                     push(
                         at.clone().key("statusValues"),
                         "credential-status-source-values",

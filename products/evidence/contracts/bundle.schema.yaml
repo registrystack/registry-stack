@@ -522,6 +522,8 @@ $defs:
         type: object
         minProperties: 1
         maxProperties: 16
+        propertyNames:
+          $ref: '#/$defs/LocalId'
         additionalProperties:
           $ref: '#/$defs/source-identifier'
       statusField:
@@ -537,9 +539,8 @@ $defs:
         minProperties: 1
         maxProperties: 64
         propertyNames:
-          minLength: 1
+          $ref: '#/$defs/ExternalId'
           maxLength: 256
-          pattern: "^[^\\u0000-\\u001F\\u007F-\\u009F]+$"
         additionalProperties:
           enum: [valid, suspended, revoked]
       maximumChangePercent:
