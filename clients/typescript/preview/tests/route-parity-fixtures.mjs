@@ -39,6 +39,19 @@ export const deployments = {
       },
     },
   },
+  // The page reads release headers; the publisher function has only a machine
+  // caller, so it has no page route.
+  'dhis2-publisher': {
+    selected: 'births',
+    modules: [
+      { id: 'births', product: 'breg', prefix: '/registry/births/', rewrite: '/' },
+    ],
+    upstreams: {
+      births: {
+        GET: ['/v1/statistics/births/releases'],
+      },
+    },
+  },
   'medical-renewal': {
     selected: 'licences',
     functions: { renew: { method: 'POST', callerModules: ['licences'] } },
