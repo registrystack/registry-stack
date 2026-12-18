@@ -192,7 +192,9 @@ pub use batch::{
     SD_JWT_VC_BATCH_SCHEMA_V1,
 };
 pub use client::{
-    EvidenceClient, NonVerifyingEvidenceClient, RawEvidenceResponse, VerifiedEvidence,
+    EvidenceClient, NonVerifyingEvidenceClient, PendingReinstatement, PendingReinstatementPage,
+    RawEvidenceResponse, StatusChangeReport, StatusEntryChange, VerifiedEvidence,
+    MAXIMUM_IDEMPOTENCY_KEY_BYTES, MAXIMUM_PENDING_PAGE_SIZE,
 };
 pub use config::{
     EvidenceClientConfig, DEFAULT_ATTEMPT_TIMEOUT, DEFAULT_CONNECT_TIMEOUT,

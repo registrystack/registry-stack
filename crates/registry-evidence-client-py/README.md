@@ -173,7 +173,10 @@ Which bound applies depends on the call. `maximum_response_bytes` bounds the
 signed response body that `send()` and `request_and_verify()` read, and its
 default follows what the verifier will accept as a signed response.
 `max_metadata_bytes` bounds the documents `discover()` and `fetch_jwks()` read,
-neither of which is signed or verified. Tightening one does not tighten the
+neither of which is signed or verified, and the credential status operator
+answers (`pending_reinstatements()`, `suspend_status_entry()`,
+`revoke_status_entry()`, `reinstate_status_entry()`), which send once under the
+caller's idempotency key. Tightening one does not tighten the
 other. The retired `max_response_bytes` spelling is refused. Passing `None`
 for a typed optional constructor argument has the same effect as omitting it.
 `attempt_timeout_seconds` bounds one outbound attempt, including its body, and

@@ -82,6 +82,31 @@ export declare class EvidenceClient {
    */
   fetchJwks(): Promise<any>
   /**
+   * Read one page of the deployment's pending reinstatements: suspended
+   * entries whose source now says valid. Operator tooling only: the
+   * deployment answers only a caller its operator admission admits.
+   * `cursor` is a previous page's `nextCursor`; `limit` is 1 to 100.
+   * Sent once.
+   */
+  pendingReinstatements(cursor?: string, limit?: number): Promise<any>
+  /**
+   * Suspend one status entry under the caller's idempotency key. The
+   * binding never generates a key and never resends.
+   */
+  suspendStatusEntry(idempotencyKey: string, change: { entry: string; caseReference: string; reason: string }): Promise<any>
+  /**
+   * Revoke one status entry under the caller's idempotency key.
+   * Revocation is final. The binding never generates a key and never
+   * resends.
+   */
+  revokeStatusEntry(idempotencyKey: string, change: { entry: string; caseReference: string; reason: string }): Promise<any>
+  /**
+   * Move one suspended status entry back to valid under the caller's
+   * idempotency key; this also approves a pending reinstatement. The
+   * binding never generates a key and never resends.
+   */
+  reinstateStatusEntry(idempotencyKey: string, change: { entry: string; caseReference: string; reason: string }): Promise<any>
+  /**
    * Refresh the profile's public metadata under the core client's bounded,
    * single-flight cache policy. It never substitutes a response-time key
    * refresh for the key snapshot closed before a request.

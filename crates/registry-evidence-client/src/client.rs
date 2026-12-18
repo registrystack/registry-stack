@@ -71,6 +71,13 @@ use crate::{
 use registry_platform_crypto::PrivateJwk;
 
 /// Path of the Evidence request endpoint.
+mod operator;
+
+pub use operator::{
+    PendingReinstatement, PendingReinstatementPage, StatusChangeReport, StatusEntryChange,
+    MAXIMUM_IDEMPOTENCY_KEY_BYTES, MAXIMUM_PENDING_PAGE_SIZE,
+};
+
 const EVIDENCE_PATH: &str = "v1/evidence";
 /// Path of the ordered multi-subject Evidence request-batch endpoint.
 const EVIDENCE_BATCH_PATH: &str = "v1/evidence/batch";

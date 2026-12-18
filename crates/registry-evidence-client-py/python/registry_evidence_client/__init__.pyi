@@ -74,6 +74,38 @@ PresentedCredential = TypedDict(
     },
 )
 
+# One credential status change for the operator routes: one entry as
+# `<list-id>/<index>`, never a selector value.
+StatusEntryChange = TypedDict(
+    "StatusEntryChange", {"entry": str, "caseReference": str, "reason": str}
+)
+
+# What a credential status change did. A refused entry raises instead.
+StatusChangeReport = TypedDict(
+    "StatusChangeReport",
+    {
+        "action": Literal["suspend", "revoke", "reinstate"],
+        "matched": int,
+        "changed": int,
+        "unchanged": int,
+        "refused": Mapping[str, int],
+    },
+)
+
+PendingReinstatement = TypedDict(
+    "PendingReinstatement",
+    {"entry": str, "requirement": str, "sourceRevision": int, "observedAt": str},
+)
+
+# `nextCursor` is absent on the last page.
+PendingReinstatementPage = TypedDict(
+    "PendingReinstatementPage",
+    {
+        "items": Sequence[PendingReinstatement],
+        "nextCursor": NotRequired[str],
+    },
+)
+
 SubjectRequest = TypedDict(
     "SubjectRequest", {"role": str, "lookup": str}
 )
@@ -511,6 +543,18 @@ class EvidenceClient:
     ) -> PreparedEvidenceRequestBatch: ...
     def discover(self) -> Any: ...
     def fetch_jwks(self) -> Any: ...
+    def pending_reinstatements(
+        self, cursor: Optional[str] = ..., limit: Optional[int] = ...
+    ) -> PendingReinstatementPage: ...
+    def suspend_status_entry(
+        self, idempotency_key: str, change: StatusEntryChange
+    ) -> StatusChangeReport: ...
+    def revoke_status_entry(
+        self, idempotency_key: str, change: StatusEntryChange
+    ) -> StatusChangeReport: ...
+    def reinstate_status_entry(
+        self, idempotency_key: str, change: StatusEntryChange
+    ) -> StatusChangeReport: ...
     def send(self, prepared: PreparedEvidenceRequest) -> RawEvidenceResponse: ...
     def send_batch(
         self, prepared: PreparedEvidenceRequestBatch

@@ -18,6 +18,8 @@ fn facade_keeps_every_product_under_its_own_module() {
     assert!(names::<scheduling::ProblemCode>().contains("registry_scheduling_core"));
     assert!(names::<discovery::DiscoveryClient>().contains("registry_discovery_client"));
     assert!(names::<evidence::EvidenceClient>().contains("registry_evidence_client"));
+    assert!(names::<evidence::StatusEntryChange>().contains("registry_evidence_client"));
+    assert!(names::<evidence::PendingReinstatementPage>().contains("registry_evidence_client"));
     assert!(names::<record::RegistryRecord>().contains("registry_record"));
     assert!(names::<auth::BearerToken>().contains("registry_platform_httputil"));
 }
