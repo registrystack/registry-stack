@@ -13,8 +13,9 @@ use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use registry_platform_dispatch::postgres::{
-    DispatchConfig, DispatchOutcome, DispatchTransport, Dispatcher, Fence, JobKey, JobTable,
-    LeasedJob, LeasedReadError, SelectSql,
+    ClaimMaintenance, DispatchConfig, DispatchOutcome, DispatchTransport, Dispatcher, Fence,
+    JobKey, JobTable, LeasedJob, LeasedReadError, MaintenanceCadence, SelectSql,
+    DEFAULT_MAINTENANCE_INTERVAL,
 };
 use registry_platform_dispatch::{
     remaining_attempt_budget, DispatchError, FailureCode, SendOutcome, Sent,
@@ -267,10 +268,18 @@ impl<S: DeliverySeams> DeliveryService<S> {
     /// finalization; an uncertain apply leaves the lease for expiry
     /// recovery rather than recording a disposition.
     pub async fn deliver_once(&self) -> Result<DeliveryOutcome, DeliveryError> {
+        self.deliver_once_with_maintenance(ClaimMaintenance::Run)
+            .await
+    }
+
+    async fn deliver_once_with_maintenance(
+        &self,
+        maintenance: ClaimMaintenance,
+    ) -> Result<DeliveryOutcome, DeliveryError> {
         self.load_dead_letter_reason_capability().await?;
         match self
             .dispatcher
-            .dispatch_once(&HookTransport { service: self })
+            .dispatch_once_with_maintenance(&HookTransport { service: self }, maintenance)
             .await?
         {
             DispatchOutcome::Idle => Ok(DeliveryOutcome::Idle),
@@ -1090,22 +1099,47 @@ impl<S: DeliverySeams> DeliveryService<S> {
 }
 
 /// The post-commit delivery loop: claim, send, finalize, until shutdown.
+///
+/// Lapsed-lease recovery and payload-expiry sweeps run on the first tick and
+/// then at most once per maintenance interval (defaulting to
+/// [`DEFAULT_MAINTENANCE_INTERVAL`]).
 pub struct DeliveryWorker<S: DeliverySeams> {
     service: DeliveryService<S>,
+    maintenance_interval: Duration,
 }
 
 impl<S: DeliverySeams> DeliveryWorker<S> {
     #[must_use]
     pub fn new(service: DeliveryService<S>) -> Self {
-        Self { service }
+        Self {
+            service,
+            maintenance_interval: DEFAULT_MAINTENANCE_INTERVAL,
+        }
+    }
+
+    /// Override the minimum interval between lapsed-lease recovery and
+    /// payload-expiry sweeps. The default is [`DEFAULT_MAINTENANCE_INTERVAL`].
+    /// Passing [`Duration::ZERO`] runs maintenance on every claim.
+    #[must_use]
+    pub fn with_maintenance_interval(mut self, interval: Duration) -> Self {
+        self.maintenance_interval = interval;
+        self
+    }
+
+    /// The minimum interval between maintenance runs in this worker's loop.
+    #[must_use]
+    pub fn maintenance_interval(&self) -> Duration {
+        self.maintenance_interval
     }
 
     /// Run until the shutdown watch closes or carries `true`.
     pub async fn run(self, shutdown: watch::Receiver<bool>) {
         let service = self.service;
+        let maintenance = MaintenanceCadence::new(self.maintenance_interval);
         run_poll_loop(
             shutdown,
-            || service.deliver_once(),
+            maintenance,
+            |mode| service.deliver_once_with_maintenance(mode),
             || service.seams().iteration_succeeded(),
             || {
                 service
@@ -1119,18 +1153,19 @@ impl<S: DeliverySeams> DeliveryWorker<S> {
 
 async fn run_poll_loop<F, Fut>(
     mut shutdown: watch::Receiver<bool>,
+    maintenance: MaintenanceCadence,
     mut deliver_once: F,
     mut on_success: impl FnMut(),
     mut on_failure: impl FnMut(),
 ) where
-    F: FnMut() -> Fut,
+    F: FnMut(ClaimMaintenance) -> Fut,
     Fut: std::future::Future<Output = Result<DeliveryOutcome, DeliveryError>>,
 {
     loop {
         if *shutdown.borrow() {
             return;
         }
-        let should_sleep = match deliver_once().await {
+        let should_sleep = match deliver_once(maintenance.next_claim()).await {
             Ok(outcome) => {
                 on_success();
                 outcome == DeliveryOutcome::Idle
@@ -2482,7 +2517,8 @@ mod tests {
         let failures_ref = Arc::clone(&failures);
         run_poll_loop(
             shutdown_rx,
-            || {
+            MaintenanceCadence::new(DEFAULT_MAINTENANCE_INTERVAL),
+            |_maintenance| {
                 let outcome = outcomes_ref
                     .lock()
                     .expect("outcomes lock")
@@ -2515,6 +2551,104 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn worker_loop_runs_maintenance_on_first_tick_skips_until_interval_and_reruns() {
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        // Slightly longer than two WORKER_POLL_INTERVAL sleeps (200ms) so at
+        // least one idle sleep tick occurs before maintenance reruns, and the
+        // following idle sleep tick reaches the interval.
+        let maintenance_interval = WORKER_POLL_INTERVAL * 2 + Duration::from_millis(50);
+        let outcomes = Arc::new(Mutex::new(std::collections::VecDeque::from([
+            Ok(DeliveryOutcome::Delivered),
+            Ok(DeliveryOutcome::Delivered),
+            Ok(DeliveryOutcome::Idle),
+            Ok(DeliveryOutcome::Idle),
+            Ok(DeliveryOutcome::Idle),
+            Ok(DeliveryOutcome::Delivered),
+            Ok(DeliveryOutcome::Idle),
+        ])));
+        let recorded_ref = Arc::clone(&recorded);
+        let outcomes_ref = Arc::clone(&outcomes);
+        run_poll_loop(
+            shutdown_rx,
+            MaintenanceCadence::new(maintenance_interval),
+            move |mode| {
+                recorded_ref.lock().expect("recorded lock").push(mode);
+                let mut queue = outcomes_ref.lock().expect("outcomes lock");
+                let outcome = queue.pop_front().unwrap_or(Ok(DeliveryOutcome::Idle));
+                let done = queue.is_empty();
+                let tx = shutdown_tx.clone();
+                async move {
+                    if done {
+                        let _ = tx.send(true);
+                    }
+                    outcome
+                }
+            },
+            || {},
+            || {},
+        )
+        .await;
+
+        let modes = recorded.lock().expect("recorded lock");
+        // Tick 0 (t=0ms, Delivered): Run
+        // Tick 1 (t=0ms, Delivered): Skip (back-to-back drain)
+        // Tick 2 (t=0ms, Idle): Skip -> sleeps 100ms
+        // Tick 3 (t~100ms, Idle): Skip -> sleeps 100ms
+        // Tick 4 (t~200ms, Idle): Skip -> sleeps 100ms
+        // Tick 5 (t~300ms >= 250ms, Delivered): Run (back-to-back next)
+        // Tick 6 (t~300ms, Idle): Skip
+        assert_eq!(modes.len(), 7);
+        assert_eq!(modes[0], ClaimMaintenance::Run);
+        assert_eq!(modes[1], ClaimMaintenance::Skip);
+        assert_eq!(modes[2], ClaimMaintenance::Skip);
+        assert!(
+            modes[1..5].contains(&ClaimMaintenance::Skip),
+            "ticks within the maintenance interval skip maintenance: {modes:?}"
+        );
+        // Under heavy local CPU load an idle sleep can occasionally overshoot
+        // 250ms by tick 4; either way at least ticks 1..=2 skip and exactly
+        // one rerun happens once the interval elapses, followed by a Skip.
+        let run_positions: Vec<usize> = modes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| (*m == ClaimMaintenance::Run).then_some(i))
+            .collect();
+        assert_eq!(
+            run_positions.len(),
+            2,
+            "maintenance runs once at start and once after the interval elapses: {modes:?}"
+        );
+        assert_eq!(run_positions[0], 0);
+        assert!(
+            run_positions[1] >= 3 && run_positions[1] <= 5,
+            "second maintenance run occurs after idle sleep crosses the interval: {modes:?}"
+        );
+        assert_eq!(
+            modes[run_positions[1] + 1],
+            ClaimMaintenance::Skip,
+            "tick immediately after the second maintenance run skips maintenance: {modes:?}"
+        );
+    }
+
+    #[test]
+    fn delivery_worker_defaults_to_shared_maintenance_interval_and_allows_override() {
+        let service = DeliveryService::new(
+            RefusingSeams {
+                events: Arc::new(Mutex::new(Vec::new())),
+            },
+            DeliveryConfig {
+                schema: "hooks_delivery_interval_test".to_owned(),
+                delivery_source: "urn:registrystack:test:instance:hooks-delivery".to_owned(),
+            },
+        );
+        let worker = DeliveryWorker::new(service);
+        assert_eq!(worker.maintenance_interval(), DEFAULT_MAINTENANCE_INTERVAL);
+        let custom = worker.with_maintenance_interval(Duration::from_secs(5));
+        assert_eq!(custom.maintenance_interval(), Duration::from_secs(5));
+    }
+
+    #[tokio::test]
     async fn worker_loop_sleeps_poll_interval_after_idle_and_error() {
         for first_outcome in [Ok(DeliveryOutcome::Idle), Err(DeliveryError::Unavailable)] {
             let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -2525,7 +2659,8 @@ mod tests {
             let second_ref = Arc::clone(&second_call);
             let handle = tokio::spawn(run_poll_loop(
                 shutdown_rx,
-                move || {
+                MaintenanceCadence::new(DEFAULT_MAINTENANCE_INTERVAL),
+                move |_maintenance| {
                     let index = calls_ref.fetch_add(1, Ordering::SeqCst);
                     let second = Arc::clone(&second_ref);
                     async move {

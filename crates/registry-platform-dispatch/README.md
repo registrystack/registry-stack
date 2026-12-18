@@ -53,10 +53,14 @@ The opt-in `postgres` feature adds the lease machine in `postgres`:
   recovery, and operator transitions also retain the ordinary check.
   Completion retains the same lease
   CAS, relational writes, audit ordering, and commit-fate recovery.
-- `Dispatcher` runs every transition. A claim recovers one lapsed lease,
+- `Dispatcher` runs every transition. A direct `claim` recovers one lapsed lease,
   expires one job past its expiry, then leases the next due job with
   `FOR UPDATE SKIP LOCKED`, accepts the attempt request before commit, and
-  commits the lease before the transport runs. A lease lasts the captured attempt timeout plus
+  commits the lease before the transport runs. `claim_with_maintenance` and
+  `dispatch_once_with_maintenance` accept `ClaimMaintenance::Skip` so tight
+  worker loops can skip lapsed-lease recovery and expiry sweeps between
+  periodic maintenance runs while still expiring any due job whose own
+  captured policy has expired. A lease lasts the captured attempt timeout plus
   `LEASE_FINALIZATION_ALLOWANCE` (5 seconds). Every later write carries the
   lease's `Fence` (key, generation, attempt, and lease token), so a worker that
   lost its lease matches no row. A lapsed lease is decided by the job's
@@ -65,8 +69,12 @@ The opt-in `postgres` feature adds the lease machine in `postgres`:
   generation and attempt zero, so a product that puts the generation in its
   idempotency key sends the replay under a new key. `cancel` withdraws a job
   no worker has claimed; a claim and a cancel of the same job never both win.
-- `DispatchWorker` runs `dispatch_once` on a bounded number of lanes until no
-  job is due, then polls, until shutdown is signalled.
+- `DispatchWorker` runs `dispatch_once_with_maintenance` on a bounded number of
+  lanes until no job is due, then polls, until shutdown is signalled. A shared
+  `MaintenanceCadence` (defaulting to `DEFAULT_MAINTENANCE_INTERVAL`, 2 seconds,
+  overridable with `with_maintenance_interval`) runs lapsed-lease recovery and
+  expiry sweeps on the first claim and then at most once per interval across
+  all lanes.
 
 Quarantine is a consumer opt-in. By default a row whose lease recovery,
 expiry, or claim decoding fails fails the whole claim, and because the claim

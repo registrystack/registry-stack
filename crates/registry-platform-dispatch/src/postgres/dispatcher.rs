@@ -70,6 +70,20 @@ pub enum DispatchOutcome {
     Expired,
 }
 
+/// Whether a claim transaction also runs lapsed-lease recovery and the
+/// undispatched-job expiry sweep before selecting a due job.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+pub enum ClaimMaintenance {
+    /// Recover at most one lapsed lease and expire at most one undispatched
+    /// job before selecting a due job.
+    #[default]
+    Run,
+    /// Select only the next due job, skipping the lapsed-lease recovery and
+    /// expiry-sweep queries. A due job whose own captured policy has expired
+    /// is still expired here rather than leased.
+    Skip,
+}
+
 /// What one claim did.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Claim<J> {
@@ -318,7 +332,30 @@ impl<S: DispatchStore> Dispatcher<S> {
     where
         T: DispatchTransport<Job = S::Job, Detail = S::Detail> + ?Sized,
     {
-        let job = match self.claim().await? {
+        self.dispatch_once_with_maintenance(transport, ClaimMaintenance::Run)
+            .await
+    }
+
+    /// Claim, send, and finish at most one due job, controlling whether the
+    /// claim transaction runs lapsed-lease recovery and the expiry sweep.
+    ///
+    /// Workers that poll or drain on a tight loop pass [`ClaimMaintenance::Skip`]
+    /// between periodic maintenance runs so recovery and expiry scans stay off
+    /// the hot claim path.
+    ///
+    /// # Errors
+    ///
+    /// [`DispatchError::Unavailable`] when the claim, the send, or the
+    /// finish fails.
+    pub async fn dispatch_once_with_maintenance<T>(
+        &self,
+        transport: &T,
+        maintenance: ClaimMaintenance,
+    ) -> Result<DispatchOutcome, DispatchError>
+    where
+        T: DispatchTransport<Job = S::Job, Detail = S::Detail> + ?Sized,
+    {
+        let job = match self.claim_with_maintenance(maintenance).await? {
             Claim::Idle => return Ok(DispatchOutcome::Idle),
             Claim::Expired => return Ok(DispatchOutcome::Expired),
             Claim::Leased(job) => job,
@@ -331,7 +368,7 @@ impl<S: DispatchStore> Dispatcher<S> {
     ///
     /// The claim transaction first recovers at most one lapsed lease and
     /// expires at most one undispatched job, so both make progress on every
-    /// poll. A due job whose captured policy has expired is expired here,
+    /// direct call. A due job whose captured policy has expired is expired here,
     /// whatever the consumer's claim selection says, and is never leased. A
     /// leased job is committed as leased: the caller may send it.
     ///
@@ -346,18 +383,43 @@ impl<S: DispatchStore> Dispatcher<S> {
     /// [`DispatchError::Unavailable`] on any refusal. Refusals an operator
     /// must see are reported through [`DispatchStore::operational_event`].
     pub async fn claim(&self) -> Result<Claim<S::Job>, DispatchError> {
+        self.claim_with_maintenance(ClaimMaintenance::Run).await
+    }
+
+    /// Lease at most one due job and commit its attempt audit, running
+    /// lapsed-lease recovery and the expiry sweep only when `maintenance` is
+    /// [`ClaimMaintenance::Run`].
+    ///
+    /// A due job whose captured policy has expired is still expired here rather
+    /// than leased even when `maintenance` is [`ClaimMaintenance::Skip`].
+    ///
+    /// # Errors
+    ///
+    /// [`DispatchError::Unavailable`] on any refusal. Refusals an operator
+    /// must see are reported through [`DispatchStore::operational_event`].
+    pub async fn claim_with_maintenance(
+        &self,
+        maintenance: ClaimMaintenance,
+    ) -> Result<Claim<S::Job>, DispatchError> {
         let context = self.inner.store.capture_context();
         let dispatcher = self.clone();
-        tokio::spawn(async move { dispatcher.claim_owned(&context).await })
+        tokio::spawn(async move { dispatcher.claim_owned(&context, maintenance).await })
             .await
             .map_err(|_| DispatchError::Unavailable)?
     }
 
-    async fn claim_owned(&self, context: &S::Context) -> Result<Claim<S::Job>, DispatchError> {
+    async fn claim_owned(
+        &self,
+        context: &S::Context,
+        mut maintenance: ClaimMaintenance,
+    ) -> Result<Claim<S::Job>, DispatchError> {
         loop {
-            if let Some(claim) = self.claim_in_transaction(context).await? {
+            if let Some(claim) = self.claim_in_transaction(context, maintenance).await? {
                 return Ok(claim);
             }
+            // Recovery and expiry already ran and committed on the first
+            // transaction before the due row was quarantined.
+            maintenance = ClaimMaintenance::Skip;
         }
     }
 
@@ -366,6 +428,7 @@ impl<S: DispatchStore> Dispatcher<S> {
     async fn claim_in_transaction(
         &self,
         context: &S::Context,
+        maintenance: ClaimMaintenance,
     ) -> Result<Option<Claim<S::Job>>, DispatchError> {
         let store = &self.inner.store;
         let mut client = store.connection().await?;
@@ -375,10 +438,12 @@ impl<S: DispatchStore> Dispatcher<S> {
             return Err(DispatchError::Unavailable);
         }
         let mut committed = Committed::default();
-        self.recover_lapsed_lease(&transaction, &mut committed, context)
-            .await?;
-        self.expire_one(&transaction, &mut committed, context)
-            .await?;
+        if maintenance == ClaimMaintenance::Run {
+            self.recover_lapsed_lease(&transaction, &mut committed, context)
+                .await?;
+            self.expire_one(&transaction, &mut committed, context)
+                .await?;
+        }
         let row = transaction
             .query_opt(&self.inner.statements.claim, &[])
             .await
@@ -2035,7 +2100,12 @@ fn render_statements(table: &JobTable, sql: &DispatchSql) -> Result<Statements, 
 
 #[cfg(test)]
 mod tests {
-    use super::{render_statements, DispatchSql, JobTable, SelectSql};
+    use super::{render_statements, ClaimMaintenance, DispatchSql, JobTable, SelectSql};
+
+    #[test]
+    fn claim_maintenance_defaults_to_run() {
+        assert_eq!(ClaimMaintenance::default(), ClaimMaintenance::Run);
+    }
 
     #[test]
     fn claim_and_lease_statements_return_transaction_timestamps_inline() {

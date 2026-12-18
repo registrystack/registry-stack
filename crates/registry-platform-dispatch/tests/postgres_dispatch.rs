@@ -20,12 +20,12 @@ use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use registry_platform_dispatch::postgres::{
-    cancel_unattempted, enqueue, AttemptAudit, CancelOutcome, Claim, ClaimRefusal, Columns,
-    Decoded, DispatchConfig, DispatchConnection, DispatchEvent, DispatchOutcome, DispatchSql,
-    DispatchStore, DispatchTransport, DispatchWorker, Dispatcher, ExpirySql, JobKey, JobState,
-    JobTable, LeasedJob, Quarantine, QuarantineAudit, QuarantineDisposition, QuarantineReason,
-    ReplayAudit, ReplayOutcome, SelectSql, TargetAction, TransitionAudit, TransitionCode,
-    TransitionOutcome, WorkerConfig,
+    cancel_unattempted, enqueue, AttemptAudit, CancelOutcome, Claim, ClaimMaintenance,
+    ClaimRefusal, Columns, Decoded, DispatchConfig, DispatchConnection, DispatchEvent,
+    DispatchOutcome, DispatchSql, DispatchStore, DispatchTransport, DispatchWorker, Dispatcher,
+    ExpirySql, JobKey, JobState, JobTable, LeasedJob, Quarantine, QuarantineAudit,
+    QuarantineDisposition, QuarantineReason, ReplayAudit, ReplayOutcome, SelectSql, TargetAction,
+    TransitionAudit, TransitionCode, TransitionOutcome, WorkerConfig,
 };
 use registry_platform_dispatch::{
     idempotency_key, AttemptTimeoutBound, Backoff, DispatchError, FailureCode, Jitter, JobPolicy,
@@ -3965,4 +3965,80 @@ async fn the_shape_check_refuses_a_lease_without_an_expiry() {
         "leased",
         "the refused write leaves the live lease in place"
     );
+}
+
+#[tokio::test]
+async fn claim_with_maintenance_skip_defers_recovery_and_expiry_while_direct_claim_runs_them() {
+    let harness = harness().await;
+    let dispatcher = dispatcher(&harness);
+
+    let lapsed_key = enqueue_message(&harness, &Message::default()).await;
+    let leased = dispatcher.claim().await.unwrap().leased().unwrap();
+    assert_eq!(leased.key, lapsed_key);
+    lapse_lease(&harness, &lapsed_key).await;
+
+    let expired_key = enqueue_message(
+        &harness,
+        &Message {
+            expires_in_ms: -1_000,
+            ..Message::default()
+        },
+    )
+    .await;
+    let due_key = enqueue_message(&harness, &Message::default()).await;
+
+    // Skipping maintenance claims the due job without running recovery or expiry sweeps.
+    let claimed = dispatcher
+        .claim_with_maintenance(ClaimMaintenance::Skip)
+        .await
+        .unwrap()
+        .leased()
+        .expect("due job is leased when maintenance is skipped");
+    assert_eq!(claimed.key, due_key);
+    assert_eq!(
+        state_row(&harness, &lapsed_key).await.state,
+        "leased",
+        "lapsed lease stays leased while maintenance is skipped"
+    );
+    assert_eq!(
+        state_row(&harness, &expired_key).await.state,
+        "pending",
+        "undispatched expired job stays pending while maintenance is skipped"
+    );
+
+    // Direct claim() defaults to ClaimMaintenance::Run and sweeps both.
+    assert!(matches!(dispatcher.claim().await.unwrap(), Claim::Idle));
+    assert_eq!(
+        state_row(&harness, &lapsed_key).await.state,
+        "unknown",
+        "direct claim recovers the lapsed lease"
+    );
+    assert_eq!(
+        state_row(&harness, &expired_key).await.state,
+        "expired",
+        "direct claim expires the undispatched expired job"
+    );
+
+    // A due job whose own policy has expired is still expired inline even when
+    // maintenance is skipped.
+    let inline_expired = enqueue_message(
+        &harness,
+        &Message {
+            expires_in_ms: -1_000,
+            ..Message::default()
+        },
+    )
+    .await;
+    let unguarded = unguarded_dispatcher(&harness);
+    assert!(
+        matches!(
+            unguarded
+                .claim_with_maintenance(ClaimMaintenance::Skip)
+                .await
+                .unwrap(),
+            Claim::Expired
+        ),
+        "due job past its own policy expiry is still expired inline"
+    );
+    assert_eq!(state_row(&harness, &inline_expired).await.state, "expired");
 }
