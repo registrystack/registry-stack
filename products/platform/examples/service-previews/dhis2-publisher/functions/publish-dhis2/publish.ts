@@ -377,9 +377,10 @@ export async function publish(request: Request, ctx: Context, dependencies: Depe
   const lease = await runs.put('lease', { callId: ctx.callId }, { ifAbsent: true, ttl: leaseSeconds })
   if (lease === null) return answer(409, { status: 'busy', periods: [] })
   try {
-    const client = new Dhis2Client(origin, ctx.secrets['dhis2-token'] ?? '', dependencies.fetch, ctx.signal)
     let run: Run
     try {
+      // A missing token is the owner's to fix, like any other refused setting.
+      const client = new Dhis2Client(origin, ctx.secrets['dhis2-token'] ?? '', dependencies.fetch, ctx.signal)
       const [version, user, dataSet] = await Promise.all([client.version(), client.username(), client.dataSet(mapping.recipient.dataSet)])
       checkTarget(mapping, version, dataSet)
       run = new Run(ctx, mapping, client, user)
