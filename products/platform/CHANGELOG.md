@@ -6,19 +6,24 @@
   (`DeliveryWorker`) now run lapsed-lease recovery and undispatched-job expiry
   sweeps on a periodic maintenance cadence (immediately on the first tick, then
   at most once every 2 seconds across all worker lanes, draining up to 64
-  lapsed leases and 64 expired jobs per maintenance run, configurable via
-  `with_maintenance_interval`) instead of on every claim transaction. Direct
-  `Dispatcher::claim`, `Dispatcher::dispatch_once`, and
-  `DeliveryService::deliver_once` calls continue to run maintenance by default,
-  and due jobs whose own captured policy has expired are still expired inline
-  without being leased.
+  lapsed leases and 64 expired jobs in a maintenance transaction before the
+  claim transaction) instead of on every claim. Direct `Dispatcher::claim`,
+  `Dispatcher::dispatch_once`, and `DeliveryService::deliver_once` calls also
+  run that bounded maintenance transaction (up to 64 lapsed leases and 64
+  expired jobs) before claiming, and due jobs whose own captured policy has
+  expired are still expired inline without being leased.
 - Reference PostgreSQL deployment (`deploy/postgres/postgres.yaml`) sets a
   memory request of `1 GiB` and a memory limit of `4 GiB` (with `256 MiB`
   `/dev/shm` and `/tmp`, `max_connections=200`, `shared_buffers=512MB`,
-  `effective_cache_size=2GB`, `random_page_cost=1.1`, and `jit=off`); applying
-  this manifest restarts the single PostgreSQL pod. The business-registration
-  Compose example adds matching `256m` `shm_size` and PostgreSQL defaults
-  (`shared_buffers=256MB`, `effective_cache_size=1GB`).
+  `effective_cache_size=2GB`, `random_page_cost=1.1`, and `jit=off`). Applying
+  this manifest restarts the single PostgreSQL pod. Check that the node has
+  1 GiB unreserved and that any memory quota allows it, or the pod will not
+  start. The business-registration Compose example adds matching `256m`
+  `shm_size` and PostgreSQL defaults (`shared_buffers=256MB`,
+  `effective_cache_size=1GB`).
+- Session sign-in admission is serialized per schema so the per-person and
+  store session caps cannot be exceeded. A sign-in waits at most 3 s for the
+  admission lock and is then answered busy.
 - The webhook `DeliveryWorker` now drains back-to-back deliverable hooks
   without sleeping `WORKER_POLL_INTERVAL` between deliveries, keeping the
   100 ms sleep on idle polls and errors.
@@ -26,7 +31,8 @@
   deletes instead of per-row loops, and Dispatch returns `attempt_started_at`
   and `transaction_timestamp()` inline from lease and claim queries.
 - Product PostgreSQL pools now apply `registry_platform_postgres::set_socket_defaults`
-  uniformly for TCP keepalive intervals and `tcp_user_timeout`.
+  for TCP keepalive intervals, `tcp_user_timeout`, and a 5 s `connect_timeout`
+  when unset.
 - Update Wasmtime LTS to 48.0.12 in the platform executor and BReg handler SDK
   for RUSTSEC-2026-0691, RUSTSEC-2026-0692 and RUSTSEC-2026-0693.
 - BREAKING: `rstack dev` browser previews always sign people in through

@@ -53,8 +53,9 @@ The opt-in `postgres` feature adds the lease machine in `postgres`:
   recovery, and operator transitions also retain the ordinary check.
   Completion retains the same lease
   CAS, relational writes, audit ordering, and commit-fate recovery.
-- `Dispatcher` runs every transition. A direct `claim` recovers one lapsed lease,
-  expires one job past its expiry, then leases the next due job with
+- `Dispatcher` runs every transition. A direct `claim` runs a maintenance
+  transaction that recovers up to 64 lapsed leases and expires up to 64 jobs
+  past their expiry, then leases the next due job in a fresh transaction with
   `FOR UPDATE SKIP LOCKED`, accepts the attempt request before commit, and
   commits the lease before the transport runs. `claim_with_maintenance` and
   `dispatch_once_with_maintenance` accept `ClaimMaintenance::Skip` so tight
@@ -71,10 +72,9 @@ The opt-in `postgres` feature adds the lease machine in `postgres`:
   no worker has claimed; a claim and a cancel of the same job never both win.
 - `DispatchWorker` runs `dispatch_once_with_maintenance` on a bounded number of
   lanes until no job is due, then polls, until shutdown is signalled. A shared
-  `MaintenanceCadence` (defaulting to `DEFAULT_MAINTENANCE_INTERVAL`, 2 seconds,
-  overridable with `with_maintenance_interval`) runs lapsed-lease recovery and
-  expiry sweeps on the first claim and then at most once per interval across
-  all lanes.
+  `MaintenanceCadence` (defaulting to `DEFAULT_MAINTENANCE_INTERVAL`, 2 seconds)
+  runs lapsed-lease recovery and expiry sweeps on the first claim and then at
+  most once per interval across all lanes.
 
 Quarantine is a consumer opt-in. By default a row whose lease recovery,
 expiry, or claim decoding fails fails the whole claim, and because the claim

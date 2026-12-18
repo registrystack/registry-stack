@@ -2897,16 +2897,22 @@ async fn another_invocations_matching_transition_does_not_resolve_a_failed_claim
     harness
         .admin
         .batch_execute(&format!(
-            "CREATE FUNCTION {}.refuse_mixed_claim_commit() RETURNS trigger LANGUAGE plpgsql AS $$
-             BEGIN RAISE EXCEPTION 'lease commit refused'; END $$;
-             CREATE CONSTRAINT TRIGGER refuse_mixed_claim_commit
+            "CREATE SEQUENCE {}.refuse_expiry_commit_once;
+             CREATE FUNCTION {}.refuse_expiry_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF nextval('{}.refuse_expiry_commit_once') = 1 THEN
+                     RAISE EXCEPTION 'expiry commit refused';
+                 END IF;
+                 RETURN NULL;
+             END $$;
+             CREATE CONSTRAINT TRIGGER refuse_expiry_commit
              AFTER UPDATE ON {}.{JOB_TABLE} DEFERRABLE INITIALLY DEFERRED
-             FOR EACH ROW WHEN (NEW.state = 'leased')
-             EXECUTE FUNCTION {}.refuse_mixed_claim_commit();",
-            harness.schema, harness.schema, harness.schema
+             FOR EACH ROW WHEN (NEW.state = 'expired')
+             EXECUTE FUNCTION {}.refuse_expiry_commit();",
+            harness.schema, harness.schema, harness.schema, harness.schema, harness.schema
         ))
         .await
-        .expect("the mixed claim commit is refused");
+        .expect("the expiry commit is refused once");
     harness.controls.connections.store(0, Ordering::SeqCst);
     harness
         .controls
@@ -2924,12 +2930,6 @@ async fn another_invocations_matching_transition_does_not_resolve_a_failed_claim
                 expiring.id()
             ),
         );
-    harness
-        .controls
-        .refused_connections
-        .lock()
-        .expect("refused connections lock")
-        .extend([3, 4, 5]);
 
     assert!(dispatcher(&harness).claim().await.is_err());
     assert_eq!(state_row(&harness, &expiring).await.state, "expired");
@@ -2938,13 +2938,7 @@ async fn another_invocations_matching_transition_does_not_resolve_a_failed_claim
         audit_trail(&harness, &expiring).await,
         vec!["expired_unfinished:unknown:g1:a0"]
     );
-    assert_eq!(
-        audit_trail(&harness, &claimable).await,
-        vec![
-            "attempt_started:leased:g1:a1",
-            "attempt_interrupted:unknown:g1:a1"
-        ]
-    );
+    assert!(audit_trail(&harness, &claimable).await.is_empty());
 }
 
 #[tokio::test]
@@ -4041,4 +4035,108 @@ async fn claim_with_maintenance_skip_defers_recovery_and_expiry_while_direct_cla
         "due job past its own policy expiry is still expired inline"
     );
     assert_eq!(state_row(&harness, &inline_expired).await.state, "expired");
+}
+
+#[tokio::test]
+async fn a_maintenance_error_after_an_earlier_row_records_refused_for_earlier_audits() {
+    // 1. Earlier lapsed-lease recovery audit gets Refused when a later row in
+    //    the same maintenance transaction fails before commit.
+    let recovery = harness().await;
+    let recovery_dispatcher = dispatcher(&recovery);
+
+    let first = enqueue_message(&recovery, &Message::default()).await;
+    let second = enqueue_message(&recovery, &Message::default()).await;
+    let _ = recovery_dispatcher.claim().await.unwrap().leased().unwrap();
+    let _ = recovery_dispatcher.claim().await.unwrap().leased().unwrap();
+    recovery
+        .admin
+        .execute(
+            &format!(
+                "UPDATE {}.{JOB_TABLE}
+                    SET attempt_started_at = transaction_timestamp() - interval '10 seconds',
+                        lease_expires_at = transaction_timestamp() - interval '2 seconds'
+                  WHERE message_id = $1",
+                recovery.schema
+            ),
+            &[&first.id()],
+        )
+        .await
+        .expect("lapse first lease earlier");
+    recovery
+        .admin
+        .execute(
+            &format!(
+                "UPDATE {}.{JOB_TABLE}
+                    SET attempt_started_at = transaction_timestamp() - interval '10 seconds',
+                        lease_expires_at = transaction_timestamp() - interval '1 second'
+                  WHERE message_id = $1",
+                recovery.schema
+            ),
+            &[&second.id()],
+        )
+        .await
+        .expect("lapse second lease later");
+    refuse_intent(&recovery, &second, "lease-lapsed_requested").await;
+
+    assert!(matches!(
+        recovery_dispatcher.claim().await,
+        Err(DispatchError::Unavailable)
+    ));
+    assert_eq!(
+        state_row(&recovery, &first).await.state,
+        "leased",
+        "rolled-back maintenance leaves the first lapsed lease unchanged"
+    );
+    assert_eq!(state_row(&recovery, &second).await.state, "leased");
+    assert_eq!(
+        audit_trail(&recovery, &first).await,
+        vec![
+            "attempt_started:leased:g1:a1",
+            "lease-lapsed_refused:leased:g1:a1"
+        ],
+        "earlier transition audit intent must be resolved as Refused on pre-commit rollback"
+    );
+    assert_eq!(
+        audit_trail(&recovery, &second).await,
+        vec!["attempt_started:leased:g1:a1"]
+    );
+
+    // 2. Earlier quarantine audit in the same maintenance transaction also gets
+    //    Refused when a later expiry row fails quarantine.
+    let quarantine = harness().await;
+    let q_dispatcher = quarantining_dispatcher(&quarantine, QuarantineMode::Terminal);
+    let q_first = enqueue_message(
+        &quarantine,
+        &Message {
+            expires_in_ms: -2_000,
+            ..Message::default()
+        },
+    )
+    .await;
+    let q_second = enqueue_message(
+        &quarantine,
+        &Message {
+            expires_in_ms: -1_000,
+            ..Message::default()
+        },
+    )
+    .await;
+    refuse_transition(&quarantine, &q_first, "expired").await;
+    refuse_transition(&quarantine, &q_second, "expired").await;
+    refuse_intent(&quarantine, &q_second, "quarantined_requested").await;
+
+    assert!(matches!(
+        q_dispatcher.claim().await,
+        Err(DispatchError::Unavailable)
+    ));
+    assert_eq!(state_row(&quarantine, &q_first).await.state, "pending");
+    assert_eq!(state_row(&quarantine, &q_second).await.state, "pending");
+    assert_eq!(
+        audit_trail(&quarantine, &q_first).await,
+        vec![
+            "expired_refused:pending:g1:a0",
+            "quarantined_refused:pending:g1:a0"
+        ],
+        "earlier quarantine audit intent must be resolved as Refused on pre-commit rollback"
+    );
 }
