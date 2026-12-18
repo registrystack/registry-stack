@@ -7746,8 +7746,13 @@ async fn real_postgres_overlapping_membership_applied_through_a_proposal_answers
 
 fn open_owner_project() -> Value {
     let mut project = acting_for_project();
-    // The same token also reaches an owner grant on propose-facility that has
-    // no membership boundary.
+    // The member's only owner entry on propose-facility is a grant with no
+    // membership boundary, so the owner could never reach a Proposal that
+    // recorded a party. The member keeps its membership-bounded Start grant.
+    project["accessProfiles"]["member"]["permissions"]["proposals"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|grant| grant["action"] != "propose-facility");
     project["accessProfiles"]["open-owner"] = json!({
         "principalClaim": "sub",
         "actorKind": "human",
@@ -7772,22 +7777,34 @@ fn open_owner_project() -> Value {
     project
 }
 
+/// Start refuses a party that no owner entry the caller reaches can use,
+/// before it writes anything, so the owner is never left with a Proposal it
+/// cannot read, edit or submit.
 #[tokio::test]
-async fn real_postgres_acting_for_owner_grant_without_membership_cannot_reach_a_party_recorded_proposal(
-) {
+async fn real_postgres_acting_for_start_refuses_a_party_no_owner_entry_can_use() {
     let fixture = ActingForFixture::create_with(open_owner_project()).await;
     let steward = fixture.token("steward", "records:manage membership:use");
     let member = fixture.token("member-oo", "membership:use open:owner");
     let org_a = fixture
         .create_org_with_owner(&steward, "OO Org A", Some("member-oo"), "oo-org-a")
         .await;
-    let org_b = fixture
-        .create_org_with_owner(&steward, "OO Org B", Some("member-oo"), "oo-org-b")
-        .await;
     fixture
         .create_membership(&steward, &org_a, "member-oo", true, None, None, "oo-mem-a")
         .await;
-    let (s, headers, started) = fixture
+    let start_refusals = || {
+        fixture
+            .audit_capture
+            .entries()
+            .into_iter()
+            .filter(|entry| {
+                entry["record"]["operationId"] == "proposals.propose-facility.start"
+                    && (entry["record"]["phase"] == "refusal"
+                        || entry["record"]["outcome"] == "refused")
+            })
+            .map(|entry| entry["record"].clone())
+            .collect::<Vec<_>>()
+    };
+    let (s, _, refused) = fixture
         .send(
             Method::POST,
             "/v1/actions/propose-facility/proposals?accessProfile=member",
@@ -7799,12 +7816,46 @@ async fn real_postgres_acting_for_owner_grant_without_membership_cannot_reach_a_
             Some(json!({"input": {"organization": org_a, "label": "Party A Clinic"}})),
         )
         .await;
-    assert_eq!(s, StatusCode::CREATED, "{started}");
-    assert_eq!(started["actingFor"], org_a);
-    let id = started["id"].as_str().unwrap().to_owned();
-    let start_etag = etag_of(&headers);
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["code"], "request.acting-for-not-applicable");
+    assert!(
+        assert_json_absent_strings(&refused, [org_a.as_str()]).is_ok(),
+        "party value in the problem"
+    );
+    let [refusal] = start_refusals().try_into().unwrap();
+    assert_eq!(refusal["selectedAccessProfile"], "member", "{refusal}");
+    assert!(refusal.get("memberships").is_none(), "{refusal}");
+    assert!(
+        assert_json_absent_strings(&refusal, [org_a.as_str()]).is_ok(),
+        "raw party in audit"
+    );
 
-    let (s, headers, hidden) = fixture
+    let (client, task) = fixture.database.connect_migration().await;
+    let drafts: i64 = client
+        .query_one(
+            "SELECT count(*) FROM registry_internal.registry_proposal_state",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    task.abort();
+    assert_eq!(drafts, 0);
+
+    // Without a party the owner reaches its Proposal through the open entry.
+    let (s, _, started) = fixture
+        .send(
+            Method::POST,
+            "/v1/actions/propose-facility/proposals?accessProfile=member",
+            &member,
+            &[("idempotency-key", "oo-start-headerless")],
+            Some(json!({"input": {"organization": org_a, "label": "Party A Clinic"}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{started}");
+    assert!(started.get("actingFor").is_none(), "{started}");
+    let id = started["id"].as_str().unwrap().to_owned();
+    let (s, _, got) = fixture
         .send(
             Method::GET,
             &format!("/v1/proposals/{id}?accessProfile=open-owner"),
@@ -7813,68 +7864,7 @@ async fn real_postgres_acting_for_owner_grant_without_membership_cannot_reach_a_
             None,
         )
         .await;
-    assert_eq!(s, StatusCode::NOT_FOUND, "{hidden}");
-    assert_eq!(hidden["code"], "resource.not-found");
-    assert!(headers.get("etag").is_none());
-    let (s, _, listed) = fixture
-        .send(
-            Method::GET,
-            "/v1/proposals?accessProfile=open-owner",
-            &member,
-            &[],
-            None,
-        )
-        .await;
-    assert_eq!(s, StatusCode::OK, "{listed}");
-    assert!(listed["items"].as_array().unwrap().is_empty(), "{listed}");
-    let (s, _, edit_refused) = fixture
-        .send(
-            Method::POST,
-            &format!("/v1/proposals/{id}/edit?accessProfile=open-owner"),
-            &member,
-            &[("idempotency-key", "oo-edit"), ("if-match", &start_etag)],
-            Some(json!({"input": {"organization": org_b, "label": "Moved to B"}})),
-        )
-        .await;
-    assert_eq!(s, StatusCode::NOT_FOUND, "{edit_refused}");
-    assert_eq!(edit_refused["code"], "resource.not-found");
-    let (s, _, submit_refused) = fixture
-        .send(
-            Method::POST,
-            &format!("/v1/proposals/{id}/submit?accessProfile=open-owner"),
-            &member,
-            &[("idempotency-key", "oo-submit"), ("if-match", &start_etag)],
-            Some(json!({})),
-        )
-        .await;
-    assert_eq!(s, StatusCode::NOT_FOUND, "{submit_refused}");
-    assert_eq!(submit_refused["code"], "resource.not-found");
-
-    // The membership-bounded owner grant with the recorded party still works.
-    let (s, headers, got) = fixture
-        .send(
-            Method::GET,
-            &format!("/v1/proposals/{id}?accessProfile=member"),
-            &member,
-            &[("registry-acting-for", &org_a)],
-            None,
-        )
-        .await;
     assert_eq!(s, StatusCode::OK, "{got}");
-    let (s, _, submitted) = fixture
-        .send(
-            Method::POST,
-            &format!("/v1/proposals/{id}/submit?accessProfile=member"),
-            &member,
-            &[
-                ("idempotency-key", "oo-submit-a"),
-                ("if-match", &etag_of(&headers)),
-                ("registry-acting-for", &org_a),
-            ],
-            Some(json!({})),
-        )
-        .await;
-    assert_eq!(s, StatusCode::OK, "{submitted}");
 
     fixture.database.cleanup().await;
 }
@@ -8041,6 +8031,20 @@ async fn real_postgres_acting_for_get_conceals_a_mixed_grant_after_route_admissi
     let grant = &mut project["accessProfiles"]["member"]["permissions"]["proposals"][0];
     assert_eq!(grant["action"], "propose-facility");
     let organization = grant["targets"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|target| target["recordType"] == "organization")
+        .unwrap();
+    organization["rowBoundaries"] = json!([{"field":"owner","claim":"sub","operator":"equals"}]);
+    // The Start grant is mixed the same way, so its owner entry never needs a party.
+    let start = project["accessProfiles"]["member"]["permissions"]["actions"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|grant| grant["action"] == "propose-facility")
+        .unwrap();
+    let organization = start["targets"]
         .as_array_mut()
         .unwrap()
         .iter_mut()

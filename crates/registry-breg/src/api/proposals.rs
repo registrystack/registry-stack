@@ -1377,6 +1377,7 @@ async fn audited_proposal_route_refusal(
 
 fn bind_proposal_start(
     registry: &CompiledRegistry,
+    action: &CompiledAction,
     candidate: &mut ProposalCandidate<'_>,
     claims: &VerifiedRequestClaims,
     headers: &HeaderMap,
@@ -1392,9 +1393,39 @@ fn bind_proposal_start(
             claims.actor_subject().is_some(),
         )
         .map_err(|_| ProblemCode::RequestActingForNotApplicable)?;
+        if !owner_entry_takes_party(registry, action, &candidate.authority, claims) {
+            return Err(ProblemCode::RequestActingForNotApplicable);
+        }
         acting_for::mark_acting_for_binding(binding.party, binding.stated_actor());
     }
     Ok(())
+}
+
+/// Whether the owner of a Proposal started under `start` could use its party
+/// afterwards: some owner entry on the Action, on a profile the caller
+/// reaches, takes a party of the Start grant's key Record type. The compiler
+/// refuses a mismatch inside one profile; this covers an owner entry the
+/// contract cannot pair with the Start grant.
+fn owner_entry_takes_party(
+    registry: &CompiledRegistry,
+    action: &CompiledAction,
+    start: &ProposalAuthority,
+    claims: &VerifiedRequestClaims,
+) -> bool {
+    let CompiledActionExecution::Proposal { proposal } = &action.execution else {
+        return false;
+    };
+    let Some(key) =
+        crate::acting_for::explain_grant(registry.entities(), start.acting_for_targets())
+            .map(|grant| grant.key_record_types)
+    else {
+        return false;
+    };
+    proposal.permissions.iter().any(|grant| {
+        crate::access::is_owner_entry(grant)
+            && claims.reaches_profile(&grant.profile_id)
+            && crate::access::takes_party_of(registry.entities(), grant.acting_for_targets(), &key)
+    })
 }
 
 /// Authorize a route named by Proposal ID. Only route-wide admission may
@@ -1675,7 +1706,9 @@ pub(super) async fn start(
             .await;
         }
     };
-    if let Err(code) = bind_proposal_start(&service.registry, &mut candidate, &claims, &headers) {
+    if let Err(code) =
+        bind_proposal_start(&service.registry, action, &mut candidate, &claims, &headers)
+    {
         return admitted_http_refusal(
             mutations,
             &candidate.authority,
@@ -3249,7 +3282,14 @@ mod tests {
                         PartySelection::Any,
                     )
                     .unwrap();
-                    bind_proposal_start(&registry, &mut start, &claims, &headers).unwrap();
+                    bind_proposal_start(
+                        &registry,
+                        &registry.actions().actions[0],
+                        &mut start,
+                        &claims,
+                        &headers,
+                    )
+                    .unwrap();
                     assert_stated_audit(&start.authority, "filing");
                     // Discovery and Record links perform a route-wide Get check.
                     assert!(get(None, PartySelection::Any).is_none());

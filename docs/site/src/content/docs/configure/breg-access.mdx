@@ -287,7 +287,7 @@ When you call BReg directly, send `Registry-Acting-For: <party-uuid>` to name on
 - Refusals: malformed/repeated header returns `400 request.acting-for-invalid`, inapplicable route or delegated token returns `400 request.acting-for-not-applicable`, and unheld party returns `403 acting-for.not-held`. Every target of an Action or Proposal grant must be membership-bounded on the same key Record type (`bregctl explain access` lists blockers in `actingFor.unboundedTargets`).
 - Echo check: every `2xx` echoes `Registry-Acting-For`. If BReg cannot confirm the binding after execution it answers `503 source.unavailable` (the write may have committed, so read the Record before retrying).
 - Idempotency: for a request that names a party, BReg binds the `Idempotency-Key` to the party and to how it established the party. Switching between your own token and a verified person context with the same key returns `409 idempotency.key-reused`, and BReg neither returns the stored response nor runs the request again. Read the Record to check the outcome before you attempt another write.
-- Proposals: a Proposal started with `Registry-Acting-For` freezes that party scope across every later transition, including system Apply (`409 acting-for.target-outside-party` or `409 acting-for.transfer-refused`). Always give the owner's Proposal grant the same membership boundary as the Start grant (`bregctl check` does not catch a mismatch, which would leave the owner unable to reach their own Proposal).
+- Proposals: a Proposal started with `Registry-Acting-For` freezes that party scope across every later transition, including system Apply (`409 acting-for.target-outside-party` or `409 acting-for.transfer-refused`). Give the owner's Proposal grant the same membership boundary as the Start grant, so the owner can reach a Proposal started for a party. `bregctl check` refuses a profile whose Start grant takes the header while its owner Proposal grant on that Action cannot (`breg.access.proposal-owner-party-unusable`). When the owner's grant is on another profile, Start refuses the header with `400 request.acting-for-not-applicable` and writes nothing unless some owner Proposal grant on a profile the caller's issuer reaches can use the party.
 - Provenance and audit: Record history stores `changeContext.actingFor` (disclosed via `provenanceFields: [actingFor]`), and audit logs keyed `actingForReference` plus committed `memberships` rows.
 - Known limits: BReg does not intersect a delegate's profile rights with the represented party's own rights, and sub-reads executed under non-membership grants (such as unrestricted reference checks or review-context sub-reads) are not narrowed by the header.
 
@@ -296,6 +296,9 @@ When you call BReg directly, send `Registry-Acting-For: <party-uuid>` to name on
     crates/registry-breg/src/artifacts.rs BRegActingForPartiesPageV1, append_acting_for_parties_openapi;
     crates/registry-breg/src/audit.rs acting_for_reference;
     crates/registry-breg/src/idempotency.rs;
+    crates/registry-breg/src/access.rs validate_proposal_owner_party;
+    crates/registry-breg/src/api/proposals.rs owner_entry_takes_party;
+    crates/registry-breg/tests/membership_authoring.rs a_party_start_whose_owner_entry_cannot_use_the_party_is_refused_at_compile;
     crates/registry-breg/tests/support/postgres_acting_for.rs. */}
 
 #### Choose a party through Session

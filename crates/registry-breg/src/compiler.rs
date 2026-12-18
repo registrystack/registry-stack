@@ -513,6 +513,7 @@ fn compile_with_source_rules(
         &action_inventory,
         &mut diagnostics,
     );
+    crate::access::validate_proposal_owner_party(&entities, &action_inventory, &mut diagnostics);
     crate::action_evidence_contracts::compile_evidence(project, assets, &mut action_inventory)
         .map_err(|errors| {
             stopped_compile_failure(
