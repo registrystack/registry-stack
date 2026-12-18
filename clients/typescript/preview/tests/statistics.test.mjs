@@ -5,6 +5,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { createCallPasses, startCallListener } from '../call-pass.mjs'
 import { compileRoutes, startPreviewGateway } from '../gateway.mjs'
 
 const mebibyte = 1024 * 1024
@@ -190,3 +191,44 @@ test('a page reads a statistics answer up to BReg 8 MiB document cap and the gat
   assert.deepEqual(await over.json(), { message: 'Preview service unavailable' })
   assert.deepEqual(errors.mock.calls.map(call => call.arguments), [['The preview could not complete a request.']])
 })
+
+// A pass Session minted is checked by Session itself, on any product path:
+// crates/registry-session/tests/functions.rs
+// a_pass_expiring_during_audit_withholds_the_product_credential refuses it as
+// `session.call-ended`. A public function cannot read statistics because its
+// role is refused before the run starts: `check_breg_profiles`, which
+// rstack dev applies to each public function's role, refuses a BReg profile
+// that reaches a statistical dataset (crates/registry-platform-config/tests/
+// public_function_access.rs
+// refuses_record_caps_and_other_surfaces_reached_by_the_same_token).
+//
+// A statistics read through the run's internal listener uses the call's pass:
+// once the call's deadline passes, the listener refuses the pass as ended and
+// BReg never sees the read.
+test('a statistics read with an expired call pass is refused as ended and never reaches BReg', async t => {
+  const forwarded = []
+  const passes = createCallPasses()
+  const listener = await startCallListener({ passes, log() {} })
+  t.after(() => listener.close())
+  const declarationDigest = 'd'.repeat(64)
+  const mint = deadline => passes.mint({
+    owner: 'statistics-publisher', functionName: 'publish', callId: 'a'.repeat(32), products: [],
+    serviceProducts: ['births-register'], declarationDigest, deadline,
+    forward: async (_request, response, product, path) => {
+      forwarded.push([product, path])
+      response.writeHead(200, { 'content-type': 'application/json' }).end('{}')
+    },
+  })
+  const read = pass => fetch(listener.origin + '/products/births-register/v1/statistics/births/releases/2026-Q1', {
+    headers: { authorization: 'Bearer ' + pass, 'registry-function-authority': 'service',
+      'registry-declaration-digest': declarationDigest },
+  })
+  const live = await read(mint(performance.now() + 10_000))
+  assert.equal(live.status, 200)
+  await live.text()
+  const expired = await read(mint(performance.now() - 1))
+  assert.deepEqual([expired.status, expired.headers.get('registry-session-answer'), (await expired.json()).code],
+    [403, '1', 'session.call-ended'])
+  assert.deepEqual(forwarded, [['births-register', '/v1/statistics/births/releases/2026-Q1']])
+})
+
