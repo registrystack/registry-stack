@@ -63,6 +63,7 @@
                 "asked",
                 "answered",
                 "messaged",
+                "blocked",
                 "published",
                 "withdrawn"
               ]
