@@ -627,7 +627,10 @@ test('rstack migrates declared used and unused PostgreSQL connections on start, 
       "INSERT INTO public.archive_notes (id, note) VALUES (2, 'not-applied-live');\n",
     )
     const flagged = await waitForStatus(run, started.run_id, reload => reload?.restartNeeded, 20_000)
-    assert.equal(flagged.functionReload.restartNeeded, 'restart needed: migration files changed')
+    assert.equal(
+      flagged.functionReload.restartNeeded,
+      'restart needed: migration files changed. Migrations apply only when the run starts, so rebuilding stays paused until you stop and start the run, even if you revert the edit.',
+    )
     assert.equal(flagged.functionReload.generation, started.functionReload.generation)
     assert.equal(flagged.functionReload.lastReload, null)
 

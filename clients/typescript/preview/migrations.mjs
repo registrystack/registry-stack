@@ -4,6 +4,9 @@ import { isAbsolute, join, relative, sep } from 'node:path'
 
 export const connectionName = /^[a-z](?:[a-z0-9-]{0,28}[a-z0-9])?$/u
 export const migrationFileName = /^([0-9]{4})_[a-z0-9_-]+\.sql$/u
+// The largest migration file a preview stages; rstack dev reads staged files
+// with the same bound.
+export const maximumMigrationFileBytes = 1024 * 1024
 
 const plainObject = value => typeof value === 'object' && value !== null && !Array.isArray(value)
 
@@ -167,7 +170,18 @@ export async function collectConnectionMigrations(connections, workspaceRoot) {
         if (await realpath(sourcePath) !== sourcePath) {
           throw new Error('A migration file for connection ' + name + ' resolves outside its checked directory.')
         }
-        files.push({ name: fileName, bytes: await handle.readFile() })
+        const tooLarge = () => new Error('Migration file ' + fileName + ' for connection ' + name + ' exceeds '
+          + maximumMigrationFileBytes + ' bytes (1 MiB). Split it into smaller numbered files.')
+        // Read at most one byte past the limit, so a file growing during the read is still refused.
+        const buffer = Buffer.alloc(maximumMigrationFileBytes + 1)
+        let length = 0
+        while (length < buffer.length) {
+          const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length)
+          if (bytesRead === 0) break
+          length += bytesRead
+        }
+        if (length > maximumMigrationFileBytes) throw tooLarge()
+        files.push({ name: fileName, bytes: buffer.subarray(0, length) })
       } catch (error) {
         if (error.code === 'ELOOP') {
           throw new Error('Migrations directory for connection ' + name + ' must contain only regular SQL files.')

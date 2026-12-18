@@ -1309,3 +1309,50 @@ fn dev_wiring_restart_keeps_precedence_over_migration_changes() {
         DEV_WIRING_RESTART_NEEDED
     );
 }
+
+#[test]
+fn a_reverted_migration_edit_keeps_rebuilding_paused_until_a_restart_resumes_it() {
+    let fixture = migration_fixture(ConnectionUsage::Listed);
+    let migration = fixture.project.join("migrations/ledger/0001_init.sql");
+    let applied = fs::read(&migration).unwrap();
+    let code = fixture.project.join("functions/draft/index.ts");
+    {
+        let (mut products, mut watcher) = fixture.start();
+
+        // Edit: the run applied migrations at start, so rebuilding pauses and
+        // the author reads why and how to resume.
+        apply_migration_edit(&fixture, MigrationEdit::Modify);
+        fixture.poll(&mut watcher, &mut products).unwrap();
+        assert_migration_restart(&fixture, &watcher, 1, None);
+        assert_eq!(
+            MIGRATIONS_RESTART_NEEDED,
+            "restart needed: migration files changed. Migrations apply only when the run starts, so rebuilding stays paused until you stop and start the run, even if you revert the edit."
+        );
+
+        // Revert: the bytes match what the run applied, but rebuilding stays
+        // paused, and a code edit still publishes nothing.
+        fs::write(&migration, &applied).unwrap();
+        fixture.poll(&mut watcher, &mut products).unwrap();
+        assert_migration_restart(&fixture, &watcher, 1, None);
+        fs::write(&code, "export const version = 2;\n").unwrap();
+        fixture.poll(&mut watcher, &mut products).unwrap();
+        assert_migration_restart(&fixture, &watcher, 1, None);
+    }
+
+    // Restart: stopping removes the run directory, and the next start takes
+    // the current migration files as its baseline and reports no restart.
+    fs::rename(&fixture.root, fixture.base.join("stopped-run")).unwrap();
+    crate::private_directory(&fixture.root).unwrap();
+    let (mut products, mut watcher) = fixture.start();
+    assert_reload_clean(&fixture, None);
+
+    // Rebuild: the next code edit builds and publishes a generation again.
+    fs::write(&code, "export const version = 3;\n").unwrap();
+    fixture.poll(&mut watcher, &mut products).unwrap();
+    assert!(fixture
+        .root
+        .join("generation-2/function-inputs.json")
+        .is_file());
+    assert_eq!(fixture.pointer(), json!({"generation": 2}));
+    assert_reload_clean(&fixture, Some(2));
+}
