@@ -21,8 +21,9 @@ export const STORE_CLEANUP_BATCH = 1000
 // waits this long for everything.
 export const STORE_STARTUP_WAIT_MS = 30_000
 
-// The longest the store waits for anything, in milliseconds: the shortest deadline of a function
-// that lists a store collection, so no store wait outlasts a call that made it.
+// The longest each store wait lasts, in milliseconds: the shortest deadline of a function that
+// lists a store collection. An operation is bounded per phase, a pool slot or a new connection and
+// then its query, each from its own start, so one operation can take up to two deadlines.
 export function storeWaitMs(functions) {
   const deadlines = functions.filter(item => item.store.length > 0).map(item => item.limits.timeoutSeconds * 1000)
   return deadlines.length > 0 ? Math.min(...deadlines) : STORE_STARTUP_WAIT_MS

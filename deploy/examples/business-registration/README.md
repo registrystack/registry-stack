@@ -402,6 +402,15 @@ only to the matching role. The connection relays and `application` wait for
 the provisioner to exit successfully. The host then runs declared migrations
 as each connection's role through its relay before accepting calls.
 
+The host opens the store before it serves: it creates the store's layout and
+removes expired entries within 30 seconds, or stops. When serving, store waits
+follow the function deadline, phase by phase: waiting for a pooled connection
+or opening a new one (at most 30 seconds), then running the statement, each
+gets the shortest `timeoutSeconds` among the functions that list a store
+collection, counted from that phase's start. One store operation can therefore
+take up to two deadlines. When a wait runs out, the function sees
+`store.unavailable`.
+
 #### Recover a missing administrator file
 
 If you added a provided mapping or a store after generation, Compose cannot
