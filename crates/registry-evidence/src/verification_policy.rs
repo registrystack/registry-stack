@@ -727,11 +727,9 @@ maximumAssertionLifetimeSeconds: 3600
         let stated = policy.credential_status.expect("credentialStatus is read");
         assert_eq!(stated.when_unavailable, WhenUnavailable::Accept);
         assert_eq!(stated.maximum_list_bytes, 4_194_304);
-        let holder_bound = read_holder_bound_policy(
-            "policy.yaml",
-            version_2(holder_bound_policy()).as_bytes(),
-        )
-        .expect("the version 2 holder-bound policy reads");
+        let holder_bound =
+            read_holder_bound_policy("policy.yaml", version_2(holder_bound_policy()).as_bytes())
+                .expect("the version 2 holder-bound policy reads");
         assert!(holder_bound.credential_status.is_none());
 
         for (label, text, code, path) in [
