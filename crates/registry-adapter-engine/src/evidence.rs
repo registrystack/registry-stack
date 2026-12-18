@@ -2492,6 +2492,23 @@ impl EvidenceAcquisition {
         self.evaluation_instant
     }
 
+    /// The earliest `publishedAt` among the captured extracts this
+    /// acquisition holds, or `None` when its route reads no extract. The
+    /// earliest is the conservative read time when a route holds several.
+    pub fn extract_published_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        #[cfg(feature = "sqlite-extract")]
+        {
+            self.sqlite_sources
+                .values()
+                .map(crate::component::sqlite_extract::SqliteExtractSource::published_at)
+                .min()
+        }
+        #[cfg(not(feature = "sqlite-extract"))]
+        {
+            None
+        }
+    }
+
     pub(crate) async fn before_data_send(
         &self,
         intent: EvidenceSendIntent,
@@ -3730,6 +3747,15 @@ mod tests {
             .begin_acquisition_at(hooks.clone(), evaluation_instant)
             .await
             .expect("one acquisition");
+        assert_eq!(
+            acquisition.extract_published_at(),
+            Some(
+                DateTime::parse_from_rfc3339("2026-10-31T12:00:00Z")
+                    .expect("published")
+                    .with_timezone(&Utc)
+            ),
+            "the acquisition reports the captured extract's publishedAt"
+        );
 
         assert_eq!(
             program
@@ -4654,6 +4680,11 @@ mod tests {
             .begin_acquisition(hooks.clone())
             .await
             .expect("authorized intent");
+        assert_eq!(
+            acquisition.extract_published_at(),
+            None,
+            "a route that holds no extract reports no publishedAt"
+        );
         let outcome = program
             .execute(&acquisition, json!({"nationalId": "P-1"}))
             .await
