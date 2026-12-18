@@ -2443,15 +2443,13 @@ test('live: a file that fails mid-way leaves schema and history unchanged, and a
     ['0001_init.sql', 'CREATE TABLE items (id int);\n'],
     ['0002_half.sql', 'INSERT INTO items VALUES (1);\nCREATE TABLE half (id int);\nSELECT missing_column FROM items;\nINSERT INTO items VALUES (2);\n'],
   ])
-  const outcomes = []
+  const expected = { tables: ['items', 'registry_migrations'], history: [{ version: 1, name: '0001_init.sql' }], items: [] }
   for (const attempt of ['first', 'retry']) {
     await assertMigrationError(db.apply(migrations), {
       code: 'migrations.failed', file: '0002_half.sql', version: 2, match: /^Migration 0002_half\.sql for connection ledger failed\.$/u,
     })
-    outcomes.push(await db.state())
+    assert.deepEqual(await db.state(), expected, attempt)
   }
-  const expected = { tables: ['items', 'registry_migrations'], history: [{ version: 1, name: '0001_init.sql' }], items: [] }
-  assert.deepEqual(outcomes, [expected, expected])
 })
 
 // The recovery the README documents for an applied file the preview build now refuses: remove only
