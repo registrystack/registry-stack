@@ -39,6 +39,15 @@
   including read, revision read, and pre-I/O Action and Proposal refusals,
   names the actor by its keyed `authorization.actorPseudonym` with outcome
   `denied`. Attempt records still carry no `authorization`. Fixes #1537.
+- Added: statistics document reads take `measure=` and `dimension.<field>=`
+  and answer only the matching cells, echoed as `selection`. Values and
+  statuses are those of the full read, so a suppressed cell stays suppressed.
+  `POST /v1/statistics:batch-read` runs 1 to 10 reads, each admitted,
+  bounded, audited, and answered as its own GET, and refuses a batch whose
+  reads together predict more than 10,000 cells before any read runs. The
+  Rust and Python clients add `statistics_read` and `statistics_batch_read`,
+  and the Node client `statisticsRead` and `statisticsBatchRead`. Fixes
+  #3050. Fixes #3049.
 
 ## 0.60.0
 

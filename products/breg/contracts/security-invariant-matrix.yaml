@@ -473,3 +473,19 @@ invariants:
     refusal: Write the refusal record with authorization.actorPseudonym, the activation-scoped keyed actor pseudonym, and outcome denied. No raw actor, principal, or client identifier reaches the journal, and a direct token without grant or actor records no authorization member.
     negativeId: BREG-NEG-310
     negativeTest: {path: crates/registry-breg/src/audit.rs, name: refusals_of_a_delegated_caller_name_the_actor_by_pseudonym}
+  - id: BREG-SEC-311
+    state: enforced
+    targetWave: W5
+    threat: A statistics cell selection recomputes, re-totals, or unsuppresses a value, or echoes a dimension name the dataset does not declare, so a narrowed read discloses more than the full read it narrows.
+    enforcementPoint: CellFilter is built against the compiled dataset and applied after the read's own authorization, bounds, and disclosure control, keeping or dropping whole cells of the document that read would answer; refused_parameter stops an undeclared dimension name at its container.
+    refusal: Answer only cells of the full read with their values and statuses unchanged, so a suppressed cell stays suppressed. Refuse query.invalid at measure, dimension.{field}, or dimension for an undeclared field, never echoing the caller's unknown name.
+    negativeId: BREG-NEG-311
+    negativeTest: {path: crates/registry-breg/tests/postgres_statistics_http.rs, name: a_cell_selection_answers_exactly_the_matching_cells_of_the_full_read}
+  - id: BREG-SEC-312
+    state: enforced
+    targetWave: W5
+    threat: A statistics batch read carries one item's admission, profile, or bounds over to another, or lets a concealed dataset's size decide the whole batch, so the batch reaches what the separate GETs would refuse.
+    enforcementPoint: batch_read runs each item through serve, the handler of the GET it names, under its own request id, so each item is admitted, bounded, and audited alone; predicted_cells counts zero for an item the caller cannot make. A malformed batch, one naming Registry-Acting-For or a stated actor, or one predicted over 10,000 cells is refused and audited as statistics.batch-read before any item runs, so no item is audited as a read its caller never received; an assembled answer over 8 MiB is refused after its items were answered and audited.
+    refusal: Answer each item with the status and problem its GET would give, for example profile.not-authorized for a dataset the profile cannot read, without refusing the other items.
+    negativeId: BREG-NEG-312
+    negativeTest: {path: crates/registry-breg/tests/postgres_statistics_http.rs, name: a_batch_read_answers_each_item_as_its_own_read}
