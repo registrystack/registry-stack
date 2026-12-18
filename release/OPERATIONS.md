@@ -998,6 +998,20 @@ its exact protected-main images under the normal release policy. After the
 reviewed baseline change is committed, run the ordinary strict rehearsal with
 its prepared release ID before opening a release PR.
 
+The ordinary rehearsal refuses stale baselines before it builds anything.
+`release/scripts/check_advisory_baseline_sources.py` reads each baseline's
+recorded `reference_source_revision` and, with git alone, lists the files that
+changed since then under one fixed list of build inputs, the same for every
+image: the workspace `Cargo.toml` and `Cargo.lock`, the shared build scripts and
+toolchain files (including `release/glibc-floor.env` and the Zig glibc
+toolchain), `crates/`, `release/docker`, and the Functions host folder
+`deploy/examples/business-registration`. Every `tests/` folder is left out. Any
+change refuses the run and names each stale image and the changed paths, so a
+refusal means renew, not that one image changed. Files a crate embeds from
+outside these paths, such as an example under `products/`, are not inputs. Run the evidence-only rehearsal and renew first, then the
+ordinary rehearsal. A version bump changes `Cargo.toml` and `Cargo.lock`, so
+every release needs that renewal.
+
 Wait for the evidence-only workflow and canonical Linux job to finish
 successfully and upload the artifact. A missing-baseline bootstrap may succeed
 only in this mode; the separately dispatched ordinary rehearsal remains strict.
