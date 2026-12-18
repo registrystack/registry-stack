@@ -17,7 +17,7 @@ use uuid::Uuid;
 /// Every schema version, in the order it is applied. The baseline is
 /// version [`BASELINE_SCHEMA_VERSION`], above every version an earlier
 /// release applied; each later migration takes the next number.
-pub(crate) const MIGRATIONS: [(i64, &str); 4] = [
+pub(crate) const MIGRATIONS: [(i64, &str); 5] = [
     (200, include_str!("../migrations/0200_reviews.sql")),
     (
         201,
@@ -27,6 +27,10 @@ pub(crate) const MIGRATIONS: [(i64, &str); 4] = [
     (
         203,
         include_str!("../migrations/0203_review_request_title.sql"),
+    ),
+    (
+        204,
+        include_str!("../migrations/0204_performance_indexes.sql"),
     ),
 ];
 /// The baseline schema version. A ledger holding any version below it was
@@ -948,14 +952,45 @@ mod schema_version_tests {
             }
         }
         assert!(refuse_unsupported_schema(&[]).is_ok());
-        assert!(refuse_unsupported_schema(&[200, 201, 202, 203]).is_ok());
+        assert!(refuse_unsupported_schema(&[200, 201, 202, 203, 204]).is_ok());
         assert!(matches!(
-            refuse_unsupported_schema(&[200, 201, 202, 203, 204]),
+            refuse_unsupported_schema(&[200, 201, 202, 203, 204, 205]),
             Err(StoreError::SchemaNewer {
-                found: 204,
-                supported: 203
+                found: 205,
+                supported: 204
             })
         ));
+    }
+
+    #[test]
+    fn migration_0204_defines_expected_additive_indexes_only() {
+        let (_, sql) = MIGRATIONS
+            .iter()
+            .find(|(version, _)| *version == 204)
+            .expect("migration 204 registered");
+        let expected_indexes = [
+            "casework_review_accountability_request_idx",
+            "casework_review_submission_reservations_request_idx",
+            "casework_review_completion_outbox_request_idx",
+            "casework_review_cursors_last_task_idx",
+            "casework_review_clock_occurrences_task_idx",
+            "casework_review_requests_erased_later_idx",
+            "casework_review_requests_reviewing_idx",
+            "casework_review_asks_task_idx",
+            "casework_review_completion_outbox_backlog_idx",
+        ];
+        for index in expected_indexes {
+            assert!(
+                sql.contains(&format!("CREATE INDEX IF NOT EXISTS {index}")),
+                "missing additive index {index}"
+            );
+        }
+        assert!(sql.contains("SET LOCAL lock_timeout = '5s';"));
+        assert!(!sql.contains("casework_review_requests_active_subject_idx"));
+        assert!(!sql.contains("casework_review_requests_resubmission_idx"));
+        assert!(!sql.to_ascii_uppercase().contains("ALTER TABLE"));
+        assert!(!sql.to_ascii_uppercase().contains("DROP "));
+        assert!(!sql.to_ascii_uppercase().contains("TRIGGER"));
     }
 }
 
