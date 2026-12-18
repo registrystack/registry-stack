@@ -312,12 +312,13 @@ pub enum SourceStatus {
     Revoked,
 }
 
-/// Whether a definition valid for `validity_seconds` needs `credentialStatus`
-/// under `threshold`: a credential valid longer than the threshold must be
-/// one its issuer can suspend or revoke. Checks apply it with
-/// [`LONG_VALIDITY_THRESHOLD_SECONDS`].
+/// Whether a definition valid for `validity_seconds` and declaring no
+/// `credentialStatus` earns the long-validity warning under `threshold`: a
+/// credential valid that long cannot be withdrawn before it expires. The
+/// author keeps the choice, so checks warn and never refuse. Checks apply it
+/// with [`LONG_VALIDITY_THRESHOLD_SECONDS`].
 #[must_use]
-pub fn validity_requires_credential_status(validity_seconds: u64, threshold: u64) -> bool {
+pub fn long_validity_without_status(validity_seconds: u64, threshold: u64) -> bool {
     validity_seconds > threshold
 }
 
@@ -1145,6 +1146,39 @@ fn project_integrity_diagnostics(decoded: &mut Decoded<EvidenceProject>) -> Vec<
             &values,
         ));
     }
+    for (id, definition) in &project.assertion_definitions {
+        let seconds = definition.validity_seconds.get();
+        if definition.credential_status.is_none()
+            && long_validity_without_status(seconds, LONG_VALIDITY_THRESHOLD_SECONDS)
+        {
+            let pointer = format!(
+                "/assertionDefinitions/{}/validitySeconds",
+                registry_platform_yaml::escape_pointer_segment(id.as_str())
+            );
+            // Only a definition that offers SD-JWT VC alone may declare
+            // status, so only it is told to.
+            let can_declare_status = definition.representations.iter().all(|representation| {
+                matches!(
+                    representation,
+                    Representation::SdJwtVc | Representation::SdJwtVcBatch
+                )
+            });
+            let action = if can_declare_status {
+                "Declare credentialStatus: {} on the definition, or lower validitySeconds to 31536000 or less."
+            } else {
+                "Lower validitySeconds to 31536000 or less."
+            };
+            found_warnings.push(document.diagnostic_at_value(
+                Severity::Warning,
+                "evidence.project.credential-status-long-validity",
+                &pointer,
+                &format!(
+                    "assertion definition `{id}` is valid for {seconds} seconds and declares no credentialStatus, so a credential it issues cannot be suspended or revoked before it expires"
+                ),
+                action,
+            ));
+        }
+    }
     for warning in found_warnings {
         decoded.document.push_warning(warning);
     }
@@ -1333,18 +1367,6 @@ fn validate_project_without_id_collisions(project: &EvidenceProject) -> Vec<Find
                         "a sourceChanges.statusValues source value must be 1 to 256 bytes with no control characters",
                     );
                 }
-            }
-            if definition.credential_status.is_none()
-                && validity_requires_credential_status(
-                    definition.validity_seconds.get(),
-                    LONG_VALIDITY_THRESHOLD_SECONDS,
-                )
-            {
-                push(
-                    at.clone().key("validitySeconds"),
-                    "credential-status-long-validity",
-                    "a validitySeconds above the long-validity threshold requires credentialStatus: declare credentialStatus: {} on the definition, or lower validitySeconds",
-                );
             }
             for (index, audience) in definition.grant_ceiling.audiences.iter().enumerate() {
                 if audience.is_empty()

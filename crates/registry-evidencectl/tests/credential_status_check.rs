@@ -101,7 +101,7 @@ fn credential_status_beside_signed_jws_is_an_authoring_diagnostic() {
 }
 
 #[test]
-fn validity_past_one_year_without_credential_status_is_an_authoring_diagnostic() {
+fn validity_past_one_year_without_credential_status_is_a_warning_and_the_check_passes() {
     for seconds in [31_536_001_u64, 315_360_000] {
         let (code, report) = check_edited(|anchor| {
             anchor.replace(
@@ -109,19 +109,47 @@ fn validity_past_one_year_without_credential_status_is_an_authoring_diagnostic()
                 &format!("    validitySeconds: {seconds}\n"),
             )
         });
-        assert_eq!(code, Some(1), "{seconds}: {report}");
+        assert_eq!(code, Some(0), "{seconds}: {report}");
         let [diagnostic] =
             diagnostics_with_code(&report, "evidence.project.credential-status-long-validity")[..]
         else {
-            panic!("{seconds}: one long-validity diagnostic: {report}");
+            panic!("{seconds}: one long-validity warning: {report}");
         };
+        assert_eq!(diagnostic["severity"], "warning", "{report}");
+        let message = diagnostic["message"].as_str().unwrap();
+        assert!(message.contains("adult-status"), "{message}");
+        assert!(message.contains(&seconds.to_string()), "{message}");
         assert_eq!(
             diagnostic["path"], "/assertionDefinitions/adult-status/validitySeconds",
             "{report}"
         );
+        // The starter offers a signed JWS, which cannot carry status, so
+        // the only remedy named is a shorter validity.
         let action = diagnostic["suggestedAction"].as_str().unwrap();
-        assert!(action.contains("credentialStatus: {}"), "{action}");
+        assert!(action.contains("Lower validitySeconds"), "{action}");
+        assert!(!action.contains("credentialStatus"), "{action}");
     }
+}
+
+#[test]
+fn a_long_validity_warning_names_status_where_the_definition_can_declare_it() {
+    let (_, report) = check_edited(|anchor| {
+        anchor
+            .replace(
+                "    validitySeconds: 300\n",
+                "    validitySeconds: 315360000\n",
+            )
+            .replace("    - signed-jws\n", "    - sd-jwt-vc\n")
+    });
+    let [diagnostic] =
+        diagnostics_with_code(&report, "evidence.project.credential-status-long-validity")[..]
+    else {
+        panic!("one long-validity warning: {report}");
+    };
+    assert_eq!(diagnostic["severity"], "warning", "{report}");
+    let action = diagnostic["suggestedAction"].as_str().unwrap();
+    assert!(action.contains("credentialStatus: {}"), "{action}");
+    assert!(action.contains("lower validitySeconds"), "{action}");
 }
 
 #[test]

@@ -342,7 +342,6 @@ pub fn finding_action(code: &str) -> &'static str {
         "credential-status-source-subject" => "Give the definition one subject role with one lookup, or remove sourceChanges.",
         "credential-status-source-fields" => "Name every selector field of the definition's lookup under fields, and no other, each with the source field that carries it.",
         "credential-status-source-values" => "Name between 1 and 64 source status values under statusValues, each mapped to valid, suspended or revoked.",
-        "credential-status-long-validity" => "Declare credentialStatus: {} on the definition, or lower validitySeconds to the long-validity threshold or below.",
         "authority-public-check" => "Activate a definition that exists in the project and declares publicCheck.",
         "selector-field-bounds" => "Declare the closed selector field type and its required bounds or codelist reference.",
         "comparison-paired" => "Declare comparedClaim and comparedSelector together for attribute-match, or remove both (and normalisationProfile) for possession.",

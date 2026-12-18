@@ -1668,8 +1668,9 @@ $defs:
           and `sd-jwt-vc-batch`, because only those serializations carry status; the
           requirement offers no other representation, so every answer it issues can be
           withdrawn. The runtime refuses to
-          start unless its own `credentialStatus` block is present. A `validitySeconds`
-          above 31536000 is refused unless this member is present.
+          start unless its own `credentialStatus` block is present. Authoring warns about a
+          `validitySeconds` above 31536000 without this member, because such a credential
+          cannot be withdrawn before it expires.
         type: object
         additionalProperties: false
         properties:

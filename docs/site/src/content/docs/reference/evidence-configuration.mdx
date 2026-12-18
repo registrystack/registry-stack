@@ -85,8 +85,9 @@ key in the bundle and one block in `runtime.yaml`.
   is written `{}`. It says every SD-JWT VC issued for that requirement carries a status list
   reference. The requirement then offers only `sd-jwt-vc` and `sd-jwt-vc-batch`, so every answer
   it issues can be withdrawn. Without the key, credentials carry no status and Evidence needs no
-  database. A `validitySeconds` above one year (31536000) needs this key, up to ten years
-  (315360000).
+  database. `validitySeconds` goes up to ten years (315360000). Above one year (31536000)
+  without this key, `evidencectl check` warns and still passes: such a credential cannot be
+  suspended or revoked before it expires, short of retiring the signing key.
 - `credentialStatus` in `runtime.yaml` turns status on for the deployment. Without it, Evidence
   opens no database connection and serves no status list. It needs three members:
   - `database` is the status ledger's PostgreSQL connection, written like every other product's
