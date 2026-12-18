@@ -4535,6 +4535,101 @@ fn a_staff_claim_list_holds_only_declared_bounded_strings() {
     }
 }
 
+impl Staff {
+    /// Declare `review_districts` on the farmer user type beside `national_id`.
+    fn farmer_districts(mut self) -> Self {
+        self.deployment = self.deployment.replacen(
+            "    attributes: [national_id]\n",
+            "    attributes: [national_id, review_districts]\n",
+            1,
+        );
+        self
+    }
+
+    /// Give officer-one the farmer user type.
+    fn officer_is_farmer(mut self) -> Self {
+        self.deployment = self.deployment.replacen(
+            "    passwordRef: secret:env/OFFICER_ONE_PASSWORD\n",
+            "    passwordRef: secret:env/OFFICER_ONE_PASSWORD\n    userType: farmer\n",
+            1,
+        );
+        self
+    }
+}
+
+fn farmer_schema(generated: &Generated) -> serde_json::Value {
+    let documents = resources(generated);
+    of_type(&documents, "user_type")
+        .into_iter()
+        .find(|user_type| user_type["name"] == "Farmer")
+        .expect("Farmer")["schema"]
+        .clone()
+}
+
+/// A user type attribute takes the type the products declare for it, so a
+/// list attribute is a list before any user of the type exists, as for staff
+/// created outside the deployment file. An attribute no product declares
+/// stays a string.
+#[test]
+fn a_user_type_attribute_takes_the_declared_type_with_no_users() {
+    let staff = staff().farmer_districts();
+    assert_eq!(staff.check(), []);
+    let schema = farmer_schema(&staff.generate().expect("generates"));
+    assert_eq!(
+        schema["review_districts"],
+        json!({"type": "array", "items": {"type": "string"}, "displayName": "review_districts"})
+    );
+    assert_eq!(
+        schema["national_id"],
+        json!({"type": "string", "displayName": "national_id"})
+    );
+}
+
+/// Adding a user of the type who carries the list changes nothing about the
+/// rendered type, so a type created first and filled later stays the same.
+#[test]
+fn a_user_type_renders_the_same_once_users_carry_the_attribute() {
+    let before = farmer_schema(&staff().farmer_districts().generate().expect("generates"));
+    let later = staff()
+        .farmer_districts()
+        .officer_is_farmer()
+        .officer_claims("      review_districts: [north, south]\n");
+    assert_eq!(later.check(), []);
+    let generated = later.generate().expect("generates");
+    assert_eq!(farmer_schema(&generated), before);
+    let documents = resources(&generated);
+    let officer = of_type(&documents, "user")
+        .into_iter()
+        .find(|user| user["attributes"]["username"] == "officer-one")
+        .expect("officer-one");
+    assert_eq!(officer["type"], "Farmer");
+    assert_eq!(
+        officer["attributes"]["review_districts"],
+        json!(["north", "south"])
+    );
+}
+
+/// A user of the type whose claim has the other shape than the declared list
+/// is refused at the claim, when checked and when generated.
+#[test]
+fn a_user_type_refuses_a_scalar_user_claim_against_a_list_type() {
+    let scalar = staff()
+        .farmer_districts()
+        .officer_is_farmer()
+        .officer_claims("      review_districts: north\n");
+    let expected = refused_at(
+        "identity.deployment.claim-type",
+        "/users/0/claims/review_districts",
+    );
+    assert_eq!(scalar.check(), expected);
+    let report = refusal_report(scalar.generate());
+    let found: Vec<_> = placed(&report)
+        .into_iter()
+        .map(|(code, path, _)| (code, path))
+        .collect();
+    assert_eq!(found, expected);
+}
+
 /// A staff list holds each district once: a repeat is refused when the
 /// deployment is checked and when it is generated, and distinct values are
 /// rendered as written.
