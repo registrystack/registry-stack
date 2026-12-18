@@ -2282,7 +2282,8 @@ pub(crate) async fn begin_registry_read_transaction_with_reason<'a>(
     begin_registry_transaction_inner(client, lock_key, lock_timeout, expected, true).await
 }
 
-const SET_LOCK_TIMEOUT: &str = "SELECT set_config('lock_timeout', $1::text, true)";
+const SET_LOCK_TIMEOUT_AND_UTC: &str =
+    "SELECT set_config('lock_timeout', $1::text, true), set_config('TimeZone', 'UTC', true)";
 const ACQUIRE_REGISTRY_LOCK: &str = "SELECT pg_advisory_xact_lock_shared($1)";
 const VERIFY_REGISTRY_IDENTITY: &str = "SELECT state.package_id, state.database_id,
                 state.active_package_digest, state.active_activation_id::text,
@@ -2325,15 +2326,12 @@ async fn begin_registry_transaction_inner<'a>(
     let timeout_millis = i32::try_from(lock_timeout.as_millis()).map_err(|_| {
         PostgresKernelError::Configuration("record lock timeout is outside PostgreSQL bounds")
     })?;
-    // Session TimeZone=UTC is pinned as a connection-start option on every
-    // ConnectionConfig, so transactions inherit UTC without a per-transaction
-    // set_config round trip. These fixed statements have known parameter types;
-    // sending parse, bind, and execute together avoids a separate prepare round
-    // trip while every gate still executes in order with fresh transaction-local
-    // values.
+    // Pin both lock_timeout and TimeZone=UTC transaction-locally in one typed
+    // statement (zero extra round trips) so sessions stay UTC even behind
+    // connection poolers that strip startup options.
     transaction
         .execute_typed(
-            SET_LOCK_TIMEOUT,
+            SET_LOCK_TIMEOUT_AND_UTC,
             &[(&format!("{timeout_millis}ms"), Type::TEXT)],
         )
         .await?;

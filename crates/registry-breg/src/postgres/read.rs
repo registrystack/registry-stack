@@ -517,6 +517,7 @@ impl PostgresRecordReadService {
                             claims: &item.claims,
                             operation_id: item.request.operation_id.as_str(),
                             context: &item.request.context,
+                            correlation: &item.request.correlation,
                         },
                         item.target_id.to_owned(),
                     ))
@@ -5056,6 +5057,7 @@ struct ExactAccessLogKey<'a> {
     claims: &'a ClaimContext,
     operation_id: &'a str,
     context: &'a AuthorizedRequestContext,
+    correlation: &'a crate::correlation::RequestCorrelation,
 }
 
 #[derive(Debug, Eq, PartialEq)]
