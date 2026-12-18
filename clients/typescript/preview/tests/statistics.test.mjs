@@ -1,0 +1,180 @@
+import { strict as assert } from 'node:assert'
+import { createHash } from 'node:crypto'
+import { createServer } from 'node:http'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { compileRoutes, startPreviewGateway } from '../gateway.mjs'
+
+const mebibyte = 1024 * 1024
+
+// Bytes that differ along the whole answer, so a truncated or reordered
+// relay cannot compare equal.
+function statisticalDocument(size) {
+  const bytes = Buffer.alloc(size)
+  for (let index = 0; index < size; index++) bytes[index] = (index * 31 + (index >> 12)) & 0xff
+  return bytes
+}
+
+test('preview routes admit one custom method on the last segment and BReg period and version placeholders', () => {
+  const allows = compileRoutes({
+    get: [
+      '/v1/statistics/births:live',
+      '/v1/statistics/births/releases:series',
+      '/v1/statistics/births/releases/{period}',
+      '/v1/statistics/births/releases/{period}/versions/{version}',
+    ],
+  })
+  assert.equal(allows('GET', '/v1/statistics/births:live'), true)
+  assert.equal(allows('GET', '/v1/statistics/births:exact'), false)
+  assert.equal(allows('GET', '/v1/statistics/deaths:live'), false)
+  assert.equal(allows('POST', '/v1/statistics/births:live'), false)
+  assert.equal(allows('GET', '/v1/statistics/births/releases:series'), true)
+  assert.equal(allows('GET', '/v1/statistics/births/releases'), false)
+  for (const period of ['0001', '2026', '2026-Q1', '2026-Q4', '2026-03', '2024-02-29', '2026-12-31', '9999-Q3', '9999-11', '9999-12-30']) {
+    assert.equal(allows('GET', '/v1/statistics/births/releases/' + period), true, period)
+    assert.equal(allows('GET', '/v1/statistics/births/releases/' + period + '/versions/1'), true, period)
+  }
+  for (const period of ['0000', '9999', '9999-Q4', '9999-12', '9999-12-31', '2026-Q0', '2026-Q5', '2026-q1', '2026-00', '2026-13',
+    '2026-3', '2026-02-29', '1900-02-29', '2026-04-31', '2026-W01', '26', '+2026', '2026-1-01', '{period}', '%32026']) {
+    assert.equal(allows('GET', '/v1/statistics/births/releases/' + period), false, period)
+  }
+  assert.equal(allows('GET', '/v1/statistics/births/releases/2026/versions/9223372036854775807'), true)
+  for (const version of ['0', '01', '-1', '9223372036854775808', '{version}']) {
+    assert.equal(allows('GET', '/v1/statistics/births/releases/2026/versions/' + version), false, version)
+  }
+  const refused = [
+    '/v1/statistics/births:live/releases',
+    '/v1/statistics/births:live:exact',
+    '/v1/statistics/:live',
+    '/v1/statistics/births:',
+    '/v1/statistics/births:Live',
+    '/v1/statistics/births:1live',
+    '/v1/statistics/births:live_cell',
+    '/v1/statistics/births:' + 'a'.repeat(33),
+    '/v1/statistics/{recordId}:live',
+    '/v1/statistics/births/releases/{period}:series',
+    '/v1/statistics/births/releases/{period}/{period}',
+    '/v1/statistics/births/versions/{version}/{version}',
+    '/v1/statistics/births/releases/{dataset}',
+  ]
+  for (const path of refused) assert.throws(() => compileRoutes({ get: [path] }), /preview route/u, path)
+  assert.doesNotThrow(() => compileRoutes({ get: ['/v1/statistics/births:' + 'a'.repeat(32)] }))
+})
+
+// A Session double for the signed-in actor whose call this is: it swaps in
+// the actor's own credential and names the actor's pinned BReg profile.
+function signedIn(actor, profile) {
+  return {
+    async check() { return { kind: 'allow', headers: new Headers({ authorization: 'Bearer ' + actor + '.breg' }) } },
+    accessActor: () => ({ actor, profile }),
+    actor: async () => ({ kind: 'actor', actor }),
+    release: async () => true,
+    extendStreamPass() {},
+  }
+}
+
+async function listen(t, handler) {
+  const server = createServer(handler)
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => {
+    server.closeAllConnections()
+    server.close(resolve)
+  }))
+  return 'http://127.0.0.1:' + server.address().port
+}
+
+// BReg's integrity header on a statistics document, which the page receives as BReg sent it.
+const reprDigest = body => 'sha-256=:' + createHash('sha256').update(body).digest('base64') + ':'
+
+// A BReg double answering the statistics reads the preview relays, with an
+// answer of the requested size for `?size=`.
+async function statisticsBreg(t) {
+  const seen = []
+  const origin = await listen(t, (request, response) => {
+    const url = new URL(request.url, 'http://127.0.0.1')
+    seen.push([url.pathname, url.searchParams.get('accessProfile'), request.headers.authorization])
+    const size = Number(url.searchParams.get('size') ?? 0)
+    const body = size ? statisticalDocument(size) : Buffer.from(JSON.stringify({ path: url.pathname }))
+    response.writeHead(200, {
+      'content-type': 'application/json', 'content-length': String(body.length), 'repr-digest': reprDigest(body),
+    }).end(body)
+  })
+  return { origin, seen }
+}
+
+const preview = {
+  page: '/', functions: [],
+  actors: {
+    analyst: { breg: { get: ['/v1/statistics/births:live'] } },
+    reader: { breg: { get: ['/v1/statistics/births/releases/{period}', '/v1/statistics/births/releases/{period}/versions/{version}'] } },
+  },
+}
+
+async function gatewayFor(t, actor, profile, breg) {
+  const publicDirectory = await mkdtemp(join(tmpdir(), 'registry-preview-statistics-'))
+  t.after(() => rm(publicDirectory, { recursive: true }))
+  await writeFile(join(publicDirectory, 'index.html'), '<p>Statistics</p>')
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, application: 'http://127.0.0.1:1', publicDirectory, productId: 'births-register',
+    session: signedIn(actor, profile),
+    sessionProducts: { 'births-register': { origin: breg.origin, kind: 'breg' } },
+    preview,
+  })
+  t.after(() => gateway.close())
+  const read = path => fetch(gateway.origin + '/registry/births-register' + path, {
+    headers: { origin: gateway.origin, 'registry-client': 'page' },
+  })
+  return read
+}
+
+test('a page reads live statistics and a release through the preview gateway under the actor pinned profile', async t => {
+  const breg = await statisticsBreg(t)
+  const analyst = await gatewayFor(t, 'analyst', 'statistics-analyst', breg)
+  const live = await analyst('/v1/statistics/births:live')
+  assert.equal(live.status, 200)
+  assert.equal(live.headers.get('repr-digest'), reprDigest(JSON.stringify({ path: '/v1/statistics/births:live' })))
+  assert.deepEqual(await live.json(), { path: '/v1/statistics/births:live' })
+  // The release routes belong to another actor.
+  const notDeclared = await analyst('/v1/statistics/births/releases/2026-Q1')
+  assert.equal(notDeclared.status, 404)
+  await notDeclared.text()
+  const substituted = await analyst('/v1/statistics/births:live?accessProfile=release-reader')
+  assert.equal(substituted.status, 403)
+  await substituted.text()
+
+  const reader = await gatewayFor(t, 'reader', 'release-reader', breg)
+  const release = await reader('/v1/statistics/births/releases/2026-Q1')
+  assert.equal(release.status, 200)
+  assert.deepEqual(await release.json(), { path: '/v1/statistics/births/releases/2026-Q1' })
+  const version = await reader('/v1/statistics/births/releases/2026-03/versions/2')
+  assert.equal(version.status, 200)
+  await version.text()
+  for (const undeclared of ['/v1/statistics/births:live', '/v1/statistics/births:exact', '/v1/statistics/births/releases',
+    '/v1/statistics/births/releases/2026-Q5', '/v1/statistics/births/releases/2026-Q1/versions/0', '/v1/statistics/deaths/releases/2026']) {
+    const answer = await reader(undeclared)
+    assert.equal(answer.status, 404, undeclared)
+    await answer.text()
+  }
+  assert.deepEqual(breg.seen, [
+    ['/v1/statistics/births:live', 'statistics-analyst', 'Bearer analyst.breg'],
+    ['/v1/statistics/births/releases/2026-Q1', 'release-reader', 'Bearer reader.breg'],
+    ['/v1/statistics/births/releases/2026-03/versions/2', 'release-reader', 'Bearer reader.breg'],
+  ])
+})
+
+test('a page reads a statistics answer up to BReg 8 MiB document cap and the gateway refuses a larger one', async t => {
+  const breg = await statisticsBreg(t)
+  const reader = await gatewayFor(t, 'reader', 'release-reader', breg)
+  for (const size of [5 * mebibyte, 8 * mebibyte]) {
+    const answer = await reader('/v1/statistics/births/releases/2026-Q1?size=' + size)
+    assert.equal(answer.status, 200)
+    assert.ok(statisticalDocument(size).equals(Buffer.from(await answer.arrayBuffer())), String(size))
+  }
+  const errors = t.mock.method(console, 'error', () => {})
+  const over = await reader('/v1/statistics/births/releases/2026-Q1?size=' + (8 * mebibyte + 1))
+  assert.equal(over.status, 502)
+  assert.deepEqual(await over.json(), { message: 'Preview service unavailable' })
+  assert.deepEqual(errors.mock.calls.map(call => call.arguments), [['The preview could not complete a request.']])
+})

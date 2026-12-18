@@ -410,6 +410,48 @@ For an already-built Node 24 host outside the built-in preview, declare `applica
     crates/registry-rstack-dev/src/issuer.rs sign_browser_id_token;
     clients/typescript/preview/gateway.mjs startPreviewGateway. */}
 
+### Read BReg statistics from a page
+
+A page reads published BReg statistics through routes in an actor's `breg` list, with the dataset ID written out:
+
+```yaml
+preview:
+  page: /statistics.html
+  actors:
+    analyst:
+      breg:
+        get:
+          - /v1/statistics/births:live
+    reader:
+      breg:
+        get:
+          - /v1/statistics/births/releases
+          - /v1/statistics/births/releases:series
+          - /v1/statistics/births/releases/{period}
+          - /v1/statistics/births/releases/{period}/versions/{version}
+```
+
+The last segment of a route may carry one custom method, such as `births:live` or `releases:series`.
+`{period}` matches a period code as BReg reads it (`2026`, `2026-Q1`, `2026-03` or `2026-03-31`), and `{version}` matches a release version, a whole number from 1.
+A request outside the declared routes, including an invalid period or version, gets `404`.
+
+Before any product starts, `rstack dev` checks each statistics route against `bregctl explain access`.
+The dataset must be one the BReg project publishes, and the actor's BReg access profile must hold the grant the operation needs: `read-live` for `:live`, `read-exact` for `:exact`, and `read-releases` for the release reads.
+Otherwise the run is refused at `/preview/actors/<actor>/breg/get` with a message naming the dataset and the missing grant, for example `Preview actor analyst reads statistical dataset births with the read-exact grant, but its BReg access profile births-analyst does not hold it.`
+A route that publishes or withdraws a release is refused, because a preview page only reads statistics.
+The gateway still pins the actor's access profile and refuses a request that names another.
+
+The gateway reads a product answer of up to 8 MiB, the largest statistical document BReg serves, and answers a larger one with `502`.
+It reads the issuer's sign-in answers up to 4 MiB, and streams a function's answer to the page without reading it whole.
+
+{/* Evidence: crates/registry-rstack-dev/src/preview.rs valid_path, route_matches, period_code, check_statistics_routes, statistics_routes_need_a_published_dataset_and_the_actors_read_grant;
+    crates/registry-rstack-dev/src/explain.rs statistical_readers;
+    crates/registry-breg/src/statistics.rs parse_period_bounds;
+    crates/registry-breg/src/compiler.rs MAX_STATISTICAL_RELEASE_DOCUMENT_BYTES;
+    clients/typescript/preview/gateway.mjs compilePaths, isPeriod, maxProductAnswerSize;
+    clients/typescript/preview/tests/statistics.test.mjs;
+    clients/typescript/preview/tests/route-parity.mjs. */}
+
 ### Share a preview behind HTTPS
 
 For a shared development server, start the Session preview with the experimental `--public-origin` option.

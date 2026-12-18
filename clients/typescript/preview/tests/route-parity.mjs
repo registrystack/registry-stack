@@ -63,7 +63,8 @@ function route(method, path) {
   return { method, path, parameters: Array.from(path.matchAll(/\{([^{}]+)\}/gu), match => match[1]) }
 }
 
-const expand = path => path.replace(/\{([^{}]+)\}/gu, (_, name) => name === 'revision' ? '1' : sampleId)
+const expand = path => path.replace(/\{([^{}]+)\}/gu, (_, name) =>
+  ['revision', 'version'].includes(name) ? '1' : name === 'period' ? '2026-Q1' : sampleId)
 
 function describeRoute({ method, path, parameters }) {
   return method + ' ' + path + (parameters.length ? ' [' + parameters.join(', ') + ']' : '')
@@ -249,10 +250,12 @@ function servedFunctions(service) {
   return { functions, coordinatorFunctions }
 }
 
-async function developmentRoutes(t, scratch, name, { caseworkShapes = [] } = {}) {
+async function developmentRoutes(t, scratch, name, { caseworkShapes = [], bregReads = [] } = {}) {
   const project = join(examples, name)
   const service = parse(await readFile(join(project, 'service.yaml'), 'utf8'))
   const preview = { ...parse(await readFile(join(project, 'dev.yaml'), 'utf8')).preview, ...servedFunctions(service) }
+  // Extra BReg reads for the single actor, as a dev.yaml would add them.
+  if (bregReads.length) preview.breg = { ...preview.breg, get: [...(preview.breg.get ?? []), ...bregReads] }
   const ids = Object.fromEntries(Object.entries(service.products).map(([kind, product]) => {
     const members = product.projects ? Object.keys(product.projects) : [kind]
     assert.equal(members.length, 1, 'Expected one preview member for ' + kind)
@@ -394,6 +397,33 @@ test('all 25 Casework review calls use ordinary module routing and one credentia
     const { shapes } = JSON.parse(await readFile(join(root, 'products/casework/contracts/source-pair-routes.json'), 'utf8'))
     assert.equal(shapes.length, 25)
     await developmentRoutes(t, scratch, 'permit-review', { caseworkShapes: shapes })
+  } finally {
+    await rm(scratch, { recursive: true })
+  }
+})
+
+// The BReg statistics reads, with the dataset ID written out. Releases are
+// published and withdrawn outside a browser preview.
+const statisticsReads = [
+  '/v1/statistics/licence-counts:live',
+  '/v1/statistics/licence-counts:exact',
+  '/v1/statistics/licence-counts/releases',
+  '/v1/statistics/licence-counts/releases:series',
+  '/v1/statistics/licence-counts/releases/{period}',
+  '/v1/statistics/licence-counts/releases/{period}/versions/{version}',
+]
+
+test('BReg statistics reads keep route parity under the checked Session prefix', async t => {
+  const deployment = structuredClone(deployments['medical-renewal'])
+  deployment.upstreams.licences.GET.push(...statisticsReads)
+  const scratch = await mkdtemp(join(tmpdir(), 'registry-route-parity-'))
+  try {
+    const deployed = await deployedRoutes(scratch, deployment)
+    const development = await developmentRoutes(t, scratch, 'medical-renewal', { bregReads: statisticsReads })
+    assertRouteParity(development.routes, deployed.routes, development.exceptions)
+    for (const read of statisticsReads) {
+      assert.ok(development.routes.some(entry => entry.method === 'GET' && entry.path === '/registry/licences' + read), read)
+    }
   } finally {
     await rm(scratch, { recursive: true })
   }

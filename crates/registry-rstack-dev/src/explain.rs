@@ -36,6 +36,16 @@ pub(super) struct BregFacts {
     pub review_context_profiles: ReviewContextProfiles,
     /// Published readable context fields, keyed by Action and human-eligible profile.
     pub review_context_fields: ReviewContextFields,
+    /// The profiles holding each read grant, keyed by statistical dataset.
+    pub statistical_datasets: BTreeMap<String, StatisticalReaders>,
+}
+
+/// The access profiles that hold each read grant on one statistical dataset.
+#[derive(Debug, Default, Eq, PartialEq)]
+pub(super) struct StatisticalReaders {
+    pub read_live: BTreeSet<String>,
+    pub read_exact: BTreeSet<String>,
+    pub read_releases: BTreeSet<String>,
 }
 
 /// The owning tool refused the project. `findings` carries its own diagnostics
@@ -180,7 +190,38 @@ fn facts_from_reports(access: &Value, model: &Value) -> Result<BregFacts> {
         review_status_scopes,
         review_context_profiles,
         review_context_fields,
+        statistical_datasets: statistical_readers(access)?,
     })
+}
+
+/// The read grants of each published dataset. A project without datasets
+/// publishes none, so a statistics route names no dataset it can read.
+fn statistical_readers(access: &Value) -> Result<BTreeMap<String, StatisticalReaders>> {
+    let mut datasets = BTreeMap::new();
+    for dataset in access["statisticalDatasets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let id = dataset["dataset"]
+            .as_str()
+            .context("an explained BReg statistical dataset has no dataset ID")?;
+        let readers = |member: &str| {
+            strings(&dataset[member]).with_context(|| {
+                format!("the explained BReg statistical dataset {id} has no {member} list")
+            })
+        };
+        let readers = StatisticalReaders {
+            read_live: readers("readLive")?,
+            read_exact: readers("readExact")?,
+            read_releases: readers("readReleases")?,
+        };
+        ensure!(
+            datasets.insert(id.to_owned(), readers).is_none(),
+            "bregctl explain access repeated the statistical dataset {id}"
+        );
+    }
+    Ok(datasets)
 }
 
 fn evidence_lookup_profiles(access: &Value) -> BTreeSet<String> {
@@ -402,8 +443,37 @@ mod tests {
                     ),
                     set(&["read-status"]),
                 )]),
+                statistical_datasets: BTreeMap::new(),
             }
         );
+    }
+
+    #[test]
+    fn statistical_readers_come_from_each_published_dataset() {
+        let (mut access, model) = reports();
+        access["explanation"]["statisticalDatasets"] = json!([{
+            "dataset": "births", "accessProfiles": [{"id": "analyst"}],
+            "readLive": ["analyst"], "readExact": [], "publish": ["publisher"],
+            "readReleases": ["analyst", "publisher", "reader"]
+        }]);
+        let facts = facts_from_reports(&access, &model).unwrap();
+        assert_eq!(
+            facts.statistical_datasets,
+            BTreeMap::from([(
+                "births".to_owned(),
+                StatisticalReaders {
+                    read_live: set(&["analyst"]),
+                    read_exact: BTreeSet::new(),
+                    read_releases: set(&["analyst", "publisher", "reader"]),
+                }
+            )])
+        );
+        access["explanation"]["statisticalDatasets"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("readExact");
+        let error = facts_from_reports(&access, &model).unwrap_err().to_string();
+        assert!(error.contains("births has no readExact list"), "{error}");
     }
 
     #[test]
