@@ -4,6 +4,22 @@
 
 - Update Wasmtime LTS to 48.0.12 in the platform executor and BReg handler SDK
   for RUSTSEC-2026-0691, RUSTSEC-2026-0692 and RUSTSEC-2026-0693.
+- BREAKING: A function migration file may not contain its own transaction
+  control (`BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` and similar). The
+  preview build and the reference host refuse it with `migrations.failed`
+  before any unapplied file runs. Remove the statements: the runner already
+  runs each file in one transaction.
+- BREAKING: A service store value may nest at most 100 levels of arrays and
+  objects. A deeper value is refused with `store.invalid-value` before it is
+  sent, on every store. The reference connection renderer refuses a store
+  with an empty `collections` list, as the host already does.
+- The reference function host bounds every service store connect, pool wait
+  and query by the shortest deadline of a function that uses the store, and
+  discards a connection whose query timed out.
+- `rstack dev` explains that a migration edit, even one reverted, pauses
+  rebuilding until the run is stopped and started, and the preview build
+  refuses a migration file over 1 MiB.
+
 - BREAKING: `rstack identity` refuses a repeated value in a list claim, such
   as `review_districts: [north, north]`, with
   `identity.deployment.duplicate-claim-value` at the later copy. List each
