@@ -786,6 +786,7 @@ export default defineConfig({
                 { label: 'Run with Docker Compose', slug: 'tutorials/integrate-evidence-candidate-with-docker-compose' },
                 { label: 'Rotate signing keys', slug: 'tutorials/rotate-evidence-signing-keys' },
                 { label: 'Audit log', slug: 'operate/evidence-audit' },
+                { label: 'Credential status', slug: 'operate/evidence-credential-status' },
               ],
             },
             {
