@@ -111,6 +111,31 @@ export function checkTarget(mapping: Mapping, version: unknown, metadata: unknow
   }
 }
 
+/** The answer's text, read chunk by chunk and refused once it passes the byte cap. */
+async function readCapped(response: Response): Promise<string> {
+  const reader = response.body?.getReader()
+  if (!reader) return ''
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > maximumAnswerBytes) {
+      await reader.cancel()
+      throw new PublishRefusal('target-answer-too-large', 'DHIS2 sent a larger answer than the publisher reads.')
+    }
+    chunks.push(value)
+  }
+  const bytes = new Uint8Array(size)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return new TextDecoder().decode(bytes)
+}
+
 export class Dhis2Client {
   readonly #origin: string
   readonly #token: string
@@ -144,8 +169,7 @@ export class Dhis2Client {
       await response.body?.cancel()
       throw new PublishRefusal('target-answer-too-large', 'DHIS2 sent a larger answer than the publisher reads.')
     }
-    const text = await response.text()
-    if (text.length > maximumAnswerBytes) throw new PublishRefusal('target-answer-too-large', 'DHIS2 sent a larger answer than the publisher reads.')
+    const text = await readCapped(response)
     let data: unknown = null
     try {
       data = text ? JSON.parse(text) : null

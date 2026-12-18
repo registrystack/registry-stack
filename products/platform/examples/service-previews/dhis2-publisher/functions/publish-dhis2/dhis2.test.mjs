@@ -82,3 +82,25 @@ test('imports are synchronous, explicit and never forced, and reads stay inside 
   assert.deepEqual(await failing.importValues(mapping, values, 'CREATE_AND_UPDATE', false), { kind: 'unknown' })
   assert.throws(() => new Dhis2Client(origin, '', dhis2.fetch, new AbortController().signal), error => error.code === 'destination-credential')
 })
+
+test('an answer without a length is read only up to 4 MiB of bytes', async () => {
+  const mib = 1024 * 1024
+  let pulled = 0
+  let cancelled = false
+  // A chunked answer far over the cap: reading must stop soon after 4 MiB.
+  const endless = () => new ReadableStream({
+    pull(controller) {
+      pulled++
+      controller.enqueue(new Uint8Array(mib).fill(0x20))
+      if (pulled === 64) controller.close()
+    },
+    cancel() { cancelled = true },
+  })
+  const client = body => new Dhis2Client(origin, 'synthetic-token', async () => new Response(body, { status: 200 }), new AbortController().signal)
+  await assert.rejects(client(endless()).version(), error => error.code === 'target-answer-too-large')
+  assert.ok(pulled <= 6, String(pulled))
+  assert.ok(cancelled)
+  // Two-byte characters: 3 Mi characters are 6 MiB of bytes.
+  const wide = JSON.stringify({ version: 'é'.repeat(3 * mib) })
+  await assert.rejects(client(wide).version(), error => error.code === 'target-answer-too-large')
+})
