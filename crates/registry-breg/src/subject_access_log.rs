@@ -216,6 +216,7 @@ pub(crate) async fn install(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn record_reads(
     transaction: &tokio_postgres::Transaction<'_>,
+    registry: &crate::model::CompiledRegistry,
     alerts: Option<&crate::outbox::ReadAlerts>,
     entity: &CompiledEntity,
     authority_entity: &str,
@@ -277,6 +278,7 @@ pub(crate) async fn record_reads(
         .collect::<Vec<_>>();
     crate::outbox::insert_read_events(
         transaction,
+        registry,
         alerts,
         entity,
         identity,

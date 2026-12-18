@@ -425,6 +425,7 @@ async fn mutate(
         correlation: &correlation,
         human_identity: claims.human_identity(),
         claims: Some(&claims),
+        access_headers: None,
     };
     match mutations.proposal_mutation(input).await {
         Ok(outcome) => exact_mutation(
@@ -523,6 +524,7 @@ async fn download_file(
         &authority,
         operation,
         None,
+        &headers,
     ) else {
         return super::proposals::admitted_http_refusal(
             mutations,
@@ -532,6 +534,19 @@ async fn download_file(
             concealed(FailedCheck::Visibility),
         )
         .await;
+    };
+    // A plain download of a file someone else attached reads the target
+    // Records under these grants; the caller's own file needs none.
+    let targets = if query.review.is_none() {
+        super::proposals::target_record_authorities(
+            &service.registry,
+            action,
+            &claims,
+            &authority,
+            &headers,
+        )
+    } else {
+        BTreeMap::new()
     };
     let review = query
         .review
@@ -550,6 +565,7 @@ async fn download_file(
             addition_id,
             &authority,
             review.as_ref(),
+            &targets,
             &correlation,
         )
         .await

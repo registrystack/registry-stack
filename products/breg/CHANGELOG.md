@@ -281,6 +281,21 @@
   other block. Operator `review-recovery resubmit` names the block.
 - Changed: a Review cancel sent because activation blocked the Proposal
   says the package changed, under its own idempotency key.
+- BREAKING: downloading a Proposal file under Get with
+  `readableAttachments` now needs the caller's Record read grant on every
+  frozen target, unless the caller attached the file themselves under the
+  same stated actor. Such a download is refused with a concealed `404`
+  without that grant, writes a subject access entry for each target, and
+  is refused whole when the entry cannot be written. An erased file is
+  never the caller's own.
+- Added: the review-context read and its document and answer-file
+  downloads, the task-grant context read, and a message review receipt
+  write a subject access entry for each Record whose values they release,
+  in the read transaction, and refuse the whole read when it fails.
+- Added: Proposal attachments and additions record the uploader's stated
+  actor (`Registry-Acting-For-Actor`) as a keyed reference, added by an
+  idempotent upgrade and cleared on erasure. Files uploaded before the
+  upgrade have none, so a stating caller no longer counts them as its own.
 - BREAKING: `authentication.authorityClaims` and access-profile row claims
   refuse a protocol claim (such as `act`, `scope`, `nonce`, `scp` or `sid`)
   and an issuer-owned claim (`identity`, `registry_approver`,

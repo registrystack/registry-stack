@@ -52,6 +52,9 @@ traceability:
   - {id: BREG-SEC-48, state: enforced, negativeId: BREG-NEG-48, negativeTest: {path: crates/registry-breg/tests/postgres_action_evidence_retention.rs, name: retention_refuses_misbound_database_with_identical_roles_and_catalog_drift}}
   - {id: BREG-SEC-49, state: enforced, negativeId: BREG-NEG-49, negativeTest: {path: crates/registry-breg/tests/postgres_proposal.rs, name: reference_only_targets_are_locked_and_readmitted_at_submit_and_apply}}
   - {id: BREG-SEC-50, state: enforced, negativeId: BREG-NEG-50, negativeTest: {path: crates/registry-breg/tests/postgres_proposal_s3.rs, name: review_document_binding_refusals_precede_s3_and_revise_never_follows_successor}}
+  # Another uploader's file proof: crates/registry-breg/tests/postgres_record_attachments.rs::a_proposal_file_is_a_read_of_its_target_unless_the_caller_attached_it
+  # Stated actor ownership proof: crates/registry-breg/tests/support/postgres_acting_for.rs::a_stated_file_is_own_only_under_the_stated_actor_that_attached_it
+  # System Apply outside the caller rule proof: crates/registry-breg/tests/postgres_record_attachments.rs::automatic_application_promotes_a_file_without_the_requesters_record_read_grant
   - {id: BREG-SEC-51, state: enforced, negativeId: BREG-NEG-51, negativeTest: {path: crates/registry-breg/src/proposal_workflow.rs, name: proposal_digest_binds_attachment_hash_type_size_and_slot}}
   - {id: BREG-SEC-52, state: enforced, negativeId: BREG-NEG-52, negativeTest: {path: crates/registry-breg/tests/postgres_native_retention.rs, name: shared_attachment_bytes_survive_until_the_last_native_proposal_erasure}}
   - {id: BREG-SEC-53, state: enforced, negativeId: BREG-NEG-53, negativeTest: {path: crates/registry-breg/tests/postgres_native_retention.rs, name: external_tombstones_survive_late_writes_failed_rechecks_and_backend_change}}
@@ -139,6 +142,9 @@ traceability:
   - {id: BREG-SEC-134, state: enforced, negativeId: BREG-NEG-134, negativeTest: {path: crates/registry-breg/tests/postgres_access_log.rs, name: forwarded_access_attribution_requires_a_verified_trusted_client_and_never_grants_subject_access}}
   - {id: BREG-SEC-135, state: enforced, negativeId: BREG-NEG-135, negativeTest: {path: crates/registry-breg/tests/postgres_access_log.rs, name: access_log_exemptions_are_delayed_audited_and_expire_without_runtime_delete_authority}}
   - {id: BREG-SEC-136, state: enforced, negativeId: BREG-NEG-136, negativeTest: {path: crates/registry-breg/tests/postgres_access_log.rs, name: a_failed_subject_access_log_insert_prevents_record_release}}
+  # Proposal review context and download proof: crates/registry-breg/tests/postgres_proposal_security.rs::review_context_reads_and_downloads_write_the_released_records_subject_entries
+  # Task-grant context proof: crates/registry-breg/tests/postgres_proposal_security.rs::task_context_reads_write_subject_entries_and_are_refused_whole_without_them
+  # Message review receipt proof: crates/registry-breg/tests/postgres_proposal_messages.rs::a_message_review_receipt_writes_subject_entries_and_is_refused_whole_without_them
   - {id: BREG-SEC-137, state: enforced, negativeId: BREG-NEG-137, negativeTest: {path: crates/registry-breg/tests/postgres_access_log.rs, name: relationship_exemptions_bind_the_source_entity_without_profile_name_collisions}}
   - {id: BREG-SEC-138, state: enforced, negativeId: BREG-NEG-138, negativeTest: {path: crates/registry-breg/tests/postgres_mutation.rs, name: real_postgres_row_boundary_write_refusals_are_safe_audited_and_atomic}}
   - {id: BREG-SEC-139, state: enforced, negativeId: BREG-NEG-139, negativeTest: {path: crates/registry-breg/tests/postgres_native_retention.rs, name: native_operator_retry_preserves_the_exact_job_and_refuses_stale_or_exhausted_work}}

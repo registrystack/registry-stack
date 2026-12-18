@@ -288,22 +288,30 @@ pub(crate) async fn insert_configured_events(
 /// writes the access-log entries.
 #[derive(Clone)]
 pub(crate) struct ReadAlerts {
-    registry: Arc<CompiledRegistry>,
     destinations: Option<Arc<ActivatedEventDestinationRegistry>>,
     source: String,
 }
 
 impl ReadAlerts {
     pub(crate) fn new(
-        registry: Arc<CompiledRegistry>,
         destinations: Option<Arc<ActivatedEventDestinationRegistry>>,
         package_id: &str,
         instance_id: &str,
     ) -> Self {
-        Self {
-            registry,
+        Self::for_source(
             destinations,
-            source: crate::hooks::delivery_source(package_id, instance_id),
+            crate::hooks::delivery_source(package_id, instance_id),
+        )
+    }
+
+    /// Alerts stamped with an event source the caller already derived.
+    pub(crate) fn for_source(
+        destinations: Option<Arc<ActivatedEventDestinationRegistry>>,
+        source: String,
+    ) -> Self {
+        Self {
+            destinations,
+            source,
         }
     }
 }
@@ -328,6 +336,7 @@ pub(crate) struct LoggedRead<'a> {
 /// failure refuses the read with the entry. An event carries no record values.
 pub(crate) async fn insert_read_events(
     transaction: &Transaction<'_>,
+    registry: &CompiledRegistry,
     alerts: Option<&ReadAlerts>,
     entity: &CompiledEntity,
     identity: &ExpectedRegistryIdentity,
@@ -343,7 +352,6 @@ pub(crate) async fn insert_read_events(
         return Ok(());
     }
     let alerts = alerts.ok_or(OutboxError::Unavailable)?;
-    let registry = &alerts.registry;
     let deliveries = crate::mutation::exact_entity_event_deliveries(registry, entity)
         .map_err(|_| OutboxError::Unavailable)?;
     let data_schemas = event_data_schemas(

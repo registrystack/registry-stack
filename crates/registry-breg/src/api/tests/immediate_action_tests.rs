@@ -3520,6 +3520,7 @@ async fn task_review_record_reads_bind_the_grant_to_the_request_principal_and_pu
             &authority,
             operation,
             None,
+            &HeaderMap::new(),
         )
     };
     for (case, claims) in [("principal", &other_principal), ("purpose", &other_purpose)] {

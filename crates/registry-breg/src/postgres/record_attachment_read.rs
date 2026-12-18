@@ -149,6 +149,7 @@ impl PostgresRecordReadService {
             };
             crate::subject_access_log::record_reads(
                 transaction.transaction(),
+                &self.registry,
                 self.read_alerts.as_ref(),
                 &plan.entity,
                 &request.entity_id,

@@ -122,7 +122,6 @@ impl PostgresRecordReadService {
         instance_id: &str,
     ) -> Self {
         self.read_alerts = Some(crate::outbox::ReadAlerts::new(
-            Arc::clone(&self.registry),
             destinations,
             &self.expected.package_id,
             instance_id,
@@ -777,6 +776,7 @@ impl PostgresRecordReadService {
     ) -> Result<(), ReadServiceError> {
         crate::subject_access_log::record_reads(
             transaction,
+            &self.registry,
             self.read_alerts.as_ref(),
             &plan.entity,
             &request.entity_id,

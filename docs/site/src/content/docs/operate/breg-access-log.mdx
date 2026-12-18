@@ -77,11 +77,15 @@ To raise real-time alerts on logged reads, add a `trigger: read` hook (`projecti
 - Retention: `retentionDays` (1 to 3,650, default 90) fixes each row's expiry at write time (package upgrades never shorten or extend existing rows).
   Expired rows hide immediately and the `subject-access-log-retention` worker deletes up to 100,000 rows per minute in 1,000-row batches, continuing even after `accessLog` is turned off.
 - Coverage: logs every materialised Record across get, list (including GIS), lookup (including candidate reads behind ambiguous lookups), relationship traversal, snapshot, revision, and external-view root reads.
-  Proposal attachment downloads and Proposal review reads are NOT written to the subject access log (only to operational [audit records](../breg-monitor/#read-audit-records)).
+  Proposal doors that release a Record's current values log it too: the review-context read (each item of the review-context batch included), its document and answer-file downloads, the Casework task-context read, and the review context a reviewer without Get receives in a message response, again on each replay.
+  A plain Proposal file download is no Record read when the caller attached the file themselves (it stays under the Proposal grant), and for anyone else it is a read of each frozen target Record under the caller's own Record read rule, refused when that rule refuses a target and logged for each target Record that exists.
+  These entries name the Proposal operation (for example `proposals.<action>.get-review-context`), the requester, and the purpose. No Proposal door records an access reason, because a profile that requires one cannot hold a Proposal grant, and a create not yet applied has no Record to log.
   Inserts commit before response release, so insert failures block reads while post-commit transport failures leave the entry recorded.
 
 {/* Evidence: crates/registry-breg/src/subject_access_log.rs forwarded_attribution, EXPIRY_BATCH_ROWS,
     MAX_EXPIRY_BATCHES_PER_TICK, run_retention, "breg-access-log/v2";
+    crates/registry-breg/src/mutation/proposal.rs record_proposal_record_reads, authorize_proposal_target_reads,
+    proposal_file_is_own; crates/registry-breg/src/mutation/proposal/context_projection.rs target_reads;
     crates/registry-breg/src/contract.rs MAX_ACCESS_LOG_TRUSTED_INTERMEDIARIES, MAX_ACCESS_LOG_EXEMPTIONS;
     crates/registry-breg/tests/{access_log,postgres_access_log}.rs. */}
 

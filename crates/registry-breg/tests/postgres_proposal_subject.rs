@@ -1234,6 +1234,13 @@ async fn filed_with_scan(
     id
 }
 
+/// Lets the citizen read licences. A file someone else attached is a read of
+/// the Proposal's target Records, so following a clerk's file needs it.
+fn citizen_reads_licences(project: &mut Value) {
+    project["accessProfiles"]["citizen"]["permissions"]["records"] = json!([{"recordType":"licence",
+        "operations":["get"],"readableFields":["holder"],"rowBoundaries":"unrestricted"}]);
+}
+
 async fn download_scan(
     fixture: &client_http::ClientFixture,
     caller: VerifiedRequestClaims,
@@ -1254,7 +1261,9 @@ async fn download_scan(
 
 #[tokio::test]
 async fn attachment_downloads_follow_the_entry_that_admitted_the_caller() {
-    let fixture = fixture().await;
+    let mut project = source();
+    citizen_reads_licences(&mut project);
+    let fixture = fixture_from(&project).await;
     let id = filed_with_scan(&fixture, clerk(), CITIZEN, "scan-subject").await;
     // The subject entry reads no attachment, whatever the owner entry reads.
     let (_, _, followed) = get(&fixture, citizen(CITIZEN), id).await;
@@ -1271,6 +1280,7 @@ async fn attachment_downloads_follow_the_entry_that_admitted_the_caller() {
     // Authored the other way round: the subject entry reads the slot and
     // the owner entry does not, so a self-filer reads nothing.
     let mut swapped = source();
+    citizen_reads_licences(&mut swapped);
     let entries = swapped["accessProfiles"]["citizen"]["permissions"]["proposals"]
         .as_array_mut()
         .unwrap();
@@ -1893,6 +1903,7 @@ async fn attachment_reads_follow_the_party_in_either_entry_order() {
     for subject_first in [false, true] {
         for owner_reads in [true, false] {
             let mut project = source();
+            citizen_reads_licences(&mut project);
             let entries = project["accessProfiles"]["citizen"]["permissions"]["proposals"]
                 .as_array_mut()
                 .unwrap();

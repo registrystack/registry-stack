@@ -96,6 +96,9 @@ pub(crate) async fn install(
                 OR (erased_at IS NOT NULL AND sha256 IS NULL AND content_type IS NULL
                     AND byte_size IS NULL AND uploaded_at IS NULL AND uploaded_by IS NULL))
         );
+        ALTER TABLE registry_internal.registry_proposal_attachments
+            ADD COLUMN IF NOT EXISTS uploaded_by_stated_actor text
+            CHECK (uploaded_by_stated_actor IS NULL OR uploaded_by IS NOT NULL);
         CREATE INDEX IF NOT EXISTS registry_attachment_live_references
             ON registry_internal.registry_proposal_attachments (sha256) WHERE erased_at IS NULL;
         CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_additions (
@@ -117,6 +120,9 @@ pub(crate) async fn install(
                 OR (erased_at IS NOT NULL AND sha256 IS NULL AND content_type IS NULL
                     AND byte_size IS NULL AND added_at IS NULL AND added_by IS NULL))
         );
+        ALTER TABLE registry_internal.registry_proposal_additions
+            ADD COLUMN IF NOT EXISTS added_by_stated_actor text
+            CHECK (added_by_stated_actor IS NULL OR added_by IS NOT NULL);
         CREATE INDEX IF NOT EXISTS registry_addition_live_references
             ON registry_internal.registry_proposal_additions (sha256) WHERE erased_at IS NULL;
         CREATE TABLE IF NOT EXISTS registry_internal.registry_record_attachments (
@@ -362,6 +368,7 @@ pub(crate) async fn put(
     content_type: &str,
     bytes: &[u8],
     actor: &str,
+    stated_actor: Option<&str>,
     backend: &str,
     verification_policy: &str,
 ) -> Result<AttachmentMetadata, MutationError> {
@@ -402,12 +409,12 @@ pub(crate) async fn put(
     .await?;
     let size = bytes.len() as i64;
     let row=client.query_one("INSERT INTO registry_internal.registry_proposal_attachments
-             (action_id,proposal_id,submission_version,slot_id,sha256,content_type,byte_size,uploaded_at,uploaded_by)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,transaction_timestamp(),$8) ON CONFLICT
+             (action_id,proposal_id,submission_version,slot_id,sha256,content_type,byte_size,uploaded_at,uploaded_by,uploaded_by_stated_actor)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,transaction_timestamp(),$8,$9) ON CONFLICT
              (action_id,proposal_id,submission_version,slot_id) DO UPDATE SET
-             sha256=EXCLUDED.sha256,content_type=EXCLUDED.content_type,byte_size=EXCLUDED.byte_size,uploaded_at=EXCLUDED.uploaded_at,uploaded_by=EXCLUDED.uploaded_by
+             sha256=EXCLUDED.sha256,content_type=EXCLUDED.content_type,byte_size=EXCLUDED.byte_size,uploaded_at=EXCLUDED.uploaded_at,uploaded_by=EXCLUDED.uploaded_by,uploaded_by_stated_actor=EXCLUDED.uploaded_by_stated_actor
              WHERE registry_proposal_attachments.erased_at IS NULL RETURNING to_char(uploaded_at AT TIME
-             ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')", &[&entity,&id,&version,&slot,&hash,&content_type,&size,&actor]).await.map_err(unavailable)?;
+             ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')", &[&entity,&id,&version,&slot,&hash,&content_type,&size,&actor,&stated_actor]).await.map_err(unavailable)?;
     if let Some(old) = old {
         retire_unreferenced(client, &old).await?;
     }
@@ -813,12 +820,47 @@ pub(crate) async fn carry_forward(
         lock_hash(client, &row.get::<_, String>(0)).await?;
     }
     client.execute("INSERT INTO registry_internal.registry_proposal_attachments
-             (action_id,proposal_id,submission_version,slot_id,sha256,content_type,byte_size,uploaded_at,uploaded_by)
+             (action_id,proposal_id,submission_version,slot_id,sha256,content_type,byte_size,uploaded_at,uploaded_by,uploaded_by_stated_actor)
              SELECT
-             action_id,proposal_id,$4,slot_id,sha256,content_type,byte_size,uploaded_at,uploaded_by
+             action_id,proposal_id,$4,slot_id,sha256,content_type,byte_size,uploaded_at,uploaded_by,uploaded_by_stated_actor
              FROM registry_internal.registry_proposal_attachments WHERE action_id=$1 AND
              proposal_id=$2 AND submission_version=$3 AND erased_at IS NULL", &[&entity,&id,&from,&to]).await.map_err(unavailable)?;
     Ok(())
+}
+
+/// Who attached a live file: the actor reference and, when the request
+/// stated one, the stated-actor reference. `None` for an erased or absent file.
+pub(crate) async fn uploader(
+    client: &impl GenericClient,
+    entity: &str,
+    id: Uuid,
+    version: i64,
+    slot: &str,
+    addition: Option<Uuid>,
+) -> Result<Option<(String, Option<String>)>, MutationError> {
+    let row = match addition {
+        Some(addition) => client
+            .query_opt(
+                "SELECT added_by,added_by_stated_actor FROM registry_internal.registry_proposal_additions
+                 WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND addition_id=$4
+                   AND slot_id=$5 AND erased_at IS NULL",
+                &[&entity, &id, &version, &addition, &slot],
+            )
+            .await,
+        None => client
+            .query_opt(
+                "SELECT uploaded_by,uploaded_by_stated_actor FROM registry_internal.registry_proposal_attachments
+                 WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND slot_id=$4
+                   AND erased_at IS NULL",
+                &[&entity, &id, &version, &slot],
+            )
+            .await,
+    }
+    .map_err(unavailable)?;
+    Ok(row.and_then(|row| {
+        row.get::<_, Option<String>>(0)
+            .map(|actor| (actor, row.get::<_, Option<String>>(1)))
+    }))
 }
 
 pub(crate) async fn erase(
@@ -846,14 +888,14 @@ pub(crate) async fn erase(
         .execute(
             "UPDATE registry_internal.registry_proposal_attachments SET
              sha256=NULL,content_type=NULL,byte_size=NULL,
-             uploaded_by=NULL,uploaded_at=NULL,erased_at=transaction_timestamp() WHERE
+             uploaded_by=NULL,uploaded_by_stated_actor=NULL,uploaded_at=NULL,erased_at=transaction_timestamp() WHERE
              action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND erased_at IS NULL",
             &[&entity, &id, &version],
         )
         .await
         .map_err(unavailable)?;
     let additions = client.execute("UPDATE registry_internal.registry_proposal_additions SET
-        sha256=NULL,content_type=NULL,byte_size=NULL,added_by=NULL,added_at=NULL,erased_at=transaction_timestamp()
+        sha256=NULL,content_type=NULL,byte_size=NULL,added_by=NULL,added_by_stated_actor=NULL,added_at=NULL,erased_at=transaction_timestamp()
         WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND erased_at IS NULL",
         &[&entity,&id,&version]).await.map_err(unavailable)?;
     let count = count
@@ -1332,6 +1374,7 @@ pub mod test_support {
             "application/pdf",
             b"abc",
             "uploader",
+            None,
             backend,
             "disabled",
         )
@@ -1349,7 +1392,7 @@ pub mod test_support {
         policy: &str,
     ) -> Result<(), MutationError> {
         super::put(
-            client, entity, id, 1, slot, mime, bytes, "uploader", "database", policy,
+            client, entity, id, 1, slot, mime, bytes, "uploader", None, "database", policy,
         )
         .await
         .map(|_| ())

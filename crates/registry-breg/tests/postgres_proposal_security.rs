@@ -5862,3 +5862,346 @@ async fn party_recorded_proposal_serves_asks_forms_and_additions_to_the_named_pa
         "{value}"
     );
 }
+
+/// `target` keeps a subject access log keyed on its name. The review
+/// context releases the current name and the frozen change set, and maps the
+/// `support` file. `reviewer` reads it with a Record Get grant on the target;
+/// `subject` reads the target's access log. A profile that requires an access
+/// reason cannot hold a Proposal grant, so no Proposal read records one.
+fn access_log_review_source() -> Value {
+    let mut source = source(false);
+    source["recordTypes"]["target"]["accessLog"] = json!({"subjectField":"name"});
+    let proposal = &mut source["actions"]["correct-name"]["execution"]["proposal"];
+    proposal["attachments"] = json!([{"id":"support","required":false,"maximumBytes":4096,
+        "contentTypes":["text/plain"],"classification":"restricted"}]);
+    proposal["reviewContext"]["fields"]["changes"] =
+        json!({"type":"changes","recordType":"target","fields":["name"]});
+    proposal["reviewContext"]["fields"]["document"] = json!({"type":"document","slot":"support"});
+    let fields = json!(["currentName", "proposedName", "changes", "document"]);
+    let clerk = &mut source["accessProfiles"]["clerk"]["permissions"]["proposals"][0];
+    clerk["operations"] = json!(["get", "edit", "submit", "cancel", "get-review-context"]);
+    clerk["readableContextFields"] = fields.clone();
+    clerk["readableAttachments"] = json!(["support"]);
+    clerk["writableAttachments"] = json!(["support"]);
+    let unrestricted = json!([{"recordType":"target","rowBoundaries":"unrestricted"}]);
+    let reader = json!({"recordType":"target","operations":["get"],"readableFields":["name"],
+        "rowBoundaries":"unrestricted"});
+    source["accessProfiles"]["reviewer"] = json!({"principalClaim":"registry_principal",
+        "requiredScopes":["proposal:review"],"requiredPurposes":["registry-administration"],
+        "permissions":{"records":[reader.clone()],
+            "proposals":[{"action":"correct-name","operations":["get-review-context"],
+                "readableContextFields":fields,"targets":unrestricted}]}});
+    source["accessProfiles"]["subject"] = json!({"principalClaim":"registry_principal",
+        "requiredScopes":["records:subject"],"requiredPurposes":["registry-administration"],
+        "permissions":{"records":[reader]}});
+    source
+}
+
+fn person(principal: &str, scope: &str) -> VerifiedRequestClaims {
+    VerifiedRequestClaims::authenticated(
+        "registry_principal",
+        principal,
+        BTreeSet::from([scope.to_owned()]),
+        Some("registry-administration".into()),
+        BTreeMap::new(),
+    )
+    .unwrap()
+}
+
+/// A GET answering the status and the body as text.
+async fn get_text(http: &client_http::ClientHttp, path: &str) -> (StatusCode, String) {
+    let response = registry_platform_httputil::reqwest_client()
+        .get(format!("{}{path}", http.base_url))
+        .send()
+        .await
+        .unwrap();
+    (response.status(), response.text().await.unwrap())
+}
+
+/// Requester, purpose, reason and operation of each subject access entry of
+/// `target` a Proposal read wrote.
+async fn proposal_entries(
+    fixture: &client_http::ClientFixture,
+    target: &str,
+) -> Vec<(String, Option<String>, Option<String>, String)> {
+    fixture
+        .database
+        .admin
+        .query(
+            "SELECT requester, purpose, access_reason, operation_id
+               FROM registry_internal.registry_subject_access_log
+              WHERE entity_id = 'target' AND record_id = $1::text::uuid
+                AND operation_id LIKE 'proposals.%' ORDER BY accessed_at, event_id",
+            &[&target],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+        .collect()
+}
+
+async fn set_access_log_insert(fixture: &client_http::ClientFixture, granted: bool) {
+    let statement = if granted {
+        "GRANT INSERT ON registry_internal.registry_subject_access_log TO"
+    } else {
+        "REVOKE INSERT ON registry_internal.registry_subject_access_log FROM"
+    };
+    fixture
+        .database
+        .admin
+        .batch_execute(&format!(
+            "{statement} \"{}\"",
+            fixture.database.runtime_role.as_str()
+        ))
+        .await
+        .unwrap();
+}
+
+/// Start, attach `support` and submit a `correct-name` Proposal as the clerk.
+async fn submitted_with_document(fixture: &client_http::ClientFixture, target: &str) -> String {
+    let (code, draft, etag) = send(
+        &fixture.http,
+        Method::POST,
+        "/v1/actions/correct-name/proposals?accessProfile=clerk",
+        json!({"input":{"target":target,"value":"Proposed"}}),
+        Some("access-log-start"),
+        None,
+    )
+    .await;
+    assert_eq!(code, StatusCode::CREATED, "{draft}");
+    let id = draft["id"].as_str().unwrap().to_owned();
+    let upload = registry_platform_httputil::reqwest_client()
+        .patch(format!(
+            "{}/v1/proposals/{id}/attachments/support?accessProfile=clerk",
+            fixture.http.base_url
+        ))
+        .header("if-match", etag.as_deref().unwrap())
+        .header("idempotency-key", "access-log-upload")
+        .header("content-type", "text/plain")
+        .body("frozen-review-document")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upload.status(), StatusCode::OK);
+    let etag = upload.headers()["etag"].to_str().unwrap().to_owned();
+    let (code, value, _) = send(
+        &fixture.http,
+        Method::POST,
+        &format!("/v1/proposals/{id}/submit?accessProfile=clerk"),
+        json!({}),
+        Some("access-log-submit"),
+        Some(&etag),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{value}");
+    id
+}
+
+/// The review-context read is a read of each Record it releases: one subject
+/// access entry per released Record, with the requester and purpose, shown on
+/// the subject's access log. The context's document download writes
+/// the same entry, and a failed entry refuses either read whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn review_context_reads_and_downloads_write_the_released_records_subject_entries() {
+    let fixture =
+        client_http::ClientFixture::start(compile(access_log_review_source()), clerk()).await;
+    let (_, target) = seed(&fixture).await;
+    let id = submitted_with_document(&fixture, &target).await;
+    let reviewer = fixture
+        .client_for(person("reviewer-person", "proposal:review"))
+        .await;
+    let context_path = format!("/v1/proposals/{id}/review-context?accessProfile=reviewer");
+
+    // `currentName` and `changes` both read the target: one entry.
+    let (code, body) = get_text(&reviewer, &context_path).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let context: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        context["context"]["fields"]["currentName"],
+        "current-name-canary"
+    );
+    let entry = (
+        "reviewer-person".to_owned(),
+        Some("registry-administration".to_owned()),
+        None,
+        "proposals.correct-name.get-review-context".to_owned(),
+    );
+    assert_eq!(
+        proposal_entries(&fixture, &target).await,
+        vec![entry.clone()]
+    );
+    let subject = fixture
+        .client_for(person("current-name-canary", "records:subject"))
+        .await;
+    let (code, body) = get_text(
+        &subject,
+        &format!("/v1/records/targets/{target}/access-log?accessProfile=subject"),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let page: Value = serde_json::from_str(&body).unwrap();
+    let events = page["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1, "{page}");
+    assert_eq!(
+        events[0]["operationId"],
+        "proposals.correct-name.get-review-context"
+    );
+    assert_eq!(events[0]["requester"], "reviewer-person");
+    assert_eq!(events[0]["purpose"], "registry-administration");
+    assert!(events[0]["accessReason"].is_null(), "{page}");
+
+    // The mapped document runs the whole context disclosure first.
+    let download = format!(
+        "{}&accessProfile=reviewer",
+        context["context"]["fields"]["document"]["download"]["path"]
+            .as_str()
+            .unwrap()
+    );
+    let (code, body) = get_text(&reviewer, &download).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body, "frozen-review-document");
+    assert_eq!(
+        proposal_entries(&fixture, &target).await,
+        vec![entry.clone(), entry.clone()]
+    );
+
+    // A failed entry refuses the context and the document whole.
+    set_access_log_insert(&fixture, false).await;
+    for path in [&context_path, &download] {
+        let (code, body) = get_text(&reviewer, path).await;
+        assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{path}: {body}");
+        assert!(!body.contains("current-name-canary"), "{path}");
+        assert!(!body.contains("frozen-review-document"), "{path}");
+    }
+    set_access_log_insert(&fixture, true).await;
+    assert_eq!(proposal_entries(&fixture, &target).await.len(), 2);
+    fixture.finish().await;
+}
+
+/// The Casework task-context read releases Record values like the review
+/// context: it writes the subject entry under the service's attribution, and
+/// a failed entry refuses it whole, never a trimmed context.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn task_context_reads_write_subject_entries_and_are_refused_whole_without_them() {
+    let mut project = access_log_review_source();
+    project["reviewAuthorities"] =
+        json!({"casework": {"protocol":"id.registrystack.org/protocols/review/v1"}});
+    let policy =
+        json!({"id":"name-correction","version":"1","digest":format!("sha256:{}","b".repeat(64))});
+    project["actions"]["correct-name"]["execution"]["proposal"]["review"] = json!({
+        "type":"required","authority":"casework","source":"proposal-security","policy":policy});
+    project["accessProfiles"]["task-context"] = json!({"principalClaim":"registry_principal",
+        "actorKind":"service","requesterClients":["agent-client"],"requiredScopes":["proposal:task-context"],
+        "requiredPurposes":["registry-administration"],"permissions":{
+            "records":[{"recordType":"target","operations":["get"],"readableFields":["name"],
+                "rowBoundaries":"unrestricted"}],
+            "proposals":[{"action":"correct-name","operations":["get-task-grant-context"],
+                "readableContextFields":["currentName","proposedName"],
+                "targets":[{"recordType":"target","rowBoundaries":"unrestricted"}]}]}});
+    let fixture =
+        client_http::ClientFixture::start_with_mutations(compile(project), clerk(), |service| {
+            service.with_review_result_source(review_binding())
+        })
+        .await;
+    let (_, target) = seed(&fixture).await;
+    let id = submitted_with_document(&fixture, &target).await;
+    let (code, context, _) = send(
+        &fixture.http,
+        Method::GET,
+        &format!("/v1/proposals/{id}/review-context?accessProfile=clerk"),
+        Value::Null,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{context}");
+    let row = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT create_request,expected_submission_digest
+               FROM registry_internal.registry_proposal_review_submissions",
+            &[],
+        )
+        .await
+        .unwrap();
+    let create: registry_review_client::ReviewCreateRequest =
+        serde_json::from_value(row.get(0)).unwrap();
+    let accepted = registry_review_client::ReviewRequestAccepted {
+        request_id: uuid::Uuid::new_v4(),
+        subject: create.subject,
+        policy: serde_json::from_value(policy.clone()).unwrap(),
+        submission_digest: registry_review_client::SubmissionDigest::parse(
+            &row.get::<_, String>(1),
+        )
+        .unwrap(),
+    };
+    fixture
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_review_submissions
+                SET state='accepted',accepted_binding=$1",
+            &[&serde_json::to_value(&accepted).unwrap()],
+        )
+        .await
+        .unwrap();
+    let idp = MockIdp::start().await;
+    let auth = authenticator(&fixture.registry, &idp).await;
+    let task_claims = auth
+        .authenticate(&idp.mint_token(json!({"aud":"urn:example:breg","sub":"task-service",
+            "azp":"agent-client","registry_principal":"task-service","registry_actor_kind":"service",
+            "registry_purpose":"registry-administration","scope":"proposal:task-context"})))
+        .await
+        .unwrap();
+    let task_service = fixture.client_for(task_claims).await;
+    let request = json!({
+        "expected":{"actionId":"correct-name","subject":context["subject"],
+            "contract":context["context"]["contract"]},
+        "requestId":accepted.request_id,"taskId":uuid::Uuid::new_v4(),"taskRevision":1,
+        "policy":policy,"purpose":"task-grant","fields":["currentName"]
+    });
+    let path = format!("/v1/proposals/{id}/task-grant-context?accessProfile=task-context");
+    let before = proposal_entries(&fixture, &target).await.len();
+    let (code, document, _) = send(
+        &task_service,
+        Method::POST,
+        &path,
+        request.clone(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{document}");
+    assert_eq!(
+        document["proposal"]["context"]["fields"]["currentName"],
+        "current-name-canary"
+    );
+    let entries = proposal_entries(&fixture, &target).await;
+    assert_eq!(entries.len(), before + 1);
+    assert_eq!(
+        entries.last().unwrap(),
+        &(
+            "agent-client".to_owned(),
+            Some("registry-administration".to_owned()),
+            None,
+            "proposals.correct-name.get-task-grant-context".to_owned(),
+        )
+    );
+
+    set_access_log_insert(&fixture, false).await;
+    let refused = registry_platform_httputil::reqwest_client()
+        .post(format!("{}{path}", task_service.base_url))
+        .json(&request)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = refused.text().await.unwrap();
+    assert!(!body.contains("current-name-canary"), "{body}");
+    assert!(!body.contains("\"fields\""), "{body}");
+    set_access_log_insert(&fixture, true).await;
+    assert_eq!(proposal_entries(&fixture, &target).await.len(), before + 1);
+    fixture.finish().await;
+}
