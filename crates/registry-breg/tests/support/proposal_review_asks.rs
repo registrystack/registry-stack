@@ -2513,10 +2513,10 @@ async fn agent_answer_fixture_from_source(
             ),
         ),
         registry_breg::auth::AuthorityClaimConfig::new("sub", Some("registry_purpose".into()))
-            .with_contextual_claims(
-                registry_platform_oidc::ClaimNames::default(),
-                BTreeMap::from([("agent-client".to_owned(), TRUSTED_ACTOR.to_owned())]),
-            ),
+            .with_trusted_actors(BTreeMap::from([(
+                "agent-client".to_owned(),
+                TRUSTED_ACTOR.to_owned(),
+            )])),
     )
     .unwrap();
     (fixture, idp, auth)

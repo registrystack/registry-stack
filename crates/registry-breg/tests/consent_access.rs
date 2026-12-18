@@ -978,13 +978,10 @@ mod startup {
             FetchUrlPolicy::https_or_loopback(),
         ));
         let claims = AuthorityClaimConfig::new("principal", Some("purpose".to_owned()))
-            .with_contextual_claims(
-                Default::default(),
-                BTreeMap::from([(
-                    "unlisted-agent".to_owned(),
-                    "00000000-0000-4000-8000-000000000001".to_owned(),
-                )]),
-            );
+            .with_trusted_actors(BTreeMap::from([(
+                "unlisted-agent".to_owned(),
+                "00000000-0000-4000-8000-000000000001".to_owned(),
+            )]));
         assert_eq!(
             RegistryAuthenticator::new(&registry, verifier, key_source, claims).err(),
             Some(AuthenticationConfigError::NamedClientNotListed)

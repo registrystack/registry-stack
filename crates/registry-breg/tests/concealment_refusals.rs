@@ -31,7 +31,7 @@ use registry_breg::cursor::CursorCodec;
 use registry_breg::metrics::{metrics_app, Metrics};
 use registry_breg::{compile_project, parse_project_yaml, CompileProfile, CompiledRegistry};
 use registry_platform_httputil::FetchUrlPolicy;
-use registry_platform_oidc::{ClaimNames, JwksFetcher, JwksFetcherConfig};
+use registry_platform_oidc::{JwksFetcher, JwksFetcherConfig};
 use registry_platform_testing::{
     fixtures, oidc_verifier_config, sign_ed25519_compact_jwt, MockIdp,
 };
@@ -206,10 +206,10 @@ impl Harness {
             "human-client".to_owned(),
         ];
         let claims = AuthorityClaimConfig::new("sub", Some("registry_purpose".to_owned()))
-            .with_contextual_claims(
-                ClaimNames::default(),
-                BTreeMap::from([("agent-client".to_owned(), ACTOR_ID.to_owned())]),
-            );
+            .with_trusted_actors(BTreeMap::from([(
+                "agent-client".to_owned(),
+                ACTOR_ID.to_owned(),
+            )]));
         let authenticator =
             RegistryAuthenticator::new(&registry, verifier, key_source(&idp), claims)
                 .expect("authentication config is valid");

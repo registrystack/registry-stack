@@ -43,8 +43,8 @@ use registry_platform_oidc::call_context::{
     ACTING_FOR_ACTOR_HEADER, ACTING_FOR_HEADER, TXN_TOKEN_HEADER,
 };
 use registry_platform_oidc::{
-    access_token_typ_set, ActorKind, ClaimNames, DeclaredKinds, JwksFetcher, JwksFetcherConfig,
-    OidcError, TokenVerifier, TokenVerifierConfig,
+    access_token_typ_set, ActorKind, DeclaredKinds, JwksFetcher, JwksFetcherConfig, OidcError,
+    TokenVerifier, TokenVerifierConfig,
 };
 use registry_platform_testing::{
     fixtures, jwks_from_private_jwk, oidc_verifier_config, sign_ed25519_compact_jwt, MockIdp,
@@ -599,10 +599,10 @@ async fn contextual_harness_declaring(
     let mut verifier = verifier_config(&idp);
     verifier.allowed_clients = vec!["agent-client".to_owned()];
     verifier.max_token_lifetime = max_token_lifetime;
-    let claims = claims.with_contextual_claims(
-        ClaimNames::default(),
-        BTreeMap::from([("agent-client".to_owned(), ACTOR_ID.to_owned())]),
-    );
+    let claims = claims.with_trusted_actors(BTreeMap::from([(
+        "agent-client".to_owned(),
+        ACTOR_ID.to_owned(),
+    )]));
     let authenticator = Arc::new(
         RegistryAuthenticator::with_issuers(
             &registry,
@@ -3358,26 +3358,20 @@ async fn constructor_rejects_empty_duplicate_reserved_and_incomplete_mappings() 
 }
 
 #[tokio::test]
-async fn constructor_rejects_contextual_claims_that_shadow_other_authority_roles() {
+async fn constructor_rejects_claims_that_shadow_the_fixed_contextual_names() {
     let harness = Harness::new().await;
-    let principal_collision = ClaimNames {
-        actor_kind: "registry_principal".to_owned(),
-        ..ClaimNames::default()
-    };
-    let purpose_collision = ClaimNames {
-        grant_id: "purpose".to_owned(),
-        ..ClaimNames::default()
-    };
-    let scope_collision = ClaimNames::default();
+    let principal_collision =
+        AuthorityClaimConfig::new("registry_actor_kind", Some("purpose".to_owned()));
+    let purpose_collision =
+        AuthorityClaimConfig::new("registry_principal", Some("registry_grant_id".to_owned()));
 
-    for (contextual, scope_claim) in [
+    for (claims, scope_claim) in [
         (principal_collision, "scope"),
         (purpose_collision, "scope"),
-        (scope_collision, "registry_actor_kind"),
+        (authority_claims(), "registry_actor_kind"),
     ] {
         let mut verifier = verifier_config(&harness.idp);
         verifier.scope_claim = scope_claim.to_owned();
-        let claims = authority_claims().with_contextual_claims(contextual, BTreeMap::new());
         let error = authenticator_with_verifier(&harness.registry, &harness.idp, verifier, claims)
             .expect_err("one claim cannot supply two authority roles");
         assert_eq!(error, AuthenticationConfigError::ConflictingClaimMapping);
@@ -3385,8 +3379,7 @@ async fn constructor_rejects_contextual_claims_that_shadow_other_authority_roles
     }
 
     let shared_purpose =
-        AuthorityClaimConfig::new("registry_principal", Some("registry_purpose".to_owned()))
-            .with_contextual_claims(ClaimNames::default(), BTreeMap::new());
+        AuthorityClaimConfig::new("registry_principal", Some("registry_purpose".to_owned()));
     authenticator(&harness.registry, &harness.idp, shared_purpose)
         .expect("the contextual purpose may share the configured purpose role");
 }
@@ -4221,10 +4214,10 @@ async fn dataset_only_client_and_standing_actor_mapping_are_checked_at_construct
             .unwrap_err(),
         AuthenticationConfigError::InvalidClaimMapping
     );
-    let claims = authority_claims().with_contextual_claims(
-        ClaimNames::default(),
-        BTreeMap::from([("statistics-reader-client".into(), ACTOR_ID.into())]),
-    );
+    let claims = authority_claims().with_trusted_actors(BTreeMap::from([(
+        "statistics-reader-client".into(),
+        ACTOR_ID.into(),
+    )]));
     authenticator_with_verifier(&registry, &idp, verifier, claims)
         .expect("the dataset-only standing agent has an exact trusted actor mapping");
 }
@@ -4411,10 +4404,10 @@ async fn action_and_proposal_only_clients_are_checked_at_construction() {
         AuthenticationConfigError::InvalidClaimMapping,
         "a delegated standing-agent disclosure client must have an exact trusted actor mapping"
     );
-    let claims = authority_claims().with_contextual_claims(
-        ClaimNames::default(),
-        BTreeMap::from([("workflow-client".into(), ACTOR_ID.into())]),
-    );
+    let claims = authority_claims().with_trusted_actors(BTreeMap::from([(
+        "workflow-client".into(),
+        ACTOR_ID.into(),
+    )]));
     authenticator_with_verifier(&delegated_read_registry, &idp, verifier, claims)
         .expect("the delegated source reader has an exact trusted actor mapping");
 }

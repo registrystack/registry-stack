@@ -905,8 +905,10 @@ fn a_profile_bound_by_different_claims_on_different_record_types_requires_each()
     );
 }
 
+/// The task-grant claim names are fixed, so a runtime file that still renames
+/// one is refused by the reader before any fact is derived.
 #[test]
-fn a_renamed_actor_kind_claim_is_refused_naming_the_setting_and_writes_nothing() {
+fn a_contextual_claim_name_block_is_refused_and_writes_nothing() {
     let scratch = tempfile::tempdir().unwrap();
     let runtime = runtime(scratch.path());
     edit_runtime(
@@ -919,11 +921,9 @@ fn a_renamed_actor_kind_claim_is_refused_naming_the_setting_and_writes_nothing()
     assert!(!ok, "{stdout}\n{stderr}");
     assert!(!output.exists());
     let report = format!("{stdout}{stderr}");
-    assert!(report.contains("identity-facts.unstatable"), "{report}");
-    assert!(
-        report.contains("authentication.authorityClaims.contextual.actorKind"),
-        "{report}"
-    );
+    assert!(report.contains("config.removed-key"), "{report}");
+    assert!(report.contains("authorityClaims/contextual"), "{report}");
+    assert!(!report.contains("registry_kind"), "{report}");
 }
 
 #[test]

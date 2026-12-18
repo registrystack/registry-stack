@@ -124,6 +124,17 @@
   single-root lookups bind an exact equality predicate instead of
   `$p::uuid IS NULL OR ...`) and add JSONB `@>` containment predicates for
   non-Decimal, non-null exact filters.
+- BREAKING: The runtime file no longer accepts
+  `authentication.authorityClaims.contextual`. BReg reads the task-grant and
+  contextual claims only under their fixed names (`registry_actor_kind`,
+  `registry_purpose`, `registry_grant_id`, `registry_grant_source_issuer`,
+  `registry_grant_client`, `registry_grant_resource`, `registry_grant_exp`,
+  `registry_grant_bounds` and `registry_approver`), the names the Casework
+  task-grant signer and the generated exchange write. Before upgrading, delete
+  the block. A runtime file that keeps it is refused with
+  `config.removed-key`. An issuer that writes other names must write these
+  names instead. `bregctl generate identity-facts` no longer refuses a renamed
+  actor kind claim, because no setting can rename it.
 
 ## 0.60.0
 
