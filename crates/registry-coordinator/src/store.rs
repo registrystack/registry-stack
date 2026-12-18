@@ -1251,12 +1251,12 @@ impl Store {
         )
     }
     /// The configured state key versions the control row's custody does not
-    /// register yet, which apply would register. `None` when that custody is
-    /// not a commitment map.
+    /// hold, split into those apply would register and those it refuses.
+    /// `None` when that custody is not a commitment map.
     pub(crate) fn unregistered_state_key_versions(
         &self,
         state_key_commitments: &Value,
-    ) -> Option<Vec<u32>> {
+    ) -> Option<crate::protected_state::UnregisteredVersions> {
         self.security
             .keys
             .unregistered_versions(&self.security.database_id, state_key_commitments)

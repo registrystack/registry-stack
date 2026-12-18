@@ -1507,8 +1507,8 @@ enum StateKeyRegistration {
     /// Not observed: the database has no activation, which needs a person.
     NotObserved,
     Registered,
-    /// Configured versions the control row does not register yet.
-    Unregistered(Vec<u32>),
+    /// Configured versions the control row does not hold.
+    Unregistered(crate::protected_state::UnregisteredVersions),
     /// The registered versions could not be read.
     Unverified,
 }
@@ -1606,24 +1606,40 @@ fn unattended_reasons(
         StateKeyRegistration::Registered => {}
         StateKeyRegistration::NotObserved if !active => {}
         StateKeyRegistration::Unregistered(versions) => {
-            let listed = versions
-                .iter()
-                .map(u32::to_string)
-                .collect::<Vec<_>>()
-                .join(", ");
-            let noun = if versions.len() == 1 {
-                "version"
-            } else {
-                "versions"
+            let listed = |versions: &[u32]| {
+                let noun = if versions.len() == 1 {
+                    "version"
+                } else {
+                    "versions"
+                };
+                let listed = versions
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("{noun} {listed}")
             };
-            reasons.push(UnattendedReason {
-                code: "coordinator.unattended.state-key-registration",
-                path: "deployment.stateKeys",
-                message: format!(
-                    "apply would register state key {noun} {listed} in the database permanently, so every later runtime file must carry {}; a person reviews a key custody change",
-                    if versions.len() == 1 { "it" } else { "them" }
-                ),
-            });
+            if !versions.absent.is_empty() {
+                reasons.push(UnattendedReason {
+                    code: "coordinator.unattended.state-key-registration",
+                    path: "deployment.stateKeys",
+                    message: format!(
+                        "apply would register state key {} in the database permanently, so every later runtime file must carry {}; a person reviews a key custody change",
+                        listed(&versions.absent),
+                        if versions.absent.len() == 1 { "it" } else { "them" }
+                    ),
+                });
+            }
+            if !versions.conflicting.is_empty() {
+                reasons.push(UnattendedReason {
+                    code: "coordinator.unattended.state-key-registration",
+                    path: "deployment.stateKeys",
+                    message: format!(
+                        "apply would refuse: the database registers state key {} with other key bytes or under another database identity; restore the original deployment.databaseId and key from deployment custody",
+                        listed(&versions.conflicting)
+                    ),
+                });
+            }
         }
         StateKeyRegistration::NotObserved | StateKeyRegistration::Unverified => {
             reasons.push(UnattendedReason {
@@ -1795,6 +1811,7 @@ mod tests {
     #[test]
     fn unattended_reasons_need_a_person_for_an_unregistered_or_unread_state_key() {
         use super::{unattended_reasons, HeldRuns, StateKeyRegistration};
+        use crate::protected_state::UnregisteredVersions;
         let reasons = |active, state_keys| {
             unattended_reasons(
                 active,
@@ -1807,7 +1824,13 @@ mod tests {
             )
         };
         assert!(reasons(true, StateKeyRegistration::Registered).is_empty());
-        let unregistered = reasons(true, StateKeyRegistration::Unregistered(vec![2]));
+        let unregistered = reasons(
+            true,
+            StateKeyRegistration::Unregistered(UnregisteredVersions {
+                absent: vec![2],
+                conflicting: vec![],
+            }),
+        );
         assert_eq!(unregistered.len(), 1);
         assert_eq!(
             unregistered[0].code,
@@ -1817,10 +1840,40 @@ mod tests {
         assert!(unregistered[0]
             .message
             .starts_with("apply would register state key version 2 "));
-        let several = reasons(true, StateKeyRegistration::Unregistered(vec![2, 3]));
+        let several = reasons(
+            true,
+            StateKeyRegistration::Unregistered(UnregisteredVersions {
+                absent: vec![2, 3],
+                conflicting: vec![],
+            }),
+        );
         assert!(several[0]
             .message
             .starts_with("apply would register state key versions 2, 3 "));
+        // A version registered with other key bytes, or under another
+        // database identity, is one apply refuses, named apart from a new one.
+        let mixed = reasons(
+            true,
+            StateKeyRegistration::Unregistered(UnregisteredVersions {
+                absent: vec![3],
+                conflicting: vec![1],
+            }),
+        );
+        assert_eq!(mixed.len(), 2);
+        assert!(mixed
+            .iter()
+            .all(|reason| reason.code == "coordinator.unattended.state-key-registration"));
+        assert!(mixed[0]
+            .message
+            .starts_with("apply would register state key version 3 "));
+        assert!(
+            mixed[1].message.starts_with(
+                "apply would refuse: the database registers state key version 1 with other key bytes or under another database identity"
+            ),
+            "{}",
+            mixed[1].message
+        );
+        assert!(!mixed[1].message.contains("would register"));
         // An unread registration, or an unobserved one beside an activation, is
         // never read as registered.
         for state_keys in [

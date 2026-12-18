@@ -26,6 +26,22 @@ fn invalid() -> CoordinatorError {
     )
 }
 
+/// Configured state key versions a database's custody does not hold.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct UnregisteredVersions {
+    /// Versions the database does not register, which apply would register.
+    pub absent: Vec<u32>,
+    /// Versions the database registers with other key bytes or under another
+    /// database identity, which apply refuses.
+    pub conflicting: Vec<u32>,
+}
+
+impl UnregisteredVersions {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.absent.is_empty() && self.conflicting.is_empty()
+    }
+}
+
 impl StateKeys {
     /// Payload keys rotate independently of the stable admission commitment key.
     /// Keep retained read keys and the admission key with the backup's key custody.
@@ -110,25 +126,27 @@ impl StateKeys {
         Ok(())
     }
     /// Configured payload state key versions whose custody marker `registered`
-    /// does not hold, which apply would register. `None` when `registered` is
-    /// not a commitment map, so a caller cannot read it as nothing to register.
+    /// does not hold. `None` when `registered` is not a commitment map, so a
+    /// caller cannot read it as nothing to register.
     pub(crate) fn unregistered_versions(
         &self,
         database: &str,
         registered: &Value,
-    ) -> Option<Vec<u32>> {
+    ) -> Option<UnregisteredVersions> {
         let registered = registered.as_object()?;
         let configured = self.custody_markers(database);
-        Some(
-            self.keys
-                .keys()
-                .copied()
-                .filter(|version| {
-                    let version = version.to_string();
-                    registered.get(&version) != configured.get(&version)
-                })
-                .collect(),
-        )
+        let mut versions = UnregisteredVersions::default();
+        for version in self.keys.keys().copied() {
+            let key = version.to_string();
+            match registered.get(&key) {
+                None => versions.absent.push(version),
+                Some(marker) if Some(marker) != configured.get(&key) => {
+                    versions.conflicting.push(version)
+                }
+                Some(_) => {}
+            }
+        }
+        Some(versions)
     }
 
     pub(crate) fn commitment(&self, purpose: &str, parts: &[&[u8]]) -> String {
@@ -239,24 +257,40 @@ mod tests {
         let both =
             StateKeys::new(1, BTreeMap::from([(1, [1; 32]), (2, [2; 32])]), [3; 32]).unwrap();
         let registered = one.custody_markers("db");
-        assert_eq!(one.unregistered_versions("db", &registered), Some(vec![]));
-        assert_eq!(both.unregistered_versions("db", &registered), Some(vec![2]));
+        let none = UnregisteredVersions::default();
+        assert_eq!(
+            one.unregistered_versions("db", &registered),
+            Some(none.clone())
+        );
+        assert_eq!(
+            both.unregistered_versions("db", &registered),
+            Some(UnregisteredVersions {
+                absent: vec![2],
+                conflicting: vec![]
+            })
+        );
         // Active version 1 stays registered, which is all verify_custody checks.
         assert!(both.verify_custody("db", &registered, false).is_ok());
         assert_eq!(
             both.unregistered_versions("db", &both.custody_markers("db")),
-            Some(vec![])
+            Some(none)
         );
-        // Another database's markers, or other key bytes, are not registration.
+        // Another database's markers, or other key bytes, are registered
+        // versions apply refuses, not versions it would register.
+        let conflicting = Some(UnregisteredVersions {
+            absent: vec![],
+            conflicting: vec![1],
+        });
         assert_eq!(
             one.unregistered_versions("db", &one.custody_markers("other")),
-            Some(vec![1])
+            conflicting
         );
+        assert!(one
+            .verify_custody("db", &one.custody_markers("other"), true)
+            .is_err());
         let other = StateKeys::new(1, BTreeMap::from([(1, [4; 32])]), [3; 32]).unwrap();
-        assert_eq!(
-            other.unregistered_versions("db", &registered),
-            Some(vec![1])
-        );
+        assert_eq!(other.unregistered_versions("db", &registered), conflicting);
+        assert!(other.verify_custody("db", &registered, true).is_err());
         for unreadable in [Value::Null, json!([]), json!("markers")] {
             assert_eq!(both.unregistered_versions("db", &unreadable), None);
         }
