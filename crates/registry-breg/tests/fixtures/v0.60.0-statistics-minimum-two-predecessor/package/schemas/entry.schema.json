@@ -1,0 +1,1 @@
+{"$id":"urn:breg:record-type:entry","$schema":"https://json-schema.org/draft/2020-12/schema","additionalProperties":false,"properties":{"active":{"type":"boolean"},"recordedOn":{"format":"date","type":"string"}},"required":["active","recordedOn"],"type":"object","x-registry-mutationMode":"mutable"}

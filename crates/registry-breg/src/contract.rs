@@ -1882,12 +1882,19 @@ pub enum StatisticalDisclosureSource {
     /// belongs to (`contributor`) and the p of the p% rule
     /// (`dominancePercent`); every other dataset omits both.
     MinimumCountAndRounding {
+        /// At least 3: at 2, a suppressed positive count identifies exactly
+        /// one unit. Changing it gives the dataset a new definition digest,
+        /// and so a new release series.
+        // The reader admits 2 so a package sealed before the floor rose still
+        // verifies; the compiler refuses 2 in authored input.
         #[serde(deserialize_with = "bounded_u64::<_, 2, MAX_EXACT_JSON_INTEGER>")]
         #[cfg_attr(
             feature = "schema",
-            schemars(with = "BoundedU64<2, MAX_EXACT_JSON_INTEGER>")
+            schemars(with = "BoundedU64<3, MAX_EXACT_JSON_INTEGER>")
         )]
         minimum_count: u64,
+        /// At least 2. A value above twice `minimumCount` is admitted with a
+        /// finding: a published count can then round to zero.
         #[serde(deserialize_with = "bounded_u64::<_, 2, MAX_EXACT_JSON_INTEGER>")]
         #[cfg_attr(
             feature = "schema",

@@ -1,0 +1,1 @@
+{"entities":{"entry":{"constraints":{},"fields":{"active":"breg_f_entry_active_9e45d213e612b642","recorded-on":"breg_f_entry_recorded_on_d8ca6ae2d341dcf4"},"indexes":{},"policies":{"analyst":"breg_p_entry_analyst_e9034b3abe40f4ad"},"table":"breg_e_entry_c691cfb82ab6e25e"}}}
