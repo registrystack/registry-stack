@@ -444,13 +444,24 @@ The gateway still pins the actor's access profile and refuses a request that nam
 The gateway reads a product answer of up to 8 MiB, the largest statistical document BReg serves, and answers a larger one with `502`.
 It reads the issuer's sign-in answers up to 4 MiB, and streams a function's answer to the page without reading it whole.
 
+A [service function](#call-a-function-from-the-page) reads statistics with the generated `ctx.asService` client, as a dedicated role whose BReg access profile holds the grant: `read-releases` to list release headers and read a pinned version, and `read-exact` for `:exact`.
+Give each grant its own role: a role that holds only `read-releases` gets `403` on `:exact`.
+A withdrawn version answers `410` and a missing or concealed one `404`, so a function can tell them apart from the error's `status`.
+A statistical document of up to 8 MiB reaches the function whole, with BReg's `ETag` and `Repr-Digest` headers, so the function can check the release, definition and content digests against the answer it read.
+Over 8 MiB, `rstack dev` answers the function's call `502 function.upstream-failed`, while a deployed function's generated client refuses the answer itself as too large: the function reads no document either way.
+A [public function](#serve-a-public-search) cannot read statistics.
+
 {/* Evidence: crates/registry-rstack-dev/src/preview.rs valid_path, route_matches, period_code, check_statistics_routes, statistics_routes_need_a_published_dataset_and_the_actors_read_grant;
     crates/registry-rstack-dev/src/explain.rs statistical_readers;
     crates/registry-breg/src/statistics.rs parse_period_bounds;
     crates/registry-breg/src/compiler.rs MAX_STATISTICAL_RELEASE_DOCUMENT_BYTES;
     clients/typescript/preview/gateway.mjs compilePaths, isPeriod, maxProductAnswerSize;
     clients/typescript/preview/tests/statistics.test.mjs;
-    clients/typescript/preview/tests/route-parity.mjs. */}
+    clients/typescript/preview/tests/route-parity.mjs;
+    clients/typescript/preview/tests/function-call.test.mjs;
+    deploy/examples/business-registration/tests/function-parity.test.mjs statisticsSides;
+    deploy/examples/business-registration/tests/statistics-bundle.mjs statisticsBundle;
+    crates/registry-platform-config/src/public_function_access.rs BregStatistics. */}
 
 ### Share a preview behind HTTPS
 
