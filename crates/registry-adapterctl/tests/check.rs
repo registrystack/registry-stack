@@ -1663,6 +1663,60 @@ fn the_runtime_file_without_environment_accepts_a_deferred_expression() {
     assert_eq!(report["filesChecked"], 7);
 }
 
+/// An expression at `audit.path` defers the path rules without
+/// `--environment` (CFG-CHECK-1), and with it the substituted path answers
+/// the rules `adapter serve` applies.
+#[test]
+fn a_deferred_audit_path_is_checked_only_with_the_environment() {
+    let (root, project) = mutated_project(|root| {
+        write_runtime(root, "90");
+    });
+    let runtime = root.path().join("minimal").join("runtime.yaml");
+    let with_path = |path: &str| {
+        let text = std::fs::read_to_string(&runtime).unwrap().replace(
+            "  path: /var/lib/registry-adapter/audit/audit.jsonl\n",
+            &format!("  path: \"{path}\"\n"),
+        );
+        std::fs::write(&runtime, text).unwrap();
+    };
+    with_path("${ADAPTERCTL_TEST_AUDIT_PATH}");
+    let (exit, report, _) = run_json(&[
+        "check",
+        &project,
+        "--runtime-config",
+        runtime.to_str().unwrap(),
+    ]);
+    assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+    assert_eq!(report["diagnostics"], json!([]), "{report}");
+
+    std::fs::write(&runtime, runtime_with_expressions("90")).unwrap();
+    with_path("${ADAPTERCTL_TEST_AUDIT_PATH:-relative/audit.jsonl}");
+    let (exit, report, _) = run_json(&[
+        "check",
+        &project,
+        "--runtime-config",
+        runtime.to_str().unwrap(),
+        "--environment",
+    ]);
+    assert_ne!(exit, ExitCode::SUCCESS, "{report}");
+    let codes: Vec<(&str, &str)> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| {
+            (
+                finding["code"].as_str().unwrap(),
+                finding["path"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        codes,
+        [("adapter.runtime.invalid-audit", "/audit/path")],
+        "{report}"
+    );
+}
+
 /// Without `--environment` an expression in a non-text member is still
 /// refused: substitution fills text values only, and the refusal's fix is
 /// to write the value or template the whole file (CFG-SEC-2).
