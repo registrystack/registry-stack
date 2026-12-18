@@ -1431,13 +1431,14 @@ async fn a_read_that_finds_its_session_over_ends_it() {
         .await;
 }
 
-/// Exercise `end_expired` through the module door. A module
-/// check that finds a live session holding an expired token it cannot renew
-/// ends the session. An external kind's exchanged tokens carry no refresh
-/// token, and the row's deadline is moved past them so the read finds it
-/// live.
+/// An external kind's session ends when its first exchanged token expires,
+/// and the seal holds that deadline. Here the Casework token lasts two
+/// seconds and the person token ten minutes. A row whose `deadline` column is
+/// moved an hour on still reads as over at the sealed deadline: a module
+/// check for the person audience, whose token is still valid, and the cookie
+/// read both answer `session.expired`.
 #[tokio::test]
-async fn a_check_ends_a_live_session_whose_token_expired_unrenewable() {
+async fn a_session_reads_as_over_at_its_sealed_deadline_whatever_its_row_says() {
     let schema = Arc::new(StoreSchema::create().await);
     let journal = AuditSink::default();
     let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("sign-in key");
@@ -1458,10 +1459,12 @@ async fn a_check_ends_a_live_session_whose_token_expired_unrenewable() {
     let _provider = provider.expect("external provider");
     harness
         .issuer
-        .exchange_answers(vec![json!({"expires_in": 2}), json!({"expires_in": 2})]);
-    let staff = harness.sign_in("/staff/", "person-unrenewable").await;
+        .exchange_answers(vec![json!({"expires_in": 600}), json!({"expires_in": 2})]);
+    let staff = harness.sign_in("/staff/", "person-sealed-deadline").await;
     let signed_in = Instant::now();
     move_deadlines(&schema, "sessions", "1 hour").await;
+    let me = harness.get("/session/me", Some(&staff.cookie)).await;
+    assert_eq!(me.status, StatusCode::OK, "live before its sealed deadline");
 
     tokio::time::sleep_until((signed_in + Duration::from_millis(2100)).into()).await;
     let check = harness
@@ -1469,14 +1472,9 @@ async fn a_check_ends_a_live_session_whose_token_expired_unrenewable() {
         .await;
     assert_eq!(check.status, StatusCode::UNAUTHORIZED, "{}", check.body);
     assert_eq!(check.json()["code"], "session.expired");
-    assert_eq!(
-        stored_sessions(&schema).await,
-        0,
-        "the check removed the row"
-    );
-    journal
-        .wait_for(|text| text.contains("\"action\":\"session-ended\""))
-        .await;
+    assert_eq!(check.header("authorization"), None);
+    let me = harness.get("/session/me", Some(&staff.cookie)).await;
+    assert_eq!(me.status, StatusCode::UNAUTHORIZED);
     Arc::into_inner(schema)
         .expect("the harness is done with the schema")
         .drop_schema()
