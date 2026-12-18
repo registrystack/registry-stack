@@ -54,6 +54,8 @@ const KEY_VERSION_COUNT_QUERIES: [(&str, &str); 2] = [
 pub(crate) enum MigrationError {
     /// The connection has no current schema on its `search_path`.
     MissingSchema,
+    /// The migration role may not create the store's tables in its schema.
+    InsufficientPrivilege,
     /// `session_schema_migrations` already exists with an incompatible shape
     /// or unreadable version value.
     IncompatibleLedger,
@@ -158,7 +160,7 @@ async fn migrate_in(
              );",
         )
         .await
-        .map_err(|_| MigrationError::Unavailable)?;
+        .map_err(|error| refused_statement(&error))?;
     let applied = read_applied_versions(transaction).await?;
     let prefix_matches = applied.len() <= migrations.len()
         && applied
@@ -172,7 +174,7 @@ async fn migrate_in(
         transaction
             .batch_execute(sql)
             .await
-            .map_err(|_| MigrationError::Unavailable)?;
+            .map_err(|error| refused_statement(&error))?;
         transaction
             .execute(
                 "INSERT INTO session_schema_migrations (version, applied_at) \
@@ -183,6 +185,16 @@ async fn migrate_in(
             .map_err(|_| MigrationError::Unavailable)?;
     }
     Ok(schema)
+}
+
+/// Why a migration statement failed: a privilege the migration role lacks,
+/// or anything else.
+fn refused_statement(error: &tokio_postgres::Error) -> MigrationError {
+    if error.code() == Some(&SqlState::INSUFFICIENT_PRIVILEGE) {
+        MigrationError::InsufficientPrivilege
+    } else {
+        MigrationError::Unavailable
+    }
 }
 
 async fn current_schema(transaction: &Transaction<'_>) -> Result<String, MigrationError> {

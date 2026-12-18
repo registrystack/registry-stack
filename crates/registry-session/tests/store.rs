@@ -494,6 +494,150 @@ async fn a_start_refuses_a_store_it_cannot_use_and_grants_a_runtime_role() {
         .expect("drop the runtime role");
 }
 
+/// The start explains each database setup error an operator meets, on the
+/// real binary, naming the member at fault and no value: credentials the
+/// server refuses, a database it does not have, a migration role that may
+/// not reach or create in its schema, and a runtime role whose search order
+/// resolves another schema than the one the migration role prepared.
+#[tokio::test]
+async fn a_start_explains_database_setup_errors() {
+    let schema = Arc::new(StoreSchema::create().await);
+    let harness = started_before_restarts(&schema).await;
+    harness.stop().await;
+    let secrets = harness.runtime_path().with_file_name("secrets");
+    let read = |name: &str| {
+        String::from_utf8(std::fs::read(secrets.join(name)).expect("a secret")).expect("utf-8")
+    };
+    let (runtime_url, migration_url) = (
+        read("session-store-runtime-url"),
+        read("session-store-migration-url"),
+    );
+    let values = |stderr: &str| {
+        assert!(!stderr.contains(&schema.name), "{stderr}");
+        assert!(!stderr.contains("postgres://"), "{stderr}");
+        assert!(!stderr.contains("postgresql://"), "{stderr}");
+    };
+    let refused_with = |member: &'static str, url: String| {
+        support::write_secret(&secrets, member, url.as_bytes());
+        async { refused_start(&harness).await }
+    };
+    let restore = || {
+        support::write_secret(
+            &secrets,
+            "session-store-runtime-url",
+            runtime_url.as_bytes(),
+        );
+        support::write_secret(
+            &secrets,
+            "session-store-migration-url",
+            migration_url.as_bytes(),
+        );
+    };
+
+    let mut wrong_password = url::Url::parse(&runtime_url).expect("the runtime URL");
+    wrong_password
+        .set_password(Some("not-the-password"))
+        .expect("a password");
+    let stderr = refused_with("session-store-runtime-url", wrong_password.to_string()).await;
+    assert!(
+        stderr.contains(
+            "the session store database refused the credentials in session.store.database.runtimeUrlRef"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("not-the-password"), "{stderr}");
+    values(&stderr);
+    restore();
+
+    let mut no_database = url::Url::parse(&runtime_url).expect("the runtime URL");
+    no_database.set_path("/no_such_session_database");
+    let stderr = refused_with("session-store-runtime-url", no_database.to_string()).await;
+    assert!(
+        stderr.contains(
+            "session.store.database.runtimeUrlRef names a database the server does not have"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("no_such_session_database"), "{stderr}");
+    values(&stderr);
+    restore();
+
+    // A schema of the same shape that the runtime role finds first.
+    let elsewhere = format!("{}_elsewhere", schema.name);
+    let admin = schema.client().await;
+    admin
+        .batch_execute(&format!("CREATE SCHEMA {elsewhere}"))
+        .await
+        .expect("create another schema");
+    let stderr = refused_with(
+        "session-store-runtime-url",
+        runtime_url.replace(
+            &format!("search_path%3D{}", schema.name),
+            &format!("search_path%3D{elsewhere}"),
+        ),
+    )
+    .await;
+    assert!(
+        stderr.contains(
+            "the runtime role resolves the session tables in another schema than the one the migration role prepared"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(&elsewhere), "{stderr}");
+    values(&stderr);
+    restore();
+
+    // A migration role that may use the schema but not create in it, and one
+    // that may not use it at all.
+    let role = format!("{}_migrator", schema.name);
+    let password = support::random(24);
+    admin
+        .batch_execute(&format!(
+            "CREATE ROLE {role} LOGIN PASSWORD '{password}'; \
+             CREATE SCHEMA {name}_empty; GRANT USAGE ON SCHEMA {name}_empty TO {role}",
+            name = schema.name
+        ))
+        .await
+        .expect("create the migration role");
+    let mut as_role = url::Url::parse(&migration_url).expect("the migration URL");
+    as_role.set_username(&role).expect("a user");
+    as_role.set_password(Some(&password)).expect("a password");
+    let stderr = refused_with(
+        "session-store-migration-url",
+        as_role.to_string().replace(
+            &format!("search_path%3D{}", schema.name),
+            &format!("search_path%3D{}_empty", schema.name),
+        ),
+    )
+    .await;
+    assert!(
+        stderr.contains("the migration role may not create the session tables in its schema"),
+        "{stderr}"
+    );
+    values(&stderr);
+    let stderr = refused_with("session-store-migration-url", as_role.to_string()).await;
+    assert!(
+        stderr.contains("the migration connection has no current schema on its search_path"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("USAGE"), "{stderr}");
+    values(&stderr);
+    assert!(!stderr.contains(&password), "{stderr}");
+    restore();
+
+    admin
+        .batch_execute(&format!(
+            "DROP SCHEMA {elsewhere} CASCADE; DROP SCHEMA {name}_empty CASCADE; DROP ROLE {role}",
+            name = schema.name
+        ))
+        .await
+        .expect("drop the test's schemas and role");
+    Arc::into_inner(schema)
+        .expect("the harness is done with the schema")
+        .drop_schema()
+        .await;
+}
+
 /// A TCP relay between Session and the test server. It counts the
 /// statements Session sends and the round trips they take, keeps the text
 /// of each statement it executes, and can cut every connection and refuse
@@ -1257,11 +1401,10 @@ async fn renewal_lock_awaited(schema: &StoreSchema) -> bool {
         > 0
 }
 
-/// Exercise the waiting path of the PostgreSQL
-/// renewal lock. Two checks on one session whose token has expired, with the
-/// issuer's answer held. One holds the lock and asks the issuer, the other
-/// waits for the lock in the database, and both attach the one renewed
-/// token.
+/// Two checks on one session whose token has expired, with the issuer's
+/// answer held. One holds the renewal lock and asks the issuer, the other
+/// waits its turn inside the replica, with no connection waiting for the lock
+/// in the database, and both attach the one renewed token.
 #[tokio::test]
 async fn two_checks_on_an_expired_token_make_one_refresh() {
     let schema = Arc::new(StoreSchema::create().await);
@@ -1275,12 +1418,18 @@ async fn two_checks_on_an_expired_token_make_one_refresh() {
     let check = || harness.check("GET", "/api/registry/records", Some(&signed.cookie));
     let release = async {
         tokio::time::timeout(Duration::from_secs(10), async {
-            while harness.issuer.refresh_calls() == 0 || !renewal_lock_awaited(&schema).await {
+            while harness.issuer.refresh_calls() == 0 {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
         .await
-        .expect("one check renews and the other waits for its lock");
+        .expect("one check renews");
+        // Time for the other check to reach the renewal and wait.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            !renewal_lock_awaited(&schema).await,
+            "the waiting check holds no connection in the database"
+        );
         harness.issuer.release_refresh_answers();
     };
     let (first, second, ()) = tokio::join!(check(), check(), release);
