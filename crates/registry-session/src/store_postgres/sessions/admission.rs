@@ -33,7 +33,7 @@ use std::time::{Duration, SystemTime};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use tokio_postgres::types::Type;
-use tokio_postgres::Client;
+use tokio_postgres::{Client, IsolationLevel};
 
 use super::{idle_micros, opened_session, SweptSession};
 use crate::store::MAXIMUM_SESSIONS_PER_PERSON;
@@ -47,6 +47,11 @@ use crate::store_seal::{seal, SealingKeys, Table};
 /// classes. The second key is `pg_catalog.hashtext(pg_catalog.current_schema())`,
 /// so schemas serialize independently.
 const ADMISSION_LOCK_CLASS: i32 = 0x7365_7361; // "sesa"
+
+/// Bounded wait for the per-schema admission advisory lock so a sign-in burst
+/// or stalled admission cannot starve gateway check connections on the shared
+/// 16-connection pool.
+const ADMISSION_LOCK_TIMEOUT: &str = "3000ms";
 
 const _: () = assert!(ADMISSION_LOCK_CLASS != 0x7365_736d); // "sesm" (MIGRATION_LOCK_CLASS)
 const _: () = assert!(ADMISSION_LOCK_CLASS != 0x7365_7367); // "sesg" (GRANT_LOCK_CLASS)
@@ -138,13 +143,26 @@ pub(crate) async fn insert_session(
     });
     let deadline = SystemTime::from(session.deadline);
 
+    // Pin READ COMMITTED so the admission count and eviction after the
+    // advisory lock always observe rows committed by the previous holder, even
+    // if a role or database defaults to REPEATABLE READ.
     let transaction = client
-        .transaction()
+        .build_transaction()
+        .isolation_level(IsolationLevel::ReadCommitted)
+        .start()
         .await
         .map_err(|_| unavailable(Vec::new()))?;
-    // Serialize admission within this schema so concurrent sign-ins cannot
-    // observe the same pre-commit snapshot and exceed either the per-person or
-    // global cap. Uses `query_typed` so no named prepared statement is created.
+    // Bound the advisory-lock wait so a sign-in burst cannot exhaust the
+    // shared pool, and serialize admission within this schema so concurrent
+    // sign-ins cannot exceed either the per-person or global cap. Both calls
+    // use typed execution so no named prepared statement is created.
+    transaction
+        .execute_typed(
+            "SELECT set_config('lock_timeout', $1, true)",
+            &[(&ADMISSION_LOCK_TIMEOUT, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| unavailable(Vec::new()))?;
     transaction
         .query_typed(
             "SELECT pg_catalog.pg_advisory_xact_lock( \
