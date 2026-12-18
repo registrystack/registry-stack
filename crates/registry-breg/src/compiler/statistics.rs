@@ -8,15 +8,16 @@ use serde_json::json;
 
 use crate::contract::{
     AccessProfileSource, ActorKindSource, Classification, DatasetOperation, FieldTypeSource,
-    Operation, RegistryProject, StatisticalContributorSource, StatisticalDisclosureSource,
-    StatisticalMeasureSource, StatisticalPeriodGranularitySource, StatisticalPeriodSource,
-    StatisticalValiditySource, MAX_EXACT_JSON_INTEGER,
+    MutationMode, Operation, RegistryProject, StatisticalContributorSource,
+    StatisticalDisclosureSource, StatisticalMeasureSource, StatisticalPeriodGranularitySource,
+    StatisticalPeriodSource, StatisticalValiditySource, MAX_EXACT_JSON_INTEGER,
 };
 use crate::diagnostics::Diagnostic;
 use crate::model::{
-    CompiledEntity, CompiledStatisticalDataset, CompiledStatisticalDimension,
-    CompiledStatisticalDimensionDomain, CompiledStatisticalExactReads, CompiledStatisticalPeriod,
-    CompiledStatisticalReleases, CompiledStatisticalValidity,
+    CompiledActionInventory, CompiledEntity, CompiledPlanMutation, CompiledStatisticalDataset,
+    CompiledStatisticalDimension, CompiledStatisticalDimensionDomain,
+    CompiledStatisticalExactReads, CompiledStatisticalPeriod, CompiledStatisticalReleases,
+    CompiledStatisticalValidity,
 };
 use crate::query::{ComparisonOp, FilterExpr, FilterPredicate, Literal};
 use crate::statistics::{
@@ -2304,6 +2305,100 @@ pub(super) fn disclosure_findings(project: &RegistryProject) -> Vec<Diagnostic> 
             _ => None,
         })
         .collect()
+}
+
+/// Findings for released statistical datasets whose dimensions read a stored
+/// field that can be overwritten on a mutable Record type. Every release reads
+/// live rows from `registry_data` rather than revision history, so a late
+/// publication or a correction of an earlier period uses today's value instead
+/// of the value on the period's reference date.
+pub(super) fn mutable_dimension_findings(
+    datasets: &BTreeMap<String, CompiledStatisticalDataset>,
+    entities: &BTreeMap<String, CompiledEntity>,
+    actions: &CompiledActionInventory,
+) -> Vec<Diagnostic> {
+    let mut patchable = BTreeSet::<(&str, &str)>::new();
+    for entity in entities
+        .values()
+        .filter(|entity| entity.mutation_mode == MutationMode::Mutable)
+    {
+        for profile in entity
+            .access_profiles
+            .values()
+            .filter(|profile| profile.operations.contains(&Operation::Patch))
+        {
+            for field in &profile.writable_fields {
+                patchable.insert((entity.id.as_str(), field.as_str()));
+            }
+        }
+    }
+    for action in &actions.actions {
+        for effect in action
+            .effects
+            .iter()
+            .filter(|effect| effect.operation == Operation::Patch)
+        {
+            if entities
+                .get(&effect.target.entity_id)
+                .is_some_and(|entity| entity.mutation_mode == MutationMode::Mutable)
+            {
+                for mutation in &effect.mutations {
+                    let (CompiledPlanMutation::Set { field, .. }
+                    | CompiledPlanMutation::Clear { field }) = mutation;
+                    patchable.insert((effect.target.entity_id.as_str(), field.as_str()));
+                }
+            }
+        }
+        if let Some(handler) = &action.handler {
+            for write in handler
+                .writes
+                .iter()
+                .filter(|write| write.ceiling.operation == Operation::Patch)
+            {
+                if entities
+                    .get(&write.ceiling.target_entity_id)
+                    .is_some_and(|entity| entity.mutation_mode == MutationMode::Mutable)
+                {
+                    for field in &write.ceiling.fields {
+                        patchable.insert((write.ceiling.target_entity_id.as_str(), field.as_str()));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut findings = Vec::new();
+    for dataset in datasets.values() {
+        if dataset.releases.is_none() {
+            continue;
+        }
+        let Some(unit) = entities.get(&dataset.unit_entity_id) else {
+            continue;
+        };
+        if unit.mutation_mode != MutationMode::Mutable {
+            continue;
+        }
+        for dimension in &dataset.dimensions {
+            if !unit.fields.contains_key(&dimension.field) {
+                continue;
+            }
+            if !patchable.contains(&(unit.id.as_str(), dimension.field.as_str())) {
+                continue;
+            }
+            findings.push(Diagnostic::finding(
+                "breg.statistical-dataset.dimension-mutable-stored-field",
+                format!(
+                    "statisticalDatasets[id={}].dimensions[field={}]",
+                    dataset.id, dimension.field
+                ),
+                &format!(
+                    "statistical dataset `{}` uses stored field `{}` on mutable record type `{}` as a dimension, so a late publication or a correction of an earlier period uses today's value instead of the value on the reference date. Derive the dimension from effective-dated rows at registry_context.evaluation_date(), or remove patch access to the stored field",
+                    dataset.id, dimension.field, unit.id,
+                ),
+            ));
+        }
+    }
+    findings
 }
 
 fn error(code: &str, path: &str, dataset: &str, fix: &str) -> Diagnostic {

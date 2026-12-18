@@ -4762,3 +4762,164 @@ fn legacy_statistical_spellings_point_to_their_replacements() {
         );
     }
 }
+
+const MUTABLE_DIMENSION_FINDING: &str = "breg.statistical-dataset.dimension-mutable-stored-field";
+
+fn mutable_dimension_findings(compiled: &registry_breg::CompiledRegistry) -> Vec<&Diagnostic> {
+    compiled
+        .findings()
+        .iter()
+        .filter(|finding| finding.code == MUTABLE_DIMENSION_FINDING)
+        .collect()
+}
+
+fn with_patch_on(mut value: Value, writable_fields: &[&str]) -> Value {
+    value["accessProfiles"]["editor"] = json!({
+        "principalClaim": "principal",
+        "requiredScopes": ["records:write"],
+        "permissions": {
+            "records": [{
+                "recordType": "record",
+                "operations": ["get", "patch"],
+                "readableFields": ["active", "category", "event-date", "valid-from", "valid-to"],
+                "writableFields": writable_fields,
+                "rowBoundaries": "unrestricted"
+            }]
+        }
+    });
+    value
+}
+
+#[test]
+fn released_dataset_with_patchable_stored_dimension_reports_advisory_finding() {
+    for period in [
+        json!({"type": "flow", "field": "event-date", "granularity": "month", "firstPeriod": "2025-01"}),
+        json!({"type": "stock", "granularity": "month", "firstPeriod": "2025-01", "validity": "temporal"}),
+    ] {
+        let mut value = with_patch_on(source(), &["category"]);
+        value["statisticalDatasets"]["records-by-category"]["period"] = period.clone();
+        let compiled = compile(&value).expect("advisory finding does not block compilation");
+        let findings = mutable_dimension_findings(&compiled);
+        assert_eq!(findings.len(), 1, "period={period}: {findings:?}");
+        assert_eq!(findings[0].severity, DiagnosticSeverity::Finding);
+        assert_eq!(
+            findings[0].path,
+            "statisticalDatasets[id=records-by-category].dimensions[field=category]"
+        );
+        assert!(
+            findings[0].message.contains("today's value")
+                && findings[0].message.contains("evaluation_date"),
+            "{}",
+            findings[0].message
+        );
+    }
+}
+
+#[test]
+fn released_dataset_with_action_patch_on_stored_dimension_reports_finding() {
+    let mut value = source();
+    value["actions"] = json!({
+        "reclassify": {
+            "execution": {"mode": "immediate"},
+            "inputs": [
+                {"id": "target", "type": "reference", "target": "record", "required": true, "classification": "internal"},
+                {"id": "next-category", "type": "vocabulary-code", "vocabulary": "category", "required": true, "classification": "internal"}
+            ],
+            "plan": {
+                "type": "fixed",
+                "effects": [{
+                    "id": "update-category",
+                    "target": {"fromInput": "target"},
+                    "operation": "patch",
+                    "set": {"category": {"fromInput": "next-category"}}
+                }]
+            }
+        }
+    });
+    value["accessProfiles"]["editor"] = json!({
+        "principalClaim": "principal",
+        "requiredScopes": ["records:write"],
+        "permissions": {
+            "actions": [{
+                "action": "reclassify",
+                "operations": ["invoke"],
+                "targets": [{"recordType": "record", "rowBoundaries": "unrestricted"}]
+            }]
+        }
+    });
+    let compiled = compile(&value).expect("action patch compiles with advisory finding");
+    let findings = mutable_dimension_findings(&compiled);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(
+        findings[0].path,
+        "statisticalDatasets[id=records-by-category].dimensions[field=category]"
+    );
+}
+
+#[test]
+fn mutable_stored_dimension_finding_skips_unreleased_non_overwritable_and_derived_dimensions() {
+    // 1. Live-only dataset (no publisher) gets no finding even when the stored
+    // dimension is patchable.
+    let mut live_only = with_patch_on(source(), &["category"]);
+    grant(&mut live_only, ANALYST, &["read-live"]);
+    grant(&mut live_only, PUBLISHER, &[]);
+    grant(&mut live_only, READER, &[]);
+    let compiled = compile(&live_only).expect("live-only compiles");
+    assert!(
+        mutable_dimension_findings(&compiled).is_empty(),
+        "{:?}",
+        compiled.findings()
+    );
+
+    // 2. Create-only unit Record type gets no finding.
+    let mut create_only = source();
+    create_only["recordTypes"]["record"]["mutationMode"] = json!("create-only");
+    let compiled = compile(&create_only).expect("create-only compiles");
+    assert!(
+        mutable_dimension_findings(&compiled).is_empty(),
+        "{:?}",
+        compiled.findings()
+    );
+
+    // 3. Mutable unit where patch can only modify a different field (not the
+    // dimension) gets no finding.
+    let other_field_patch = with_patch_on(source(), &["active"]);
+    let compiled = compile(&other_field_patch).expect("non-dimension patch compiles");
+    assert!(
+        mutable_dimension_findings(&compiled).is_empty(),
+        "{:?}",
+        compiled.findings()
+    );
+
+    // 4. Derived vocabulary-code dimension evaluated at the evaluation date
+    // gets no finding, even when other stored fields on the unit are patchable.
+    let mut derived = with_patch_on(source(), &["category"]);
+    derived["recordTypes"]["record"]["derived"] = json!([{
+        "id": "derived-category",
+        "sql": "sql/statistics.sql",
+        "key": "id",
+        "fields": [{
+            "id": "as-of-category",
+            "type": "vocabulary-code",
+            "vocabulary": "category",
+            "values": ["a", "b"],
+            "classification": "internal"
+        }]
+    }]);
+    for profile in [ANALYST, PUBLISHER] {
+        for member in ["readableFields", "filterableFields"] {
+            derived["accessProfiles"][profile]["permissions"]["records"][0][member]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("as-of-category"));
+        }
+    }
+    derived["statisticalDatasets"]["records-by-category"]["dimensions"] = json!(["as-of-category"]);
+    let sql = "SELECT r.id AS id, CASE WHEN r.valid_from <= registry_context.evaluation_date() THEN 'a' ELSE 'b' END AS as_of_category FROM registry_source.record AS r";
+    let compiled = compile_with_sql(&derived, sql).expect("derived dimension compiles");
+    assert!(
+        mutable_dimension_findings(&compiled).is_empty(),
+        "{:?}",
+        compiled.findings()
+    );
+}

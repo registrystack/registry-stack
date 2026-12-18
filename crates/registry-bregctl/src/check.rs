@@ -1963,6 +1963,7 @@ fn action_for(code: &str, severity: Severity) -> &'static str {
         "breg.disclosure.statistics-withheld-field" => "Stop the derived relation reading the withheld field of the dependency record type, or add every profile that reaches the dataset to exemptProfiles.",
         "breg.disclosure.statistics-live-bound" => "Grant read-releases instead of read-live or read-exact, or add the profile to exemptProfiles of the record condition.",
         "breg.disclosure.statistics-publisher-bound" => "Add the publishing profile to exemptProfiles of the record condition, so releases include every record.",
+        "breg.statistical-dataset.dimension-mutable-stored-field" => "Derive this dimension from effective-dated rows evaluated at registry_context.evaluation_date(), remove patch access to the stored field, or accept this finding if a late publication or correction should use today's value.",
         "breg.hook.read-trigger-invalid" => "For trigger read, name at least one declared access profile under profiles and write projection: []. Use profiles with no other trigger.",
         "breg.compile.later-checks-skipped" => "Correct the reported errors, then run bregctl check again to run the skipped checks.",
         "breg.action.handler-source-missing" | "breg.hook.handler-source-missing" | "breg.source.planner-asset-missing" => "Add the referenced Rhai source file at the authored project-relative path, then check again.",
