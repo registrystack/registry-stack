@@ -646,22 +646,29 @@ fn operation_identities(workflow: &Workflow) -> Vec<OperationIdentity> {
     identities
 }
 
-/// Compiled definitions keyed by the digest of their snapshot text, so one
-/// worker serving several flows compiles each pinned or in-flight snapshot once.
+#[derive(Default)]
+struct DefinitionCacheEntries {
+    by_snapshot: HashMap<String, Arc<Definition>>,
+    by_digest: HashMap<String, Arc<Definition>>,
+}
+
+/// Compiled definitions keyed by the digest of their snapshot text and semantic
+/// workflow revision, so one worker serving several flows compiles each pinned
+/// or in-flight snapshot once.
 ///
 /// The bound holds every flow a deployment serves plus the snapshots its
 /// in-flight runs still carry. When it is full, the cache starts again from
 /// empty rather than tracking use, and a refused snapshot is never kept.
 pub struct DefinitionCache {
     limit: usize,
-    entries: Mutex<HashMap<String, Arc<Definition>>>,
+    entries: Mutex<DefinitionCacheEntries>,
 }
 
 impl DefinitionCache {
     pub fn new(limit: usize) -> Self {
         Self {
             limit: limit.max(1),
-            entries: Mutex::new(HashMap::new()),
+            entries: Mutex::new(DefinitionCacheEntries::default()),
         }
     }
 
@@ -676,7 +683,7 @@ impl DefinitionCache {
     /// outside the lock when it is not cached.
     pub fn get(&self, snapshot: &str) -> Result<Arc<Definition>> {
         let key = sha256_uri(snapshot.as_bytes());
-        if let Some(definition) = self.lock().get(&key) {
+        if let Some(definition) = self.lock().by_snapshot.get(&key) {
             return Ok(definition.clone());
         }
         let definition = Arc::new(Definition::from_snapshot(snapshot)?);
@@ -684,25 +691,35 @@ impl DefinitionCache {
         Ok(definition)
     }
 
+    /// Return an already compiled definition matching the semantic workflow
+    /// revision `digest`, without decrypting or reparsing a stored snapshot.
+    pub fn get_by_digest(&self, digest: &str) -> Option<Arc<Definition>> {
+        self.lock().by_digest.get(digest).cloned()
+    }
+
     pub fn len(&self) -> usize {
-        self.lock().len()
+        self.lock().by_snapshot.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.lock().is_empty()
+        self.lock().by_snapshot.is_empty()
     }
 
     fn insert(&self, key: String, definition: Arc<Definition>) {
         let mut entries = self.lock();
-        if !entries.contains_key(&key) && entries.len() >= self.limit {
-            entries.clear();
+        if !entries.by_snapshot.contains_key(&key) && entries.by_snapshot.len() >= self.limit {
+            entries.by_snapshot.clear();
+            entries.by_digest.clear();
         }
-        entries.insert(key, definition);
+        entries
+            .by_digest
+            .insert(definition.digest.clone(), definition.clone());
+        entries.by_snapshot.insert(key, definition);
     }
 
     /// A panic while the lock was held leaves only whole entries behind, so
     /// the map stays usable.
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Definition>>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, DefinitionCacheEntries> {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

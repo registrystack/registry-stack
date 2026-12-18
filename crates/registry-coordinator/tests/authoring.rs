@@ -233,6 +233,11 @@ fn definition_cache_compiles_each_snapshot_once_within_its_bound() {
     let cache = DefinitionCache::new(2);
     cache.seed(original.clone()).unwrap();
     assert!(Arc::ptr_eq(&cache.get(&snapshot).unwrap(), &original));
+    assert!(Arc::ptr_eq(
+        &cache.get_by_digest(&original.digest).unwrap(),
+        &original
+    ));
+    assert!(cache.get_by_digest("sha256:absent").is_none());
     assert_eq!(cache.len(), 1);
 
     let other = load(WORKFLOW, &format!("{SOURCE}\n// second flow\n"))
@@ -241,6 +246,10 @@ fn definition_cache_compiles_each_snapshot_once_within_its_bound() {
         .unwrap();
     let first = cache.get(&other).unwrap();
     assert!(Arc::ptr_eq(&first, &cache.get(&other).unwrap()));
+    assert!(Arc::ptr_eq(
+        &first,
+        &cache.get_by_digest(&first.digest).unwrap()
+    ));
     assert_ne!(first.digest, original.digest);
     assert_eq!(cache.len(), 2);
 
@@ -255,8 +264,13 @@ fn definition_cache_compiles_each_snapshot_once_within_its_bound() {
         .unwrap()
         .snapshot()
         .unwrap();
-    cache.get(&third).unwrap();
+    let third_def = cache.get(&third).unwrap();
     assert_eq!(cache.len(), 1, "a full cache starts again from empty");
+    assert!(cache.get_by_digest(&original.digest).is_none());
+    assert!(Arc::ptr_eq(
+        &cache.get_by_digest(&third_def.digest).unwrap(),
+        &third_def
+    ));
     assert!(!Arc::ptr_eq(&cache.get(&snapshot).unwrap(), &original));
 }
 
