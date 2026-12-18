@@ -248,7 +248,10 @@ mod tests {
         let outcome = ProposalRetentionListOutcome {
             page: ProposalRetentionListPage {
                 proposals: vec![
-                    item("00000000-0000-4000-8000-000000000001", Some("package-changed")),
+                    item(
+                        "00000000-0000-4000-8000-000000000001",
+                        Some("package-changed"),
+                    ),
                     item("00000000-0000-4000-8000-000000000002", None),
                 ],
                 next_cursor: None,

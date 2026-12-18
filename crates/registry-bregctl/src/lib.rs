@@ -23591,7 +23591,10 @@ fn plan_and_apply_name_the_actions_whose_blocked_events_need_a_destination() {
             ),
         );
         let diagnostic = &report.diagnostics[0];
-        assert_eq!(diagnostic.code, "apply.proposals.event-destination-required");
+        assert_eq!(
+            diagnostic.code,
+            "apply.proposals.event-destination-required"
+        );
         assert_eq!(diagnostic.path, "destinations.hooks");
         assert!(diagnostic.message.contains("`correct-name`"));
         assert!(diagnostic.message.contains("Nothing was changed"));

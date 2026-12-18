@@ -1194,7 +1194,10 @@ async fn operator_cancels_a_package_blocked_proposal_from_stored_state() {
     let after = proposal_trace(&fixture, id).await;
     assert_eq!(after["state"], "cancelled");
     let revision = blocked["revision"].as_i64().unwrap() + 1;
-    assert_eq!(after["revision"], revision, "the workflow revision advances as a Cancel");
+    assert_eq!(
+        after["revision"], revision,
+        "the workflow revision advances as a Cancel"
+    );
     assert_eq!(application_jobs(&fixture, id).await, ["cancelled"]);
     assert!(
         after["reviews"]
@@ -1210,17 +1213,16 @@ async fn operator_cancels_a_package_blocked_proposal_from_stored_state() {
 
     let audit = cancellation_audit(&fixture);
     assert_eq!(audit.len(), 2, "one request and one response: {audit:?}");
-    let hashed = registry_platform_audit::AuditProfile::production_from_secret_bytes(
-        vec![7; 32].into(),
-    )
-    .unwrap()
-    .key_hasher()
-    .audit_reference_hash(
-        "breg-proposal-recovery-operator-v1",
-        &active.activation_id,
-        OPERATOR_REFERENCE,
-    )
-    .unwrap();
+    let hashed =
+        registry_platform_audit::AuditProfile::production_from_secret_bytes(vec![7; 32].into())
+            .unwrap()
+            .key_hasher()
+            .audit_reference_hash(
+                "breg-proposal-recovery-operator-v1",
+                &active.activation_id,
+                OPERATOR_REFERENCE,
+            )
+            .unwrap();
     for record in &audit {
         assert_eq!(record["operatorReference"], hashed);
         assert_eq!(record["actor"], "breg:proposal-recovery-operator");
@@ -1233,8 +1235,10 @@ async fn operator_cancels_a_package_blocked_proposal_from_stored_state() {
     assert_eq!(audit[1]["blockedReason"], "package-changed");
     assert_eq!(audit[1]["state"], "cancelled");
 
-    let ReviewRecoveryError::Ineligible { reason, .. } =
-        operator.cancel_proposal(cancellation(id)).await.unwrap_err()
+    let ReviewRecoveryError::Ineligible { reason, .. } = operator
+        .cancel_proposal(cancellation(id))
+        .await
+        .unwrap_err()
     else {
         panic!("an ended Proposal is refused by name");
     };
@@ -1255,20 +1259,30 @@ async fn operator_cancel_refuses_an_unblocked_or_draft_proposal_and_changes_noth
         (draft, ReviewRecoveryRefusal::ProposalNotSubmitted),
     ] {
         let before = proposal_trace(&fixture, id).await;
-        let ReviewRecoveryError::Ineligible { reason, .. } =
-            operator.cancel_proposal(cancellation(id)).await.unwrap_err()
+        let ReviewRecoveryError::Ineligible { reason, .. } = operator
+            .cancel_proposal(cancellation(id))
+            .await
+            .unwrap_err()
         else {
             panic!("the refusal is named");
         };
         assert_eq!(reason, expected);
-        assert_eq!(proposal_trace(&fixture, id).await, before, "nothing changes");
+        assert_eq!(
+            proposal_trace(&fixture, id).await,
+            before,
+            "nothing changes"
+        );
     }
     assert_eq!(
         operator.cancel_proposal(cancellation(Uuid::new_v4())).await,
         Err(ReviewRecoveryError::NotFound)
     );
     let audit = cancellation_audit(&fixture);
-    assert_eq!(audit.len(), 6, "each refusal is audited before and after: {audit:?}");
+    assert_eq!(
+        audit.len(),
+        6,
+        "each refusal is audited before and after: {audit:?}"
+    );
     for pair in audit.chunks(2) {
         assert!(pair[0].get("outcome").is_none());
         assert_eq!(pair[1]["outcome"], "refused");
@@ -1387,7 +1401,10 @@ async fn activation_records_one_blocked_event_per_newly_blocked_proposal() {
     .await;
     for (id, trace) in [submitted_id, draft_id].into_iter().zip(&traces) {
         assert_eq!(&proposal_trace(&fixture, id).await, trace);
-        assert_eq!(blocked_events(lifecycle_events(&fixture, id).await).len(), 1);
+        assert_eq!(
+            blocked_events(lifecycle_events(&fixture, id).await).len(),
+            1
+        );
     }
     fixture.finish().await;
 }

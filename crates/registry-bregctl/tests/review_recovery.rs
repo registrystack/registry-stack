@@ -176,12 +176,7 @@ fn cancel_proposal_requires_a_well_formed_operator_reference_and_stays_value_fre
         "review-recovery.operation.refused"
     );
 
-    let (status, stdout, _) = run([
-        "bregctl",
-        "review-recovery",
-        "cancel-proposal",
-        "--help",
-    ]);
+    let (status, stdout, _) = run(["bregctl", "review-recovery", "cancel-proposal", "--help"]);
     assert_eq!(status, 0);
     for flag in [
         "--runtime-config <ABSOLUTE_FILE>",

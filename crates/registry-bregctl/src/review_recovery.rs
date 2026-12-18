@@ -167,7 +167,13 @@ mod tests {
         let id = "00000000-0000-0000-0000-000000000001";
         for reference in ["", " OPS-1", "OPS 1", &"a".repeat(65)] {
             assert_eq!(
-                cancel_proposal(crate::DEFAULT_POSTURE, Path::new("/runtime.yaml"), "e", id, reference),
+                cancel_proposal(
+                    crate::DEFAULT_POSTURE,
+                    Path::new("/runtime.yaml"),
+                    "e",
+                    id,
+                    reference
+                ),
                 Err(ReviewRecoveryCliError::OperatorReference),
                 "{reference:?}"
             );
@@ -178,7 +184,13 @@ mod tests {
             ("/runtime.yaml", "e", "not-a-uuid"),
         ] {
             assert_eq!(
-                cancel_proposal(crate::DEFAULT_POSTURE, Path::new(config), action, proposal, "OPS-1042"),
+                cancel_proposal(
+                    crate::DEFAULT_POSTURE,
+                    Path::new(config),
+                    action,
+                    proposal,
+                    "OPS-1042"
+                ),
                 Err(ReviewRecoveryCliError::Operator)
             );
         }

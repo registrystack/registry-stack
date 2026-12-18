@@ -626,7 +626,10 @@ async fn activation_records_one_blocked_event_that_an_unfiltered_hook_receives()
     assert_eq!(data["authorityKind"], "system");
     assert_eq!(data["turn"], "party");
     assert_eq!(data["revision"], revision + 1);
-    assert!(data["effectDigest"].as_str().unwrap().starts_with("sha256:"));
+    assert!(data["effectDigest"]
+        .as_str()
+        .unwrap()
+        .starts_with("sha256:"));
     let validator = jsonschema::JSONSchema::options()
         .with_draft(jsonschema::Draft::Draft202012)
         .compile(&registry_breg::proposal_hooks::proposal_event_schema())
@@ -656,15 +659,24 @@ async fn activation_refuses_to_block_proposals_whose_blocked_events_have_no_dest
         ))
     );
     let (_root, destinations) = runtime(&candidate, Some(9));
-    guard_successor_activation(&fixture.database.admin, &candidate, None, Some(&destinations))
-        .await
-        .expect("a bound destination admits the activation");
+    guard_successor_activation(
+        &fixture.database.admin,
+        &candidate,
+        None,
+        Some(&destinations),
+    )
+    .await
+    .expect("a bound destination admits the activation");
     let mut quiet = model::url_hook();
     quiet["transitions"] = json!(["applied"]);
     let quiet = compile(changed(&model::source(json!([quiet]))), &[]);
     guard_successor_activation(&fixture.database.admin, &quiet, None, None)
         .await
         .expect("a url hook that ignores blocked needs no destination at activation");
-    assert_eq!(count(&fixture, "registry_outbox").await, 2, "the guard captures nothing");
+    assert_eq!(
+        count(&fixture, "registry_outbox").await,
+        2,
+        "the guard captures nothing"
+    );
     fixture.finish().await;
 }

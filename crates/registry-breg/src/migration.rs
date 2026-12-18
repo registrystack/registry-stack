@@ -220,7 +220,9 @@ pub enum MigrationError {
     /// Refused before maintenance began: activation would block open
     /// Proposals on these Actions, whose hooks deliver `blocked` events to a
     /// `url` destination the runtime configuration does not bind.
-    #[error("activation would block open Proposals whose blocked events have no bound destination")]
+    #[error(
+        "activation would block open Proposals whose blocked events have no bound destination"
+    )]
     BlockedProposalEventDestinationUnavailable(Vec<String>),
     #[error("destructive backup evidence is invalid")]
     BackupEvidence,
@@ -1166,7 +1168,8 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
 
     /// Where activation captures the lifecycle events of the Proposals it blocks.
     fn activation_events(&self) -> crate::proposal_events::ActivationEventCapture<'a> {
-        let events = crate::proposal_events::ActivationEventCapture::new(self.deployment.instance_id());
+        let events =
+            crate::proposal_events::ActivationEventCapture::new(self.deployment.instance_id());
         match self.event_destinations {
             Some(destinations) => events.with_destinations(destinations),
             None => events,
