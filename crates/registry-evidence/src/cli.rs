@@ -97,7 +97,12 @@ pub enum AuthorityCommand {
 pub struct StatusTargetArgs {
     /// One entry, as `<list-id>/<index>`: the list identifier at the end of
     /// a credential's status list URI, and the credential's `idx`.
-    #[arg(long, value_name = "LIST-ID/INDEX", conflicts_with_all = ["requirement", "selector"])]
+    #[arg(
+        long,
+        value_name = "LIST-ID/INDEX",
+        allow_hyphen_values = true,
+        conflicts_with_all = ["requirement", "selector"]
+    )]
     pub entry: Option<String>,
     /// The handle of the requirement whose entries a subject target names.
     #[arg(long, value_name = "HANDLE", requires = "selector")]
@@ -143,12 +148,11 @@ pub enum CredentialStatusCommand {
     Suspend(StatusChangeArgs),
     /// Revoke status entries. Revocation is final.
     Revoke(StatusChangeArgs),
-    /// Move suspended status entries back to valid.
+    /// Move suspended status entries back to valid. This also approves a
+    /// pending reinstatement.
     Reinstate(StatusChangeArgs),
-    /// Approve the open pending reinstatement of status entries.
-    Approve(StatusChangeArgs),
-    /// List open pending reinstatements, of one target's entries when one
-    /// is named.
+    /// List suspended entries whose source now says valid, of one target's
+    /// entries when one is named.
     Pending {
         /// Runtime configuration file.
         #[arg(long = "runtime-config", value_name = "FILE")]
@@ -160,7 +164,12 @@ pub enum CredentialStatusCommand {
         )]
         posture: Option<String>,
         /// One entry, as `<list-id>/<index>`.
-        #[arg(long, value_name = "LIST-ID/INDEX", conflicts_with_all = ["requirement", "selector"])]
+        #[arg(
+            long,
+            value_name = "LIST-ID/INDEX",
+            allow_hyphen_values = true,
+            conflicts_with_all = ["requirement", "selector"]
+        )]
         entry: Option<String>,
         /// The handle of the requirement whose entries a subject target names.
         #[arg(long, value_name = "HANDLE", requires = "selector")]
@@ -176,10 +185,7 @@ impl CredentialStatusCommand {
     #[must_use]
     pub fn posture(&self) -> &Option<String> {
         match self {
-            Self::Suspend(args)
-            | Self::Revoke(args)
-            | Self::Reinstate(args)
-            | Self::Approve(args) => &args.posture,
+            Self::Suspend(args) | Self::Revoke(args) | Self::Reinstate(args) => &args.posture,
             Self::Pending { posture, .. } => posture,
         }
     }

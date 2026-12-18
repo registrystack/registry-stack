@@ -325,10 +325,7 @@ pub(crate) struct Statements {
     pub(crate) list_entries: String,
     pub(crate) oldest_staleness_clock: String,
     pub(crate) live_entries: String,
-    pub(crate) close_pending_reinstatement: String,
-    pub(crate) open_pending_reinstatement: String,
-    pub(crate) insert_pending_reinstatement: String,
-    pub(crate) open_pending_reinstatements: String,
+    pub(crate) pending_reinstatements: String,
 }
 
 impl Statements {
@@ -480,33 +477,30 @@ impl Statements {
                    AND status <> 1 AND not_after > statement_timestamp() \
                  ORDER BY list_id, idx"
             ),
-            close_pending_reinstatement: format!(
-                "UPDATE {s}.pending_reinstatements \
-                 SET closed_at = statement_timestamp(), closed_by = $3, \
-                     closing_transition_id = $4 \
-                 WHERE list_id = $1 AND idx = $2 AND closed_at IS NULL \
-                   AND ($5::bigint IS NULL OR source_revision IS NULL \
-                        OR source_revision < $5::bigint)"
-            ),
-            // Locks the open row, so an approval and a closing change of the
-            // same entry are decided one after the other.
-            open_pending_reinstatement: format!(
-                "SELECT pending_id FROM {s}.pending_reinstatements \
-                 WHERE list_id = $1 AND idx = $2 AND closed_at IS NULL FOR UPDATE"
-            ),
-            insert_pending_reinstatement: format!(
-                "INSERT INTO {s}.pending_reinstatements \
-                 (pending_id, list_id, idx, requirement_id, cause, mapping_version, \
-                  reason_category, event_id, source_revision, package_revision, event_source, \
-                  run_id, extract_digest, raised_at) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, \
-                         statement_timestamp())"
-            ),
-            open_pending_reinstatements: format!(
-                "SELECT pending_id, list_id, idx, requirement_id, cause, reason_category, \
-                        source_revision, raised_at \
-                 FROM {s}.pending_reinstatements WHERE closed_at IS NULL \
-                 ORDER BY raised_at, pending_id"
+            // A suspended live entry whose subject's latest observation maps
+            // to VALID and is newer than the suspension: than the source
+            // revision a mapped suspension applied, or than the time of an
+            // operator's suspension. An entry suspended by inheritance has
+            // no suspension row; its applied revision decides. No observed
+            // revision the entry already reflects is newer.
+            pending_reinstatements: format!(
+                "SELECT a.list_id, a.idx, a.requirement_id, o.source_revision, o.captured_at \
+                 FROM {s}.allocations a \
+                 JOIN {s}.observations o \
+                   ON o.requirement_id = a.requirement_id \
+                  AND o.selector_pseudonym = a.selector_pseudonym \
+                 LEFT JOIN LATERAL ( \
+                     SELECT t.source_revision, t.occurred_at FROM {s}.transitions t \
+                     WHERE t.list_id = a.list_id AND t.idx = a.idx AND t.to_status = 2 \
+                     ORDER BY t.occurred_at DESC, t.transition_id DESC LIMIT 1 \
+                 ) suspension ON true \
+                 WHERE a.status = 2 AND a.not_after > statement_timestamp() \
+                   AND o.status = 0 \
+                   AND o.source_revision > COALESCE(a.last_applied_source_revision, 0) \
+                   AND (suspension.occurred_at IS NULL \
+                        OR suspension.source_revision IS NOT NULL \
+                        OR o.captured_at > suspension.occurred_at) \
+                 ORDER BY a.list_id, a.idx"
             ),
         }
     }

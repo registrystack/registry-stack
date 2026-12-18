@@ -18,15 +18,11 @@ pub const DEFAULT_SCHEMA: &str = "evidence_status";
 /// Ordered migrations: a version and the SQL that creates it. The SQL names
 /// tables unqualified; it runs with the ledger schema first on the search
 /// path.
-const MIGRATIONS: [(i64, &str); 3] = [
+const MIGRATIONS: [(i64, &str); 2] = [
     (1, include_str!("migrations/0001_lists_and_allocations.sql")),
     (
         2,
         include_str!("migrations/0002_transitions_observations.sql"),
-    ),
-    (
-        3,
-        include_str!("migrations/0003_pending_reinstatements.sql"),
     ),
 ];
 

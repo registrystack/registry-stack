@@ -988,7 +988,6 @@ fn credential_status_request(
         CredentialStatusCommand::Suspend(args) => (OperatorAction::Suspend, args),
         CredentialStatusCommand::Revoke(args) => (OperatorAction::Revoke, args),
         CredentialStatusCommand::Reinstate(args) => (OperatorAction::Reinstate, args),
-        CredentialStatusCommand::Approve(args) => (OperatorAction::Approve, args),
     };
     let verb = action.as_str();
     let operator_reference = args

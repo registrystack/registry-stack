@@ -23,20 +23,9 @@ use super::provenance::{
 };
 use super::transition::{transition, EntryStatus, Refusal, Transition, TransitionCause};
 
-/// What a recorded status change is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StatusChangeEvent {
-    /// A requested status change.
-    Transition,
-    /// A source change that would lift a suspension, held for an operator.
-    PendingReinstatement,
-    /// An operator's approval of a pending reinstatement.
-    ReinstatementApproval,
-}
-
 /// How a recorded status change ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ChangeOutcome {
+pub(crate) enum ChangeOutcome {
     /// The entry moved.
     Applied,
     /// The entry already held the requested status.
@@ -45,15 +34,15 @@ pub enum ChangeOutcome {
     Stale,
     /// The entry is INVALID, which is terminal.
     RefusedTerminal,
-    /// A hook or reconciliation tried to lift a suspension; a pending
-    /// reinstatement is raised instead.
+    /// A hook or reconciliation tried to lift a suspension, which only an
+    /// operator may do.
     RefusedReinstatement,
 }
 
 impl ChangeOutcome {
     /// The outcome of a transition as the audit names it.
     #[must_use]
-    pub const fn of(outcome: &TransitionOutcome) -> Self {
+    pub(crate) const fn of(outcome: &TransitionOutcome) -> Self {
         match outcome {
             TransitionOutcome::Applied { .. } => Self::Applied,
             TransitionOutcome::Unchanged(_) => Self::Unchanged,
@@ -70,8 +59,7 @@ impl ChangeOutcome {
 /// and before its database transaction commits or rolls back. It names the
 /// entry and keyed provenance only, never a selector value.
 #[derive(Debug)]
-pub struct StatusChange<'a> {
-    pub event: StatusChangeEvent,
+pub(crate) struct StatusChange<'a> {
     pub entry: &'a StatusEntry,
     /// The requirement the entry was issued for, as the allocation stores it.
     pub requirement_id: &'a str,
@@ -89,19 +77,8 @@ pub struct StatusChange<'a> {
 /// inside the change's database transaction; an error rolls the change
 /// back, so a change whose record cannot be written does not happen.
 #[async_trait]
-pub trait ChangeRecorder: Send + Sync {
+pub(crate) trait ChangeRecorder: Send + Sync {
     async fn record(&self, change: &StatusChange<'_>) -> Result<(), StatusError>;
-}
-
-/// A recorder that records nothing, for callers that audit elsewhere.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Unrecorded;
-
-#[async_trait]
-impl ChangeRecorder for Unrecorded {
-    async fn record(&self, _change: &StatusChange<'_>) -> Result<(), StatusError> {
-        Ok(())
-    }
 }
 
 /// What the shared transition step decided inside its transaction.
@@ -112,13 +89,8 @@ pub(crate) struct Decided {
 }
 
 impl Decided {
-    pub(crate) fn change<'a>(
-        &'a self,
-        event: StatusChangeEvent,
-        request: &'a TransitionRequest,
-    ) -> StatusChange<'a> {
+    pub(crate) fn change<'a>(&'a self, request: &'a TransitionRequest) -> StatusChange<'a> {
         StatusChange {
-            event,
             entry: &request.entry,
             requirement_id: &self.requirement_id,
             cause: request.provenance.cause(),
@@ -269,7 +241,7 @@ impl StatusLedger {
     /// before the transaction commits. The operator layer records here.
     /// When the recorder fails nothing changes, and this returns
     /// [`StatusError::RecordRefused`].
-    pub async fn apply_change(
+    pub(crate) async fn apply_change(
         &self,
         pool: &ReservedPool,
         request: &TransitionRequest,
@@ -279,15 +251,14 @@ impl StatusLedger {
         let mut client = pool.client().await?;
         let transaction = begin(&mut client).await?;
         let decided = self.decide_transition(&transaction, request).await?;
-        let change = decided.change(StatusChangeEvent::Transition, request);
+        let change = decided.change(request);
         finish(transaction, decided.outcome, |_| recorder.record(&change)).await
     }
 
     /// The one step every status change goes through, inside the caller's
     /// transaction: check the mapping version, lock the entry, apply the
-    /// transition table, write the change and its transitions row, and close
-    /// the entry's open pending reinstatement when the change settles it.
-    /// The caller records the decision and commits or rolls back with
+    /// transition table, and write the change and its transitions row. The
+    /// caller records the decision and commits or rolls back with
     /// [`finish`].
     pub(crate) async fn decide_transition(
         &self,
@@ -345,16 +316,6 @@ impl StatusLedger {
                         .await
                         .map_err(|error| failed(&error))?;
                 }
-                if status == EntryStatus::Suspended {
-                    self.close_pending(
-                        transaction,
-                        &request.entry,
-                        Closing::Suspended,
-                        None,
-                        revision_column,
-                    )
-                    .await?;
-                }
                 Ok(decided(TransitionOutcome::Unchanged(status)))
             }
             Ok(Transition::Change { from, to }) => {
@@ -378,22 +339,6 @@ impl StatusLedger {
                 let transition_id = Uuid::new_v4();
                 self.insert_transition(transaction, transition_id, request, from, to)
                     .await?;
-                let closing = match to {
-                    EntryStatus::Valid => Closing::Reinstated,
-                    EntryStatus::Invalid => Closing::Revoked,
-                    EntryStatus::Suspended => Closing::Suspended,
-                };
-                let newer_than = (closing == Closing::Suspended)
-                    .then_some(revision_column)
-                    .flatten();
-                self.close_pending(
-                    transaction,
-                    &request.entry,
-                    closing,
-                    Some(transition_id),
-                    newer_than,
-                )
-                .await?;
                 Ok(decided(TransitionOutcome::Applied {
                     transition_id,
                     from,
@@ -401,33 +346,6 @@ impl StatusLedger {
                 }))
             }
         }
-    }
-
-    /// Close the entry's open pending reinstatement. A suspension closes it
-    /// only when it reflects a newer source revision than the pending row,
-    /// or carries no revision, as an operator's does.
-    async fn close_pending(
-        &self,
-        transaction: &DatabaseTransaction<'_>,
-        entry: &StatusEntry,
-        closing: Closing,
-        transition_id: Option<Uuid>,
-        newer_than: Option<i64>,
-    ) -> Result<(), StatusError> {
-        transaction
-            .execute(
-                &self.statements.close_pending_reinstatement,
-                &[
-                    &entry.list_id().as_str(),
-                    &entry.idx_column()?,
-                    &closing.as_str(),
-                    &transition_id,
-                    &newer_than,
-                ],
-            )
-            .await
-            .map_err(|error| failed(&error))?;
-        Ok(())
     }
 
     /// Refuse a mapped cause unless `presented` is the highest registered
@@ -537,24 +455,6 @@ pub(crate) async fn begin(
         .start()
         .await
         .map_err(|error| failed(&error))
-}
-
-/// Why an open pending reinstatement closes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Closing {
-    Reinstated,
-    Revoked,
-    Suspended,
-}
-
-impl Closing {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Reinstated => "reinstated",
-            Self::Revoked => "revoked",
-            Self::Suspended => "suspended",
-        }
-    }
 }
 
 /// Write the outcome's record, then commit a transition's database
