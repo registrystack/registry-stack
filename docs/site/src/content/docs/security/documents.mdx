@@ -231,7 +231,7 @@ Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `m
     a_label_is_bounded_and_returned_untouched, a_document_under_an_undeclared_policy_cannot_be_removed,
     a_rejected_version_is_never_released, a_rejected_version_is_erased_after_its_grace;
     crates/registry-documents/src/config.rs minimum_deadline_seconds, mebibyte_allowance_seconds, hook_payload_retention_days;
-    crates/registry-documents/src/service.rs, releasable_digest, holds_grant;
+    crates/registry-documents/src/service.rs, releasable_digest, holds_grant_in;
     crates/registry-documents/tests/postgres_documents.rs, a_transfer_admitted_before_a_revocation_completes;
     crates/registry-documents/tests/postgres_operator.rs successor_activation_fences_every_old_route_and_preserves_an_admitted_download;
     crates/registry-documents-core/src/project.rs profiles_of_one_actor_kind_reading_different_principal_claims_are_refused;
