@@ -336,6 +336,50 @@ fn database_refuses_the_retired_trust_anchor_spelling() {
     assert_eq!(codes(&error), ["config.unknown-key"], "{error}");
 }
 
+#[test]
+fn database_pool_config_defaults_and_enforces_bounds() {
+    let defaulted: crate::DatabasePoolConfig = read_block("{}").unwrap();
+    assert_eq!(
+        defaulted.maximum_connections,
+        crate::DEFAULT_DATABASE_POOL_MAXIMUM_CONNECTIONS
+    );
+    assert_eq!(
+        crate::DatabasePoolConfig::effective_maximum_connections(None),
+        crate::DEFAULT_DATABASE_POOL_MAXIMUM_CONNECTIONS as usize
+    );
+
+    let custom: crate::DatabasePoolConfig = read_block("maximumConnections: 24").unwrap();
+    assert_eq!(custom.maximum_connections, 24);
+    assert_eq!(
+        crate::DatabasePoolConfig::effective_maximum_connections(Some(&custom)),
+        24
+    );
+
+    for bad in ["maximumConnections: 0", "maximumConnections: 129"] {
+        let error = read_block::<crate::DatabasePoolConfig>(bad).unwrap_err();
+        assert_eq!(codes(&error), ["config.out-of-range"], "{bad}: {error}");
+    }
+    let unknown = read_block::<crate::DatabasePoolConfig>("maxSize: 12").unwrap_err();
+    assert_eq!(codes(&unknown), ["config.unknown-key"], "{unknown}");
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn database_pool_config_schema_declares_bounds_and_default() {
+    let schema = serde_json::to_value(schemars::schema_for!(crate::DatabasePoolConfig)).unwrap();
+    assert_eq!(schema["additionalProperties"], false);
+    let max_conn = &schema["properties"]["maximumConnections"];
+    assert_eq!(max_conn["minimum"], 1);
+    assert_eq!(
+        max_conn["maximum"],
+        crate::MAX_DATABASE_POOL_MAXIMUM_CONNECTIONS
+    );
+    assert_eq!(
+        max_conn["default"],
+        crate::DEFAULT_DATABASE_POOL_MAXIMUM_CONNECTIONS
+    );
+}
+
 const CALL_CONTEXT: &str = "trustDomain: https://service.example.test:8443
 jwksSource:
   type: static
