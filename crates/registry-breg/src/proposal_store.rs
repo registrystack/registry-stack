@@ -267,6 +267,7 @@ pub(crate) async fn install(
                  (action_id, proposal_id, submission_version);"
     ).await.map_err(|_| MutationError::Unavailable)?;
     install_party_storage(client).await?;
+    install_block_detail(client).await?;
     crate::attachment_store::install(client, runtime_role).await?;
     crate::review_store::install(client, runtime_role).await?;
     let revoke_grantees = crate::postgres::RuntimeRevoke::detect(client, runtime_role)
@@ -285,6 +286,52 @@ pub(crate) async fn install(
             .map_err(|_| MutationError::Unavailable)?;
     }
     Ok(())
+}
+
+/// Why an activation blocked a submitted Proposal, beside `blocked_reason`,
+/// which stays `package-changed` for every activation block. The allowed
+/// codes follow `BlockDetail`: a constraint that lacks one is dropped and
+/// added again by name, as the `blocked_reason` constraint is.
+async fn install_block_detail(client: &impl GenericClient) -> Result<(), MutationError> {
+    let codes = crate::proposal_retention::BlockDetail::ALL
+        .iter()
+        .map(|detail| format!("'{}'", detail.code()))
+        .collect::<Vec<_>>();
+    let missing = codes
+        .iter()
+        .map(|code| format!("position({code} IN pg_get_constraintdef(oid)) = 0"))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    let codes = codes.join(",");
+    client
+        .batch_execute(&format!(
+            "ALTER TABLE registry_internal.registry_proposal_state
+                 ADD COLUMN IF NOT EXISTS blocked_detail text;
+             DO $proposal_state_blocked_detail$
+             BEGIN
+                 IF EXISTS (
+                     SELECT 1 FROM pg_catalog.pg_constraint
+                      WHERE conname = 'registry_proposal_state_blocked_detail_values'
+                        AND conrelid = 'registry_internal.registry_proposal_state'::regclass
+                        AND ({missing})
+                 ) THEN
+                     ALTER TABLE registry_internal.registry_proposal_state
+                         DROP CONSTRAINT registry_proposal_state_blocked_detail_values;
+                 END IF;
+                 IF NOT EXISTS (
+                     SELECT 1 FROM pg_catalog.pg_constraint
+                      WHERE conname = 'registry_proposal_state_blocked_detail_values'
+                        AND conrelid = 'registry_internal.registry_proposal_state'::regclass
+                 ) THEN
+                     ALTER TABLE registry_internal.registry_proposal_state
+                         ADD CONSTRAINT registry_proposal_state_blocked_detail_values
+                         CHECK (blocked_detail IS NULL OR blocked_detail IN ({codes}));
+                 END IF;
+             END;
+             $proposal_state_blocked_detail$;"
+        ))
+        .await
+        .map_err(|_| MutationError::Unavailable)
 }
 
 async fn install_party_storage(client: &impl GenericClient) -> Result<(), MutationError> {

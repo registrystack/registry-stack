@@ -56,14 +56,15 @@ const SOURCE_REVISION: &str = "rehearsal-source-revision";
 // Proposal input target IDs, the frozen party scope and refused-Apply replay
 // binding columns on the Proposal state row with their paired-null check, and
 // the two party-scope blocked reasons, the stated-actor columns on Proposal
-// attachments and additions, and the carry ledger's nullable closure-proof
-// columns with the check that sets them all or none.
+// attachments and additions, the carry ledger's nullable closure-proof
+// columns with the check that sets them all or none, and the Proposal
+// state row's blocked-detail column with its allowed-code check.
 // Even without configured hooks, the fingerprint includes the definition of
 // prune_terminal_hook_deliveries and its owner's EXECUTE privilege.
 // The statistical release header carries the code lists column and its
 // object check.
 const PORTABLE_SCHEMA_FINGERPRINT: &str =
-    "sha256:a23737ae8e958df2342de0d14ccb6e1aef72388a3da411d96b75929039081cd6";
+    "sha256:7d04a8af90bfed124de24e796274d4663aaafc710d00697003611332105e2da7";
 const FIXTURE_JOURNEYS: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
 journeys: []

@@ -253,6 +253,21 @@
   single-root lookups bind an exact equality predicate instead of
   `$p::uuid IS NULL OR ...`) and add JSONB `@>` containment predicates for
   non-Decimal, non-null exact filters.
+- Changed: activation carries open submitted Proposals across a changed
+  Proposal Action when the change is to its Plan, inputs, messages or
+  display, and across a change to its commit guards, commit evidence rules,
+  review requirement, application policy or any unlisted member when the
+  reviewed migration states `openWork: continue`; `openWork: resubmit`
+  blocks them, or only those frozen under the revisions it names. A
+  carried submission is still blocked when
+  its frozen review authority is gone, a Record type its frozen effects
+  write changes shape, or its frozen effects, guard reads or input targets
+  fall outside the candidate Action's ceiling. Removing the Action, leaving
+  Proposal mode, and switching between manual and automatic application
+  block every open submission. Activation no longer
+  blocks drafts: an unblocked draft takes the candidate's revision. Each
+  activation block records why in the new `blocked_detail` column of the
+  Proposal state row; `blocked_reason` stays `package-changed`.
 - BREAKING: a Proposal document, and its review document, state the
   Action revision the Proposal answers to under the active package. A
   submission an activation carried across an unchanged Action shows the

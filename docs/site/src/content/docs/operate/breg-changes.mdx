@@ -211,7 +211,7 @@ no-change rebuild first when crossing compiler releases, runtime-file changes al
 | `initial-activation`, `role-mode-change`, `interrupted-activation`, `package-not-servable` | First apply, role/grant change, interrupted maintenance, or catalog/maintenance fault |
 | `reviewed-migration`, `data-backfill-required`, `destructive-or-irreversible`, `unsupported-change` | Non-additive or reviewed migration |
 | `access-or-disclosure-change`, `derived-sql-changed`, `record-type-added` | Alters access, disclosure, derived SQL, or Record types |
-| `frozen-proposals-affected` | A Proposal Action changed against the active package (blocks in-flight Proposals as `package-changed` and withdraws Reviews). A revision that only a new release computes differently does not raise it |
+| `frozen-proposals-affected` | A Proposal Action changed against the active package in a way that may block its submitted Proposals as `package-changed` and withdraw their Reviews. A Plan, input, message or display change that keeps the written Record shapes and the Action's write and read ceiling does not raise it, nor does a revision that only a new release computes differently |
 | `lock-or-rewrite-risk`, `unrecognised-statement`, `engine-schema-change` | Table-locking constraint/index, non-trivial DDL, or engine schema change |
 | `timezone-changed`, `timer-change`, `statistical-release-hidden`, `unclassified-change` | Timezone, timer, statistical dataset definition, or other model change |
 

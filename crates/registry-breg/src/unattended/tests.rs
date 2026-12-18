@@ -172,7 +172,8 @@ fn an_optional_field_no_proposal_action_writes_applies_unattended() {
 #[test]
 fn an_optional_field_a_proposal_action_writes_needs_a_person() {
     // `register-contact` creates a contact, so its revision hashes the
-    // contact fields. Apply would block its draft and submitted Proposals.
+    // contact fields, and the contact shape changes: Apply would block its
+    // submitted Proposals.
     let parent = tempfile::tempdir().unwrap();
     let (active, candidate) = active_and_candidate(
         parent.path(),

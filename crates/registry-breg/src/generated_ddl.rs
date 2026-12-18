@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 
 #[path = "proposal_ddl.rs"]
 mod proposal;
+pub(crate) use proposal::caller_write_fields;
 
 use crate::contract::{
     maximum_polygon_json_bytes, BoundaryOperator, ComparisonOperator, ConstraintSource,
