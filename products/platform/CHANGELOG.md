@@ -21,8 +21,9 @@
   the file, the host then refuses the edited file with `migrations.changed`:
   record the new digest with
   `UPDATE public.registry_migrations SET sha256 = '<sha256sum of the file>' WHERE version = <n>;`
-  in that connection's database. This is safe only when the edit removed the
-  transaction statements and nothing else.
+  in that connection's database, then restart. This is safe only when the
+  edit removed the transaction statements and nothing else. The reference
+  README gives the steps.
 - BREAKING: The preview build refuses a function migration file over 1 MiB.
   Split a file no deployed database has applied into smaller files. A file
   a deployed database already applied cannot be split without its moved
@@ -34,9 +35,17 @@
   sent, on every store. The reference connection renderer refuses a store
   with an empty `collections` list, as the host already does.
 - BREAKING: `rstack identity` refuses a repeated value in a list claim, such
-  as `review_districts: [north, north]`, with
-  `identity.deployment.duplicate-claim-value` at the later copy. List each
-  value once before upgrading.
+  as `review_districts: [north, north]`, with `config.duplicate-item` at the
+  later copy, as every other set list in the identity deployment file is
+  refused, and the deployment schema declares `uniqueItems` for a list claim.
+  List each value once before upgrading.
+- BREAKING: Session refuses to start when its runtime role does not find
+  `sessions`, `pending_sign_ins` and `review_tokens` in the schema the
+  migration role prepared, finds them in another schema, or cannot read
+  them. Earlier releases started in those cases and then failed every store
+  call or used the other tables. A search order that names another schema
+  first still starts when no schema ahead of the prepared one holds tables
+  of the same names. The message names the fix.
 - The Compose reference host's Casework run follows one signed call across
   Session's journal and the BReg and Casework audit files by its
   `registry-call-id`, and proves that a caller-supplied call id or
@@ -59,43 +68,55 @@
   `:exact`, `/releases`, `/releases:series`, `/releases/{period}` and
   `/releases/{period}/versions/{version}`. Each route is checked against the
   published dataset and the actor's read grant before any process starts,
-  and a route that publishes or withdraws a release is refused. The gateway
-  relays product answers up to BReg's 8 MiB document cap and keeps BReg's
-  `Repr-Digest` header, so a page or a machine function reading statistics
-  through its service role sees what it would see deployed.
+  and a route that publishes or withdraws a release, or uses a method BReg
+  does not serve, is refused. The gateway relays product answers up to
+  BReg's 8 MiB document cap and keeps BReg's `Repr-Digest` header, so a page
+  or a function reading statistics through its service role sees what it
+  would see deployed. A function's product call whose answer is larger gets
+  502 `function.upstream-failed`, whether the function was called by a page
+  or by a machine.
 - `rstack identity generate` accepts a function's `store` list, so a
   service that declares a service store can generate its identity.
 - The business registration reference explains a webhook timeout (503
   `function.timeout` with `Retry-After: 1`, safe to redeliver under the same
   `webhook-id`), how it differs from a cut stream, and how to read a call's
   `function-end` entry in Session's audit journal, where `ended: deadline`
-  means no report reached Session in time.
-- The reference function host bounds every service store connect, pool wait
-  and query by the shortest deadline of a function that uses the store, and
-  discards a connection whose query timed out.
+  means no report reached Session in time. The `rstack dev` guide says which
+  path a webhook handler sees under `rstack dev` and on the reference host.
+- The reference function host opens the service store within 30 seconds
+  whatever the store functions' deadlines. While serving, each phase of a
+  store operation (a pool slot or a new connection, then its query) waits at
+  most the shortest deadline of a function that uses the store, connecting
+  at most 30 seconds, and a function sees `store.unavailable` when a wait
+  runs out. A connection whose query timed out is discarded.
 - `rstack dev` explains that a migration edit, even one reverted, pauses
   rebuilding until the run is stopped and started.
 - `rstack identity` refusals of a user or machine client claim now name the
   claim (`/users/0/claims/review_districts`) and, for a list value, its
   position. A list given for `ouHandle` or `registry_actor_kind` is refused
   with `identity.deployment.claim-type` instead of the unknown-unit or
-  unknown-actor-kind code. Machine client claim values are bounded when the
-  deployment is checked.
-- Generated ThunderID resources keep numeric-looking claim values such as
-  `"01"` and `"true"` as strings, with a regression test.
-- Session's readiness check and each store cleanup batch wait at most 5
-  seconds for PostgreSQL. A connection that stops answering is closed and
-  replaced, and Session recovers without a restart. Checks waiting for the
-  same session's renewal no longer hold renewal slots or connections that
-  other sessions' renewals need.
-- Session refuses to start when its runtime role resolves the store's tables
-  in another schema than the migration role prepared, and names the fix for
-  refused credentials, a missing database, a missing schema and a migration
-  role without `CREATE`. Cleanup now logs the count of unreadable expired
-  sign-ins, as it does for sessions.
+  unknown-actor-kind code. `identity.deployment.claim-not-in-role` and
+  `identity.deployment.claim-outside-role-products` also point at the claim.
+  Machine client claim values are bounded when the deployment is checked.
+- Generated ThunderID resources write numeric-looking claim values such as
+  `"01"` and `"true"`, and YAML 1.1 boolean words such as `no` and `on`,
+  quoted, so ThunderID's YAML reader keeps them strings. The tests assert
+  the written bytes.
+- Session's readiness answer and each store cleanup batch take at most 5
+  seconds in all, the wait for a PostgreSQL connection included. A
+  connection that stops answering is closed and replaced, and Session
+  recovers without a restart. Every cleanup sweep, the review bearer sweep
+  included, has PostgreSQL end its statement by that deadline, and a batch
+  that runs out of time logs `a session store cleanup batch ran out of time`.
+  Checks waiting for the same session's renewal no longer hold renewal slots
+  or connections that other sessions' renewals need.
+- Session's start names the fix for refused credentials or a refused host
+  rule, a missing database, a missing schema and a migration role without
+  `CREATE`. Cleanup logs the count of unreadable expired sign-ins, as it
+  does for sessions.
 - The Session guide gives sizing guidance for `session.maximumSessions` and
-  `session.maximumPendingSignIns`, measured at 10,000 and 1,000,000 stored
-  rows. No query or index changed.
+  `session.maximumPendingSignIns`, measured by hand at 10,000 and 1,000,000
+  stored rows. No query or index changed.
 
 ## 0.60.0
 
