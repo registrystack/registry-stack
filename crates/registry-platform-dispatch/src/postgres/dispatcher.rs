@@ -14,10 +14,10 @@ use uuid::Uuid;
 
 use super::sql::{state_list, Columns, DispatchSql, SelectSql};
 use super::store::{
-    AttemptAudit, ClaimRefusal, Decoded, DispatchEvent, DispatchStore, DispatchTransport,
-    Disposition, Fence, LapsedJob, LeasedJob, Quarantine, QuarantineAudit, QuarantineDisposition,
-    QuarantineReason, ReplayAudit, ReplayOutcome, TargetAction, Transition, TransitionAudit,
-    TransitionCode, TransitionOutcome,
+    AttemptAudit, ClaimRefusal, Decoded, DispatchConnection, DispatchEvent, DispatchStore,
+    DispatchTransport, Disposition, Fence, LapsedJob, LeasedJob, Quarantine, QuarantineAudit,
+    QuarantineDisposition, QuarantineReason, ReplayAudit, ReplayOutcome, TargetAction, Transition,
+    TransitionAudit, TransitionCode, TransitionOutcome,
 };
 use super::table::{JobKey, JobState, JobTable};
 use crate::outcome::{ConfigError, DispatchError, SendOutcome, Sent};
@@ -70,12 +70,12 @@ pub enum DispatchOutcome {
     Expired,
 }
 
-/// Whether a claim transaction also runs lapsed-lease recovery and the
-/// undispatched-job expiry sweep before selecting a due job.
+/// Whether a claim also runs lapsed-lease recovery and the undispatched-job
+/// expiry sweep in a maintenance transaction before selecting a due job.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 pub enum ClaimMaintenance {
-    /// Recover at most one lapsed lease and expire at most one undispatched
-    /// job before selecting a due job.
+    /// Recover up to 64 lapsed leases and expire up to 64 undispatched jobs in
+    /// a maintenance transaction before selecting a due job.
     #[default]
     Run,
     /// Select only the next due job, skipping the lapsed-lease recovery and
@@ -366,11 +366,13 @@ impl<S: DispatchStore> Dispatcher<S> {
 
     /// Lease at most one due job and commit its attempt audit.
     ///
-    /// The claim transaction first recovers at most one lapsed lease and
-    /// expires at most one undispatched job, so both make progress on every
-    /// direct call. A due job whose captured policy has expired is expired here,
-    /// whatever the consumer's claim selection says, and is never leased. A
-    /// leased job is committed as leased: the caller may send it.
+    /// Before opening the claim transaction, this runs a maintenance
+    /// transaction that recovers up to 64 lapsed leases and expires up to 64
+    /// undispatched jobs, so both make progress on every direct call without
+    /// shortening the claimed lease's `transaction_timestamp()`. A due job
+    /// whose captured policy has expired is expired here, whatever the
+    /// consumer's claim selection says, and is never leased. A leased job is
+    /// committed as leased: the caller may send it.
     ///
     /// For a store that [quarantines](DispatchStore::quarantines), a row
     /// whose recovery, expiry, or claim decoding fails is quarantined and
@@ -411,35 +413,40 @@ impl<S: DispatchStore> Dispatcher<S> {
     async fn claim_owned(
         &self,
         context: &S::Context,
-        mut maintenance: ClaimMaintenance,
+        maintenance: ClaimMaintenance,
     ) -> Result<Claim<S::Job>, DispatchError> {
+        let mut client = self.inner.store.connection().await?;
+        if maintenance == ClaimMaintenance::Run {
+            self.run_maintenance(&mut client, context).await?;
+        }
         loop {
-            if let Some(claim) = self.claim_in_transaction(context, maintenance).await? {
+            if let Some(claim) = self.claim_in_transaction(&mut client, context).await? {
                 return Ok(claim);
             }
-            // Recovery and expiry already ran and committed on the first
-            // transaction before the due row was quarantined.
-            maintenance = ClaimMaintenance::Skip;
         }
     }
 
-    /// One claim transaction, or `None` when its due row was quarantined
-    /// and the claim should select the next.
-    async fn claim_in_transaction(
+    /// Recover up to 64 lapsed leases and expire up to 64 undispatched jobs in
+    /// one maintenance transaction before a claim opens its own transaction.
+    async fn run_maintenance(
         &self,
+        client: &mut DispatchConnection,
         context: &S::Context,
-        maintenance: ClaimMaintenance,
-    ) -> Result<Option<Claim<S::Job>>, DispatchError> {
-        let store = &self.inner.store;
-        let mut client = store.connection().await?;
+    ) -> Result<(), DispatchError> {
+        const MAX_MAINTENANCE_SWEEP_ITEMS: usize = 64;
         let transaction = client.transaction().await?;
-        if store.verify_transaction(&transaction).await.is_err() {
+        if self
+            .inner
+            .store
+            .verify_transaction(&transaction)
+            .await
+            .is_err()
+        {
             self.refused(TransitionCode::ClaimIdentityRefused);
             return Err(DispatchError::Unavailable);
         }
         let mut committed = Committed::default();
-        if maintenance == ClaimMaintenance::Run {
-            const MAX_MAINTENANCE_SWEEP_ITEMS: usize = 64;
+        let sweep_result: Result<(), DispatchError> = async {
             for _ in 0..MAX_MAINTENANCE_SWEEP_ITEMS {
                 if !self
                     .recover_lapsed_lease(&transaction, &mut committed, context)
@@ -456,7 +463,38 @@ impl<S: DispatchStore> Dispatcher<S> {
                     break;
                 }
             }
+            Ok(())
         }
+        .await;
+        if let Err(error) = sweep_result {
+            let _ = transaction.rollback().await;
+            self.record_refused(&committed, context).await;
+            return Err(error);
+        }
+        if transaction.commit().await.is_err() {
+            self.record_resolved(committed, context).await;
+            self.refused(TransitionCode::ClaimCommitFailed);
+            return Err(DispatchError::Unavailable);
+        }
+        self.record_committed(&committed, context).await?;
+        self.report(&committed);
+        Ok(())
+    }
+
+    /// One claim transaction, or `None` when its due row was quarantined
+    /// and the claim should select the next.
+    async fn claim_in_transaction(
+        &self,
+        client: &mut DispatchConnection,
+        context: &S::Context,
+    ) -> Result<Option<Claim<S::Job>>, DispatchError> {
+        let store = &self.inner.store;
+        let transaction = client.transaction().await?;
+        if store.verify_transaction(&transaction).await.is_err() {
+            self.refused(TransitionCode::ClaimIdentityRefused);
+            return Err(DispatchError::Unavailable);
+        }
+        let mut committed = Committed::default();
         let row = transaction
             .query_opt(&self.inner.statements.claim, &[])
             .await
@@ -1641,6 +1679,25 @@ impl<S: DispatchStore> Dispatcher<S> {
                 .await?;
         }
         Ok(())
+    }
+
+    /// Record refusal for every direct audit intent opened in a transaction
+    /// that rolled back before attempting to commit.
+    async fn record_refused(&self, committed: &Committed<S::Record>, context: &S::Context) {
+        for audit in &committed.transitions {
+            let _ = self
+                .inner
+                .store
+                .record_transition_audit(audit, TransitionOutcome::Refused, context)
+                .await;
+        }
+        for audit in &committed.quarantines {
+            let _ = self
+                .inner
+                .store
+                .record_quarantine_audit(audit, TransitionOutcome::Refused, context)
+                .await;
+        }
     }
 
     /// After a failed COMMIT acknowledgement, record refusal only when a

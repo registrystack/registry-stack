@@ -198,8 +198,6 @@ pub struct DeliveryService {
     audit: Arc<DeliveryAudit>,
     metrics: Arc<Metrics>,
     limits: Limits,
-    /// Single-flight state for request-path store-entries gauge refreshes.
-    store_entries_refresh: AtomicU8,
     /// Where every deadline in this process is read against.
     clock: Clock,
 }
@@ -423,7 +421,6 @@ impl DeliveryService {
             audit,
             metrics,
             limits,
-            store_entries_refresh: AtomicU8::new(STORE_REFRESH_IDLE),
             clock: Arc::new(now),
         }
     }
@@ -1702,81 +1699,19 @@ fn unredeemable_code_response() -> Response {
     )
 }
 
-const STORE_REFRESH_IDLE: u8 = 0;
-const STORE_REFRESH_RUNNING: u8 = 1;
-const STORE_REFRESH_DIRTY: u8 = 2;
-
-struct RefreshReset<'a>(&'a AtomicU8);
-
-impl Drop for RefreshReset<'_> {
-    fn drop(&mut self) {
-        self.0.store(STORE_REFRESH_IDLE, Ordering::Release);
-    }
-}
-
 /// Refresh the store-entries gauge without making the request wait for it.
 ///
 /// Backends whose count is a remote scan opt out (`refresh_entries_on_request`
-/// returns `false`) so only the periodic cleanup queries the database. For
-/// backends that opt in, concurrent requests coalesce onto a single in-flight
-/// task rather than spawning one task per request.
+/// returns `false`) so only the periodic cleanup refreshes the gauge.
 fn refresh_store_entries_in_background(service: &Arc<DeliveryService>) {
     if !service.store.refresh_entries_on_request() {
         return;
     }
-    let state = &service.store_entries_refresh;
-    let mut current = state.load(Ordering::Acquire);
-    loop {
-        match current {
-            STORE_REFRESH_IDLE => {
-                match state.compare_exchange_weak(
-                    STORE_REFRESH_IDLE,
-                    STORE_REFRESH_RUNNING,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                ) {
-                    Ok(_) => break,
-                    Err(observed) => current = observed,
-                }
-            }
-            STORE_REFRESH_RUNNING => {
-                match state.compare_exchange_weak(
-                    STORE_REFRESH_RUNNING,
-                    STORE_REFRESH_DIRTY,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                ) {
-                    Ok(_) => return,
-                    Err(observed) => current = observed,
-                }
-            }
-            _ => return,
-        }
-    }
     let service = Arc::clone(service);
     tokio::spawn(async move {
-        let reset = RefreshReset(&service.store_entries_refresh);
-        loop {
-            service
-                .metrics
-                .record_store_entries(service.store.maximum_keyspace_len().await);
-            if service
-                .store_entries_refresh
-                .compare_exchange(
-                    STORE_REFRESH_RUNNING,
-                    STORE_REFRESH_IDLE,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-                .is_ok()
-            {
-                std::mem::forget(reset);
-                break;
-            }
-            service
-                .store_entries_refresh
-                .swap(STORE_REFRESH_RUNNING, Ordering::AcqRel);
-        }
+        service
+            .metrics
+            .record_store_entries(service.store.maximum_keyspace_len().await);
     });
 }
 
@@ -6509,9 +6444,6 @@ mod tests {
         refresh_on_request: bool,
         fail_offers: bool,
         count_calls: Arc<std::sync::atomic::AtomicUsize>,
-        in_flight: Arc<std::sync::atomic::AtomicUsize>,
-        max_in_flight: Arc<std::sync::atomic::AtomicUsize>,
-        delay: Duration,
     }
 
     #[async_trait::async_trait]
@@ -6596,14 +6528,7 @@ mod tests {
 
         async fn maximum_keyspace_len(&self) -> Option<usize> {
             self.count_calls.fetch_add(1, Ordering::SeqCst);
-            let active = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
-            self.max_in_flight.fetch_max(active, Ordering::SeqCst);
-            if !self.delay.is_zero() {
-                tokio::time::sleep(self.delay).await;
-            }
-            let len = self.inner.maximum_keyspace_len().await;
-            self.in_flight.fetch_sub(1, Ordering::SeqCst);
-            len
+            self.inner.maximum_keyspace_len().await
         }
 
         fn refresh_entries_on_request(&self) -> bool {
@@ -6624,9 +6549,6 @@ mod tests {
             refresh_on_request: false,
             fail_offers: false,
             count_calls: Arc::clone(&count_calls),
-            in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            max_in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            delay: Duration::ZERO,
         });
         let (service, _issuer) = wired_service_over_with_audit(config, test_audit());
         let service = Arc::new(
@@ -6667,9 +6589,6 @@ mod tests {
             refresh_on_request: false,
             fail_offers: true,
             count_calls: Arc::clone(&saturated_calls),
-            in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            max_in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            delay: Duration::ZERO,
         });
         let (saturated_service, _issuer) =
             wired_service_over_with_audit(saturated_config, test_audit());
@@ -6687,54 +6606,6 @@ mod tests {
         assert_temporarily_unavailable(&refused_offer, "saturated remote offer");
         tokio::task::yield_now().await;
         assert_eq!(saturated_calls.load(Ordering::SeqCst), 0);
-    }
-
-    /// Even when a backend opts into per-request refreshes, concurrent
-    /// requests coalesce onto one in-flight task rather than spawning
-    /// unbounded background tasks.
-    #[tokio::test]
-    async fn in_memory_store_refresh_coalesces_concurrent_requests() {
-        let directory = canonical_tempdir();
-        let config = load_deployment(directory.path());
-        let count_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let max_in_flight = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let store = Arc::new(CountingStore {
-            inner: Box::new(OfferStore::new(&config.store)),
-            refresh_on_request: true,
-            fail_offers: false,
-            count_calls: Arc::clone(&count_calls),
-            in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            max_in_flight: Arc::clone(&max_in_flight),
-            delay: Duration::from_millis(40),
-        });
-        let (service, _issuer) = wired_service_over_with_audit(config, test_audit());
-        let service = Arc::new(
-            Arc::into_inner(service)
-                .expect("sole handle")
-                .with_store(store, CatalogGeneration::default()),
-        );
-        let server = TestServer::new(build_app(Arc::clone(&service)));
-
-        for _ in 0..5 {
-            let created = server
-                .post(OFFERS_PATH)
-                .add_header("authorization", format!("Bearer {OFFER_TOKEN}"))
-                .json(&offer_body(false))
-                .await;
-            assert_eq!(created.status_code(), StatusCode::CREATED);
-        }
-
-        gauge_lands(&service, 5).await;
-        assert_eq!(
-            max_in_flight.load(Ordering::SeqCst),
-            1,
-            "at most one background refresh may run at once"
-        );
-        assert!(
-            count_calls.load(Ordering::SeqCst) < 5,
-            "burst requests should coalesce: saw {} counts for 5 offers",
-            count_calls.load(Ordering::SeqCst)
-        );
     }
 
     /// A request refused after the token was claimed does not give the token

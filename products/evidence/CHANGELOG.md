@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- On PostgreSQL, the OID4VCI adapter refreshes the store-entries gauge every 30 s during periodic cleanup rather than on every request.
 - Credential status for SD-JWT VC credentials follows the IETF Token Status
   List, pinned to draft-ietf-oauth-status-list-22
   (`products/evidence/contracts/status-list-profile.yaml`). Version 2 of the
