@@ -168,11 +168,13 @@ Upgrades are forward-only and usually one release at a time: each release reads 
   - `v0.40.0`: stack-wide fresh baseline from `v0.39.0`.
   - `v0.42.0`: Evidence normalised project baseline, plus Messaging and Scheduling fresh schemas.
   - `v0.44.0`: Casework and Scheduling schema v200 baseline, and BReg fresh baseline (refuses `v0.43.0` attachment tables as `startup.database.pre-1-0-schema` / `apply.database.pre-1-0-schema`).
-  - `v0.45.0`: Evidence retired tagged Source forms (`evidence.project.source-acquisition-retired`, migrate via [retired Source steps](https://github.com/registrystack/registry-stack/blob/main/products/evidence/reference/authoring-projects/CONFIG.md#migrate-a-retired-source-project)).
-  - `v0.49.0`: Evidence fresh authority root and audit stream cutover from `v0.48.0`.
+  - `v0.45.0`: BReg fresh database (Proposal hand-off store), Coordinator schema v5 on a fresh namespace, and Evidence retired tagged Source forms (`evidence.project.source-acquisition-retired`, migrate via [retired Source steps](https://github.com/registrystack/registry-stack/blob/main/products/evidence/reference/authoring-projects/CONFIG.md#migrate-a-retired-source-project)).
+  - `v0.46.0`: Casework and Scheduling fresh databases (neither reads `v0.45.0` state).
+  - `v0.47.0`: BReg and Scheduling fresh databases, and Coordinator schema v6 on a fresh namespace.
+  - `v0.49.0`: Evidence fresh authority root and audit stream cutover from `v0.48.0`, BReg fresh database (record file references), and Coordinator schema v7 on a fresh namespace.
   - `v0.55.0`: BReg accepts `v0.54.0` and (one-time exception) `v0.53.0` packages directly ([v0.55.0 BReg upgrade](../../operate/advanced/upgrade-and-retire/#retain-breg-state-when-upgrading-to-v0550)).
+  - `v0.57.0`: Coordinator schema v8 replaces v7 and earlier without conversion (`coordinator.command.schema-version` refusal).
   - `v0.60.0`: BReg accepts packages sealed by `v0.58.x` or `v0.59.x` in one activation ([upgrade BReg directly to v0.60.0](https://docs.registrystack.org/v/0.60.0/operate/advanced/upgrade-and-retire/#upgrade-breg-directly-to-v0600)). Complete any required intermediate upgrades for other products.
-  - Coordinator schema v8: replaces v7 and earlier without conversion (`coordinator.command.schema-version` refusal).
   - Casework review-only replacement and BReg native Record/Action/Proposal replacement: fresh databases without in-place conversion.
 
 See [Upgrade and retire](../../operate/advanced/upgrade-and-retire/#upgrade-in-this-order) for exact cutover procedures and [What you need](../../operate/breg/#what-you-need) for BReg deployment prerequisites.
@@ -205,7 +207,9 @@ See [Upgrade and retire](../../operate/advanced/upgrade-and-retire/#upgrade-in-t
     crates/registry-messaging/migrations/0101_dispatch_lease_expiry.sql;
     crates/registry-breg/src/startup.rs, StartupError::Pre1_0Schema;
     crates/registry-bregctl/src/doctor.rs, startup.database.pre-1-0-schema;
-    products/casework/CHANGELOG.md, products/breg/CHANGELOG.md. */}
+    products/casework/CHANGELOG.md, products/breg/CHANGELOG.md;
+    release/notes/v0.45.0.md; release/notes/v0.46.0.md; release/notes/v0.47.0.md;
+    release/notes/v0.49.0.md; release/notes/v0.57.0.md. */}
 
 ## Next
 
