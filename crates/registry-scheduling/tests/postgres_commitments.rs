@@ -14284,3 +14284,100 @@ async fn admission_class_refusals_answer_403_without_bearer_challenge() {
         assert!(!body.contains_key("failedCheck"), "{label}: {body:?}");
     }
 }
+
+/// Confirming an arrival-window hold takes no request body, so the store loads
+/// the hold's duplicate key, takes the offering-wide duplicate advisory lock,
+/// and re-checks active bookings across all windows of the offering. When
+/// another window was booked under the same key while the hold was live,
+/// confirmation is refused with `booking.duplicate-active` and the hold stays
+/// active.
+#[tokio::test]
+async fn arrival_window_hold_confirmation_rechecks_global_duplicates_and_keeps_the_hold() {
+    let policy = POLICY
+        .replace(
+            "      maximumRecipients: 1",
+            "      maximumRecipients: 1\n      partyCounts: optional",
+        )
+        .replace(
+            "holdPolicy:",
+            "  registry-sessions:\n\
+             \x20   service: registry-update\n\
+             \x20   label: Registry sessions\n\
+             \x20   mode: arrival-window\n\
+             \x20   location: north-counter\n\
+             \x20   because: test\n\
+             \x20   duplicateActiveKey: subject\n\
+             \x20   cancellationCutoffMinutes: 240\n\
+             \x20   arrival:\n\
+             \x20     leadTimeMinutes: 1\n\
+             \x20     horizonDays: 60\n\
+             holdPolicy:",
+        );
+    let first = multi_window::session("sessions-first", 1, multi_window::session_start(2), 10);
+    let second = multi_window::session("sessions-second", 2, multi_window::session_start(3), 10);
+    let fx = fixture_publishing(
+        &policy,
+        &["north-counter".to_owned(), "two-counter".to_owned()],
+    )
+    .await;
+    let mut facts = records_without(&[]);
+    facts.windows = vec![first.clone(), second.clone()];
+    fx.store
+        .replace_facts(SCHEDULING_ID, &facts)
+        .await
+        .expect("publish the two arrival windows");
+
+    let duplicate_key = "subject:arrival-hold-confirm";
+    let mut held_admission = multi_window::session_admission(&fx, first.start, 1, None);
+    held_admission["duplicateKey"] = json!(duplicate_key);
+    let (status, hold) = fx
+        .post(
+            "/v1/holds",
+            &fx.agent,
+            "arrival-confirm-duplicate-hold",
+            held_admission,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{hold}");
+
+    let mut standing_admission = multi_window::session_admission(&fx, second.start, 2, None);
+    standing_admission["duplicateKey"] = json!(duplicate_key);
+    let (status, created) = fx
+        .post(
+            "/v1/appointments",
+            &fx.agent,
+            "arrival-confirm-duplicate-booking",
+            json!({"hold": null, "admission": standing_admission}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+
+    let hold_id = hold["holdId"].as_str().expect("hold id");
+    let (status, refusal) = fx
+        .post(
+            "/v1/appointments",
+            &fx.agent,
+            "arrival-confirm-duplicate-refused",
+            json!({"hold": hold_id, "admission": null}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
+    assert_eq!(refusal["code"], "booking.duplicate-active");
+
+    let row = fx
+        .admin
+        .query_one(
+            "SELECT \
+               (SELECT state FROM scheduling_claims WHERE claim_id=$1), \
+               (SELECT count(*) FROM scheduling_claims \
+                WHERE kind='booking' AND state='active' AND duplicate_key=$2)",
+            &[
+                &Uuid::parse_str(hold_id).expect("hold UUID"),
+                &duplicate_key,
+            ],
+        )
+        .await
+        .expect("read retained hold and booking count");
+    assert_eq!(row.get::<_, String>(0), "active");
+    assert_eq!(row.get::<_, i64>(1), 1);
+}

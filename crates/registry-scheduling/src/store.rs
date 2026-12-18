@@ -1970,6 +1970,7 @@ impl PostgresStore {
             &transaction,
             supply,
             Some(request),
+            request.duplicate_key.as_deref(),
             ClaimLock::CallerHolds { max_per_caller },
             &commitment,
             &self.busy_source_bindings,
@@ -2053,6 +2054,7 @@ impl PostgresStore {
             &transaction,
             supply,
             Some(request),
+            request.duplicate_key.as_deref(),
             ClaimLock::NoClaim,
             &commitment,
             &self.busy_source_bindings,
@@ -2129,10 +2131,26 @@ impl PostgresStore {
             transaction.commit().await?;
             return Ok(replay);
         }
+        let hold_duplicate_key = if request.is_none() && supply.has_duplicate_active_key() {
+            transaction
+                .query_opt(
+                    "SELECT duplicate_key FROM scheduling_claims WHERE claim_id=$1 AND kind='hold'",
+                    &[&hold_id],
+                )
+                .await
+                .map_err(StoreError::from)?
+                .and_then(|row| row.get::<_, Option<String>>(0))
+        } else {
+            None
+        };
+        let duplicate_key = request
+            .and_then(|req| req.duplicate_key.as_deref())
+            .or(hold_duplicate_key.as_deref());
         let locked = lock_commitment(
             &transaction,
             supply,
             request,
+            duplicate_key,
             ClaimLock::Hold(hold_id),
             &commitment,
             &self.busy_source_bindings,
@@ -2337,6 +2355,7 @@ impl PostgresStore {
             &transaction,
             supply,
             Some(request),
+            request.duplicate_key.as_deref(),
             ClaimLock::Appointment(appointment_id),
             &commitment,
             &self.busy_source_bindings,
@@ -3121,15 +3140,23 @@ impl<'a> CommitSupply<'a> {
         }
     }
 
-    /// The duplicate-keyed offerings and key that `request` checks across the
-    /// ledger, in sorted deduplicated offering-id order. Returns `None` when
-    /// no involved offering enforces `duplicateActiveKey` or `request` carries
-    /// no duplicate key.
+    /// Whether any offering in this commitment enforces `duplicateActiveKey`.
+    fn has_duplicate_active_key(&self) -> bool {
+        match *self {
+            Self::Single { offering, .. } => offering.duplicate_active_key.is_some(),
+            Self::Bundle(lines) => lines
+                .iter()
+                .any(|line| line.offering.duplicate_active_key.is_some()),
+        }
+    }
+
+    /// The duplicate-keyed offerings and key that a commitment checks across
+    /// the ledger, in sorted deduplicated offering-id order. Returns `None`
+    /// when no involved offering enforces `duplicateActiveKey`.
     fn duplicate_keyed_offerings<'r>(
         &self,
-        request: &'r registry_scheduling_core::AdmissionRequest,
+        duplicate_key: &'r str,
     ) -> Option<(Vec<String>, &'r str)> {
-        let duplicate_key = request.duplicate_key.as_deref()?;
         let mut offerings = match *self {
             Self::Single { offering, .. } => {
                 if offering.duplicate_active_key.is_some() {
@@ -3195,14 +3222,30 @@ impl<'a> CommitSupply<'a> {
         commitment: &Commitment<'_>,
     ) -> Result<Placement<'a>, CommitError> {
         match *self {
-            Self::Single { .. } => {
-                // The snapshot is read under the lock for serialization
-                // order, but admission is not re-evaluated: the hold's own
-                // reservation transfers to the booking in this same
-                // transaction, so capacity does not change. What must hold is
-                // identity (the policy revision the hold was admitted under
-                // is still current), checked with the other revision guards
-                // under the anchor.
+            Self::Single { offering, .. } => {
+                // The hold's own reservation transfers to the booking in this
+                // same transaction, so window capacity does not change. Policy
+                // identity is checked above, and an offering that keys
+                // duplicate actives still re-checks offering-wide active
+                // bookings under the duplicate advisory lock so another window
+                // cannot have been booked while this hold was live.
+                if offering.duplicate_active_key.is_some() {
+                    let own_claim_id = hold.claim_id.to_string();
+                    match hold.duplicate_key.as_deref() {
+                        None => return Err(AdmissionRefusal::DuplicateKeyRequired.into()),
+                        Some(key)
+                            if snapshot.duplicate_active(
+                                &offering.id,
+                                key,
+                                Some(&own_claim_id),
+                                commitment.now,
+                            ) =>
+                        {
+                            return Err(AdmissionRefusal::DuplicateActiveBooking.into());
+                        }
+                        Some(_) => {}
+                    }
+                }
                 Ok(Placement {
                     offering: hold.offering.clone(),
                     start: hold.displayed_start,
@@ -3376,6 +3419,7 @@ async fn lock_commitment(
     transaction: &deadpool_postgres::Transaction<'_>,
     supply: &CommitSupply<'_>,
     request: Option<&registry_scheduling_core::AdmissionRequest>,
+    duplicate_key: Option<&str>,
     lock: ClaimLock,
     commitment: &Commitment<'_>,
     busy_source_bindings: &std::collections::BTreeMap<String, Vec<String>>,
@@ -3390,7 +3434,7 @@ async fn lock_commitment(
     transaction
         .lock_supply(&plan.anchors(&current_anchors))
         .await?;
-    let duplicate_check = request.and_then(|req| supply.duplicate_keyed_offerings(req));
+    let duplicate_check = duplicate_key.and_then(|key| supply.duplicate_keyed_offerings(key));
     if let Some((offerings, duplicate_key)) = &duplicate_check {
         transaction
             .lock_duplicate_keys(offerings, duplicate_key)
