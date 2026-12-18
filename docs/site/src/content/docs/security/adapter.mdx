@@ -72,12 +72,12 @@ owner-only and back it up with the rest of your audit evidence. Only the identit
 should read it. Keep the `audit.hashKeyRef` secret as long as you keep the journal. It keys the
 caller references, and an auditor needs it to match a caller to its entries.
 
-When Session's call context is verified, the `exchangeCreated` entry's `callContext` also names the
-person behind the call as a keyed `principalPseudonym`, or the service a function runs as as a
-keyed `clientPseudonym`, under the same key and derived as every product on the shared audit writer
-derives them. No plain subject, client identifier or party reference is written. These references
-match another product's journal only when that product uses the same audit key. A call without
-call context carries no `callContext` and so neither reference.
+When Session's call context is verified, the `exchangeCreated` entry's `callContext` also names who
+is behind the call. A person is a keyed `principalPseudonym`. A service is a keyed `clientPseudonym`.
+Both use the same key and the derivation every product on the shared audit writer uses. No plain
+subject, client identifier or party reference is written. These references match another product's
+journal only when that product uses the same audit key. A call without call context carries no
+`callContext` and so neither reference.
 
 Review the separate PostgreSQL stores for retained payloads. The
 [idempotency store](../../configure/adapter/#response-custody) holds exact write responses for the
