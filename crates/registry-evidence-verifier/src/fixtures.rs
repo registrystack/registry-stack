@@ -172,6 +172,7 @@ mod tests {
         let secret = SecretKey::from_slice(&scalar).expect("test scalar is valid");
         let encoded = secret.public_key().to_sec1_point(false);
         let mut key = PublicJwk {
+            pub_key: None,
             kty: "EC".to_owned(),
             kid: None,
             alg: Some("ES256".to_owned()),

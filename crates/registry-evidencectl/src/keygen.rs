@@ -601,6 +601,7 @@ fn generate_secret() -> Result<Zeroizing<[u8; SECRET_FILE_BYTES]>> {
 /// Default kid: the RFC 7638 thumbprint of the public key.
 fn default_kid(x: &str, y: &str) -> Result<String> {
     let public = PublicJwk {
+        pub_key: None,
         kty: "EC".to_string(),
         kid: None,
         alg: None,

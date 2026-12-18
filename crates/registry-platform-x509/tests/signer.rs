@@ -35,6 +35,7 @@ fn p256_signer(key: &KeyPair) -> StubSigner {
     StubSigner {
         alg: SigningAlgorithm::Es256,
         jwk: PublicJwk {
+            pub_key: None,
             kty: "EC".into(),
             kid: Some("stub-kid".into()),
             alg: Some("ES256".into()),

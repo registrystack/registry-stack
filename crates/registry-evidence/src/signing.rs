@@ -670,6 +670,7 @@ mod tests {
         let signing_key = p256::ecdsa::SigningKey::generate();
         let point = signing_key.verifying_key().to_sec1_point(false);
         let mut key = PublicJwk {
+            pub_key: None,
             kty: "EC".to_owned(),
             kid: None,
             alg: Some("ES256".to_owned()),

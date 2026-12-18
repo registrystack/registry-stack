@@ -4546,6 +4546,8 @@ async fn offline_fixture_signer() -> Result<EvidenceSigner, CliError> {
     let private_bytes = Zeroizing::new(signing_key.to_bytes());
     let public = signing_key.verifying_key().to_sec1_point(false);
     let mut private_jwk = PrivateJwk {
+        pub_key: None,
+        priv_key: None,
         kty: "EC".to_owned(),
         kid: None,
         alg: Some("ES256".to_owned()),

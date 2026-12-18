@@ -3351,6 +3351,7 @@ fn service_key() -> (String, PublicJwk) {
     let x = URL_SAFE_NO_PAD.encode(point.x().expect("the public point has x"));
     let y = URL_SAFE_NO_PAD.encode(point.y().expect("the public point has y"));
     let mut public = PublicJwk {
+        pub_key: None,
         kty: "EC".to_owned(),
         kid: None,
         alg: Some("ES256".to_owned()),

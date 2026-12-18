@@ -128,6 +128,7 @@ fn fresh_signing_key() -> SigningKey {
 fn public_jwk(signing_key: &SigningKey) -> PublicJwk {
     let point = signing_key.verifying_key().to_sec1_point(false);
     let mut key = PublicJwk {
+        pub_key: None,
         kty: "EC".to_owned(),
         kid: None,
         alg: Some("ES256".to_owned()),

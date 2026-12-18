@@ -278,6 +278,7 @@ fn from_spki(der: &[u8], alg: Option<JwkAlgorithm>) -> Result<PublicJwk> {
             };
             let (x, y) = coordinates.split_at(width);
             Ok(PublicJwk {
+                pub_key: None,
                 kty: "EC".to_owned(),
                 kid: None,
                 alg: Some(alg.jwa_name().to_owned()),
@@ -339,6 +340,7 @@ fn rsa_jwk(key: pkcs1::RsaPublicKeyRef<'_>, alg: Option<JwkAlgorithm>) -> Result
     }
     validate(
         PublicJwk {
+            pub_key: None,
             kty: "RSA".to_owned(),
             kid: None,
             alg: Some(alg.jwa_name().to_owned()),
