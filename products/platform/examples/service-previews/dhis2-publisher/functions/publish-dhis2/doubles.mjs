@@ -131,8 +131,8 @@ export function bregDouble() {
       if (operation !== 'statistics.births.read-release-version') throw new Error('unexpected operation')
       if (unavailable) throw refusal(503, 'service.unavailable')
       const entry = releases.get(period + '/' + version)
-      if (!entry || entry.lost) throw refusal(404, 'statistics.release-not-found')
-      if (entry.withdrawn) throw refusal(410, 'statistics.release-withdrawn')
+      if (!entry || entry.lost) throw refusal(404, 'resource.not-found')
+      if (entry.withdrawn) throw refusal(410, 'statistical-dataset.version-withdrawn')
       return { data: structuredClone(entry.document), headers: new Headers() }
     },
   }

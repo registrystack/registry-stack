@@ -204,7 +204,7 @@ class Run {
   async deliver(header: ReleaseHeader, receipt: Receipt | null, entry: string | null): Promise<void> {
     const read = await this.read(header.period, header.version)
     if ('refused' in read) {
-      if (read.refused.status === 410 && read.refused.code === 'statistics.release-withdrawn') {
+      if (read.refused.status === 410 && read.refused.code === 'statistical-dataset.version-withdrawn') {
         this.record(header.period, header.version, 'skipped-withdrawn')
         return
       }
@@ -264,7 +264,7 @@ class Run {
           this.record(receipt.period, pinned, await this.apply(receipt.period, receipt, entry, { version: pinned, contentDigest, action, desired }))
           return
         }
-        if (read.refused.status === 410 && read.refused.code === 'statistics.release-withdrawn') {
+        if (read.refused.status === 410 && read.refused.code === 'statistical-dataset.version-withdrawn') {
           await this.withdraw(receipt.period, receipt, entry, pinned)
           return
         }
