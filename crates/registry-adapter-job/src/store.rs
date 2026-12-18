@@ -8,7 +8,7 @@
 //! default, and every failure names its cause without repeating a
 //! connection string or a value.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::time::{Duration, SystemTime};
 
@@ -692,14 +692,16 @@ fn driver_config(
     } else {
         tokio_postgres::config::SslMode::Disable
     });
+    registry_platform_postgres::set_socket_defaults(&mut postgres);
     Ok((postgres, verified_tls))
 }
 
 /// Build one finite verified PostgreSQL pool. The store and every source pool
-/// share the same connection-health check and acquisition deadlines; callers
-/// still choose their own connection config and TLS posture.
+/// share the same connection-health check, socket keepalive defaults, and
+/// acquisition deadlines; callers still choose their own connection config and
+/// TLS posture.
 pub(crate) fn build_verified_pool<T>(
-    postgres: tokio_postgres::Config,
+    mut postgres: tokio_postgres::Config,
     tls: T,
     maximum_connections: usize,
 ) -> Result<Pool, String>
@@ -709,6 +711,7 @@ where
     T::TlsConnect: Sync + Send,
     <T::TlsConnect as TlsConnect<Socket>>::Future: Send,
 {
+    registry_platform_postgres::set_socket_defaults(&mut postgres);
     let manager = Manager::from_config(
         postgres,
         tls,
@@ -1036,6 +1039,54 @@ pub enum StagedClassification {
     Redelivered,
 }
 
+const RENEW_LEASE_SQL: &str = "UPDATE adapter_job_state \
+    SET lease_expires = now() + make_interval(secs => $3) \
+    WHERE job_id = $1 AND lease_epoch = $2 \
+    AND lease_expires IS NOT NULL AND lease_expires > now()";
+
+const PREFETCH_ITEMS_SQL: &str = "SELECT item_key, last_digest, sequence, status, run_id, \
+    prior_run_id, admitted_before, first_seen, event_time, delivery_attempt, \
+    revision_possibly_admitted \
+    FROM adapter_job_items WHERE job_id = $1 AND item_key = ANY($2::text[])";
+
+/// Read the stored rows for one page's item keys in a single query.
+///
+/// Missing keys are absent from the returned map; duplicate keys in
+/// `item_keys` collapse to one entry.
+pub(crate) async fn prefetch_items(
+    client: &impl GenericClient,
+    job_id: &str,
+    item_keys: &[&str],
+) -> Result<HashMap<String, PriorRow>, StoreError> {
+    if item_keys.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = client
+        .query(PREFETCH_ITEMS_SQL, &[&job_id, &item_keys])
+        .await?;
+    let mut items = HashMap::with_capacity(rows.len());
+    for row in rows {
+        let key: String = row.get(0);
+        items.insert(
+            key,
+            PriorRow {
+                last_digest: row.get(1),
+                sequence: row.get(2),
+                status: ItemStatus::from_str(row.get(3))
+                    .expect("the status check admits four values"),
+                run_id: row.get(4),
+                prior_run_id: row.get(5),
+                admitted_before: row.get(6),
+                first_seen: row.get(7),
+                event_time: row.get(8),
+                delivery_attempt: row.get(9),
+                revision_possibly_admitted: row.get(10),
+            },
+        );
+    }
+    Ok(items)
+}
+
 /// Stage one item for delivery: make the decision and, when it
 /// delivers, write the row `pending` in one transaction before the
 /// caller touches the destination. A crash after this call and before
@@ -1167,24 +1218,17 @@ pub async fn stage_item(
     Ok(staged)
 }
 
-/// Read one item's decision without writing anything, the dry-run's
-/// read-only stage. The answer matches [`stage_item`]'s exactly, so a
-/// preview reports what a real pass would stage.
-///
-/// # Errors
-///
-/// A failed read refuses.
-pub async fn peek_item(
-    client: &impl GenericClient,
-    job_id: &str,
+/// Compute the dry-run preview decision from an already-read prior row.
+/// Matches [`stage_item`]'s decision and staged metadata exactly.
+pub(crate) fn peek_from_prior(
+    prior: Option<&PriorRow>,
     key: &str,
     digest: &str,
     retry_refused: bool,
     now: SystemTime,
 ) -> Result<Option<StagedItem>, StoreError> {
     let now = storage_time(now);
-    let prior = read_prior(client, job_id, key, false).await?;
-    let decision = decide(prior.as_ref(), digest, retry_refused);
+    let decision = decide(prior, digest, retry_refused);
     Ok(match (decision, prior) {
         // A new item has no row to read; the preview still names the
         // hand-off a real pass would stage, at sequence 1.
@@ -1233,6 +1277,25 @@ pub async fn peek_item(
         // primary key forbids the miss.
         (Decision::DeliverChanged, None) | (Decision::DeliverRedelivery, None) => None,
     })
+}
+
+/// Read one item's decision without writing anything, the dry-run's
+/// read-only stage. The answer matches [`stage_item`]'s exactly, so a
+/// preview reports what a real pass would stage.
+///
+/// # Errors
+///
+/// A failed read refuses.
+pub async fn peek_item(
+    client: &impl GenericClient,
+    job_id: &str,
+    key: &str,
+    digest: &str,
+    retry_refused: bool,
+    now: SystemTime,
+) -> Result<Option<StagedItem>, StoreError> {
+    let prior = read_prior(client, job_id, key, false).await?;
+    peek_from_prior(prior.as_ref(), key, digest, retry_refused, now)
 }
 
 async fn read_prior(
@@ -1562,14 +1625,14 @@ async fn unbound_state_present(
     if position.is_some() {
         return Ok(true);
     }
-    let item_count: i64 = client
+    let exists: bool = client
         .query_one(
-            "SELECT count(*) FROM adapter_job_items WHERE job_id = $1",
+            "SELECT EXISTS (SELECT 1 FROM adapter_job_items WHERE job_id = $1)",
             &[&job_id],
         )
         .await?
         .get(0);
-    Ok(item_count != 0)
+    Ok(exists)
 }
 
 fn identity_verdict(
@@ -1870,12 +1933,7 @@ pub async fn renew_lease(
 ) -> Result<(), StoreError> {
     let ttl = ttl.as_secs().min(i64::MAX as u64) as f64;
     let renewed = client
-        .execute(
-            "UPDATE adapter_job_state SET lease_expires = now() + make_interval(secs => $3) \
-             WHERE job_id = $1 AND lease_epoch = $2 \
-             AND lease_expires IS NOT NULL AND lease_expires > now()",
-            &[&job_id, &token, &ttl],
-        )
+        .execute(RENEW_LEASE_SQL, &[&job_id, &token, &ttl])
         .await?;
     if renewed != 1 {
         return Err(StoreError::LeaseLost);
@@ -2320,6 +2378,16 @@ mod driver_config_tests {
             postgres.get_ssl_mode(),
             tokio_postgres::config::SslMode::Require
         );
+        assert_eq!(postgres.get_keepalives_idle(), Duration::from_secs(15));
+        assert_eq!(
+            postgres.get_keepalives_interval(),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(postgres.get_keepalives_retries(), Some(3));
+        assert_eq!(
+            postgres.get_tcp_user_timeout(),
+            Some(&Duration::from_secs(30))
+        );
     }
 
     #[test]
@@ -2356,5 +2424,100 @@ mod driver_config_tests {
             ]
         );
         assert!(postgres.get_ports().iter().all(|port| *port == 5433));
+    }
+}
+
+#[cfg(test)]
+mod prefetch_decision_tests {
+    use super::*;
+
+    fn prior_with(status: ItemStatus, digest: &str) -> PriorRow {
+        let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_793_696_979);
+        PriorRow {
+            last_digest: digest.to_owned(),
+            sequence: 2,
+            status,
+            run_id: Some("run-2".to_owned()),
+            prior_run_id: Some("run-1".to_owned()),
+            admitted_before: true,
+            revision_possibly_admitted: false,
+            first_seen: base,
+            event_time: base,
+            delivery_attempt: 1,
+        }
+    }
+
+    #[test]
+    fn prefetched_skip_and_deliver_decisions_match_status_and_rescan_rules() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_793_697_000);
+        let same = "sha256:aaaa";
+        let changed = "sha256:bbbb";
+
+        // Missing row always stages as new, never skips.
+        assert_eq!(decide(None, same, false), Decision::DeliverNew);
+        assert_eq!(decide(None, same, true), Decision::DeliverNew);
+        assert_eq!(
+            peek_from_prior(None, "k1", same, false, now)
+                .unwrap()
+                .unwrap()
+                .classification,
+            StagedClassification::New
+        );
+
+        // Unchanged acknowledged or held rows skip in both normal passes and rescans.
+        for status in [ItemStatus::Acknowledged, ItemStatus::Held] {
+            let row = prior_with(status, same);
+            assert_eq!(decide(Some(&row), same, false), Decision::Skip);
+            assert_eq!(decide(Some(&row), same, true), Decision::Skip);
+            assert!(peek_from_prior(Some(&row), "k1", same, false, now)
+                .unwrap()
+                .is_none());
+            assert!(peek_from_prior(Some(&row), "k1", same, true, now)
+                .unwrap()
+                .is_none());
+            // A changed digest always delivers.
+            assert_eq!(decide(Some(&row), changed, false), Decision::DeliverChanged);
+            assert_eq!(
+                peek_from_prior(Some(&row), "k1", changed, false, now)
+                    .unwrap()
+                    .unwrap()
+                    .classification,
+                StagedClassification::Changed
+            );
+        }
+
+        // Unchanged refused skips on normal pass, redelivers on rescan.
+        let refused = prior_with(ItemStatus::Refused, same);
+        assert_eq!(decide(Some(&refused), same, false), Decision::Skip);
+        assert!(peek_from_prior(Some(&refused), "k1", same, false, now)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            decide(Some(&refused), same, true),
+            Decision::DeliverRedelivery
+        );
+        assert_eq!(
+            peek_from_prior(Some(&refused), "k1", same, true, now)
+                .unwrap()
+                .unwrap()
+                .classification,
+            StagedClassification::Redelivered
+        );
+
+        // Unchanged pending never skips (neither normal pass nor rescan).
+        let pending = prior_with(ItemStatus::Pending, same);
+        assert_eq!(
+            decide(Some(&pending), same, false),
+            Decision::DeliverRedelivery
+        );
+        assert_eq!(
+            decide(Some(&pending), same, true),
+            Decision::DeliverRedelivery
+        );
+        let preview = peek_from_prior(Some(&pending), "k1", same, false, now)
+            .unwrap()
+            .unwrap();
+        assert_eq!(preview.classification, StagedClassification::Redelivered);
+        assert!(preview.receipt_uncertain);
     }
 }
