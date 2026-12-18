@@ -10394,7 +10394,9 @@ fn scoped_link_project_with_sites() -> Value {
 /// A package activated after Start adds a site input to the Action. The
 /// scope frozen at Start does not name the site Record type, so the steward
 /// cannot rebase the Proposal onto any site, the party's own included; the
-/// Proposal still rebases without one.
+/// Proposal still rebases without one. The Proposal is submitted so the
+/// activation blocks it: this fixture activates without a verified
+/// predecessor, and a draft is never blocked.
 #[tokio::test]
 async fn party_scope_refuses_a_record_type_added_after_start() {
     let link = ScopedLink::create_with(scoped_link_project_with_sites()).await;
@@ -10414,7 +10416,7 @@ async fn party_scope_refuses_a_record_type_added_after_start() {
     };
     let own_site = create_site(&link.party, "site-party").await;
     let other_site = create_site(&link.other, "site-other").await;
-    let (id, _) = link.start("link-manual", true).await;
+    let (id, _, _) = link.submit("link-manual", true).await;
 
     let mut project = scoped_link_project_with_sites();
     project["actions"]["link-manual"]["inputs"]
