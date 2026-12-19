@@ -1065,8 +1065,6 @@ impl ReviewAuthorityRegistry {
                 return Ok(true);
             }
         }
-        let mut connection = review_connection(pool).await?;
-        let client = &mut **connection;
         let mut unavailable_lookups = 0usize;
         // The feed also carries completions for submissions in every other
         // state, including ones not yet bound or already given up, so it is
@@ -1076,7 +1074,7 @@ impl ReviewAuthorityRegistry {
             if !self.feed_due(&authority.authority) {
                 continue;
             }
-            let outcome = consume_result_feed(client, authority).await;
+            let outcome = consume_result_feed(pool, authority).await;
             self.record_feed_outcome(&authority.authority, outcome.is_ok());
             match outcome {
                 Ok(true) => return Ok(true),
@@ -1084,7 +1082,8 @@ impl ReviewAuthorityRegistry {
                 Err(_) => authority_unavailable = true,
             }
         }
-        let rows = client
+        let rows = review_connection(pool)
+            .await?
             .query(
                 "SELECT DISTINCT authority
                    FROM registry_internal.registry_proposal_review_submissions s
@@ -1098,7 +1097,6 @@ impl ReviewAuthorityRegistry {
             )
             .await
             .map_err(|_| MutationError::Unavailable)?;
-        drop(connection);
         for row in rows {
             let authority_id = row.get::<_, String>(0);
             let Some(authority) = self.authorities.get(authority_id.as_str()) else {
@@ -1284,7 +1282,7 @@ async fn correlate_stored_review_completions(
 }
 
 async fn consume_result_feed(
-    client: &mut tokio_postgres::Client,
+    pool: &RuntimePool,
     authority: &ReviewAuthorityClient,
 ) -> Result<bool, MutationError> {
     let token = authority
@@ -1292,7 +1290,8 @@ async fn consume_result_feed(
         .bearer_token()
         .await
         .map_err(|_| MutationError::Unavailable)?;
-    let cursor = client
+    let cursor = review_connection(pool)
+        .await?
         .query_opt(
             "SELECT cursor FROM registry_internal.registry_proposal_review_feed_checkpoints
               WHERE authority=$1",
@@ -1314,7 +1313,8 @@ async fn consume_result_feed(
     {
         Ok(page) => page.value,
         Err(ReviewClientError::Problem { status: 410, .. }) if cursor.is_some() => {
-            client
+            review_connection(pool)
+                .await?
                 .execute(
                     "INSERT INTO registry_internal.registry_proposal_review_feed_checkpoints
                      (authority,cursor,updated_at) VALUES ($1,NULL,transaction_timestamp())
@@ -1333,6 +1333,7 @@ async fn consume_result_feed(
         .next_cursor
         .or_else(|| page.items.last().map(|item| item.event_id))
         .or(cursor);
+    let mut client = review_connection(pool).await?;
     let transaction = client
         .transaction()
         .await

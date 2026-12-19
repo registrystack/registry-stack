@@ -141,6 +141,7 @@ enum ResultReply {
 }
 
 struct AuthorityState {
+    pause_result_feed: AtomicBool,
     pause_token: AtomicBool,
     token_gate: Gate,
     asks: Mutex<asks::FeedState>,
@@ -177,6 +178,7 @@ impl Authority {
         result_replies: [ResultReply; 2],
     ) -> Self {
         let state = Arc::new(AuthorityState {
+            pause_result_feed: false.into(),
             pause_token: false.into(),
             token_gate: Gate::default(),
             asks: Mutex::new(Default::default()),
@@ -449,7 +451,10 @@ async fn lookup_progress(
         }),
     )
 }
-async fn empty_feed() -> Response {
+async fn empty_feed(State(state): State<Arc<AuthorityState>>) -> Response {
+    if state.pause_result_feed.swap(false, Ordering::SeqCst) {
+        state.gates[0].pause().await;
+    }
     response(StatusCode::OK, json!({"items":[]}))
 }
 fn result(
@@ -2027,6 +2032,30 @@ async fn native_completed_unknown_lookup_releases_claim_before_repoll_is_due() {
 #[tokio::test]
 async fn native_failed_lookup_releases_claim_before_repoll_is_due() {
     completed_lookup_releases_claim(ResultReply::Failed, Some("result-lookup-uncertain")).await;
+}
+
+#[tokio::test]
+async fn result_feed_allows_record_reads_while_fetching_a_page() {
+    let authority = Authority::start(false, true).await;
+    let fixture = single_connection_fixture(&authority).await;
+    authority
+        .state
+        .pause_result_feed
+        .store(true, Ordering::SeqCst);
+    let worker = run_worker(&fixture, &authority);
+    read_during_call(&fixture, &authority.state.gates[0]).await;
+    assert!(!worker.await.unwrap().unwrap());
+    fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT 1 FROM registry_internal.registry_proposal_review_feed_checkpoints
+         WHERE authority=$1 AND cursor IS NULL",
+            &[&AUTHORITY],
+        )
+        .await
+        .unwrap();
+    fixture.finish().await;
 }
 
 #[tokio::test]
