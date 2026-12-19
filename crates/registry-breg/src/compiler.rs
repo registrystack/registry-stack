@@ -9302,7 +9302,7 @@ fn proposal_recovery_findings(actions: &crate::model::CompiledActionInventory) -
                 Some(Diagnostic::finding(
                     "breg.proposal.recovery-grant-missing",
                     format!("actions[id={}].execution.proposal", action.id),
-                    "no access profile holds both Get and Cancel on this Action's Proposals, so a later package that changes the Action cannot activate while any are open; grant one profile Get and Cancel on this Action",
+                    "no access profile holds Get, or none holds Cancel with Get or List, on this Action's Proposals, so a later package that changes the Action cannot activate while any are open; grant Get and Cancel on this Action, to one profile or two",
                 ))
             }
             _ => None,
