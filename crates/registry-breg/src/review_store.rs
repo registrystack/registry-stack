@@ -344,25 +344,6 @@ impl std::fmt::Display for RetainedReviewBindingError {
 
 impl std::error::Error for RetainedReviewBindingError {}
 
-/// Refuse an upgrade before activation contacts a Review authority.
-pub async fn check_review_initiator_upgrade(
-    pool: &crate::postgres::RuntimePool,
-    registry_id: &str,
-) -> Result<(), crate::migration::MigrationError> {
-    use crate::migration::MigrationError;
-    let client = pool
-        .get()
-        .await
-        .map_err(|_| MigrationError::DatabaseUnavailable)?;
-    if review_initiator_upgrade_required(&**client, registry_id)
-        .await
-        .map_err(|_| MigrationError::ApplyFailed)?
-    {
-        return Err(MigrationError::ReviewInitiatorUpgrade);
-    }
-    Ok(())
-}
-
 /// Configured bindings must retain the producer identity of accepted work.
 /// Missing bindings leave that immutable work pending and inspectable until
 /// the dependency is restored, while unrelated registry operations stay usable.
