@@ -9,7 +9,9 @@ use sha2::{Digest, Sha256};
 #[path = "proposal_ddl.rs"]
 mod proposal;
 #[cfg(feature = "runtime")]
-pub(crate) use proposal::{caller_write_fields, carried_submission_sql};
+pub(crate) use proposal::{
+    caller_write_fields, carried_submission_sql, ledger_row_sql, ACTIVE_LEDGER_ROW_SQL,
+};
 
 use crate::contract::{
     maximum_polygon_json_bytes, BoundaryOperator, ComparisonOperator, ConstraintSource,

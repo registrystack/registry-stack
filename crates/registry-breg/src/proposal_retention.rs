@@ -570,19 +570,14 @@ impl ProposalRetentionOperatorService {
         let page_limit = i64::from(limit) + 1;
         let rows = transaction
             .query(
-                "SELECT s.action_id, s.proposal_id, s.state,
+                &format!("SELECT s.action_id, s.proposal_id, s.state,
                         s.submission_version, s.detail_erased_at IS NOT NULL,
                         p.submission_version, p.contract_fingerprint, p.effect_digest,
                         p.erased_at IS NOT NULL, s.blocked_reason,
                         (SELECT c.current_action_revision
                            FROM registry_internal.registry_proposal_activation_compatibility c
                            JOIN registry_internal.registry_state active ON active.singleton
-                          WHERE c.action_id = p.action_id AND c.proposal_id = p.proposal_id
-                            AND c.submission_version = p.submission_version
-                            AND c.frozen_action_revision = p.contract_fingerprint
-                            AND c.effect_digest = p.effect_digest
-                            AND c.candidate_package_digest = active.active_package_digest
-                            AND c.activation_id = active.active_activation_id),
+                          WHERE {} AND {}),
                         s.blocked_detail
                    FROM registry_internal.registry_proposal_state s
                    LEFT JOIN registry_internal.registry_proposal_submissions p
@@ -597,6 +592,9 @@ impl ProposalRetentionOperatorService {
                   ORDER BY s.action_id, s.proposal_id,
                            COALESCE(p.submission_version, s.submission_version)
                   LIMIT $5::bigint",
+                    crate::generated_ddl::ledger_row_sql("p", "p.contract_fingerprint"),
+                    crate::generated_ddl::ACTIVE_LEDGER_ROW_SQL,
+                ),
                 &[
                     &action_id,
                     &after.as_ref().map(|cursor| cursor.action_id.as_str()),

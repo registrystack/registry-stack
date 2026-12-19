@@ -826,14 +826,13 @@ pub(crate) async fn load_document_with_ask(
                    JOIN registry_internal.registry_proposal_submissions f
                      USING(action_id,proposal_id,submission_version)
                    JOIN registry_internal.registry_state active ON active.singleton
-                  WHERE c.action_id=p.action_id AND c.proposal_id=p.proposal_id
-                    AND c.submission_version=p.submission_version
-                    AND c.frozen_action_revision=p.action_revision
-                    AND c.effect_digest=f.effect_digest
-                    AND c.candidate_package_digest=active.active_package_digest
-                    AND c.activation_id=active.active_activation_id)
+                  WHERE f.action_id=p.action_id AND f.proposal_id=p.proposal_id
+                    AND f.submission_version=p.submission_version
+                    AND {ledger_row} AND {ACTIVE_LEDGER_ROW_SQL})
            FROM registry_internal.registry_proposal_state p WHERE proposal_id=$1{lock}",
         PARTY_UNREAD_SQL = crate::proposal_messages::PARTY_UNREAD_SQL,
+        ACTIVE_LEDGER_ROW_SQL = crate::generated_ddl::ACTIVE_LEDGER_ROW_SQL,
+        ledger_row = crate::generated_ddl::ledger_row_sql("f", "p.action_revision"),
         lock = match lock {
             DocumentLock::None => "",
             DocumentLock::Share => " FOR SHARE",

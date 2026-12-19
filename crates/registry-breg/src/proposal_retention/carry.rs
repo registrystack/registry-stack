@@ -594,6 +594,7 @@ pub(crate) const SUBMISSION_CHECK_PARAMETERS: usize = 13;
 fn submission_block_detail_sql(first: usize, stored_tables: &BTreeMap<String, String>) -> String {
     let [block, resubmit, archived, replaced_digest, replaced_activation, shapes, ceiling, authorities, inputs, fields, review_pin, context, promotions]: [String; SUBMISSION_CHECK_PARAMETERS] =
         std::array::from_fn(|index| format!("${}", first + index));
+    let ledger_row = crate::generated_ddl::ledger_row_sql("p", "s.action_revision");
     let moved_targets = stored_tables
         .iter()
         .map(|(entity, table)| {
@@ -632,13 +633,10 @@ fn submission_block_detail_sql(first: usize, stored_tables: &BTreeMap<String, St
           WHEN {block}::text IS NOT NULL THEN {block}::text
           WHEN s.action_revision=ANY({resubmit}::text[]) THEN 'statement-resubmit'
           WHEN p.erased_at IS NOT NULL OR NOT (s.action_revision={archived}::text OR EXISTS (
-              SELECT 1 FROM registry_internal.registry_proposal_activation_compatibility r
-               WHERE r.action_id=s.action_id AND r.proposal_id=s.proposal_id
-                 AND r.submission_version=s.submission_version
-                 AND r.frozen_action_revision=s.action_revision
-                 AND r.effect_digest=p.effect_digest
-                 AND r.candidate_package_digest={replaced_digest}::text
-                 AND r.activation_id={replaced_activation}::uuid))
+              SELECT 1 FROM registry_internal.registry_proposal_activation_compatibility c
+               WHERE {ledger_row}
+                 AND c.candidate_package_digest={replaced_digest}::text
+                 AND c.activation_id={replaced_activation}::uuid))
             THEN 'not-carried-forward'
           WHEN p.snapshot->'reviewRequirement'->>'type'='required'
                AND NOT COALESCE(p.snapshot->'reviewRequirement'->>'authority'=ANY({authorities}::text[]),false)
