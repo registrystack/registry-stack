@@ -68,7 +68,7 @@ fn map(value: Value) -> Map<String, Value> {
     value.as_object().unwrap().clone()
 }
 
-fn farmer_contracts_asset() -> ModuleAssetSource {
+pub fn farmer_contracts_asset() -> ModuleAssetSource {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "../../products/breg/acceptance/farmer-landholding-evidence/evidence/farmer-contracts.json",
     );
@@ -420,6 +420,17 @@ impl ProposalCommitEvidenceHarness {
         farmer_number: &str,
         name: &str,
     ) -> (BRegProposal, String) {
+        self.create_and_start_with(farmer_number, name, json!({}))
+            .await
+    }
+
+    /// [`Self::create_and_start`], whose Proposal input also holds `inputs`.
+    pub async fn create_and_start_with(
+        &self,
+        farmer_number: &str,
+        name: &str,
+        inputs: Value,
+    ) -> (BRegProposal, String) {
         let client = &self.fixture.http.client;
         let metadata = client.registry_contract(Some("clerk")).await.unwrap();
         let BRegDirectWrite::Create(create) = metadata
@@ -448,12 +459,9 @@ impl ProposalCommitEvidenceHarness {
             .value
             .select_action("correct-name", "clerk")
             .unwrap();
-        let input = BRegActionInvocationRequest::new(
-            &action,
-            map(json!({"target": record_id, "value": "After"})),
-            None,
-        )
-        .unwrap();
+        let mut input = map(json!({"target": record_id, "value": "After"}));
+        input.extend(map(inputs));
+        let input = BRegActionInvocationRequest::new(&action, input, None).unwrap();
         let draft = client
             .start_proposal(&action, &input, &key(name))
             .await

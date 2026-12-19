@@ -9,7 +9,7 @@ use registry_breg::migration::{
 };
 use registry_breg::model::CompiledActionInventory;
 use registry_breg::package::{
-    load_package, load_predecessor_package, prepare_package, prepare_package_with_project_assets,
+    load_package, load_predecessor_package, prepare_package_with_project_assets,
     CompiledRegistryMigrationBaseline, PackageBuildRequest, PackageLoadContext,
     PackageMigrationPlanInput, PackageSourceFile, PreparedPackage, VerifiedPredecessorPackage,
 };
@@ -46,7 +46,7 @@ fn production_source(
     registry_breg::CompiledRegistry,
 ) {
     let mut source = source.clone();
-    let scripts = take_scripts(&mut source);
+    let assets = take_assets(&mut source);
     source["package"] = serde_json::json!({"sourceRevision":"0".repeat(40)});
     let source_bytes = serde_json::to_vec(&source).unwrap();
     let project =
@@ -54,37 +54,38 @@ fn production_source(
     let compiled = registry_breg::compiler::compile_project_with_assets(
         &project,
         &[],
-        &scripts
+        &assets
             .iter()
-            .map(|script| registry_breg::contract::ModuleAssetSource {
+            .map(|asset| registry_breg::contract::ModuleAssetSource {
                 module: None,
-                path: script.path.clone(),
-                bytes: script.bytes.clone(),
+                path: asset.path.clone(),
+                bytes: asset.bytes.clone(),
             })
             .collect::<Vec<_>>(),
         registry_breg::compiler::CompileProfile::Production,
     )
     .expect("package source satisfies production package requirements");
-    (source_bytes, scripts, compiled)
+    (source_bytes, assets, compiled)
 }
 
-/// The fixture member that holds the planner scripts of a source, as text by
-/// path; [`production_source`] moves them into the package.
-const SCRIPTS: &str = "x-fixture-scripts";
+/// The fixture member that holds the assets of a source, as text by path: the
+/// scripts and Evidence contracts it names. [`production_source`] moves them
+/// into the package.
+const ASSETS: &str = "x-fixture-assets";
 
-/// Take the planner scripts out of `source`.
-fn take_scripts(source: &mut Value) -> Vec<PackageSourceFile> {
-    let scripts = source
+/// Take the assets out of `source`.
+fn take_assets(source: &mut Value) -> Vec<PackageSourceFile> {
+    let assets = source
         .as_object_mut()
-        .and_then(|members| members.remove(SCRIPTS))
+        .and_then(|members| members.remove(ASSETS))
         .unwrap_or_default();
-    scripts
+    assets
         .as_object()
         .into_iter()
         .flatten()
-        .map(|(path, script)| PackageSourceFile {
+        .map(|(path, asset)| PackageSourceFile {
             path: path.clone(),
-            bytes: script.as_str().expect("a script is text").into(),
+            bytes: asset.as_str().expect("an asset is text").into(),
         })
         .collect()
 }
@@ -131,7 +132,7 @@ fn prepare(
         .map(|statements| serde_json::from_value(statements).expect("open work statements"))
         .unwrap_or_default();
     let source = &source;
-    let (source_bytes, scripts, compiled) = production_source(source);
+    let (source_bytes, assets, compiled) = production_source(source);
     let changes = registry_breg::package::compiled_registry_change_set_from_baseline(
         prior,
         &compiled,
@@ -227,7 +228,7 @@ fn prepare(
             fixture_journeys: fixture_journeys(),
             migration_plan,
         },
-        scripts,
+        assets,
     )
     .expect("canonical successor package prepares")
 }
@@ -338,8 +339,7 @@ pub async fn start_over_published_package(
     ) -> registry_breg::postgres::PostgresRecordMutationService,
     earlier: Option<Earlier<'_>>,
 ) -> (ClientFixture, PublishedPackage) {
-    let (source_bytes, scripts, registry) = production_source(source);
-    assert!(scripts.is_empty(), "this fixture starts without a Function");
+    let (source_bytes, assets, registry) = production_source(source);
     // Grants and row policies name the Action revision too, so the runtime
     // and its catalog carry the earlier string wherever the model names it.
     let mut served = serde_json::to_string(&registry).unwrap();
@@ -363,18 +363,21 @@ pub async fn start_over_published_package(
     )
     .await
     .unwrap();
-    let prepared = prepare_package(PackageBuildRequest {
-        from_package_digest: None,
-        compiler_source_revision: "0".repeat(40),
-        schema_fingerprint: fingerprint,
-        project: PackageSourceFile {
-            path: "source/registry.yaml".into(),
-            bytes: source_bytes,
+    let prepared = prepare_package_with_project_assets(
+        PackageBuildRequest {
+            from_package_digest: None,
+            compiler_source_revision: "0".repeat(40),
+            schema_fingerprint: fingerprint,
+            project: PackageSourceFile {
+                path: "source/registry.yaml".into(),
+                bytes: source_bytes,
+            },
+            modules: vec![],
+            fixture_journeys: fixture_journeys(),
+            migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
         },
-        modules: vec![],
-        fixture_journeys: fixture_journeys(),
-        migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
-    })
+        assets,
+    )
     .expect("canonical initial package prepares");
     let published = PublishedPackage::new();
     prepared.publish_to_directory(&published.root()).unwrap();

@@ -263,42 +263,6 @@ fn assert_refused(status: StatusCode, answer: &Value, why: &str) {
     );
 }
 
-fn effect_digest(snapshot: &Value, id: uuid::Uuid, action_id: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let key = registry_breg::proposal_workflow::ProposalKey::new(
-        registry_breg::proposal_workflow::EntityId::new(action_id).unwrap(),
-        registry_breg::proposal_workflow::RecordId::new(id.to_string()).unwrap(),
-    );
-    let mut digest_input = json!({"schema":"breg.proposal/v1","inputs":snapshot["inputs"],
-        "inputTargets":snapshot["inputTargets"],"proposal":key,
-        "submissionVersion":snapshot["submissionVersion"],"inputRevision":snapshot["inputRevision"],
-        "contractFingerprint":snapshot["contractFingerprint"],"originatingPackage":snapshot["originatingPackage"],
-        "review":snapshot["reviewRequirement"],"application":snapshot["applicationPolicy"],
-        "systemGrantRevision":snapshot["systemGrantRevision"],"planningBinding":snapshot["planningBinding"],
-        "effects":snapshot["effects"]});
-    for member in ["applicationPreconditions", "attachments"] {
-        if let Some(value) = snapshot.get(member) {
-            digest_input[member] = value.clone();
-        }
-    }
-    let bytes = registry_platform_canonical_json::canonicalize_json(&digest_input).unwrap();
-    let digest = format!(
-        "sha256:{}",
-        Sha256::digest(bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    );
-    let mut restored = snapshot.clone();
-    restored["effectDigest"] = json!(digest);
-    let frozen: registry_breg::proposal_workflow::ProposalSnapshot =
-        serde_json::from_value(restored).unwrap();
-    frozen
-        .verify_digest(&key)
-        .expect("the rewritten snapshot restores as the runtime restores it");
-    digest
-}
-
 /// Rewrite one Proposal as an earlier compiler release would have stored it:
 /// the same input and effects under another Action revision string. A
 /// submission's snapshot names that revision, so its effect digest, and the
