@@ -512,7 +512,7 @@ impl CaseworkService {
             lock_staffing_preview(&tx, actor, request.preview_id, "caseload").await?
         {
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
-            audit.commit(tx).await?;
+            audit.commit(tx).await?.settle(client).await?;
             return Ok(serde_json::from_value(response)?);
         }
         if current_directory != directory_revision {
@@ -535,7 +535,7 @@ impl CaseworkService {
         }
         let result = ReviewCaseloadResult { moved };
         finish_staffing_preview(&tx, request.preview_id, &serde_json::to_value(&result)?).await?;
-        audit.commit(tx).await?;
+        audit.commit(tx).await?.settle(client).await?;
         Ok(result)
     }
 }
@@ -846,7 +846,7 @@ impl CaseworkService {
             lock_staffing_preview(&tx, actor, request.preview_id, "clock").await?
         {
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
-            audit.commit(tx).await?;
+            audit.commit(tx).await?.settle(client).await?;
             return Ok(serde_json::from_value(response)?);
         }
         if current_directory != directory_revision {
@@ -895,7 +895,7 @@ impl CaseworkService {
         }
         let result = ReviewClockRecomputeResult { tasks: completed };
         finish_staffing_preview(&tx, request.preview_id, &serde_json::to_value(&result)?).await?;
-        audit.commit(tx).await?;
+        audit.commit(tx).await?.settle(client).await?;
         Ok(result)
     }
 }
@@ -966,7 +966,7 @@ impl CaseworkService {
                 json!({"event":"casework.review-discovery-retention-erased","profileId":"system:review-retention","erasedCount":erased}),
             )?;
         }
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(erased)
     }
 }

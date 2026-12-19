@@ -139,7 +139,7 @@ impl PostgresStore {
         let now = stored_time(Utc::now());
         let limit =
             i64::try_from(maximum.clamp(1, 100)).map_err(|_| ReviewRuntimeError::Invalid)?;
-        let mut client = self.client().await?;
+        let client = self.client().await?;
         let rows = client
             .query(
                 "SELECT a.ask_id,a.request_id,a.task_id FROM casework_review_asks a
@@ -149,12 +149,14 @@ impl PostgresStore {
                 &[&now, &limit],
             )
             .await?;
+        drop(client);
         let mut expired = 0;
         for row in rows {
             // Commit each request before taking another request lock. Holding
             // the producer's feed lock while waiting for its next request
             // would invert the lock order of an answering producer.
             let mut audit = self.begin_background_audit().await?;
+            let mut client = self.client().await?;
             let tx = client.transaction().await?;
             let ask_id: Uuid = row.get(0);
             let request_id: Uuid = row.get(1);
@@ -174,7 +176,7 @@ impl PostgresStore {
             tx.execute("INSERT INTO casework_review_history(event_id,request_id,task_id,kind,actor_ref,detail,occurred_at) VALUES($1,$2,$3,'ask-expired',NULL,$4,$5)", &[&event_id,&request_id,&task_id,&json!({"askId":ask_id}),&now]).await?;
             audit.record(event_id, json!({"event":"casework.review-ask-expired","profileId":"system:clocks","reviewRequestId":request_id,"reviewTaskId":task_id,"reviewAskId":ask_id}))?;
             super::ask_clocks::audit_events(&tx, request_id, &mut audit).await?;
-            audit.commit(tx).await?;
+            audit.commit(tx).await?.settle(client).await?;
             expired += 1;
         }
         Ok(expired)
@@ -224,7 +226,7 @@ impl PostgresStore {
         .await?
         {
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
-            audit.commit(transaction).await?;
+            audit.commit(transaction).await?.settle(client).await?;
             let mut asked: ReviewTaskAsked = serde_json::from_value(response)?;
             asked.task.held_by_caller = true;
             return Ok(asked);
@@ -402,7 +404,7 @@ impl PostgresStore {
         )
         .await?;
         super::ask_clocks::audit_events(&transaction, request_id, &mut audit).await?;
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(response)
     }
 
@@ -539,7 +541,7 @@ impl PostgresStore {
         .await?
         {
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
-            audit.commit(transaction).await?;
+            audit.commit(transaction).await?.settle(client).await?;
             return serde_json::from_value(response).map_err(ReviewRuntimeError::from);
         }
         let current = ask_from_row(&row, &record)?;
@@ -646,7 +648,7 @@ impl PostgresStore {
         )
         .await?;
         super::ask_clocks::audit_events(&transaction, request_id, &mut audit).await?;
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(response)
     }
 

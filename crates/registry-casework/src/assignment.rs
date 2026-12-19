@@ -286,7 +286,7 @@ impl PostgresStore {
                 .and_then(Value::as_i64)
                 .ok_or(StoreError::Corrupt)?;
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
-            audit.commit(transaction).await?;
+            audit.commit(transaction).await?.settle(client).await?;
             return Ok(revision);
         }
         let actual: i64 = transaction
@@ -368,7 +368,7 @@ impl PostgresStore {
             &json!({"revision":next}),
         )
         .await?;
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(next)
     }
     pub(crate) async fn absences_page(
@@ -602,7 +602,7 @@ impl PostgresStore {
         {
             let record = serde_json::from_value(response).map_err(StoreError::Json)?;
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
-            audit.commit(transaction).await?;
+            audit.commit(transaction).await?.settle(client).await?;
             return Ok(record);
         }
         if actual != expected_directory_revision {
@@ -661,7 +661,7 @@ impl PostgresStore {
             &serde_json::to_value(&record)?,
         )
         .await?;
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(record)
     }
     pub async fn delete_absence(
@@ -701,7 +701,7 @@ impl PostgresStore {
                 return Err(StoreError::Forbidden(FailedCheck::Operation));
             }
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
-            audit.commit(transaction).await?;
+            audit.commit(transaction).await?.settle(client).await?;
             return Ok(replay.revision);
         }
         let actual: i64 = transaction
@@ -756,7 +756,7 @@ impl PostgresStore {
             &response,
         )
         .await?;
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(next)
     }
 }

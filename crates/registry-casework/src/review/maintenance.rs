@@ -104,7 +104,7 @@ impl PostgresStore {
                 None,
             )?;
         }
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(())
     }
     pub(super) async fn process_due_review_clocks(
@@ -474,7 +474,7 @@ impl PostgresStore {
                 )?;
             }
         }
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(applied)
     }
     pub(super) async fn erase_expired_reviews_at(
@@ -732,7 +732,7 @@ impl PostgresStore {
                 None,
             )?;
         }
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(erased)
     }
 }

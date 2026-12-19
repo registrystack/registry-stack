@@ -2603,7 +2603,7 @@ impl PostgresStore {
         if record.lifecycle != ReviewRequestLifecycle::Reviewing
             || record.active_stage != Some(stage_index)
         {
-            audit.commit(transaction).await?;
+            audit.commit(transaction).await?.settle(client).await?;
             return Ok(0);
         }
         let owner = match (
@@ -2612,7 +2612,7 @@ impl PostgresStore {
         ) {
             (Some(issuer), Some(subject)) => IssuerPrincipal { issuer, subject },
             (None, None) => {
-                audit.commit(transaction).await?;
+                audit.commit(transaction).await?.settle(client).await?;
                 return Ok(0);
             }
             _ => return Err(ReviewRuntimeError::Corrupt),
@@ -2663,7 +2663,7 @@ impl PostgresStore {
                     &[&task_id, &now],
                 )
                 .await?;
-            audit.commit(transaction).await?;
+            audit.commit(transaction).await?.settle(client).await?;
             return Ok(0);
         }
         transaction
@@ -2707,7 +2707,7 @@ impl PostgresStore {
             "task-absence-reconciled", None, "system:absences",
             json!({"reviewRequestId":request_id,"reviewTaskId":task_id,"taskRevision":row.get::<_,i64>(8)+1}),
         ))?;
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(1)
     }
 
@@ -2856,7 +2856,7 @@ impl PostgresStore {
         {
             let accepted = serde_json::from_value(response)?;
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
-            audit.commit(transaction).await?;
+            audit.commit(transaction).await?.settle(client).await?;
             return Ok(ReviewRecovery::Recovered(Box::new(ReviewCreateOutcome {
                 producer_id: producer.id.clone(),
                 accepted,
@@ -2906,7 +2906,7 @@ impl PostgresStore {
         )
         .await?;
         audit.record_outcome(crate::audit::AuditOutcome::Replayed);
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(ReviewRecovery::Recovered(Box::new(ReviewCreateOutcome {
             producer_id: producer.id.clone(),
             accepted,
@@ -2958,7 +2958,7 @@ impl PostgresStore {
         {
             let accepted = serde_json::from_value(response)?;
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
-            audit.commit(transaction).await?;
+            audit.commit(transaction).await?.settle(client).await?;
             return Ok(ReviewCreateOutcome {
                 producer_id: producer.id.clone(),
                 accepted,
@@ -3003,7 +3003,7 @@ impl PostgresStore {
                 )
                 .await?;
                 audit.record_outcome(crate::audit::AuditOutcome::Replayed);
-                audit.commit(transaction).await?;
+                audit.commit(transaction).await?.settle(client).await?;
                 return Ok(ReviewCreateOutcome {
                     producer_id: producer.id.clone(),
                     accepted,
@@ -3431,7 +3431,7 @@ impl PostgresStore {
                 ),
             )?;
         }
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(ReviewCreateOutcome {
             producer_id: producer.id.clone(),
             accepted,
@@ -3602,7 +3602,7 @@ impl PostgresStore {
         .await?
         {
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
-            audit.commit(transaction).await?;
+            audit.commit(transaction).await?.settle(client).await?;
             return serde_json::from_value(response).map_err(ReviewRuntimeError::from);
         }
         if record.subject != request.subject {
@@ -3629,7 +3629,7 @@ impl PostgresStore {
             )
             .await?;
             audit.record_outcome(crate::audit::AuditOutcome::Unchanged);
-            audit.commit(transaction).await?;
+            audit.commit(transaction).await?.settle(client).await?;
             return Ok(response);
         }
         let result = settle_review(
@@ -3685,7 +3685,7 @@ impl PostgresStore {
         )
         .await?;
         ask_clocks::audit_events(&transaction, request_id, &mut audit).await?;
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(response)
     }
 
@@ -3730,7 +3730,7 @@ impl PostgresStore {
         .await?
         {
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
-            audit.commit(transaction).await?;
+            audit.commit(transaction).await?.settle(client).await?;
             let mut task: ReviewTask = serde_json::from_value(response)?;
             task.held_by_caller = review_task_held_by(&task.state, &actor.principal);
             return Ok(task);
@@ -3921,7 +3921,7 @@ impl PostgresStore {
             &serde_json::to_value(&task)?,
         )
         .await?;
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(task)
     }
 
@@ -4007,7 +4007,7 @@ impl PostgresStore {
         .await?
         {
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
-            audit.commit(transaction).await?;
+            audit.commit(transaction).await?.settle(client).await?;
             let mut task: ReviewTask = serde_json::from_value(response)?;
             task.held_by_caller = review_task_held_by(&task.state, &actor.principal);
             return Ok(task);
@@ -4237,7 +4237,7 @@ impl PostgresStore {
             &serde_json::to_value(&task)?,
         )
         .await?;
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(task)
     }
 
@@ -4729,7 +4729,7 @@ impl PostgresStore {
                 }),
             )?;
         }
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(())
     }
 
@@ -4841,7 +4841,7 @@ impl PostgresStore {
                 "profileId": actor.profile_id,
             }),
         )?;
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(record)
     }
 
@@ -4895,7 +4895,7 @@ impl PostgresStore {
         .await?
         {
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
-            audit.commit(transaction).await?;
+            audit.commit(transaction).await?.settle(client).await?;
             return serde_json::from_value(response).map_err(ReviewRuntimeError::from);
         }
         let entry = ReviewHistoryEntry {
@@ -4953,7 +4953,7 @@ impl PostgresStore {
                 "profileId": actor.profile_id,
             }),
         )?;
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(entry)
     }
 
@@ -5002,7 +5002,7 @@ impl PostgresStore {
         .await?
         {
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
-            audit.commit(transaction).await?;
+            audit.commit(transaction).await?.settle(client).await?;
             return serde_json::from_value(response).map_err(ReviewRuntimeError::from);
         }
         if row.get::<_, String>(8) != "reviewing" || row.get::<_, i64>(7) != expected_revision {
@@ -5108,7 +5108,7 @@ impl PostgresStore {
             &serde_json::to_value(&task)?,
         )
         .await?;
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(task)
     }
 
@@ -5154,7 +5154,7 @@ impl PostgresStore {
         .await?
         {
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
-            audit.commit(transaction).await?;
+            audit.commit(transaction).await?.settle(client).await?;
             return serde_json::from_value(response).map_err(ReviewRuntimeError::from);
         }
         if record.lifecycle != ReviewRequestLifecycle::Reviewing {
@@ -5465,7 +5465,7 @@ impl PostgresStore {
         )
         .await?;
         ask_clocks::audit_events(&transaction, request_id, &mut audit).await?;
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(transition)
     }
 }

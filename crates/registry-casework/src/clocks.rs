@@ -59,7 +59,7 @@ impl PostgresStore {
         ).await? {
             if row.get::<_,String>(0)!=digest{return Err(StoreError::IdempotencyConflict)}
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
-            audit.commit(transaction).await?;
+            audit.commit(transaction).await?.settle(client).await?;
             return Ok(())
         }
         let existing = transaction
@@ -83,7 +83,7 @@ impl PostgresStore {
             )
             .await?;
             audit.record_outcome(crate::audit::AuditOutcome::Unchanged);
-            audit.commit(transaction).await?;
+            audit.commit(transaction).await?.settle(client).await?;
             return Ok(());
         }
         transaction.execute(
@@ -107,7 +107,7 @@ impl PostgresStore {
             &Value::Null,
         )
         .await?;
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(())
     }
     pub async fn holiday_set(

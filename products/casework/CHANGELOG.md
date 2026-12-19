@@ -32,6 +32,7 @@
 - `caseworkctl doctor` lists each development-only setting in the runtime configuration as a warning, such as `platform.posture.insecure-issuer-http` for `allowInsecureHttp`, as `bregctl doctor` does (#2138).
 - A caseload move preview no longer holds one database connection while it waits for another. Before, as many previews at once as `database.pool.maximumConnections` could block each other until the 5-second pool wait refused some of them.
 - A caseload move preview now checks the supervisor's team before it reads the caseload.
+- A Casework commit whose acknowledgment was lost now closes its database connection before it takes another one to read the outcome back. Before, as many such commits at once as `database.pool.maximumConnections` could block each other until the 5-second pool wait failed, and a change that took effect was answered unavailable and audited as unfinished.
 
 ## 0.60.0
 

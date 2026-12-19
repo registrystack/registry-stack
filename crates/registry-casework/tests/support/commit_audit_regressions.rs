@@ -107,6 +107,54 @@ async fn a_claim_whose_commit_acknowledgment_is_lost_is_read_back_as_committed()
     assert_eq!(task_revision(&f, task).await, 2);
     claim_pair(&f.audit.entries()[written..], true);
 }
+/// Every claim holds a connection when it commits, so a read-back that kept
+/// it would find none left and answer a committed claim as unfinished.
+#[tokio::test]
+async fn as_many_unacknowledged_claims_as_pool_connections_are_all_read_back() {
+    let f = Fixture::new(project_value(false, false)).await;
+    let connections = DatabasePoolConfig::effective_maximum_connections(None);
+    let mut tasks = Vec::new();
+    for index in 0..connections {
+        let request = f.create(&format!("lost-ack-{index}")).await;
+        tasks.push(f.task(request.request_id).await);
+    }
+    let written = f.audit.entries().len();
+    f.db.batch_execute("BEGIN; LOCK TABLE casework_review_tasks IN EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    f.audit.lose_next_commit_acknowledgments(connections);
+    let claims = futures::future::join_all(tasks.iter().map(|task| {
+        let service = &f.service;
+        async move { claim(service, *task, &format!("lost-ack-{task}")).await }
+    }));
+    let release = async {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        loop {
+            let waiting: i64 = f.db.query_one("SELECT count(DISTINCT pid) FROM pg_locks WHERE relation='casework_review_tasks'::regclass AND NOT granted", &[]).await.unwrap().get(0);
+            if usize::try_from(waiting).unwrap() == connections {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "only {waiting} of {connections} claims hold a connection"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        f.db.batch_execute("COMMIT").await.unwrap();
+    };
+    let (claims, ()) = tokio::join!(claims, release);
+    for claimed in claims {
+        assert_eq!(claimed.unwrap().revision, 2);
+    }
+    let entries = f.audit.entries()[written..].to_vec();
+    for phase in ["request", "response"] {
+        let of_phase = entries.iter().filter(|entry| entry["phase"] == phase);
+        assert_eq!(of_phase.count(), connections);
+    }
+    assert!(entries
+        .iter()
+        .all(|entry| entry["record"].get("outcome").is_none()));
+}
 /// A committed status counts only with the event row the claim wrote. After
 /// a failover to a standby that never received the `COMMIT`, the promoted
 /// server can report the reused transaction id committed; deleting the event
