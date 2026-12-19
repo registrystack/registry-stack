@@ -405,15 +405,16 @@ pub(crate) mod stored_bytes_probe {
                 "CREATE TEMPORARY TABLE revision (
                      snapshot bytea NOT NULL,
                      package_revision text NOT NULL,
-                     record_id uuid NOT NULL
+                     record_id uuid NOT NULL,
+                     record_revision bigint NOT NULL
                  )",
             )
             .await
             .expect("stored-bytes probe creates its session-private table");
         client
             .execute(
-                "INSERT INTO revision (snapshot, package_revision, record_id)
-                 VALUES ($1, 'probe-package', '00000000-0000-4000-8000-000000000001')",
+                "INSERT INTO revision (snapshot, package_revision, record_id, record_revision)
+                 VALUES ($1, 'probe-package', '00000000-0000-4000-8000-000000000001', 1)",
                 &[&stored],
             )
             .await
