@@ -520,6 +520,7 @@ both receive.
 | `evidence.credentialStatus.reconcile.recordType`, `.profile`, `.fields`, `.statusField`, `.publisher` | The matching `bregctl data status-extract` arguments. The job mounts `breg.package` read-only for `--package` |
 | `evidence.credentialStatus.reconcile.tokenEndpoint`, `.clientId`, `.issuer`, `.resource`, `.scopes` | Private-key JWT client credentials for BReg |
 | `evidence.credentialStatus.reconcile.privateJwkSecretName` | Secret holding the client's private JWK under the key `private.jwk`. Only the extract step receives it, and the reconcile container never does |
+| `evidence.credentialStatus.reconcile.caBundleKey` | Optional key in that Secret holding PEM roots for BReg and the token endpoint when they use a private CA. Only the extract step receives it, as `SSL_CERT_FILE` |
 | `evidence.credentialStatus.reconcile.extractSizeLimit` | Size limit of the in-memory extract volume, `64Mi` by default. An extract takes about 130 bytes per record, and the volume counts against the containers' memory limits, so keep it under them |
 | `evidence.credentialStatus.reconcile.bregEgress` | Egress rules for BReg and the token endpoint, admitted for the job only |
 
