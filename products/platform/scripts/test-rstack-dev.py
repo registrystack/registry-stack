@@ -157,10 +157,41 @@ def prepare_postgres(root, pg):
     return cluster, ca, url, pg_env
 
 
-def psql(pg, env, query):
-    return checked(
-        pg / "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", env=env, data=query.encode()
-    ).decode()
+def psql(pg, env, query, *, retry_drop=False):
+    deadline = time.monotonic() + 30
+    pause = 0.1
+    while True:
+        result = command(
+            pg / "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose",
+            env=env, data=query.encode(),
+        )
+        if result.returncode == 0:
+            return result.stdout.decode()
+
+        # Keep the primary server error and SQLSTATE. The SQL, context and
+        # connection diagnostics can contain credentials.
+        stderr = result.stderr.decode(errors="replace")
+        match = re.search(r"^(?:ERROR|FATAL): +([A-Z0-9]{5}: .+)", stderr, re.MULTILINE)
+        error = match[1] if match else ""
+        if (
+            retry_drop
+            and result.returncode == 3
+            and error == "42501: permission denied to terminate process"
+            and time.monotonic() + pause < deadline
+        ):
+            time.sleep(pause)
+            pause = min(pause * 2, 1)
+            continue
+        if (
+            "password" in query.lower()
+            or (env.get("PGPASSWORD") and env["PGPASSWORD"] in error)
+            or re.search(
+                r"://|\b(?:host|hostaddr|port|user|password|dbname|service)\s*=", error, re.I
+            )
+        ):
+            error = error[:5]
+        detail = f": {error}" if error else ""
+        raise RuntimeError(f"psql failed with exit {result.returncode}{detail}")
 
 
 def inventory(pg, env):
@@ -1004,7 +1035,9 @@ def recover_lost_supervisor(pg, owner_env, recovery):
         f'DROP DATABASE IF EXISTS "{item["database"]}" WITH (FORCE);'
         for item in objects
     ] + [f'DROP ROLE IF EXISTS "{role}";' for item in objects for role in item["roles"]]
-    psql(pg, owner_env, "\n".join(statements) + "\n")
+    # A PostgreSQL worker can briefly outlive the products. Like --recover,
+    # retry a refused termination. IF EXISTS makes partial cleanup replayable.
+    psql(pg, owner_env, "\n".join(statements) + "\n", retry_drop=True)
     shutil.rmtree(recovery["run_directory"])
 
 
