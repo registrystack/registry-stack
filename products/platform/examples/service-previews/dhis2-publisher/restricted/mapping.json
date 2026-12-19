@@ -1,0 +1,45 @@
+{
+  "revision": "restricted-1",
+  "source": {
+    "dataset": "births",
+    "definitionDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "granularity": "month"
+  },
+  "recipient": {
+    "name": "Restricted synthetic counts",
+    "origin": "https://restricted.example.org",
+    "version": "2.42.7.1",
+    "dataSet": "ExactMonth1",
+    "attributeOptionCombo": "HllvX50cXC0"
+  },
+  "disclosure": {
+    "method": "restricted-exact"
+  },
+  "grain": {
+    "orgUnit": "district",
+    "orgUnitLevel": 2
+  },
+  "orgUnits": {
+    "north": "OuNorth0001",
+    "south": "OuSouth0001",
+    "central": "OuCentral01"
+  },
+  "tables": [
+    {
+      "table": "district.sex",
+      "measure": "count",
+      "dataElement": "ExactBirth1",
+      "categoryOptionCombos": {
+        "female": "CocFemale01",
+        "male": "CocMale0001"
+      }
+    }
+  ],
+  "removal": {
+    "withdrawn": "delete-owned-unchanged",
+    "newlySuppressed": "delete-owned-unchanged"
+  },
+  "limits": {
+    "valuesPerPeriod": 250
+  }
+}

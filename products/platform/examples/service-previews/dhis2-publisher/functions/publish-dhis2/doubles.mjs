@@ -342,3 +342,27 @@ export function dhis2Double({ version = '2.42.7.1', zeroIsSignificant = true, at
     imports: () => requests.filter(request => request.method === 'POST'),
   }
 }
+
+export function exactDocument(value = 1) {
+  const doc = releaseDocument('2026-03', 1, { cells: { 'north,female': value } })
+  delete doc.release
+  delete doc.disclosure
+  doc.exact = { accessProfile: 'births-exact-reader', evaluatedAt: new Date().toISOString().slice(0, 10) }
+  for (const table of doc.tables) {
+    for (const row of table.cells) {
+      row.status = 'exact'
+      if (!table.dimensions.length || table.id === 'district' && row.dimensions.district === 'north'
+        || table.id === 'sex' && row.dimensions.sex === 'female') row.value = (table.id === 'district' ? 10 : table.id === 'sex' ? 20 : 50) + value
+    }
+  }
+  return doc
+}
+
+export function exactApproval() {
+  return {
+    scope: 'statistics-officer', period: '2026-03', batch: 1, evaluatedAt: new Date().toISOString().slice(0, 10), action: 'deliver',
+    agreement: 'synthetic-agreement', approvedBy: 'registry-owner', smallCells: 'owner-approved',
+    retainUntil: new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10),
+    correction: 'next-batch-only', revocation: 'delete-owned-unchanged',
+  }
+}

@@ -1,10 +1,10 @@
 // Run explicitly. The offline test glob never starts containers.
 import assert from 'node:assert/strict'
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { ids, user } from '../functions/publish-dhis2/doubles.mjs'
+import { definitionDigest, exactApproval, exactDocument, ids, user } from '../functions/publish-dhis2/doubles.mjs'
 import { buildBundle, listen, publisherHost, statisticsBreg } from '../functions/publish-dhis2/host.mjs'
 import { target } from './containers.mjs'
 import { seed } from './seed.mjs'
@@ -13,6 +13,8 @@ test('machine delivery to an empty DHIS2 with separate publisher and clerk accou
   const server = await target(t)
   const fixture = await seed(server.origin)
   const { mapping, token, other, read, edit } = fixture
+  const exact = JSON.parse(await readFile(new URL('../restricted/mapping.json', import.meta.url), 'utf8'))
+  exact.source.definitionDigest = definitionDigest
   const breg = await statisticsBreg()
   t.after(() => breg.close())
   const root = await realpath(await mkdtemp(join(tmpdir(), 'dhis2-live-')))
@@ -26,8 +28,14 @@ test('machine delivery to an empty DHIS2 with separate publisher and clerk accou
   const observer = await listen(async (request, response) => {
     try {
       const url = new URL(request.url, server.origin)
-      assert.ok(url.origin === server.origin && request.headers.authorization === 'ApiToken ' + token)
-      assert.ok(['/api/dataValueSets', '/api/me', '/api/system/info', '/api/dataSets/' + ids.dataSet].includes(url.pathname))
+      const restricted = request.headers.authorization === 'ApiToken ' + fixture.exactToken
+      const destination = restricted ? exact : mapping
+      const credential = restricted ? fixture.exactToken : token
+      assert.ok(url.origin === server.origin && request.headers.authorization === 'ApiToken ' + credential)
+      assert.ok(['/api/dataValueSets', '/api/me', '/api/system/info', '/api/dataSets/' + destination.recipient.dataSet].includes(url.pathname))
+      if (url.pathname === '/api/dataValueSets' && request.method === 'GET') {
+        assert.equal(url.searchParams.get('dataSet'), destination.recipient.dataSet)
+      }
       const chunks = []
       for await (const chunk of request) chunks.push(chunk)
       const body = chunks.length ? Buffer.concat(chunks).toString() : undefined
@@ -38,21 +46,21 @@ test('machine delivery to an empty DHIS2 with separate publisher and clerk accou
         assert.equal(url.pathname, '/api/dataValueSets')
         assert.ok(!/birthDate|recordId|Bearer |71943|85413/u.test(body))
         const { dataSet, dataValues, ...extra } = JSON.parse(body)
-        assert.equal(dataSet, ids.dataSet)
+        assert.equal(dataSet, destination.recipient.dataSet)
         assert.deepEqual(Object.keys(extra), [])
         for (const row of dataValues) {
           assert.ok(Object.keys(row).every(key => ['period', 'dataElement', 'orgUnit', 'categoryOptionCombo', 'attributeOptionCombo', 'value'].includes(key)))
-          assert.ok(row.dataElement === ids.element && /^20260[1-5]$/u.test(row.period)
+          assert.ok(row.dataElement === destination.tables[0].dataElement && /^20260[1-5]$/u.test(row.period)
             && Object.values(mapping.orgUnits).includes(row.orgUnit) && [ids.female, ids.male].includes(row.categoryOptionCombo)
             && row.attributeOptionCombo === mapping.recipient.attributeOptionCombo)
         }
-        posts.push({ real, count: dataValues.length, strategy: url.searchParams.get('importStrategy') })
+        if (!restricted) posts.push({ real, count: dataValues.length, strategy: url.searchParams.get('importStrategy') })
       }
       if (fault === 'offline') return response.destroy()
       if (real && fault === 'partial') await fixture.restrict(true)
       const send = fetch(url, {
         method: request.method, body, redirect: 'error',
-        headers: { authorization: 'ApiToken ' + token, accept: 'application/json', 'content-type': 'application/json' },
+        headers: { authorization: 'ApiToken ' + credential, accept: 'application/json', 'content-type': 'application/json' },
       })
       // Concurrent with the upsert, another writer edits the cell that
       // the pending second import would otherwise remove.
@@ -86,6 +94,34 @@ test('machine delivery to an empty DHIS2 with separate publisher and clerk accou
   await edit('202603', other, ids.north, ids.male, '85413')
   const unrelated = (await read('202603')).filter(row => row.dataElement === other)
   assert.equal(unrelated.length, 1)
+
+  // A distinct data set and account receive a cell of one. The ordinary
+  // machine role cannot start this read, even with the correct target token.
+  exact.recipient.origin = observer.origin
+  const exactRoot = await mkdtemp(join(root, 'restricted-'))
+  const exactBundle = await buildBundle(exactRoot, exact, 'exact', exactApproval())
+  let exactReads = 0
+  const source = await listen((request, response) => {
+    const url = new URL(request.url, 'http://breg')
+    if (url.pathname !== '/v1/statistics/births:exact' || url.searchParams.get('accessProfile') !== 'births-exact-reader') {
+      return response.writeHead(403).end()
+    }
+    exactReads++
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(exactDocument()))
+  })
+  t.after(() => source.close())
+  const restricted = await publisherHost(t, source, observer.origin, fixture.exactToken, exactBundle)
+  assert.equal((await restricted.call(undefined, 'dhis2-publisher')).status, 403)
+  assert.equal(exactReads, 0)
+  const result = await restricted.call()
+  if (failed) throw failed
+  summaries.push(result.body)
+  assert.equal(result.status, 200)
+  assert.equal(exactReads, 1)
+  const exactRows = await read('202603', exact.recipient.dataSet)
+  assert.equal(exactRows.length, 6)
+  assert.ok(exactRows.some(row => row.dataElement === exact.tables[0].dataElement && row.orgUnit === ids.north
+    && row.categoryOptionCombo === ids.female && row.value === '1' && row.storedBy === 'restricted-importer'))
 
   breg.publish('2026-03', 1, { cells: { 'north,female': 0, 'south,male': 87365 } })
   await run(200, 'delivered')
@@ -149,8 +185,9 @@ test('machine delivery to an empty DHIS2 with separate publisher and clerk accou
   assert.ok(JSON.stringify(preserved) === JSON.stringify(unrelated))
   assert.ok(breg.calls.every(([method, path, profile]) => method === 'GET' && path.startsWith('/v1/statistics/births/releases')
     && profile === 'births-release-reader'))
-  const output = JSON.stringify([host.logs, summaries]) + server.logs()
-  for (const canary of [token, 'birthDate', 'Bearer service.']) {
+  assert.ok(JSON.stringify(exactRows) === JSON.stringify(await read('202603', exact.recipient.dataSet)))
+  const output = JSON.stringify([host.logs, summaries, restricted.logs]) + server.logs()
+  for (const canary of [token, fixture.exactToken, 'birthDate', 'Bearer service.']) {
     assert.ok(!output.includes(canary), 'sensitive output')
   }
   assert.ok(!/\b(?:87365|71943|85413)\b/u.test(output), 'statistical value in output')

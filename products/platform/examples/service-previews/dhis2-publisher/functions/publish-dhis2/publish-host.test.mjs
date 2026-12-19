@@ -6,8 +6,21 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { definitionDigest, dhis2Double, key, testMapping } from './doubles.mjs'
+import { definitionDigest, dhis2Double, exactApproval, exactDocument, key, testMapping } from './doubles.mjs'
 import { buildBundle, credential, listen, profile, publisherHost, role, statisticsBreg } from './host.mjs'
+
+async function destination(t) {
+  const server = await listen(async (request, response) => {
+    const body = await Array.fromAsync(request)
+    const answer = await dhis2.fetch(server.origin + request.url, {
+      method: request.method, headers: request.headers, body: Buffer.concat(body).toString(),
+    })
+    response.writeHead(answer.status, { 'content-type': 'application/json' }).end(await answer.text())
+  })
+  t.after(() => server.close())
+  const dhis2 = dhis2Double({ at: server.origin })
+  return { server, dhis2 }
+}
 
 test('the built publisher reads releases through its service pass and delivers and withdraws in DHIS2', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'dhis2-publisher-host-')))
@@ -18,20 +31,8 @@ test('the built publisher reads releases through its service pass and delivers a
 
   const breg = await statisticsBreg()
   t.after(() => breg.close())
-  let dhis2Origin
-  let dhis2
-  const dhis2Server = await listen(async (request, response) => {
-    const chunks = []
-    for await (const chunk of request) chunks.push(chunk)
-    const answer = await dhis2.fetch(dhis2Origin + request.url, {
-      method: request.method, headers: { authorization: request.headers.authorization },
-      ...(chunks.length ? { body: Buffer.concat(chunks).toString() } : {}),
-    })
-    response.writeHead(answer.status, { 'content-type': 'application/json' }).end(await answer.text())
-  })
-  t.after(() => dhis2Server.close())
-  dhis2Origin = dhis2Server.origin
-  dhis2 = dhis2Double({ at: dhis2Origin })
+  const { server, dhis2 } = await destination(t)
+  const dhis2Origin = server.origin
 
   const { call, logs, module } = await publisherHost(t, breg, dhis2Origin, 'synthetic-token', { built, manifest })
 
@@ -68,20 +69,34 @@ test('the built publisher reads releases through its service pass and delivers a
   assert.doesNotMatch(JSON.stringify(logs), /synthetic-token/u)
 })
 
+test('the restricted bundle uses only the exact reader, never a release fallback', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'restricted-publisher-')))
+  t.after(() => rm(root, { recursive: true }))
+  const calls = []
+  const breg = await listen((request, response) => {
+    const url = new URL(request.url, 'http://breg')
+    calls.push([request.method, url.pathname, url.searchParams.get('accessProfile'), url.searchParams.get('from'), url.searchParams.get('to')])
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(exactDocument()))
+  })
+  t.after(() => breg.close())
+  const { server, dhis2 } = await destination(t)
+  const mapping = testMapping(m => m, server.origin)
+  mapping.disclosure = { method: 'restricted-exact' }
+  const bundle = await buildBundle(root, mapping, 'exact', exactApproval())
+  const { call } = await publisherHost(t, breg, server.origin, 'synthetic-token', bundle)
+  assert.equal((await call(undefined, role)).status, 403)
+  assert.deepEqual(calls, [])
+  assert.equal((await call()).status, 200)
+  assert.equal(dhis2.current(key('2026-03', 'north', 'female')), '1')
+  assert.deepEqual(calls, [['GET', '/v1/statistics/births:exact', 'births-exact-reader', '2026-03', '2026-03']])
+})
+
 test('signed prompts only wake reconciliation, including after a missed or stale event', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'signed-publisher-')))
   t.after(() => rm(root, { recursive: true }))
   const breg = await statisticsBreg()
   t.after(() => breg.close())
-  const server = await listen(async (request, response) => {
-    const body = await Array.fromAsync(request)
-    const answer = await dhis2.fetch(server.origin + request.url, {
-      method: request.method, headers: request.headers, body: Buffer.concat(body).toString(),
-    })
-    response.writeHead(answer.status, { 'content-type': 'application/json' }).end(await answer.text())
-  })
-  t.after(() => server.close())
-  const dhis2 = dhis2Double({ at: server.origin })
+  const { server, dhis2 } = await destination(t)
   const bundle = await buildBundle(root, testMapping(m => m, server.origin), 'signed')
   assert.deepEqual(bundle.manifest.preview.webhookFunctions, ['publish-dhis2'])
   assert.deepEqual(bundle.manifest.machineFunctions, ['publish-dhis2'])

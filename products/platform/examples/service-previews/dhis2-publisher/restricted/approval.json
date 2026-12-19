@@ -1,0 +1,13 @@
+{
+  "scope": "statistics-officer",
+  "period": "2026-03",
+  "batch": 1,
+  "evaluatedAt": "",
+  "action": "deliver",
+  "agreement": "",
+  "approvedBy": "",
+  "smallCells": "",
+  "retainUntil": "",
+  "correction": "next-batch-only",
+  "revocation": "delete-owned-unchanged"
+}
