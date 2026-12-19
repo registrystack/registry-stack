@@ -855,5 +855,66 @@ fn the_retention_task_purges_at_start_and_stops_on_shutdown() {
     assert_no_canary("the logs", &logs, &[]);
 }
 
+/// A pass whose observation purge fails still expires the operator request
+/// claims, and logs the failed purge.
+#[test]
+fn a_failed_observation_purge_does_not_keep_the_claims() {
+    let database_url = status_database_url();
+    let url = database_url.clone();
+    let logs = with_deployment(&database_url, move |_, runtime, _| async move {
+        let client = administrator(&url).await;
+        client
+            .batch_execute(
+                "ALTER TABLE evidence_status.observations RENAME TO observations_unreachable; \
+                 INSERT INTO evidence_status.operator_requests \
+                 (key_reference, request_reference, answer, created_at) \
+                 VALUES ('key', 'request', '{}', statement_timestamp() - interval '25 hours')",
+            )
+            .await
+            .expect("the observation purge cannot reach its table");
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn({
+            let runtime = Arc::clone(&runtime);
+            async move {
+                runtime
+                    .run_status_retention(async {
+                        let _ = stopped.await;
+                    })
+                    .await;
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let held: i64 = client
+                .query_one(
+                    "SELECT count(*) FROM evidence_status.operator_requests",
+                    &[],
+                )
+                .await
+                .expect("the claims count")
+                .get(0);
+            if held == 0 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the expired claim stays");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        stop.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .expect("the task ends with the shutdown")
+            .unwrap();
+    });
+    let failures: Vec<&Value> = logs
+        .iter()
+        .filter(|line| {
+            line["fields"]["message"]
+                == "a credential status retention purge failed; it runs again in an hour"
+        })
+        .collect();
+    assert_eq!(failures.len(), 1, "{logs:?}");
+    assert_eq!(failures[0]["fields"]["rows"], "observations");
+}
+
 #[path = "status_operator_route_tests.rs"]
 mod status_operator_routes;
