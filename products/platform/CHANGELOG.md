@@ -262,8 +262,10 @@
   read the outcome back, so as many failed commits at once as a pool has
   connections no longer block each other and record a readable outcome as
   `unknown` or unfinished. After an uncertain failure the session is closed.
-  `DispatchConnection` is now `Box<dyn LentClient>`; a store that does not use
-  `PooledClient` implements `LentClient` for its own client type.
+  `DispatchConnection` and its `registry-platform-hooks` alias
+  `DeliveryConnection` are now `Box<dyn LentClient>`. If you implement
+  `DispatchStore` or `DeliverySeams` with your own client type instead of
+  `PooledClient`, implement `LentClient` for that type too.
 
 ## 0.60.0
 
