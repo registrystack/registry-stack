@@ -5,9 +5,11 @@
 //! apart from the strict JSON rule that applies to the whole document: no
 //! repeated member name, and no integer a binary64 number cannot hold
 //! exactly. A refusal names the position of the key and the rule it broke,
-//! never a member value. The one refusal that also names a key's `kid` and
-//! `crv` is [`StaticJwksError::OctetKeyPair`], for a key the verifier would
-//! otherwise load: both are public labels, quoted and bounded.
+//! never a member value. The refusals that also name a key's labels are
+//! [`StaticJwksError::OctetKeyPair`] (`kid` and `crv`) and
+//! [`StaticJwksError::AlgorithmKeyPair`] (`kid` and `alg`), for a well-formed
+//! key the token verifier does not load: all are public labels, quoted and
+//! bounded.
 
 use std::collections::BTreeSet;
 
@@ -44,19 +46,34 @@ pub enum StaticJwksError {
         kid: Option<String>,
         crv: Option<String>,
     },
+    #[error("key {key}{} is an AKP (ML-DSA) key (\"kty\": \"AKP\"), which is not supported for access-token verification; AKP keys serve call-context key sets only, so use an RSA or EC key", akp_labels(.kid, .alg))]
+    AlgorithmKeyPair {
+        key: usize,
+        kid: Option<String>,
+        alg: Option<String>,
+    },
     #[error(
         "key {key} is not a valid JSON Web Key: a member it needs is missing or has the wrong type"
     )]
     KeyShape { key: usize },
 }
 
-/// The longest `kid` or `crv` an OKP refusal repeats.
+/// The longest `kid`, `crv` or `alg` an OKP or AKP refusal repeats.
 const MAX_LABEL_CHARS: usize = 64;
 
 /// ` (kid "...", crv "...")` for the labels a key has, quoted and cut to
 /// [`MAX_LABEL_CHARS`], or nothing when it has neither.
 fn okp_labels(kid: &Option<String>, crv: &Option<String>) -> String {
-    let labels: Vec<String> = [("kid", kid), ("crv", crv)]
+    labels([("kid", kid), ("crv", crv)])
+}
+
+/// ` (kid "...", alg "...")` for an AKP key, as [`okp_labels`] does.
+fn akp_labels(kid: &Option<String>, alg: &Option<String>) -> String {
+    labels([("kid", kid), ("alg", alg)])
+}
+
+fn labels(members: [(&str, &Option<String>); 2]) -> String {
+    let labels: Vec<String> = members
         .into_iter()
         .filter_map(|(name, value)| {
             let value = value.as_deref()?;
@@ -278,7 +295,12 @@ pub(crate) mod tests {
     fn an_akp_key_passes_the_document_rule_and_the_token_verifier_refuses_it() {
         let bytes = set(r#"{"kty":"AKP","kid":"pq","alg":"ML-DSA-65","pub":"AQAB"}"#);
         public_jwks_document(&bytes).expect("an AKP public key passes the document rule");
-        crate::parse_static_jwks(&bytes).expect_err("the token verifier refuses an AKP key");
+        assert!(matches!(
+            crate::parse_static_jwks(&bytes),
+            Err(crate::OidcError::StaticKeySet(
+                StaticJwksError::AlgorithmKeyPair { key: 0, .. }
+            ))
+        ));
     }
 
     #[test]

@@ -494,12 +494,23 @@ impl fmt::Debug for JwksFetcher {
 /// at startup, rather than when a token first selects it. The rule on members
 /// is [`public_jwks_document`]. An OKP key passes that rule and is refused
 /// here with [`StaticJwksError::OctetKeyPair`], which names its position, `kid`
-/// and `crv`. A key with a member of the wrong shape is refused with
+/// and `crv`. An AKP (ML-DSA) key, which serves call-context key sets only, is
+/// refused with [`StaticJwksError::AlgorithmKeyPair`], which names its
+/// position, `kid` and `alg`. A key with a member of the wrong shape is refused with
 /// [`StaticJwksError::KeyShape`], which names its position.
 pub fn parse_static_jwks(bytes: &[u8]) -> Result<JwkSet, OidcError> {
     let document = public_jwks_document(bytes)?;
     let keys = document["keys"].as_array().into_iter().flatten();
     for (key, member) in keys.enumerate() {
+        if member["kty"] == "AKP" {
+            let label = |name: &str| member[name].as_str().map(str::to_owned);
+            return Err(StaticJwksError::AlgorithmKeyPair {
+                key,
+                kid: label("kid"),
+                alg: label("alg"),
+            }
+            .into());
+        }
         if member["kty"] == "OKP" {
             let label = |name: &str| member[name].as_str().map(str::to_owned);
             return Err(StaticJwksError::OctetKeyPair {
@@ -5300,6 +5311,32 @@ mod tests {
         let text = error.to_string();
         assert!(
             text.contains(r#"key 1 (kid "two", crv "Ed25519") is an OKP key"#),
+            "{text}"
+        );
+        assert!(text.contains("use an RSA or EC key"), "{text}");
+        assert!(error.is_key_source_unavailable());
+    }
+
+    #[test]
+    fn an_akp_key_is_refused_as_unsupported_for_access_tokens_naming_kid_and_alg() {
+        let error = parse_static_jwks(
+            br#"{"keys":[{"kty":"RSA","kid":"one","n":"AQAB","e":"AQAB"},{"kty":"AKP","kid":"session-pq","alg":"ML-DSA-65","pub":"AQAB"}]}"#,
+        )
+        .expect_err("an AKP key is refused");
+        assert!(
+            matches!(
+                error,
+                OidcError::StaticKeySet(StaticJwksError::AlgorithmKeyPair { key: 1, .. })
+            ),
+            "{error:?}"
+        );
+        let text = error.to_string();
+        assert!(
+            text.contains(r#"key 1 (kid "session-pq", alg "ML-DSA-65") is an AKP (ML-DSA) key"#),
+            "{text}"
+        );
+        assert!(
+            text.contains("not supported for access-token verification"),
             "{text}"
         );
         assert!(text.contains("use an RSA or EC key"), "{text}");
