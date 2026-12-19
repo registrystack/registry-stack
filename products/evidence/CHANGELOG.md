@@ -69,10 +69,10 @@
   `--accept-guard <count>`, an upper bound for that one run, removes the
   extract when a run ends and writes one run audit record.
   `confirm-revoked-run` and `reinstate-run` record a person's decision on
-  what a run suspended. The report lists, by entry, credentials issued after
-  the extract was published, which a run leaves as they are, and entries that
-  were already suspended when the source said revoked, which a person
-  revokes one by one.
+  what a run suspended. The report counts credentials whose data may be
+  newer than the extract, which a run leaves as they are, and lists by entry
+  those that were already suspended when the source said revoked, which a
+  person revokes one by one.
 - Signed source changes at `POST /status/v1/source-changes`, from publishers
   listed in `credentialStatus.hookSources`, revoke only for a value the
   mapping names `revoked`. A tombstone only suspends, and no source change
@@ -84,7 +84,9 @@
 - Once an hour, the serving process deletes a subject's source observations
   once the subject holds no live credential and
   `credentialStatus.observationRetentionDays` has passed, 30 days by default,
-  and request idempotency claims after 24 hours. Startup and `check` refuse a
+  and request idempotency claims after 24 hours. After a pseudonym key
+  rotation, observations are kept until the credentials under the earlier key
+  have expired. Startup and `check` refuse a
   retention below what the deployment's extracts need with
   `evidence.runtime.observation-retention-below-floor`.
 - The deployment target takes an optional `credentialStatus` block, which
