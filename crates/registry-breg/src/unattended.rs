@@ -183,7 +183,7 @@ fn successor_reasons(
         reasons.push(UnattendedReason::new(
             STATISTICAL_RELEASE_HIDDEN,
             "statisticalReleaseImpacts",
-            "the package changes a statistical dataset definition and hides its retained releases",
+            "the package changes a statistical dataset definition and starts a new release series; the earlier releases stay readable by definitionDigest until a publisher withdraws them",
         ));
     }
     // Nothing above needs a person, so every listed change is one this module

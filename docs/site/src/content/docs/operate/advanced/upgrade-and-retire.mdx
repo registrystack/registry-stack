@@ -658,9 +658,9 @@ for conditional writes after activation. Follow [Plan and apply registry changes
 If the project declares `statisticalDatasets`, rename `unit` to `recordType` and convert each
 `measures` list to a map keyed by measure ID. Keep the population text. A sealed legacy package
 keeps its measure order. Compiling a successor orders the measures by ID, which can change the
-definition digest and hide a retained release series after activation. Review the affected series
+definition digest and start a new release series after activation. Review the affected series
 and both digests in database-aware `bregctl plan` before applying. Result documents and discovery
-still use `unit`. See [Statistical dataset declarations](../../../reference/breg-configuration/#statistical-dataset-declarations).
+call the Record type `unitType`. See [Statistical dataset declarations](../../../reference/breg-configuration/#statistical-dataset-declarations).
 
 If the successor introduces attested filing, a v0.52 binary cannot read submissions made under a
 guard. Keep the pre-upgrade backup and account for guarded submissions when deciding whether to
