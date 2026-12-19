@@ -22,6 +22,7 @@
 - `schedulingctl status` refuses with `schedulingctl.activation.ledger-unreadable` when the runtime role cannot read the activation ledger, as `plan` does, instead of reporting an activated database as empty with every migration pending. Run `schedulingctl apply --runtime-config FILE` to restore the runtime role's grants (#1728).
 - A capacity commit or activation whose `COMMIT` was not acknowledged is now read back by the attempt or activation row it wrote, after a bounded wait for the lock it held, instead of by its transaction identifier, which a server promoted after a failover can hand to another transaction. A records swap whose acknowledgment was lost is now reported unacknowledged; run `schedulingctl records apply` again, since a swap is wholesale (#1604).
 - When the issuer network policy refuses an issuer or a `jwksSource.uri`, the startup refusal now names the endpoint and the fix instead of only saying the OIDC issuer could not be initialized. A `jwksSource.uri` on a cloud metadata or link-local address now refuses startup instead of the first key fetch (#2138).
+- A capacity commit or activation whose `COMMIT` was not acknowledged now closes its database connection before it takes another one to read the outcome back. Before, as many such commits at once as `database.pool.maximumConnections` could block each other until the 5-second pool wait failed, and a change that took effect was answered `503 service.unavailable` and audited `commitment.unfinished`.
 
 ## 0.60.0
 

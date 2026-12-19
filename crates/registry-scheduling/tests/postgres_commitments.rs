@@ -20,7 +20,7 @@ use chrono::{DateTime, SecondsFormat, TimeDelta, Timelike, Utc};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use registry_platform_audit::{AuditHashSecret, AuditKeyHasher};
 use registry_platform_config::{
-    DatabaseTransport, Gated, SecretProvider, SecretReference, SecretResolver,
+    DatabasePoolConfig, DatabaseTransport, Gated, SecretProvider, SecretReference, SecretResolver,
 };
 use registry_platform_crypto::delivery_signature::{
     verify, DeliveryKey, DeliveryKeys, SignedContent, DELIVERY_TOLERANCE,
@@ -11984,6 +11984,75 @@ async fn a_commitment_whose_commit_acknowledgment_is_lost_is_read_back_as_commit
         .await;
     assert_eq!(status, StatusCode::CREATED, "{replayed}");
     assert_eq!(replayed["appointmentId"], appointment["appointmentId"]);
+}
+
+/// SCHEDULING-SEC-14: as many unacknowledged commits at once as the pool has
+/// connections are all read back. Every one holds a connection when it
+/// commits, so a read-back that kept it would find none left and answer a
+/// commitment that took effect as unfinished.
+#[tokio::test]
+async fn as_many_unacknowledged_commitments_as_pool_connections_are_all_read_back() {
+    let fx = fixture().await;
+    let connections = DatabasePoolConfig::effective_maximum_connections(None);
+    let first = first_slot(&fx, OFFERING, 300, 440).await;
+    let before = fx.capture.entries().len();
+    fx.admin
+        .batch_execute("BEGIN; LOCK TABLE scheduling_supply IN EXCLUSIVE MODE")
+        .await
+        .expect("hold every supply anchor");
+    fx.store.lose_next_commit_acknowledgments(connections);
+    let commitments: Vec<_> = (0..connections)
+        .map(|index| {
+            let days = TimeDelta::days(i64::try_from(index).expect("a small index"));
+            tokio::spawn(send(
+                fx.http.clone(),
+                "POST".to_owned(),
+                "/v1/appointments".to_owned(),
+                fx.agent.clone(),
+                Some(format!("lost-ack-{index}")),
+                Some(json!({"hold": null, "admission": admission(&fx, OFFERING, first + days)})),
+            ))
+        })
+        .collect();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let waiting: i64 = fx
+            .admin
+            .query_one(
+                "SELECT count(DISTINCT pid) FROM pg_locks \
+                 WHERE relation='scheduling_supply'::regclass AND NOT granted",
+                &[],
+            )
+            .await
+            .expect("read the waiting commitments")
+            .get(0);
+        if usize::try_from(waiting).expect("a count") == connections {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "only {waiting} of {connections} commitments hold a connection"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    fx.admin
+        .batch_execute("COMMIT")
+        .await
+        .expect("release the supply anchors");
+
+    for commitment in commitments {
+        let (status, appointment) = commitment.await.expect("the commitment answers");
+        assert_eq!(status, StatusCode::CREATED, "{appointment}");
+    }
+    let appended = fx.capture.entries().split_off(before);
+    let responses: Vec<_> = appended
+        .iter()
+        .filter(|entry| entry["phase"] == "response")
+        .collect();
+    assert_eq!(responses.len(), connections);
+    for response in responses {
+        assert_eq!(response["record"]["outcome"], "allowed", "{response}");
+    }
 }
 
 /// SCHEDULING-SEC-14: a capacity commit that was not acknowledged and whose
