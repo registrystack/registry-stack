@@ -140,6 +140,10 @@ pub fn router(state: HttpState) -> Router {
         .route("/v1/workflows/{workflow}", get(workflow_contract))
         .route("/v1/runs", post(start).get(list))
         .route("/v1/runs/{run}", get(status))
+        .route(
+            "/v1/runs/{run}/collection-checkout",
+            post(collection_checkout),
+        )
         .route("/v1/runs/{run}/inspect", get(inspect))
         .route("/v1/runs/{run}/retry-same", post(retry))
         .route("/v1/runs/{run}/cancel", post(cancel))
@@ -1337,7 +1341,7 @@ mod problem_tests {
     #[test]
     fn openapi_uses_explicit_path_identifier_names() {
         let document = openapi();
-        let operations: [(&str, &str, &str, &[&str]); 8] = [
+        let operations: [(&str, &str, &str, &[&str]); 9] = [
             (
                 "/v1/workflows/{workflowId}",
                 "get",
@@ -1345,6 +1349,12 @@ mod problem_tests {
                 &["workflowId"],
             ),
             ("/v1/runs/{runId}", "get", "runStatus", &["runId"]),
+            (
+                "/v1/runs/{runId}/collection-checkout",
+                "post",
+                "collectionCheckout",
+                &["runId"],
+            ),
             ("/v1/runs/{runId}/inspect", "get", "inspectRun", &["runId"]),
             ("/v1/runs/{runId}/check", "post", "checkNow", &["runId"]),
             (
@@ -2094,6 +2104,48 @@ async fn binding(s: &HttpState, run: Uuid, c: &Caller) -> Result<String> {
     let definition = s.store.definition_owned(run, &c.actor).await?;
     s.runtime.binding_digest_for(&definition.workflow)
 }
+async fn collection_checkout(
+    State(s): State<HttpState>,
+    headers: HeaderMap,
+    run: RunPath,
+    uri: axum::http::Uri,
+    body: BoundedBody,
+) -> Response {
+    answer(
+        async {
+            // Start authority limits this to a currently admitted requester.
+            // Operator visibility over other people's runs never suffices.
+            let (c, status) = run_caller(&s, &headers, run, Action::Start).await?;
+            if s.recovery_only {
+                return Err(CoordinatorError::new(
+                    "recovery-only",
+                    "checkout requires the ordinary service",
+                ));
+            }
+            let input: Value = json_body(&headers, body).await?;
+            let invalid = || {
+                CoordinatorError::new(
+                    "request.invalid",
+                    "supply the application's bill ID and version",
+                )
+            };
+            if uri.query().is_some() || !input.is_object() {
+                return Err(invalid());
+            }
+            let bill: registry_payment_client::RequestCollection =
+                serde_json::from_value(input).map_err(|_| invalid())?;
+            bill.validate().map_err(|_| invalid())?;
+            deployment::check(&s.store, &s.runtime, s.workflows.digest()).await?;
+            encode(
+                s.store
+                    .collection_checkout(&status, &c.actor, &bill, &s.runtime, s.adapters.as_ref())
+                    .await?,
+            )
+        }
+        .await,
+    )
+}
+
 async fn inspect(State(s): State<HttpState>, headers: HeaderMap, run: RunPath) -> Response {
     answer(
         async {
@@ -2465,6 +2517,7 @@ fn summary(operation_id: &str) -> &'static str {
         "startRun" => "Start a run of a served workflow",
         "listRuns" => "List a page of caller-visible runs",
         "runStatus" => "Read one run's status",
+        "collectionCheckout" => "Open checkout for the owner's waiting payment collection",
         "inspectRun" => "Inspect a run's steps and recovery options",
         "retrySame" => "Retry a held step with the same command",
         "cancelRun" => "Cancel a run",
@@ -2486,7 +2539,7 @@ pub fn openapi() -> Value {
     let run_state = json!({"type":"string","enum":["running","finished","failed","cancelled","cancelled-after-effect","expired","attention","cancel-requested"]});
     let run_param = json!({"name":"runId","in":"path","required":true,"schema":{"type":"string","format":"uuid"}});
     let mut paths = serde_json::Map::new();
-    let operations: [DocumentedOperation; 15] = [
+    let operations: [DocumentedOperation; 16] = [
         (
             "/v1/workflows/{workflowId}",
             "get",
@@ -2542,6 +2595,26 @@ pub fn openapi() -> Value {
             None,
             "RunStatus",
             RUN_PROBLEMS.to_vec(),
+        ),
+        (
+            "/v1/runs/{runId}/collection-checkout",
+            "post",
+            "collectionCheckout",
+            Some("CheckoutBill"),
+            "CollectionCheckout",
+            [
+                &BODY_PROBLEMS[..],
+                &RUN_PROBLEMS[..],
+                &[
+                    P::AdmissionRecoveryOnly,
+                    P::DeploymentRefused,
+                    P::DeploymentActivationChanged,
+                    P::RunPayloadErased,
+                    P::DefinitionRefused,
+                    P::BindingConflict,
+                ],
+            ]
+            .concat(),
         ),
         (
             "/v1/runs/{runId}/inspect",
@@ -2811,6 +2884,8 @@ pub fn openapi() -> Value {
         .map(|code| code.as_str())
         .collect();
     let mut schemas = json!({
+      "CheckoutBill":{"type":"object","additionalProperties":false,"required":["billId","billVersion"],"properties":{"billId":{"type":"string","format":"uuid"},"billVersion":{"type":"integer","minimum":1,"maximum":9007199254740991_u64}}},
+      "CollectionCheckout":{"type":"object","additionalProperties":false,"required":["billId","billVersion","collectionId"],"properties":{"billId":{"type":"string","format":"uuid"},"billVersion":{"type":"integer","minimum":1,"maximum":9007199254740991_u64},"collectionId":{"type":"string","format":"uuid"},"destination":{"type":"string","format":"uri","maxLength":256,"description":"Present only for a payable interactive collection. Keep this URL out of logs and stored results."}}},
       "WorkflowContract":{"type":"object","additionalProperties":false,"required":["workflow","workflowRevision","input","outcomes"],"properties":{"workflow":{"type":"string"},"workflowRevision":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"input":{},"outcomes":{"type":"object","minProperties":1,"maxProperties":64}}},
       "Start":{"type":"object","additionalProperties":false,"required":["workflow","workflowRevision","input"],"properties":{"workflow":{"type":"string","minLength":1,"maxLength":64},"workflowRevision":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"input":{}}},
       "ExecutionReviewed":{"type":"object","required":["executionRecoveryReviewed"],"properties":{"executionRecoveryReviewed":{"type":"boolean"}}},

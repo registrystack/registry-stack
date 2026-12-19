@@ -3,7 +3,27 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { test } from 'node:test';
 
-import { exchange } from './payment-native-support.mjs';
+import { exchange, portalCheckout } from './payment-native-support.mjs';
+
+test('checkout rechecks the signed-in person and current bill on every visit', async () => {
+  const bill = { billId: 'bill-one', billVersion: 1 };
+  const application = { citizen: 'owner', representatives: new Set(['delegate']), bill, runId: 'run-one' };
+  let calls = 0;
+  const read = async (run, input) => {
+    assert.equal(run, application.runId);
+    assert.deepEqual(input, bill);
+    calls += 1;
+    return { ...bill, collectionId: 'collection-one' };
+  };
+  await portalCheckout(application, 'owner', bill, read);
+  await portalCheckout(application, 'delegate', bill, read);
+  application.representatives.clear();
+  await assert.rejects(portalCheckout(application, 'delegate', bill, read), /not visible/);
+  await assert.rejects(portalCheckout(application, 'stranger', bill, read), /not visible/);
+  await assert.rejects(portalCheckout(application, 'owner', { ...bill, billVersion: 2 }, read), /not visible/);
+  await assert.rejects(portalCheckout(application, 'owner', { ...bill, billId: 'another' }, read), /not visible/);
+  assert.equal(calls, 2);
+});
 
 async function listen(server) {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));

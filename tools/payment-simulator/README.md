@@ -173,20 +173,23 @@ uv run payment-simulator serve --database .state/payments.sqlite \
   --token-file .state/token --return-url https://portal.example.test/paid
 ```
 
-Send the citizen to `GET /pay/{transferRequestId}` on the simulator's origin.
+When using the [Adapter payment host](../../products/adapter/examples/payment-collections/README.md#open-or-resume-checkout),
+ask the owning service for checkout on every visit. Direct simulator
+integrations send the citizen to `GET /pay/{transferRequestId}` on the simulator's origin.
 The page shows a "Synthetic payment simulator, no real money" banner, the
 biller, bill and amount, and three buttons: Pay, Decline and Cancel. The browser
 posts the choice back, and the simulator answers `303` to the return URL with
 `transferRequestId` and `status` (`paid`, `failed` or `cancelled`) added to its
 query. Without a return URL the page shows the result instead.
 
-The redirect is a hint. The front end must still poll
+The redirect is a hint. The backend must still poll
 `GET /transferRequests/{transferRequestId}` and check the payment status and
 reference before it acts. The page needs no bearer token: the transfer ID is a
 random UUIDv4 and acts as the capability, and each submission carries a form
 token stored with the request. A request with a return URL stays `PND/PENDING`
-until the payer decides, and the decision settles it at once, unless a payer rule
-settles it at creation. Requests without
+until the payer decides or 30 minutes pass after acceptance, unless a payer rule
+settles it at creation. Reopening the page never extends the deadline.
+An expired form cannot pay. Requests without
 a return URL behave as before. See [the P2G profile](P2G-SPEC.md#hosted-payment-page)
 for precedence and refusals.
 

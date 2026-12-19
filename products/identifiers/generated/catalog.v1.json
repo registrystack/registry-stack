@@ -79,7 +79,7 @@
       "description": "The payment caller credential is missing or refused.",
       "source": {
         "path": "crates/registry-payment-protocol/src/lib.rs",
-        "sha256": "9dcf7cb3e37133cb8fb071ef3e4806d5c4f490c67495aa5533c17b5431882c24"
+        "sha256": "3f51d57c7bb86d84a035ad813a9d482b678f754869a8b80130c6f2220d105e95"
       },
       "problem": {
         "code": "adapter.payment.authentication-required",
@@ -98,7 +98,7 @@
       "description": "The requested operation conflicts with the current payment binding or state.",
       "source": {
         "path": "crates/registry-payment-protocol/src/lib.rs",
-        "sha256": "9dcf7cb3e37133cb8fb071ef3e4806d5c4f490c67495aa5533c17b5431882c24"
+        "sha256": "3f51d57c7bb86d84a035ad813a9d482b678f754869a8b80130c6f2220d105e95"
       },
       "problem": {
         "code": "adapter.payment.conflict",
@@ -117,7 +117,7 @@
       "description": "The verified caller is not admitted for this payment operation.",
       "source": {
         "path": "crates/registry-payment-protocol/src/lib.rs",
-        "sha256": "9dcf7cb3e37133cb8fb071ef3e4806d5c4f490c67495aa5533c17b5431882c24"
+        "sha256": "3f51d57c7bb86d84a035ad813a9d482b678f754869a8b80130c6f2220d105e95"
       },
       "problem": {
         "code": "adapter.payment.forbidden",
@@ -136,7 +136,7 @@
       "description": "The request does not meet the payment operation's input contract.",
       "source": {
         "path": "crates/registry-payment-protocol/src/lib.rs",
-        "sha256": "9dcf7cb3e37133cb8fb071ef3e4806d5c4f490c67495aa5533c17b5431882c24"
+        "sha256": "3f51d57c7bb86d84a035ad813a9d482b678f754869a8b80130c6f2220d105e95"
       },
       "problem": {
         "code": "adapter.payment.invalid-request",
@@ -155,7 +155,7 @@
       "description": "The payment resource is absent or not visible to the caller.",
       "source": {
         "path": "crates/registry-payment-protocol/src/lib.rs",
-        "sha256": "9dcf7cb3e37133cb8fb071ef3e4806d5c4f490c67495aa5533c17b5431882c24"
+        "sha256": "3f51d57c7bb86d84a035ad813a9d482b678f754869a8b80130c6f2220d105e95"
       },
       "problem": {
         "code": "adapter.payment.not-found",
@@ -174,7 +174,7 @@
       "description": "The outcome of the original payment attempt could not be established.",
       "source": {
         "path": "crates/registry-payment-protocol/src/lib.rs",
-        "sha256": "9dcf7cb3e37133cb8fb071ef3e4806d5c4f490c67495aa5533c17b5431882c24"
+        "sha256": "3f51d57c7bb86d84a035ad813a9d482b678f754869a8b80130c6f2220d105e95"
       },
       "problem": {
         "code": "adapter.payment.outcome-unknown",
@@ -193,7 +193,7 @@
       "description": "The provider's response did not meet the payment protocol contract.",
       "source": {
         "path": "crates/registry-payment-protocol/src/lib.rs",
-        "sha256": "9dcf7cb3e37133cb8fb071ef3e4806d5c4f490c67495aa5533c17b5431882c24"
+        "sha256": "3f51d57c7bb86d84a035ad813a9d482b678f754869a8b80130c6f2220d105e95"
       },
       "problem": {
         "code": "adapter.payment.provider-protocol",
@@ -212,7 +212,7 @@
       "description": "The original acceptance receipt is past its recovery window.",
       "source": {
         "path": "crates/registry-payment-protocol/src/lib.rs",
-        "sha256": "9dcf7cb3e37133cb8fb071ef3e4806d5c4f490c67495aa5533c17b5431882c24"
+        "sha256": "3f51d57c7bb86d84a035ad813a9d482b678f754869a8b80130c6f2220d105e95"
       },
       "problem": {
         "code": "adapter.payment.receipt-expired",
@@ -231,7 +231,7 @@
       "description": "The original request has no confirmed acceptance receipt.",
       "source": {
         "path": "crates/registry-payment-protocol/src/lib.rs",
-        "sha256": "9dcf7cb3e37133cb8fb071ef3e4806d5c4f490c67495aa5533c17b5431882c24"
+        "sha256": "3f51d57c7bb86d84a035ad813a9d482b678f754869a8b80130c6f2220d105e95"
       },
       "problem": {
         "code": "adapter.payment.receipt-unresolved",
@@ -250,7 +250,7 @@
       "description": "The original payment attempt requires reconciliation before it can proceed.",
       "source": {
         "path": "crates/registry-payment-protocol/src/lib.rs",
-        "sha256": "9dcf7cb3e37133cb8fb071ef3e4806d5c4f490c67495aa5533c17b5431882c24"
+        "sha256": "3f51d57c7bb86d84a035ad813a9d482b678f754869a8b80130c6f2220d105e95"
       },
       "problem": {
         "code": "adapter.payment.recovery-held",
@@ -269,7 +269,7 @@
       "description": "The payment operation was unavailable.",
       "source": {
         "path": "crates/registry-payment-protocol/src/lib.rs",
-        "sha256": "9dcf7cb3e37133cb8fb071ef3e4806d5c4f490c67495aa5533c17b5431882c24"
+        "sha256": "3f51d57c7bb86d84a035ad813a9d482b678f754869a8b80130c6f2220d105e95"
       },
       "problem": {
         "code": "adapter.payment.unavailable",
@@ -7377,11 +7377,11 @@
       "description": "Registry Coordinator runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/runtime.rs",
-        "sha256": "5e9050434bb32cc22cc81c47a8bb3f61c5ff7469d8b5db86d9148453ab6bd70e"
+        "sha256": "c5ac3f0f8d26a481fe0f446cf0435afa23965751184ec6cdeb05eae514360c9c"
       },
       "artifact": {
         "path": "products/coordinator/generated/runtime/runtime.schema.json",
-        "sha256": "d798d9ae2891472ce93aa70308172a93848652f66abbe8757c754fd42b993f85",
+        "sha256": "ce0601720775cd015bb3b832c360a1aedd931520f07dfcaa07b1859a823d4ae6",
         "mediaType": "application/schema+json"
       }
     },

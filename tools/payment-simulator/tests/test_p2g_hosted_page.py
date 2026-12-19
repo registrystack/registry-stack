@@ -64,6 +64,25 @@ def poll(client, transfer_id):
     return response.json()
 
 
+@pytest.mark.parametrize("first", ["status", "page", "submit"])
+def test_held_checkout_expires_even_for_a_saved_form(service, first):
+    client, _, store = service
+    transfer_id = accept(client, **RETURN_HEADER)
+    token = token_of(page(client, transfer_id).text)
+    # A held request stays at stage zero with its original acceptance timestamp.
+    with store.connection(write=True) as db:
+        db.execute("UPDATE collection_requests SET last_update=last_update-1800")
+    if first == "status":
+        assert poll(client, transfer_id)["paymentStatus"] == "EXPIRED"
+    if first == "page":
+        assert "<form" not in page(client, transfer_id).text
+    response = decide(client, transfer_id, "pay", token=token)
+    assert response.status_code == 200 and "Expired" in response.text
+    assert poll(client, transfer_id)["failureReason"] == "request-expired"
+    assert accept(client, **RETURN_HEADER) == transfer_id
+    assert store.inspect_collections() == {"requestCount": 1, "payments": []}
+
+
 def test_return_url_must_be_allow_listed(service):
     client, settings, store = service
     response = create(client, **{"X-Return-URL": "https://evil.example.test/steal"})

@@ -1113,6 +1113,30 @@ pub(crate) fn read_failure(error: BaseRegistryClientError, call_as: CallAs) -> C
 
 #[async_trait]
 impl AdapterSet for HttpAdapters {
+    async fn collection_checkout(
+        &self,
+        connection: &str,
+        accepted: &CollectionAccepted,
+        origin: &Url,
+    ) -> Result<registry_payment_client::CollectionCheckout> {
+        let unavailable =
+            || CoordinatorError::new("status-unavailable", "payment checkout is unavailable");
+        let Some(Connection::Payments(payment)) = self.connections.get(connection) else {
+            return Err(unavailable());
+        };
+        let token = payment_token(payment).await.map_err(|_| unavailable())?;
+        let bill = RequestCollection {
+            bill_id: accepted.bill_id,
+            bill_version: accepted.bill_version,
+        };
+        payment
+            .client
+            .collection_checkout(&token, accepted.collection_id, &bill, origin)
+            .await
+            .map(|response| response.value)
+            .map_err(|_| unavailable())
+    }
+
     fn binding_digest(&self) -> &str {
         &self.digest
     }

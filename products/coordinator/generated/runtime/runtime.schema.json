@@ -316,6 +316,10 @@
             "baseUrl": {
               "$ref": "#/$defs/Url"
             },
+            "checkoutBaseUrl": {
+              "$ref": "#/$defs/Url",
+              "description": "Opt in to owner-only checkout for an active simulator collection."
+            },
             "paymentConnection": {
               "$ref": "#/$defs/LocalId",
               "description": "The Adapter payment connection selected by this Coordinator binding."

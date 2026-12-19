@@ -28,7 +28,7 @@ Open the [generated Coordinator API operations](../coordinator/) for full reques
 Caller routes require `Authorization: Bearer <token>` with an RFC 9068 `at+jwt` (RS256 or ES256, lifetime at most 1 hour, no `act` claim) from a configured issuer for its audience and an admitted client (`401 authentication.refused` with `WWW-Authenticate: Bearer` otherwise).
 Each client resolves one access profile declaring `actsAs` (`requester` or `operator`), exact allowed `subjects`, and `requiredScopes` (from `scope` or `scopeClaim`):
 
-- **Workflow requester (`deployment.workflows.<id>.startingProfiles`):** read workflow contract, start runs, read/list own runs. Owners cannot inspect, cancel, retry, or reconcile their own runs.
+- **Workflow requester (`deployment.workflows.<id>.startingProfiles`):** read workflow contract, start runs, read/list own runs. When a payment connection enables [checkout](../../coordinator-configuration/#payment-connections), only the requester who started the waiting run can open it. Owners cannot inspect, cancel, retry, or reconcile their own runs.
 - **Workflow operator (`operatorProfiles` / `recoveryProfiles` subset):** read, list, and inspect any owner's runs in that workflow. `recoveryProfiles` adds `retry-same`, `cancel`, and `reconcile` (operators outside `operatorProfiles` receive `404 run.not-visible`, while read-only operators outside `recoveryProfiles` receive `403 operation.not-authorized`).
 - **Deployment operator (`deployment.operatorProfiles` / `recoveryProfiles` subset):** `doctor`, plus `restore-hold`, `release-restore-hold`, `release-admission-hold`, `complete-execution-recovery`, and `retain` for `recoveryProfiles`.
 

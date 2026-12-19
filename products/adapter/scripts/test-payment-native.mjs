@@ -7,7 +7,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { resolve, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { authorization, command, exchange, hash, loopback, privateFile, ready, relay, secret, sleep, sourceSnapshot, start, unusedPort } from './payment-native-support.mjs';
+import { authorization, command, exchange, hash, loopback, portalCheckout, privateFile, ready, relay, secret, sleep, sourceSnapshot, start, unusedPort } from './payment-native-support.mjs';
 
 const argumentNames = ['fixture', 'bin-dir', 'simulator-bin', 'admin-url-file', 'ca-file', 'state-dir', 'build-record'];
 const options = parseArgs({ options: Object.fromEntries(argumentNames.map((name) => [name, { type: 'string' }])) }).values;
@@ -72,8 +72,9 @@ let adapterOrigin; let coordinatorOrigin; let collectionPath;
 let runtimePath; let paymentsPath; let configuration; let simulatorProxy; let registryProxy; let coordinatorProxy;
 function simControl(args) { return command(simulatorBin, [...args, '--database', simDatabase], { json: args[0] === 'inspect-collections' }); }
 const ledger = () => simControl(['inspect-collections']);
+const returnUrl = 'https://portal.example.test/payment-return';
 async function startSimulator() {
-  simulator = start(simulatorBin, ['serve', '--manual', '--database', simDatabase, '--token-file', join(secrets, 'provider-token'), '--port', String(simulatorPort)], join(root, 'simulator.log'));
+  simulator = start(simulatorBin, ['serve', '--manual', '--database', simDatabase, '--token-file', join(secrets, 'provider-token'), '--port', String(simulatorPort), '--return-url', returnUrl], join(root, 'simulator.log'));
   handles.push(simulator); await ready(`http://127.0.0.1:${simulatorPort}/healthz`, simulator);
 }
 async function startAdapter() {
@@ -158,7 +159,7 @@ async function independentStores(originalConfiguration) {
 
 try {
   issuer = await authorization(secrets);
-  paymentToken = issuer.token('payment-coordinator', 'urn:registry:payment-adapter', 'payments:collect');
+  paymentToken = issuer.token('direct-service', 'urn:registry:payment-adapter', 'payments:collect', 'direct-service');
   simulatorPort = await unusedPort(); adapterPort = await unusedPort(); coordinatorPort = await unusedPort();
   adapterOrigin = `http://127.0.0.1:${adapterPort}`; coordinatorOrigin = `http://127.0.0.1:${coordinatorPort}`;
   collectionPath = `${adapterOrigin}/v1/payments/licence-fees/collections`;
@@ -194,7 +195,7 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
   simulatorProxy = await relay(`http://127.0.0.1:${simulatorPort}`); relays.push(simulatorProxy);
   registryProxy = await relay(bregOrigin); relays.push(registryProxy);
   configuration = { apiVersion: 'id.registrystack.org/formats/adapter/payments/v1alpha1', kind: 'AdapterPayments', connections: [{
-    id: 'licence-fees', institutionId: 'institution-a', serviceId: 'licence-issuance', allowedClients: ['coordinator-payments'], requiredScope: 'payments:collect',
+    id: 'licence-fees', institutionId: 'institution-a', serviceId: 'licence-issuance', allowedClients: ['coordinator-payments', 'direct-service'], requiredScope: 'payments:collect',
     binding: { simulation: true, currency: 'USD', currencyScale: 2, providerCredentialRef: 'secret:file/provider-token', providerCredentialIdentity: 'registry', replayWindowSeconds: 3600,
       provider: { type: 'simulator', connection: { baseUrl: simulatorProxy.url, tenant: 'pilot', biller: 'ministry', billerName: 'Ministry', callbackUrl: 'https://programme.example.test/callback', payerFiBic: 'SIMBANK' } },
       registry: { baseUrl: registryProxy.url, recordType: fixture.recordType, recordRoute: fixture.recordRoute, readProfile: fixture.readProfile,
@@ -209,7 +210,7 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
   await privateFile(runtimePath, { apiVersion: 'id.registrystack.org/formats/adapter/runtime/v1alpha1', kind: 'AdapterRuntimeConfig', id: `payment-native-${suffix}`,
     endpoints: [], listener: { bind: `127.0.0.1:${adapterPort}` }, secretProviders: { file: { root: secrets } },
     database: { runtimeUrlRef: 'secret:file/adapter-runtime', migrationUrlRef: 'secret:file/adapter-migration', caBundleRef: 'secret:file/postgres-ca' },
-    oidc: { issuers: { primary: { issuer: issuer.issuer, audience: 'urn:registry:payment-adapter', jwksSource: { type: 'static', documentRef: 'secret:file/jwks' }, allowedClients: ['coordinator-payments'] } } },
+    oidc: { issuers: { primary: { issuer: issuer.issuer, audience: 'urn:registry:payment-adapter', jwksSource: { type: 'static', documentRef: 'secret:file/jwks' }, allowedClients: ['coordinator-payments', 'direct-service'] } } },
     allowedPrivateCidrs: ['127.0.0.0/8'], audit: { hashKeyRef: 'secret:file/audit-key', destination: 'stdout' } });
   await startAdapter(); check('PostgreSQL TLS startup grants the split runtime role its payment privileges');
 
@@ -249,6 +250,10 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
   await collect({ ...bill, billVersion: 2 }, 'original', [409]);
   simControl(['advance', '--steps', '1']);
   assert.equal((await observe(accepted.collectionId)).body.state, 'pending');
+  const directCheckout = `${collectionPath}/${accepted.collectionId}/checkout`;
+  const noninteractive = await exchange('POST', directCheckout, { token: paymentToken, body: intent(bill) });
+  assert(!('destination' in noninteractive.body));
+  await exchange('POST', directCheckout, { token: paymentToken, body: { ...intent(bill), returnUrl }, expected: [422] });
   await report(accepted.collectionId, 'too-early', [409]);
   assert.equal((await readBill(bill)).paymentState, 'attempt-bound');
   check('read isolation, changed-key-body refusal and COM/PENDING never release the bill');
@@ -273,7 +278,9 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
   assert.deepEqual(callers(fixture.receipt.action), new Set([hash(`Bearer ${reporterToken}`)]));
   check('every bind runs as the binder client and every receipt as the reporter client');
 
-  configuration.connections[0].binding = originalBinding; await privateFile(paymentsPath, configuration); await restartAdapter();
+  configuration.connections[0].binding = structuredClone(originalBinding);
+  configuration.connections[0].binding.provider.connection.returnUrl = returnUrl;
+  await privateFile(paymentsPath, configuration); await restartAdapter();
   coordinatorProxy = await relay(adapterOrigin); relays.push(coordinatorProxy);
   const packagePath = join(root, 'coordinator-package');
   const packaged = ctl(['package', join(repository, 'products/coordinator/examples/payment-collections'), '--output', packagePath]);
@@ -281,6 +288,7 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
   await privateFile(coordinatorRuntime, { apiVersion: 'id.registrystack.org/formats/coordinator/runtime/v1', kind: 'CoordinatorRuntimeConfig',
     secretProviders: { file: { root: secrets } }, database: { runtimeUrlRef: 'secret:file/coordinator-runtime', migrationUrlRef: 'secret:file/coordinator-migration', caBundleRef: 'secret:file/postgres-ca' },
     namespace: 'coordinator_payment_native', connections: { 'licence-fees': { type: 'payments', baseUrl: coordinatorProxy.url, paymentConnection: 'licence-fees', resultCheckSeconds: 60,
+      checkoutBaseUrl: simulatorProxy.url,
       authorization: { tokenEndpoint: `${issuer.origin}/token`, clientAssertionAudience: issuer.issuer, clientId: 'coordinator-payments', signingKeyRef: 'secret:file/coordinator-payments-jwk', resource: 'urn:registry:payment-adapter', scopes: ['payments:collect'] } } },
     deployment: { databaseId: `coordinator-payment-${suffix}`, runtimeRole: coordinatorDb.runtime,
       operatorProfiles: [], recoveryProfiles: [],
@@ -290,7 +298,7 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
       authentication: { issuers: { main: {
         issuer: issuer.issuer, audience: 'urn:example:coordinator', scopeClaim: 'scope',
         jwksSource: { type: 'static', documentRef: 'secret:file/jwks' }, allowedClients: 'from-access-profiles' } },
-        accessProfiles: { 'licence-service': { actsAs: 'requester', requesterClients: ['licence-service'], subjects: ['licence-service'], requiredScopes: ['coordinator:start'] },
+        accessProfiles: { 'licence-service': { actsAs: 'requester', requesterClients: ['licence-service'], subjects: ['licence-service', 'other-service'], requiredScopes: ['coordinator:start'] },
           'payment-operator': { actsAs: 'operator', requesterClients: ['payment-operator'], subjects: ['payment-operator'], requiredScopes: ['coordinator:operate'] } } },
       auditFile: join(root, 'coordinator-audit.jsonl'), auditKeyRef: 'secret:file/audit-key', activeStateKey: 1, stateKeys: { '1': { keyRef: 'secret:file/state-key' } }, admissionKeyRef: 'secret:file/admission-key' } });
   ctl(['--runtime-config', coordinatorRuntime, 'check', '--deny-warnings']);
@@ -302,6 +310,8 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
   const operator = issuer.token('payment-operator', 'urn:example:coordinator', 'coordinator:operate', 'payment-operator');
   const contract = (await exchange('GET', `${coordinatorOrigin}/v1/workflows/payment-collections`, { token: caller })).body;
   const workflowBill = await createBill('workflow');
+  const providerRequests = () => simulatorProxy.records.filter((record) => record.path === '/rtpRequest').length;
+  const priorRequests = providerRequests();
   coordinatorProxy.drop('/v1/payments/licence-fees/collections');
   const run = (await exchange('POST', `${coordinatorOrigin}/v1/runs`, { token: caller, key: `run-${suffix}`,
     body: { workflow: 'payment-collections', workflowRevision: contract.workflowRevision, input: intent(workflowBill) } })).body;
@@ -320,16 +330,59 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
   evidence.coordinatorRequestHold = requestHold;
   assert.equal(requestHold.state, 'attention'); assert.equal(requestHold.step, 'request-collection');
   assert.equal(requestHold.uncertain, true); assert.equal(ledger().requestCount, 2);
-  const coordinatorRequest = coordinatorProxy.records.find((record) => record.path === '/v1/payments/licence-fees/collections');
-  assert(coordinatorRequest?.key);
-  const workflowCollection = (await exchange('POST', `${collectionPath}/receipt`, {
-    token: paymentToken, body: intent(workflowBill), key: coordinatorRequest.key,
-  })).body;
-  coordinatorProxy.drop(`/v1/payments/licence-fees/collections/${workflowCollection.collectionId}/record-receipt`);
+  const checkoutPath = (id) => `${coordinatorOrigin}/v1/runs/${id}/collection-checkout`;
+  await exchange('POST', checkoutPath(run.runId), { token: caller, body: intent(workflowBill), expected: [404] });
   await exchange('POST', `${coordinatorOrigin}/v1/runs/${run.runId}/reconcile`, { token: operator, body: { reasonCode: 'response-lost', operatorReference: 'native-payment-response-loss' } });
   assert.equal(coordinatorProxy.records.filter((record) => record.path === '/v1/payments/licence-fees/collections').length, 1);
   assert.equal(ledger().requestCount, 2);
-  simControl(['advance', '--steps', '2']);
+  const application = { citizen: 'payer', representatives: new Set(['delegate']), bill: workflowBill, runId: run.runId };
+  async function checkout(id, body) {
+    const response = await exchange('POST', checkoutPath(id), { token: caller, body });
+    const url = new URL(response.body.destination);
+    assert(url.origin === simulatorProxy.url && url.href === url.origin + url.pathname
+      && /^\/pay\/[0-9a-f-]{36}$/.test(url.pathname), 'unexpected payment page');
+    return response.body;
+  }
+  await exchange('POST', checkoutPath(run.runId), { token: operator, body: intent(workflowBill), expected: [403] });
+  const otherRequester = issuer.token('other-service', 'urn:example:coordinator', 'coordinator:start', 'licence-service');
+  await exchange('POST', checkoutPath(run.runId), { token: otherRequester, body: intent(workflowBill), expected: [404] });
+  await exchange('POST', checkoutPath(run.runId), { token: caller, body: intent(bill), expected: [404] });
+  await exchange('POST', checkoutPath(run.runId), { token: caller, body: { ...intent(workflowBill), destination: returnUrl }, expected: [400] });
+  assert(!coordinatorProxy.records.some((record) => record.path.endsWith('/checkout')));
+  const first = await portalCheckout(application, 'payer', intent(workflowBill), checkout);
+  const visit = async (destination) => {
+    const page = await fetch(destination, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get('cache-control'), 'no-store');
+    const html = await page.text();
+    assert(!html.includes('synthetic-payer') && !html.includes('+99123456789'));
+    const form = html.match(/name="token" value="([^"]+)"/);
+    assert(form, 'expected a payable form');
+    return form[1];
+  };
+  await visit(first.destination);
+  await exchange('POST', `${collectionPath}/${first.collectionId}/checkout`, { token: paymentToken, body: intent(workflowBill), expected: [404] });
+  const pending = await exchange('GET', `${coordinatorOrigin}/v1/runs/${run.runId}`, { token: caller });
+  assert(!JSON.stringify(pending.body).includes('/pay/'));
+  assert.equal((await readBill(workflowBill)).paymentState, 'attempt-bound');
+  assert.equal(ledger().payments.length, 1);
+  // Changing the active provider cannot replace the original attempt's page.
+  configuration.connections[0].binding = structuredClone(originalBinding);
+  configuration.connections[0].binding.provider.connection.baseUrl = 'http://127.0.0.1:9/';
+  await privateFile(paymentsPath, configuration); await restartAdapter();
+  const resumed = await portalCheckout(application, 'delegate', intent(workflowBill), checkout);
+  assert(first.destination === resumed.destination && first.collectionId === resumed.collectionId, 'checkout changed');
+  const token = await visit(resumed.destination);
+  coordinatorProxy.drop(`/v1/payments/licence-fees/collections/${resumed.collectionId}/record-receipt`);
+  const pay = () => fetch(resumed.destination, { method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(5000),
+    body: new URLSearchParams({ token, decision: 'pay' }), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+  const paidPage = await pay();
+  assert.equal(paidPage.status, 303);
+  assert(paidPage.headers.get('location').startsWith(`${returnUrl}?`));
+  assert.equal((await pay()).status, 200);
+  assert.equal(providerRequests(), priorRequests + 1);
+  assert.equal(ledger().requestCount, 2); assert.equal(ledger().payments.length, 2);
+  check('a current payer and representative reopen one collection and repeated submission has one payment effect');
   const receiptHold = await untilPaused();
   evidence.coordinatorReceiptHold = receiptHold;
   assert.equal(receiptHold.state, 'attention'); assert.equal(receiptHold.step, 'record-receipt'); assert.equal(receiptHold.uncertain, true);
@@ -344,10 +397,28 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
   assert.equal(receiptSends[0].bodyHash, receiptSends[1].bodyHash);
   assert.equal(settled.output.billId, workflowBill.billId); assert.equal(settled.output.simulation, true);
   assert.equal((await readBill(workflowBill)).paymentReceiptId, settled.output.receiptId);
+  assert.equal(settled.output.collectionId, resumed.collectionId);
+  await exchange('POST', checkoutPath(run.runId), { token: caller, body: intent(workflowBill), expected: [404] });
+  assert(!(await readFile(join(root, 'coordinator-audit.jsonl'), 'utf8')).includes(resumed.destination));
   assert(issuer.grants > 0); assert.equal(ledger().payments.length, 2);
   await issue(workflowBill, settled.output.receiptId, 'workflow-issue');
   check('native Coordinator request reconciliation, named completion, exact receipt retry and BReg issuance');
 
+  configuration.connections[0].binding = structuredClone(originalBinding);
+  configuration.connections[0].binding.provider.connection.returnUrl = returnUrl;
+  await privateFile(paymentsPath, configuration); await restartAdapter();
+  simControl(['payer-outcome', '--address', '+99123456789', '--outcome', 'expired']);
+  const staleBill = await createBill('expired-checkout');
+  const stale = (await collect(staleBill, 'expired-checkout')).body;
+  const staleRead = await exchange('POST', `${collectionPath}/${stale.collectionId}/checkout`, { token: paymentToken, body: intent(staleBill) });
+  assert(!('destination' in staleRead.body));
+  assert.equal((await observe(stale.collectionId)).body.failureReason, 'request-expired');
+  await report(stale.collectionId, 'expired-report', [409]);
+  assert.equal(ledger().payments.length, 2);
+  check('provider expiry releases no checkout or receipt');
+  simControl(['payer-outcome', '--address', '+99123456789', '--remove']);
+  configuration.connections[0].binding = originalBinding;
+  await privateFile(paymentsPath, configuration); await restartAdapter();
   simControl(['collection-scenario', '--outcome', 'failed']);
   const declined = await createBill('declined'); const failed = (await collect(declined, 'declined')).body;
   simControl(['advance', '--steps', '2']); assert.equal((await observe(failed.collectionId)).body.state, 'failed');

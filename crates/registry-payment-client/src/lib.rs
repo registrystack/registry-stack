@@ -16,14 +16,15 @@ mod client;
 mod config;
 mod error;
 
-pub use client::{PaymentClient, PaymentComplete};
+pub use client::{valid_checkout_origin, PaymentClient, PaymentComplete};
 pub use config::PaymentClientConfig;
 pub use error::{PaymentClientError, PaymentProtocolFailure};
 pub use registry_payment_protocol::{
-    CollectionAccepted, CollectionState, CollectionStatus, DisbursementAccepted, DisbursementState,
-    DisbursementStatus, Money, PaymentProblem, PaymentProblemCode, ProviderConfirmation,
-    ReadCollection, ReadDisbursement, RecordProviderConfirmation, RecordReceipt, RegistryReceipt,
-    RequestCollection, RequestDisbursement,
+    CollectionAccepted, CollectionCheckout, CollectionState, CollectionStatus,
+    DisbursementAccepted, DisbursementState, DisbursementStatus, Money, PaymentProblem,
+    PaymentProblemCode, ProviderConfirmation, ReadCollection, ReadDisbursement,
+    RecordProviderConfirmation, RecordReceipt, RegistryReceipt, RequestCollection,
+    RequestDisbursement,
 };
 pub use registry_platform_httputil::client::{BearerToken, TransportKind};
 pub use registry_platform_httputil::PeerPolicy;

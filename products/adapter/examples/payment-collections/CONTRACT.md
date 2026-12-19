@@ -25,6 +25,7 @@ amounts, provider outcomes, tenant/biller routing and Action names are refused.
 | `payments.request-collection/v1` | `POST /collections` | `billId`, positive `billVersion`; `Idempotency-Key` header | 202, durable collection identity after provider acceptance |
 | Recovery lookup | `POST /collections/receipt` | Original request and key | 200 if acceptance is known; lookup never dispatches |
 | `payments.read-collection/v1` | `GET /collections/{collectionId}` | Collection identifier | 200 with exact identity, money and current validated state |
+| `payments.collection-checkout/v1` | `POST /collections/{collectionId}/checkout` | `billId`, positive `billVersion` | 200 with `collectionId`, `billId`, `billVersion` and an optional `destination` |
 | `payments.record-receipt/v1` | `POST /collections/{collectionId}/record-receipt` | Matching `collectionId`; `Idempotency-Key` header | 200 only after exact BReg receipt readback |
 | `payments.request-disbursement/v1` | `POST /disbursements` | `instructionRecordId`, positive `instructionVersion`; `Idempotency-Key` header | 202, durable disbursement identity after provider acceptance; an uncertain send is held, never resent |
 | Recovery lookup | `POST /disbursements/receipt` | Original request and key | 200 if acceptance is known; lookup never dispatches |
@@ -37,6 +38,20 @@ vocabulary; `registry-payment-client` validates responses before exposing them
 to Coordinator. JSON Schema checks structural bounds. Runtime checks also
 enforce currency scale, portable integer limits, exact correlation and evidence
 consistency.
+
+Checkout is an unkeyed read for the original service only. The caller must
+establish current citizen or representative authority for the application
+and bill before every read. A different owner or bill returns 404.
+Adapter rechecks the bound BReg bill and observes the retained provider
+transfer before offering the simulator page. Only a pending collection
+created with `returnUrl` has a destination. The simulator expires the page
+30 minutes after acceptance, including forms opened earlier. An unavailable
+check is an error. Never reuse a cached link or replace the attempt.
+
+The destination is a browser capability. Keep it out of logs, caches,
+workflow inputs and outputs. Neither acceptance nor status carries it.
+The browser return only prompts a server-side observation. The recorded
+receipt still requires exact provider confirmation and BReg readback.
 
 Payment problem types use the Adapter HTTPS namespace followed by the exact
 dotted code. For example, a payment authorization refusal sends type

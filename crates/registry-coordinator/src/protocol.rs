@@ -438,6 +438,20 @@ impl CompletionObservation {
 
 #[async_trait]
 pub trait AdapterSet: Send + Sync {
+    /// Ephemeral read by the owning service. This is deliberately outside
+    /// the operation catalog, so no workflow step can retain the page URL.
+    async fn collection_checkout(
+        &self,
+        _connection: &str,
+        _accepted: &registry_payment_client::CollectionAccepted,
+        _origin: &url::Url,
+    ) -> crate::Result<registry_payment_client::CollectionCheckout> {
+        Err(crate::CoordinatorError::new(
+            "status-unavailable",
+            "payment checkout is unavailable",
+        ))
+    }
+
     /// Covers semantic principal, destination, scopes and request interpretation.
     /// Secret bytes and routine credential renewal are not command identity.
     fn binding_digest(&self) -> &str;

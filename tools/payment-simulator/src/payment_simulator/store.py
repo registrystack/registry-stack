@@ -18,6 +18,7 @@ import simplejson
 from .models import ApiError, invalid, not_found
 
 MAX_MINOR = 9007199254740991
+CHECKOUT_SECONDS = 30 * 60
 SCHEMA_VERSION = 3
 SCHEMA = """
 CREATE TABLE mappings (
@@ -550,16 +551,30 @@ class Store:
             self.remember(db, scope, "collection", request.requestId, digest, response)
             return response
 
-    def collection_status(self, scope, transfer_id):
-        with self.connection() as db:
-            row = db.execute(
-                "SELECT * FROM collection_requests LEFT JOIN collection_payments USING(transfer_id) "
-                "WHERE transfer_id=? AND producer=? AND tenant=? AND biller=?",
-                (transfer_id, scope.producer, scope.tenant, scope.institution),
-            ).fetchone()
+    def checkout_row(self, db, transfer_id, scope=None):
+        condition, args = "", ()
+        if scope is not None:
+            condition = " AND producer=? AND tenant=? AND biller=?"
+            args = (scope.producer, scope.tenant, scope.institution)
+        row = db.execute(
+            "SELECT * FROM collection_requests JOIN collection_hosted USING(transfer_id) "
+            "LEFT JOIN collection_payments USING(transfer_id) WHERE transfer_id=?" + condition,
+            (transfer_id, *args),
+        ).fetchone()
         if row is None:
             raise not_found()
-        return self.status_response(row)
+        # A held request stays at stage zero. Its last update is acceptance,
+        # including after a replay, a page reload or a simulator restart.
+        if row["hold"] and int(datetime.now(timezone.utc).timestamp()) >= (
+            row["last_update"] + CHECKOUT_SECONDS
+        ):
+            updated = self.settle(db, row, "expired", None)
+            return dict(row, stage=2, outcome="expired", hold=0, last_update=updated)
+        return row
+
+    def collection_status(self, scope, transfer_id):
+        with self.connection(write=True) as db:
+            return self.status_response(self.checkout_row(db, transfer_id, scope))
 
     @staticmethod
     def status_response(row):
@@ -609,14 +624,8 @@ class Store:
         The unguessable transfer ID is the capability. A decision needs the form token
         stored with the request and is ignored once the request is final.
         """
-        with self.connection(write=decision is not None) as db:
-            row = db.execute(
-                "SELECT * FROM collection_requests JOIN collection_hosted USING(transfer_id) "
-                "LEFT JOIN collection_payments USING(transfer_id) WHERE transfer_id=?",
-                (transfer_id,),
-            ).fetchone()
-            if row is None:
-                raise not_found()
+        with self.connection(write=True) as db:
+            row = self.checkout_row(db, transfer_id)
             decided = False
             if decision is not None:
                 if token is None or not hmac.compare_digest(
@@ -626,12 +635,7 @@ class Store:
                 if row["stage"] < 2:
                     self.settle(db, row, DECISIONS[decision], decision)
                     decided = True
-                    row = db.execute(
-                        "SELECT * FROM collection_requests JOIN collection_hosted "
-                        "USING(transfer_id) LEFT JOIN collection_payments USING(transfer_id) "
-                        "WHERE transfer_id=?",
-                        (transfer_id,),
-                    ).fetchone()
+                    row = self.checkout_row(db, transfer_id)
         view = dict(row)
         view["payload"] = json.loads(row["payload"])
         view["final"] = row["stage"] == 2
@@ -655,6 +659,7 @@ class Store:
             "UPDATE collection_hosted SET hold=0, decision=? WHERE transfer_id=?",
             (decision, row["transfer_id"]),
         )
+        return updated
 
     def collection_scenario(self, producer, tenant, biller, outcome):
         with self.connection(write=True) as db:

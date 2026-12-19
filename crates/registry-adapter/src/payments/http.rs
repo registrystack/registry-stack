@@ -60,7 +60,9 @@ struct HttpState {
 #[cfg(feature = "schema")]
 pub fn contract(config: &PaymentsConfig) -> serde_json::Value {
     use registry_payment_protocol::ReadDisbursement;
-    use registry_payment_protocol::{CollectionAccepted, CollectionStatus, RegistryReceipt};
+    use registry_payment_protocol::{
+        CollectionAccepted, CollectionCheckout, CollectionStatus, RegistryReceipt,
+    };
     serde_json::json!({
         "protocol":"payments/v1",
         "authentication":"OIDC access tokens under the Adapter runtime issuer and client policy",
@@ -75,6 +77,7 @@ pub fn contract(config: &PaymentsConfig) -> serde_json::Value {
                     {"operation":"payments.request-collection/v1","method":"POST","path":base,"successStatus":202,"effect":"mutation"},
                     {"operation":"payments.request-collection-receipt/v1","method":"POST","path":format!("{base}/receipt"),"successStatus":200,"effect":"read","recoveryOnly":true},
                     {"operation":"payments.read-collection/v1","method":"GET","path":format!("{base}/{{collectionId}}"),"successStatus":200,"effect":"read"},
+                    {"operation":"payments.collection-checkout/v1","method":"POST","path":format!("{base}/{{collectionId}}/checkout"),"successStatus":200,"effect":"read"},
                     {"operation":"payments.record-receipt/v1","method":"POST","path":format!("{base}/{{collectionId}}/record-receipt"),"successStatus":200,"effect":"mutation"}
                 ]
             })
@@ -96,6 +99,7 @@ pub fn contract(config: &PaymentsConfig) -> serde_json::Value {
             "RequestCollection":schemars::schema_for!(RequestCollection),
             "CollectionAccepted":schemars::schema_for!(CollectionAccepted),
             "CollectionStatus":schemars::schema_for!(CollectionStatus),
+            "CollectionCheckout":schemars::schema_for!(CollectionCheckout),
             "RecordReceipt":schemars::schema_for!(RecordReceipt),
             "RegistryReceipt":schemars::schema_for!(RegistryReceipt),
             "RequestDisbursement":schemars::schema_for!(RequestDisbursement),
@@ -494,6 +498,10 @@ fn payment_router(state: Arc<HttpState>) -> Router {
             get(read),
         )
         .route(
+            "/v1/payments/{connection}/collections/{collection}/checkout",
+            post(checkout),
+        )
+        .route(
             "/v1/payments/{connection}/collections/{collection}/record-receipt",
             post(record_receipt),
         )
@@ -817,6 +825,31 @@ async fn read(
     )
     .await
 }
+async fn checkout(
+    State(state): State<Arc<HttpState>>,
+    RoutePath((connection, id)): RoutePath<(String, String)>,
+    uri: Uri,
+    headers: HeaderMap,
+    Extension(trace): Extension<TraceId>,
+    bytes: Bytes,
+) -> Result<Response, HttpError> {
+    let (caller, audit) = caller(&state, &headers, trace).await?;
+    let id = collection(&id)?;
+    let bill: RequestCollection = body(&headers, &uri, &bytes)?;
+    let service = state.service.for_request(&audit);
+    let result = service.checkout(&connection, &caller, id, &bill).await;
+    finish(
+        &service,
+        &caller,
+        "checkout",
+        Some(id),
+        false,
+        StatusCode::OK,
+        result,
+    )
+    .await
+}
+
 async fn record_receipt(
     State(state): State<Arc<HttpState>>,
     RoutePath((connection, id)): RoutePath<(String, String)>,

@@ -259,6 +259,31 @@ async fn loopback_root_origins_with_or_without_a_slash_reach_the_same_provider_r
 }
 
 #[test]
+fn checkout_uses_only_the_simulator_origin_and_a_canonical_transfer() {
+    let mut provider = connection();
+    let transfer = "b9acdb62-2bd1-417c-a730-253f2031f5b2";
+    assert!(provider.checkout_destination(transfer).unwrap().is_none());
+    provider.return_url = Some("https://portal.example.test/return".into());
+    assert_eq!(
+        provider.checkout_destination(transfer).unwrap(),
+        Some(format!(
+            "{}/pay/{transfer}",
+            provider.base_url.trim_end_matches('/')
+        ))
+    );
+    for bad in [
+        "../other",
+        "//other",
+        "transfer",
+        "00000000-0000-0000-0000-000000000000",
+    ] {
+        assert!(provider.checkout_destination(bad).is_err());
+    }
+    provider.base_url = "https://other.example.test/".into();
+    assert!(provider.checkout_destination(transfer).is_err());
+}
+
+#[test]
 fn a_return_url_is_an_operator_https_address_without_query_or_credentials() {
     let mut config = connection();
     config.return_url = Some("https://portal.example.test/payments/return".into());

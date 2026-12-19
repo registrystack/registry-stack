@@ -21,8 +21,8 @@ use registry_payment_mifos_connector::{
     PaymentState as MifosState, RequestAuth, SubmissionState,
 };
 use registry_payment_protocol::{
-    CollectionAccepted, CollectionState, CollectionStatus, PaymentProblemCode as Error,
-    RegistryReceipt, RequestCollection,
+    CollectionAccepted, CollectionCheckout, CollectionState, CollectionStatus,
+    PaymentProblemCode as Error, RegistryReceipt, RequestCollection,
 };
 use registry_payment_simulator_connector::{ConnectorError, Observation, SimulatorClient};
 use registry_platform_authcommon::{DeclaredScope, FailedCheck};
@@ -966,6 +966,52 @@ impl PaymentService {
         caller: &Caller,
         collection: Uuid,
     ) -> Result<CollectionStatus, PaymentFailure> {
+        Ok(self.refresh(id, caller, collection, None).await?.status())
+    }
+
+    /// Only the original service may recover a pending browser action.
+    /// Recheck the retained bill binding and provider on every visit.
+    pub async fn checkout(
+        &self,
+        id: &str,
+        caller: &Caller,
+        collection: Uuid,
+        bill: &RequestCollection,
+    ) -> Result<CollectionCheckout, PaymentFailure> {
+        bill.validate().map_err(|_| Error::InvalidRequest)?;
+        let attempt = self.refresh(id, caller, collection, Some(bill)).await?;
+        let mut answer = CollectionCheckout {
+            collection_id: attempt.id,
+            bill_id: attempt.bill.bill_id,
+            bill_version: attempt.bill.bill_version,
+            destination: None,
+        };
+        if attempt.status().state != CollectionState::Pending {
+            return Ok(answer);
+        }
+        if let CollectionProvider::Simulator { connection } = attempt
+            .binding
+            .provider(self.store.development.as_ref())
+            .map_err(|_| Error::Unavailable)?
+        {
+            let transfer = attempt
+                .transfer_id
+                .as_deref()
+                .ok_or(Error::ProviderProtocol)?;
+            answer.destination = connection
+                .checkout_destination(transfer)
+                .map_err(|_| Error::ProviderProtocol)?;
+        }
+        Ok(answer)
+    }
+
+    async fn refresh(
+        &self,
+        id: &str,
+        caller: &Caller,
+        collection: Uuid,
+        checkout: Option<&RequestCollection>,
+    ) -> Result<Attempt, PaymentFailure> {
         let connection = self.connection(id, caller)?;
         let principal = principal(caller)?;
         let _permit = self
@@ -979,6 +1025,14 @@ impl PaymentService {
             .await
             .map_err(PaymentFailure::concealing)?;
         Self::authorize(&initial, connection, &principal)?;
+        if checkout.is_some_and(|bill| {
+            bill.bill_id != initial.bill.bill_id || bill.bill_version != initial.bill.bill_version
+        }) {
+            return Err(PaymentFailure::refused(
+                Error::NotFound,
+                FailedCheck::Ownership,
+            ));
+        }
         let mut lock_client = self
             .store
             .pool
@@ -995,11 +1049,20 @@ impl PaymentService {
             attempt.status().state,
             CollectionState::Confirmed | CollectionState::Failed
         ) {
-            return Ok(attempt.status());
+            return Ok(attempt);
         }
         let Some(transfer) = &attempt.transfer_id else {
-            return Ok(attempt.status());
+            return Ok(attempt);
         };
+        if checkout.is_some() {
+            let current = self
+                .registry
+                .read_bill(&attempt.binding, attempt.bill.bill_id)
+                .await?;
+            if !current.matches_binding(&attempt) || current.state != BillState::AttemptBound {
+                return Err(Error::Conflict.into());
+            }
+        }
         let observation = self
             .provider
             .observe(
@@ -1025,7 +1088,7 @@ impl PaymentService {
         }
         attempt.observation = Some(observation);
         self.store.save(&attempt, "provider.observed").await?;
-        Ok(attempt.status())
+        Ok(attempt)
     }
 
     pub async fn record_receipt(

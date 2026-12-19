@@ -29,6 +29,28 @@ ordinary workflow does not need to author its own polling loop. See the
 [Coordinator operation catalog](../../../coordinator/generated/operations/README.md)
 and [connection setup](https://docs.registrystack.org/reference/coordinator-configuration/#payment-connections).
 
+## Open or resume checkout
+
+For the [Coordinator workflow](../../../coordinator/examples/payment-collections/README.md#open-checkout-while-the-run-waits),
+use the run owner's checkout route. The portal never takes Coordinator's
+payment identity.
+
+If your backend requested the collection directly, keep its original key
+and exact bill reference. Recover a lost acceptance with `collection_receipt`
+on the typed Rust client. On every visit, check the signed-in citizen's
+current rights or the representative's mandate for this application and
+bill. Read the collection ID from your application record. Call
+`PaymentClient::collection_checkout` with the original service token,
+collection ID, bill reference and trusted simulator origin. A refreshed
+token must identify the same service. The origin is a local check and
+never travels in the request.
+
+Set the simulator connection's `returnUrl` to the exact HTTPS address
+allowed by the simulator's `--return-url`. Only send the browser to the
+returned `destination` when present. Suppress caching and referrers and
+omit payment links from logs. A missing link is no evidence of success.
+Read the collection on the server to learn its state.
+
 ## Bind the connection
 
 Copy `payments.example.yaml` and `runtime.example.yaml` into the operator's
@@ -205,7 +227,10 @@ Bind and receipt run with the fixture's `payment-binder` and
 `payment-reporter` credentials, and the runner asserts from the BReg relay
 that every bind carried the binder's token and every receipt the reporter's.
 It also exercises Coordinator's native `reconcile`, named completion, and
-`retry-same` against those processes, and verifies that extending configuration
+`retry-same` against those processes. After a lost response the citizen
+opens checkout, leaves and returns through an authorised representative.
+The runner checks that a second submission produces one provider request
+and one payment, and verifies that extending configuration
 cannot reopen an expired attempt's original replay window.
 Two further fresh Adapter databases use the same provider namespace, payer
 and amount for distinct BReg bills. The runner requires two provider requests,

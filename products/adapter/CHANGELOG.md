@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The original collection service can reopen a pending simulator checkout
+  with `POST /v1/payments/{connection}/collections/{collectionId}/checkout`
+  and the exact bill ID and version. The Rust client checks the destination
+  against the configured simulator origin. Acceptance and status stay link-free.
+  Hosted payments with a return URL expire after 30 minutes.
+
 - The facade and payment host runtime pool now opens at most
   `database.pool.maximumConnections` PostgreSQL connections (`2` to `128`,
   default `10`, was a fixed `32`) and its sessions carry a 30-second `statement_timeout` and
@@ -114,10 +120,11 @@
   `adapterctl payments check` lists the identity each operation uses (#3398).
 - A simulator collection connection takes an optional `returnUrl`. The host
   sends it as `X-Return-URL`, and the simulator then holds each collection
-  pending until the payer chooses Pay, Decline or Cancel at its hosted page.
+  pending until the payer chooses Pay, Decline or Cancel at its hosted page
+  or the checkout expires.
   A retry sends the URL the attempt started with. The outcome still comes
-  only from the provider status. Opening checkout from the typed payment API
-  is not available yet (#3399).
+  only from the provider status (#3399). Use the separate checkout read
+  to open the page from the typed payment API (#3400).
 - When the issuer network policy refuses an issuer or a `jwksSource.uri`, the startup refusal now names the endpoint and the fix, never the address. A `jwksSource.uri` on a cloud metadata or link-local address now refuses startup instead of the first key fetch (#2138).
 
 ## 0.60.0

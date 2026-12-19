@@ -1012,6 +1012,98 @@ fn simulator_return_config(port: u16) -> PaymentsConfig {
 }
 
 #[tokio::test]
+async fn checkout_checks_the_original_principal_connection_and_bill_before_observing() {
+    let (store, registry, provider) = setup().await;
+    let mut config = simulator_return_config(8099);
+    let mut other = config.connections[0].clone();
+    other.id = "other".into();
+    config.connections.push(other);
+    let service = PaymentService::new(config, store, registry.clone(), provider.clone()).unwrap();
+    let request = RequestCollection {
+        bill_id: registry.bill.lock().unwrap().snapshot.bill_id,
+        bill_version: 1,
+    };
+    let accepted = service
+        .request("fees", &caller(), "request", &request)
+        .await
+        .unwrap();
+    let id = accepted.collection_id;
+    let mut stranger = caller();
+    stranger.reference = "another-service".into();
+    for (connection, actor, bill) in [
+        ("other", caller(), request.clone()),
+        ("fees", stranger, request.clone()),
+        (
+            "fees",
+            caller(),
+            RequestCollection {
+                bill_id: Uuid::new_v4(),
+                ..request
+            },
+        ),
+        (
+            "fees",
+            caller(),
+            RequestCollection {
+                bill_version: 2,
+                ..request
+            },
+        ),
+    ] {
+        assert_eq!(
+            service
+                .checkout(connection, &actor, id, &bill)
+                .await
+                .unwrap_err(),
+            Error::NotFound
+        );
+    }
+    assert_eq!(provider.tenants.lock().unwrap().len(), 1);
+    registry.bill.lock().unwrap().attempt_id = Some(Uuid::new_v4());
+    assert_eq!(
+        service
+            .checkout("fees", &caller(), id, &request)
+            .await
+            .unwrap_err(),
+        Error::Conflict
+    );
+}
+
+#[tokio::test]
+async fn a_noninteractive_collection_does_not_gain_checkout_on_reconfiguration() {
+    let (store, registry, provider) = setup().await;
+    let service =
+        PaymentService::new(config(), store.clone(), registry.clone(), provider.clone()).unwrap();
+    let request = RequestCollection {
+        bill_id: registry.bill.lock().unwrap().snapshot.bill_id,
+        bill_version: 1,
+    };
+    let id = service
+        .request("fees", &caller(), "request", &request)
+        .await
+        .unwrap()
+        .collection_id;
+    let service = PaymentService::new(
+        simulator_return_config(8099),
+        store,
+        registry,
+        provider.clone(),
+    )
+    .unwrap();
+    assert!(service
+        .checkout("fees", &caller(), id, &request)
+        .await
+        .unwrap()
+        .destination
+        .is_none());
+    assert_eq!(
+        service.read("fees", &caller(), id).await.unwrap().state,
+        CollectionState::Pending
+    );
+    assert_eq!(provider.sends.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 #[ignore = "needs uv and the locked Python payment simulator in tools/payment-simulator"]
 async fn a_configured_return_url_waits_for_the_payer_and_the_outcome_comes_from_the_provider() {
     use registry_adapter::payments::service::SyntheticProvider;
@@ -1053,18 +1145,37 @@ async fn a_configured_return_url_waits_for_the_payer_and_the_outcome_comes_from_
             bill_id: registry.bill.lock().unwrap().snapshot.bill_id,
             bill_version: 1,
         };
-        let accepted = service
+        // The first acknowledgement never reached the owning service.
+        service
             .request("fees", &caller(), decision, &request)
             .await
             .unwrap();
-        let id = accepted.collection_id;
-        let transfer = store
-            .find_bill("ministry", "permit", request.bill_id, 1)
+        let accepted = service
+            .request_receipt("fees", &caller(), decision, &request)
             .await
-            .unwrap()
-            .unwrap()
-            .transfer_id
             .unwrap();
+        let id = accepted.collection_id;
+        let first = service
+            .checkout("fees", &caller(), id, &request)
+            .await
+            .unwrap();
+        let destination = first.destination.as_deref().expect("pending checkout");
+        let path = destination
+            .strip_prefix(&format!("http://127.0.0.1:{}", simulator.port))
+            .unwrap();
+        let transfer = path.strip_prefix("/pay/").unwrap();
+        assert_eq!(
+            http(simulator.port, "GET", path, None).await.unwrap().0,
+            200
+        );
+        assert!(!serde_json::to_string(&accepted).unwrap().contains(transfer));
+        assert_eq!(
+            service
+                .record_receipt("fees", &caller(), "early", id)
+                .await
+                .unwrap_err(),
+            Error::Conflict
+        );
         // The simulator's own worker does not advance a collection that
         // waits for its payer.
         for _ in 0..2 {
@@ -1075,9 +1186,14 @@ async fn a_configured_return_url_waits_for_the_payer_and_the_outcome_comes_from_
             );
             tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
         }
-        let (code, _, page) = http(simulator.port, "GET", &format!("/pay/{transfer}"), None)
-            .await
-            .unwrap();
+        assert_eq!(
+            service
+                .checkout("fees", &caller(), id, &request)
+                .await
+                .unwrap(),
+            first
+        );
+        let (code, _, page) = http(simulator.port, "GET", path, None).await.unwrap();
         assert_eq!(code, 200, "{decision}");
         let form_token = page
             .split("name=\"token\" value=\"")
@@ -1088,7 +1204,7 @@ async fn a_configured_return_url_waits_for_the_payer_and_the_outcome_comes_from_
         let (code, headers, _) = http(
             simulator.port,
             "POST",
-            &format!("/pay/{transfer}"),
+            path,
             Some(&format!("token={form_token}&decision={decision}")),
         )
         .await
@@ -1115,7 +1231,21 @@ async fn a_configured_return_url_waits_for_the_payer_and_the_outcome_comes_from_
         // accepts it, so a forged `status=paid` on the return URL cannot
         // reach its state: the collection state below comes only from the
         // authenticated provider status read.
+        assert!(service
+            .checkout("fees", &caller(), id, &request)
+            .await
+            .unwrap()
+            .destination
+            .is_none());
+        assert_eq!(
+            service
+                .request("fees", &caller(), "retry", &request)
+                .await
+                .unwrap(),
+            accepted
+        );
         let observed = service.read("fees", &caller(), id).await.unwrap();
+        assert!(!serde_json::to_string(&observed).unwrap().contains(transfer));
         assert_eq!(observed.state, state, "{decision}");
         assert_eq!(observed.failure_reason.as_deref(), failure, "{decision}");
         let receipt = service
@@ -1124,6 +1254,13 @@ async fn a_configured_return_url_waits_for_the_payer_and_the_outcome_comes_from_
         if state == CollectionState::Confirmed {
             let receipt = receipt.unwrap();
             assert!(receipt.provider_reference.starts_with("SIM-"));
+            assert_eq!(
+                service
+                    .record_receipt("fees", &caller(), "again", id)
+                    .await
+                    .unwrap(),
+                receipt
+            );
             assert_eq!(registry.reports.load(Ordering::SeqCst), 1);
         } else {
             assert_eq!(receipt.unwrap_err(), Error::Conflict, "{decision}");

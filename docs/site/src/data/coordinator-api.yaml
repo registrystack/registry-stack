@@ -64,6 +64,7 @@
     - ['`GET`', '`/v1/runs/{runId}/inspect`', 'Bearer, `actsAs: operator` in workflow `operatorProfiles`', 'Read bounded steps, accepted or unknown effects, durable wait budgets, and available recovery actions.']
     - ['`POST`', '`/v1/runs/{runId}/cancel`', 'Bearer, `actsAs: operator` in workflow `recoveryProfiles`', 'Stop future dispatch where possible, without rolling back an accepted effect.']
     - ['`POST`', '`/v1/runs/{runId}/check`', 'Bearer, `actsAs: operator` in workflow `operatorProfiles`', 'Read a waiting step''s product now, no sooner than the read floor after its last read, counting against the wait''s read budget. Body `{"step":"..."}`.']
+    - ['`POST`', '`/v1/runs/{runId}/collection-checkout`', 'Bearer, `actsAs: requester` in workflow `startingProfiles` (own run)', 'Read the optional simulator destination for the active collection wait. Supply `billId` and `billVersion`. The payment connection must pin `checkoutBaseUrl`.']
     - ['`POST`', '`/v1/runs/{runId}/reconcile`', 'Bearer, `actsAs: operator` in workflow `recoveryProfiles`', 'Settle an uncertain call from the receiving product''s original-key receipt.']
     - ['`POST`', '`/v1/runs/{runId}/retry-same`', 'Bearer, `actsAs: operator` in workflow `recoveryProfiles`', 'Schedule held work again with its original command, key, binding, and authority.']
     - ['`GET`', '`/v1/doctor`', 'Bearer, `actsAs: operator` in `deployment.operatorProfiles`', 'Report activation, audit readiness, holds, and run counts.']

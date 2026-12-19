@@ -95,6 +95,17 @@ export function loopback(origin) {
   return url.origin;
 }
 
+// The portal loads this application under a verified session on each visit.
+// Only its own record can select the run and the bill sent to the owner.
+export async function portalCheckout(application, subject, requested, read) {
+  const { citizen, representatives, bill, runId } = application;
+  assert(subject && (citizen === subject || representatives.has(subject))
+    && requested.billId === bill.billId && requested.billVersion === bill.billVersion, 'bill not visible');
+  const answer = await read(runId, { billId: bill.billId, billVersion: bill.billVersion });
+  assert(answer.billId === bill.billId && answer.billVersion === bill.billVersion, 'checkout binding changed');
+  return answer;
+}
+
 export async function exchange(method, url, { token, body, key, expected = [200] } = {}) {
   const requestUrl = numericLoopbackHttp(url,
     'native payment acceptance requires a numeric loopback HTTP request without user information').href;
@@ -109,6 +120,7 @@ export async function exchange(method, url, { token, body, key, expected = [200]
   const value = bytes.byteLength ? JSON.parse(Buffer.from(bytes).toString()) : null;
   const code = typeof value?.code === 'string' && /^[a-z][a-z0-9_.-]{1,100}$/.test(value.code) ? ` (${value.code})` : '';
   assert(expected.includes(response.status), `native ${method} ${new URL(requestUrl).pathname} returned HTTP ${response.status}${code}`);
+  if (response.ok && requestUrl.endsWith('checkout')) assert.equal(response.headers.get('cache-control'), 'no-store');
   return { status: response.status, body: value };
 }
 
@@ -206,7 +218,8 @@ export async function relay(origin) {
       const upstream = await fetch(origin + request.url, { method: request.method, headers,
         body: ['GET', 'HEAD'].includes(request.method) ? undefined : body, redirect: 'manual', signal: AbortSignal.timeout(15000) });
       let raw = Buffer.from(await upstream.arrayBuffer()); assert(raw.length <= 1048576);
-      if (request.method === 'POST') records.push({ path: request.url.split('?')[0], key: request.headers['idempotency-key'] ?? null,
+      // The hosted path and form are browser capabilities. Never record them.
+      if (request.method === 'POST' && !request.url.startsWith('/pay/')) records.push({ path: request.url.split('?')[0], key: request.headers['idempotency-key'] ?? null,
         bodyHash: hash(body), tenant: request.headers['x-platform-tenantid'] ?? null,
         biller: request.headers['x-billerid'] ?? null, status: upstream.status,
         // The bearer's digest, never the token, says which client called.
