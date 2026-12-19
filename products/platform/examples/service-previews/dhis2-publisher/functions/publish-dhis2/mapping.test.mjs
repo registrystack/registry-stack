@@ -14,71 +14,78 @@ test('the committed mapping file is valid and pins one https recipient', () => {
   assert.deepEqual(mapping.removal, { withdrawn: 'delete-owned-unchanged', newlySuppressed: 'delete-owned-unchanged' })
 })
 
-test('the mapping refuses unknown members, plain http, colliding identifiers and unsafe totals', () => {
+test('the mapping refuses unknown members, plain http, colliding identifiers and unsafe tables', () => {
   const cases = [
     [mapping => { mapping.extra = true }, 'mapping-invalid'],
     [mapping => { mapping.recipient.origin = 'http://dhis2.example.org' }, 'destination-not-approved'],
     [mapping => { mapping.recipient.origin = 'https://dhis2.example.org/dhis' }, 'destination-not-approved'],
     [mapping => { mapping.orgUnits.south = ids.north }, 'colliding-key'],
-    [mapping => { mapping.measures.count.categoryOptionCombos.male = ids.female }, 'colliding-key'],
-    [mapping => { mapping.measures.extra = { dataElement: ids.element, categoryOptionCombos: { female: ids.female } } }, 'colliding-key'],
-    // A total beside the detail it adds up counts twice in DHIS2.
-    [mapping => { mapping.measures.count.categoryOptionCombos._T = ids.total }, 'double-counting'],
-    [mapping => { mapping.orgUnits._T = 'OuNation001' }, 'double-counting'],
+    [mapping => { mapping.tables[0].categoryOptionCombos.male = ids.female }, 'colliding-key'],
+    [mapping => {
+      mapping.tables.push({ table: 'district.sex', measure: 'extra', dataElement: ids.element, categoryOptionCombos: { female: ids.female } })
+    }, 'colliding-key'],
+    [mapping => {
+      mapping.tables.push({ table: 'district.sex', measure: 'count', dataElement: ids.element, categoryOptionCombos: { female: ids.female } })
+    }, 'colliding-key'],
+    // A table beside a coarser table of the same measure counts twice in DHIS2.
+    [mapping => {
+      mapping.tables.push({ table: 'district', measure: 'count', dataElement: ids.element, categoryOptionCombos: { '': ids.total } })
+    }, 'double-counting'],
+    // A table without the organisation-unit dimension cannot be mapped.
+    [mapping => {
+      mapping.tables = [{ table: '_total', measure: 'count', dataElement: ids.element, categoryOptionCombos: { '': ids.total } }]
+    }, 'double-counting'],
+    [mapping => {
+      mapping.tables = [{ table: 'sex', measure: 'count', dataElement: ids.element, categoryOptionCombos: { female: ids.female, male: ids.male } }]
+    }, 'double-counting'],
+    // `_T` is not a valid code in the v2 table shape.
+    [mapping => { mapping.tables[0].categoryOptionCombos._T = ids.total }, 'mapping-invalid'],
+    [mapping => { mapping.orgUnits._T = 'OuNation001' }, 'mapping-invalid'],
     [mapping => { mapping.removal.withdrawn = 'delete-all' }, 'mapping-invalid'],
     [mapping => { mapping.limits.valuesPerPeriod = 5000 }, 'mapping-invalid'],
     [mapping => { mapping.limits.valuesPerPeriod = 251 }, 'mapping-invalid'],
-    [mapping => { mapping.grain.totalOnly = ['sex'] }, 'mapping-invalid'],
+    [mapping => { mapping.tables = [] }, 'mapping-invalid'],
   ]
   for (const [change, code] of cases) {
     assert.throws(() => checkMapping(testMapping(mapping => (change(mapping), mapping))), refusedWith(code), code)
   }
-  // A total alone, with no detail beside it, is safe.
+  // A coarser table alone, with no finer table beside it, is safe.
   const totalsOnly = checkMapping(testMapping(mapping => {
-    mapping.measures.count.categoryOptionCombos = { _T: ids.total }
+    mapping.tables = [{ table: 'district', measure: 'count', dataElement: ids.element, categoryOptionCombos: { '': ids.total } }]
     return mapping
   }))
-  assert.deepEqual(Object.keys(totalsOnly.measures.count.categoryOptionCombos), ['_T'])
+  assert.deepEqual(totalsOnly.tables.map(entry => [entry.table, Object.keys(entry.categoryOptionCombos)]), [['district', ['']]])
+  // Two tables of the same measure sent to two distinct data elements do not add together.
+  const separateElements = checkMapping(testMapping(mapping => {
+    mapping.tables.push({ table: 'district', measure: 'count', dataElement: 'BrthTotl001', categoryOptionCombos: { '': ids.total } })
+    return mapping
+  }))
+  assert.equal(separateElements.tables.length, 2)
 })
 
-// Two tuples of one measure double count when one detail cell matches both:
-// at every position their codes are equal or one of them is the total `_T`.
-// Columns: the measure's category option combinations, and the outcome.
-const tuplePairs = [
-  // Equal: a JSON object holds a key once, so one tuple maps once.
-  [['female,child'], null],
-  // Disjoint.
-  [['female,child', 'male,child'], null],
-  [['female,_T', 'male,_T'], null],
-  [['female,_T', 'male,child'], null],
-  [['_T,child', '_T,adult'], null],
-  // Contained.
-  [['female,_T', 'female,child'], 'double-counting'],
-  [['_T,_T', 'male,adult'], 'double-counting'],
-  [['_T,child', 'female,child'], 'double-counting'],
-  // Overlapping, neither containing the other.
-  [['female,_T', '_T,child'], 'double-counting'],
-  [['_T,adult', 'male,_T'], 'double-counting'],
+// Sending two tables of the same measure to one data element double counts:
+// either one table is coarser than the other (a total beside its detail) or
+// both tables partition the same district population in different ways.
+const tablePairs = [
+  [['district.sex', 'district'], 'double-counting'],
+  [['district', 'district.sex'], 'double-counting'],
+  [['district.sex.age', 'district.sex'], 'double-counting'],
+  [['district.sex.age', 'district'], 'double-counting'],
+  [['district.sex', 'district.age'], 'double-counting'],
 ]
 
-test('two partial totals that count the same detail cell are refused', () => {
-  const mapping = testMapping(mapping => {
-    mapping.grain.categories = ['sex', 'age']
-    mapping.measures.count.categoryOptionCombos = { 'female,_T': 'CocFemale01', '_T,child': 'CocChild001' }
-    return mapping
-  })
-  assert.throws(() => checkMapping(mapping), refusedWith('double-counting'))
-})
-
-test('each kind of tuple pair in one measure has its outcome', () => {
-  for (const [tuples, outcome] of tuplePairs) {
+test('two tables of the same measure mapped to one data element are refused', () => {
+  for (const [tables, outcome] of tablePairs) {
+    const entryFor = (table, index) => {
+      const categories = table.split('.').filter(field => field !== 'district')
+      const key = categories.map(field => field + '1').join(',')
+      return { table, measure: 'count', dataElement: ids.element, categoryOptionCombos: { [key]: 'CocTable00' + index } }
+    }
     const mapping = testMapping(mapping => {
-      mapping.grain.categories = ['sex', 'age']
-      mapping.measures.count.categoryOptionCombos = Object.fromEntries(tuples.map((tuple, index) => [tuple, 'CocTuple00' + index]))
+      mapping.tables = tables.map(entryFor)
       return mapping
     })
-    if (outcome === null) assert.doesNotThrow(() => checkMapping(mapping), tuples.join(' and '))
-    else assert.throws(() => checkMapping(mapping), refusedWith(outcome), tuples.join(' and '))
+    assert.throws(() => checkMapping(mapping), refusedWith(outcome), tables.join(' and '))
   }
 })
 
@@ -95,26 +102,36 @@ test('a release maps to five-part keys, with withheld cells as null and never ze
   assert.throws(() => dhis2Period('2026-Q1'), refusedWith('period-invalid'))
 })
 
-test('a release that is not the header\'s pinned final version is refused', async () => {
+test('a release that is not the header\'s pinned final v2 version is refused', async () => {
   const mapping = checkMapping(testMapping())
   const header = releaseHeader('2026-03', 1)
   const cases = [
-    [document => { document.dataset.id = 'deaths' }, 'source-mismatch'],
-    [document => { document.dataset.definitionDigest = 'sha256:' + 'e'.repeat(64) }, 'definition-drift'],
-    [document => { document.release.version = 2 }, 'release-mismatch'],
-    [document => { document.release.status = 'provisional' }, 'release-mismatch'],
-    [document => { document.cells[0].value = 15 }, 'content-mismatch'],
-    [document => { document.periods[0].code = '2026-04' }, 'content-mismatch'],
-    [document => { document.disclosure.minimumCount = 3 }, 'disclosure-mismatch'],
-    [document => { delete document.disclosure }, 'disclosure-mismatch'],
+    [document => { document.format = 'id.registrystack.org/formats/breg/statistics/v1' }, 'content-mismatch', true],
+    [document => { delete document.format }, 'content-mismatch', true],
+    [document => { document.dataset.id = 'deaths' }, 'source-mismatch', true],
+    [document => { document.dataset.definitionDigest = 'sha256:' + 'e'.repeat(64) }, 'definition-drift', true],
+    [document => { document.release.version = 2 }, 'release-mismatch', true],
+    [document => { document.release.status = 'provisional' }, 'release-mismatch', true],
+    [document => { document.tables[0].cells[0].value = 15 }, 'content-mismatch', false],
+    [document => { document.periods[0].code = '2026-04' }, 'content-mismatch', false],
+    [document => { document.disclosure.minimumCount = 3 }, 'disclosure-mismatch', true],
+    [document => { delete document.disclosure.contributor }, 'disclosure-mismatch', true],
+    [document => { document.disclosure.contributor = { type: 'field', field: '' } }, 'disclosure-mismatch', true],
+    [document => { document.disclosure.contributor = { type: 'unknown' } }, 'disclosure-mismatch', true],
+    [document => { delete document.disclosure }, 'disclosure-mismatch', true],
   ]
   assert.equal((await checkRelease(mapping, header, releaseDocument('2026-03', 1))).release.version, 1)
-  for (const [change, code] of cases) {
+  // Any valid disclosure.contributor is accepted without pinning its value.
+  const fieldContributor = { type: 'field', field: 'mother-id' }
+  const fieldHeader = releaseHeader('2026-03', 1, { contributor: fieldContributor })
+  const fieldDoc = releaseDocument('2026-03', 1, { contributor: fieldContributor })
+  assert.equal((await checkRelease(mapping, fieldHeader, fieldDoc)).disclosure.contributor.type, 'field')
+  for (const [change, code, rehash] of cases) {
     const document = releaseDocument('2026-03', 1)
     change(document)
-    // Every refusal but a content mismatch is checked against a header that names the changed content.
-    const named = code === 'content-mismatch' ? header
-      : { ...header, contentDigest: 'sha256:' + createHash('sha256').update(canonicalJson(document)).digest('hex') }
+    const named = rehash
+      ? { ...header, contentDigest: 'sha256:' + createHash('sha256').update(canonicalJson(document)).digest('hex') }
+      : header
     await assert.rejects(checkRelease(mapping, named, document), refusedWith(code), code)
   }
   await assert.rejects(checkRelease(mapping, releaseHeader('2026-03', 1, { status: 'provisional' }), releaseDocument('2026-03', 1)),
@@ -125,13 +142,12 @@ test('a release that is not the header\'s pinned final version is refused', asyn
 
 test('unmapped keys, ambiguous unknowns, missing cells and collisions refuse the release', () => {
   const mapping = checkMapping(testMapping())
-  const sexes = { field: 'sex', vocabulary: 'sex', codes: ['female', 'male', '_T'] }
+  const sexes = { field: 'sex', vocabulary: 'sex', codes: ['female', 'male'] }
   const cases = [
     // A district the mapping does not know.
-    [{ dimensions: [{ field: 'district', vocabulary: 'district', codes: ['north', 'south', 'central', 'east', '_T'] }, sexes] }, 'unmapped-key'],
-    // A dimension the mapping does not grain.
-    [{ dimensions: [{ field: 'district', vocabulary: 'district', codes: ['north', 'south', 'central', '_T'] }, sexes,
-      { field: 'age-band', vocabulary: 'age-band', codes: ['infant', '_T'] }] }, 'unmapped-key'],
+    [{ dimensions: [{ field: 'district', vocabulary: 'district', codes: ['north', 'south', 'central', 'east'] }, sexes] }, 'unmapped-key'],
+    // A release that does not publish the mapped table.
+    [{ tables: [{ id: 'district', dimensions: ['district'], cells: [] }, { id: '_total', dimensions: [], cells: [] }] }, 'unmapped-key'],
     // Births of unknown district would vanish from every DHIS2 total.
     [{ unknown: { female: 5 } }, 'ambiguous-unknown'],
     [{ unknown: { female: 'suppressed' } }, 'ambiguous-unknown'],
@@ -147,11 +163,11 @@ test('unmapped keys, ambiguous unknowns, missing cells and collisions refuse the
   assert.equal(desiredValues(mapping, zero).size, 6)
   // A mapped cell that is absent is never read as zero.
   const missing = releaseDocument('2026-03', 1)
-  missing.cells = missing.cells.filter(cell => !(cell.dimensions.district === 'central' && cell.dimensions.sex === 'male'))
+  missing.tables[0].cells = missing.tables[0].cells.filter(cell => !(cell.dimensions.district === 'central' && cell.dimensions.sex === 'male'))
   assert.throws(() => desiredValues(mapping, missing), refusedWith('missing-cell'))
   // A detail combination with no category option combination is unmapped, not dropped.
   const partial = checkMapping(testMapping(change => {
-    delete change.measures.count.categoryOptionCombos.male
+    delete change.tables[0].categoryOptionCombos.male
     return change
   }))
   assert.throws(() => desiredValues(partial, releaseDocument('2026-03', 1)), refusedWith('unmapped-key'))
@@ -162,9 +178,9 @@ test('unmapped keys, ambiguous unknowns, missing cells and collisions refuse the
   assert.throws(() => desiredValues(bounded, releaseDocument('2026-03', 1)), refusedWith('too-many-values'))
 })
 
-test('a totals-only mapping delivers the sex total and no detail', () => {
+test('a coarser-table mapping delivers the district table and no sex detail', () => {
   const mapping = checkMapping(testMapping(change => {
-    change.measures.count.categoryOptionCombos = { _T: ids.total }
+    change.tables = [{ table: 'district', measure: 'count', dataElement: ids.element, categoryOptionCombos: { '': ids.total } }]
     return change
   }))
   const desired = desiredValues(mapping, releaseDocument('2026-03', 1))
@@ -172,22 +188,22 @@ test('a totals-only mapping delivers the sex total and no detail', () => {
   assert.ok([...desired.keys()].every(entry => entry.split('|')[3] === ids.total))
 })
 
-// The bytes BReg's own test pins for a count-only release document:
+// The bytes BReg's own test pins for a count-only v2 release document:
 // `the_canonical_bytes_of_a_count_only_document_are_pinned` in
-// crates/registry-breg/tests/statistics.rs. BReg appends the total code `_T` to
-// every dimension's codes, and `_U` before it when the field is optional.
-const bregReleaseBytes = '{"cells":[{"dimensions":{"region":"north"},"measure":"count","period":"2025-01","status":"rounded","value":5}],' +
-  '"dataset":{"definitionDigest":"definition-sha256","granularity":"month","id":"enrolments","measures":[{"id":"count","type":"count"}],"periodKind":"flow","population":"programme eq \'cash-transfer\'","unit":"household"},' +
-  '"dimensions":[{"codes":["north","_T"],"field":"region","vocabulary":"regions"}],' +
-  '"disclosure":{"method":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,"roundingRule":"nearest-multiple-halves-up","totals":"rounded-independently"},' +
+// crates/registry-breg/tests/statistics.rs.
+const bregReleaseBytes = '{"dataset":{"definitionDigest":"definition-sha256","granularity":"month","id":"enrolments","measures":[{"id":"count","type":"count"}],"periodKind":"flow","population":"programme eq \'cash-transfer\'","unitType":"household"},' +
+  '"dimensions":[{"codes":["north"],"field":"region","vocabulary":"regions"}],' +
+  '"disclosure":{"contributor":{"type":"each-record"},"method":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,"roundingRule":"nearest-multiple-halves-up","totals":"rounded-independently"},' +
+  '"format":"id.registrystack.org/formats/breg/statistics/v2",' +
   '"periods":[{"code":"2025-01","end":"2025-02-01","ended":true,"referenceDate":"2025-01-31","start":"2025-01-01"}],' +
-  '"release":{"computedAt":"2025-02-01T00:00:00Z","packageDigest":"package-sha256","period":"2025-01","snapshot":"opaque-snapshot","status":"final","version":7}}'
+  '"release":{"computedAt":"2025-02-01T00:00:00Z","packageDigest":"package-sha256","period":"2025-01","snapshot":"opaque-snapshot","status":"final","version":7},' +
+  '"tables":[{"cells":[{"dimensions":{"region":"north"},"measure":"count","period":"2025-01","status":"rounded","value":5}],"dimensions":["region"],"id":"region"}]}'
 
-test('a release document as BReg writes it maps, with its total code skipped', () => {
+test('a release document as BReg writes it maps from its published table', () => {
   const mapping = checkMapping(testMapping(change => {
-    change.grain = { orgUnit: 'region', categories: [], totalOnly: [] }
+    change.grain = { orgUnit: 'region' }
     change.orgUnits = { north: ids.north }
-    change.measures = { count: { dataElement: ids.element, categoryOptionCombos: { '': ids.female } } }
+    change.tables = [{ table: 'region', measure: 'count', dataElement: ids.element, categoryOptionCombos: { '': ids.female } }]
     return change
   }))
   const desired = desiredValues(mapping, JSON.parse(bregReleaseBytes))
@@ -203,6 +219,6 @@ test('a release document as BReg stores it is the content its header names', asy
   }
   const document = JSON.parse(bregReleaseBytes)
   assert.equal((await checkRelease(mapping, header, document)).release.version, 7)
-  document.cells[0].value = 10
+  document.tables[0].cells[0].value = 10
   await assert.rejects(checkRelease(mapping, header, document), refusedWith('content-mismatch'))
 })

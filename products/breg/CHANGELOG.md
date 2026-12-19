@@ -30,6 +30,28 @@
   above it, because an activation that times out stays in maintenance until
   the apply is retried. Fixes #3423.
 - Added: `bregctl check` reports an advisory finding (`breg.statistical-dataset.dimension-mutable-stored-field`) when a released statistical dataset uses a stored dimension field that can be overwritten on a mutable Record type, warning that a late publication or correction uses today's value instead of the value on the reference date.
+- BREAKING (`registry-breg-client`): `BRegStatisticalDatasetDescriptor` renames
+  `unit` to `unit_type`, adds `disclosure`, drops `_T` validation, and adds the
+  `list-release-definitions` operation. `BRegStatisticsRead` adds `table`,
+  `total_table` (`STATISTICS_TOTAL_TABLE = "_total"`), and `definition_digest`,
+  `statistics_releases` accepts optional `definition_digest`,
+  `statistics_release_definitions` reads stored release definitions, shorthand
+  reads refuse `Csv`, and `statistics.table-not-published` plus the `table` and
+  `definitionDigest` locations and new refusal codes are registered. Refs
+  #3372, #3373, #3374.
+- BREAKING (`registry-breg-client-node`): `statisticalDatasetDescriptors`
+  exposes `unitType`, `disclosure`, and `list-release-definitions`,
+  `StatisticsRead` adds `table` and `definitionDigest`, `STATISTICS_TOTAL_TABLE`
+  names `_total`, `statisticsReleases` accepts optional `definitionDigest`,
+  `statisticsReleaseDefinitions` lists stored release definitions, and shorthand
+  reads refuse `csv`. Refs #3372, #3373, #3374.
+- BREAKING (`registry-breg-client-py`): `statistical_dataset_descriptors`
+  exposes `unitType`, `disclosure`, and `list-release-definitions`,
+  `StatisticsRead` adds `table` and `definitionDigest`, `STATISTICS_TOTAL_TABLE`
+  names `_total`, `statistics_releases` accepts optional `definition_digest`,
+  `statistics_release_definitions` lists stored release definitions, and
+  shorthand reads refuse `"csv"`. Refs #3372, #3373, #3374.
+
 - Added: readers with `read-releases` can list up to 100 dataset definitions
   that have stored releases through
   `GET /v1/statistics/{dataset}/releases:definitions` and pass optional

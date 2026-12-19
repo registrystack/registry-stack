@@ -2028,7 +2028,7 @@ impl BaseRegistryClient {
         raw_value(py, &value.value, &value.metadata)
     }
 
-    #[pyo3(signature = (dataset, *, limit=None, cursor=None, access_profile=None))]
+    #[pyo3(signature = (dataset, *, limit=None, cursor=None, access_profile=None, definition_digest=None))]
     fn statistics_releases<'py>(
         &self,
         py: Python<'py>,
@@ -2036,6 +2036,7 @@ impl BaseRegistryClient {
         limit: Option<u16>,
         cursor: Option<&str>,
         access_profile: Option<&str>,
+        definition_digest: Option<&str>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let value = py
             .detach(|| {
@@ -2044,7 +2045,26 @@ impl BaseRegistryClient {
                     limit,
                     cursor,
                     access_profile,
+                    definition_digest,
                 ))
+            })
+            .map_err(|error| sdk_error(py, error))?;
+        raw_value(py, &value.value, &value.metadata)
+    }
+
+    #[pyo3(signature = (dataset, *, access_profile=None))]
+    fn statistics_release_definitions<'py>(
+        &self,
+        py: Python<'py>,
+        dataset: &str,
+        access_profile: Option<&str>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let value = py
+            .detach(|| {
+                self.runtime.block_on(
+                    self.inner
+                        .statistics_release_definitions(dataset, access_profile),
+                )
             })
             .map_err(|error| sdk_error(py, error))?;
         raw_value(py, &value.value, &value.metadata)
@@ -4039,6 +4059,10 @@ fn registry_breg_client(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(pyo3::wrap_pyfunction!(encode_ingestion_chunk, module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(verify_hook_delivery, module)?)?;
     module.add_function(pyo3::wrap_pyfunction!(event_record_view, module)?)?;
+    module.add(
+        "STATISTICS_TOTAL_TABLE",
+        breg_client_sdk::STATISTICS_TOTAL_TABLE,
+    )?;
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

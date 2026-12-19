@@ -93,8 +93,8 @@ export function checkTarget(mapping: Mapping, version: unknown, metadata: unknow
   if (!ids(dataSet.categoryCombo?.categoryOptionCombos).has(mapping.recipient.attributeOptionCombo)) {
     throw new PublishRefusal('target-attribute-option-combo', 'The attribute option combination is not the data set\'s.')
   }
-  for (const measure of Object.values(mapping.measures)) {
-    const member = dataSet.dataSetElements?.find(entry => entry.dataElement?.id === measure.dataElement)
+  for (const table of mapping.tables) {
+    const member = dataSet.dataSetElements?.find(entry => entry.dataElement?.id === table.dataElement)
     const element = member?.dataElement
     if (!member || !element) throw new PublishRefusal('target-data-element', 'A mapped data element is not in the data set.')
     if (typeof element.valueType !== 'string' || !integerTypes.has(element.valueType)) {
@@ -105,7 +105,7 @@ export function checkTarget(mapping: Mapping, version: unknown, metadata: unknow
     }
     if (element.aggregationType !== 'SUM') throw new PublishRefusal('target-aggregation', 'A mapped data element does not sum.')
     const combos = ids((member.categoryCombo ?? element.categoryCombo)?.categoryOptionCombos)
-    if (Object.values(measure.categoryOptionCombos).some(combo => !combos.has(combo))) {
+    if (Object.values(table.categoryOptionCombos).some(combo => !combos.has(combo))) {
       throw new PublishRefusal('target-category-option-combo', 'A mapped combination is not in the effective category combination.')
     }
   }
@@ -217,7 +217,7 @@ export class Dhis2Client {
     const data = await this.#read('/api/dataValueSets', query) as { dataValues?: unknown }
     const rows = data.dataValues ?? []
     if (!Array.isArray(rows)) throw new PublishRefusal('target-unavailable', 'DHIS2 sent an unreadable value set.')
-    const elements = new Set(Object.values(mapping.measures).map(measure => measure.dataElement))
+    const elements = new Set(mapping.tables.map(table => table.dataElement))
     const stored = new Map<string, StoredValue>()
     for (const row of rows as Record<string, unknown>[]) {
       const parts = [row.dataElement, row.period, row.orgUnit, row.categoryOptionCombo, row.attributeOptionCombo]

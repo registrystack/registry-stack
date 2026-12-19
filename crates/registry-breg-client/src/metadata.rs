@@ -1293,16 +1293,35 @@ pub struct BRegStatisticalDimensionDescriptor {
     pub codes: Vec<String>,
 }
 
+/// Who stands behind a statistical cell under `minimum-count-and-rounding`.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum BRegStatisticalContributor {
+    EachRecord,
+    Field { field: String },
+}
+
+/// Disclosure posture advertised in caller-filtered statistical dataset metadata.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
+#[serde(tag = "method", rename_all = "kebab-case")]
+pub enum BRegStatisticalDisclosure {
+    MinimumCountAndRounding {
+        contributor: BRegStatisticalContributor,
+    },
+    ExactPublicValues,
+}
+
 /// A caller-visible statistical dataset. Older servers can omit measures and display.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BRegStatisticalDatasetDescriptor {
     pub id: String,
-    pub unit: String,
+    pub unit_type: String,
     pub period_kind: String,
     pub granularity: String,
     pub first_period: String,
     pub dimensions: Vec<BRegStatisticalDimensionDescriptor>,
+    pub disclosure: BRegStatisticalDisclosure,
     pub definition_digest: String,
     pub operations: Vec<String>,
     pub measures: Option<Vec<BRegStatisticalMeasureDescriptor>>,
@@ -2853,7 +2872,7 @@ fn parse_statistical_datasets(
         if !ids.insert(id) {
             return Err(metadata_error(BRegMetadataErrorKind::DuplicateIdentifier));
         }
-        identifier(required(&mut dataset, "unit")?)?;
+        identifier(required(&mut dataset, "unitType")?)?;
         let kind = string(required(&mut dataset, "periodKind")?)?;
         if !matches!(kind.as_str(), "flow" | "stock") {
             vocabulary_is_supported = false;
@@ -2881,17 +2900,36 @@ fn parse_statistical_datasets(
             bounded_string(required(&mut dimension, "vocabulary")?)?;
             let codes = text_array(required(&mut dimension, "codes")?)?;
             ensure_unique(codes.iter().map(String::as_str))?;
-            if !codes.iter().any(|code| code == "_T") {
+            if codes.is_empty() {
                 return Err(metadata_error(BRegMetadataErrorKind::Shape));
             }
             if codes
                 .iter()
-                .any(|code| code.starts_with('_') && !matches!(code.as_str(), "_T" | "_U"))
+                .any(|code| code.starts_with('_') && code != "_U")
             {
                 vocabulary_is_supported = false;
             }
             finish(dimension)?;
         }
+        let mut disclosure = object(required(&mut dataset, "disclosure")?)?;
+        let method = string(required(&mut disclosure, "method")?)?;
+        match method.as_str() {
+            "minimum-count-and-rounding" => {
+                let mut contributor = object(required(&mut disclosure, "contributor")?)?;
+                let contributor_type = string(required(&mut contributor, "type")?)?;
+                match contributor_type.as_str() {
+                    "each-record" => {}
+                    "field" => {
+                        identifier(required(&mut contributor, "field")?)?;
+                    }
+                    _ => vocabulary_is_supported = false,
+                }
+                finish(contributor)?;
+            }
+            "exact-public-values" => {}
+            _ => vocabulary_is_supported = false,
+        }
+        finish(disclosure)?;
         let operations = identifier_array(required(&mut dataset, "operations")?)?;
         ensure_unique(operations.iter().map(String::as_str))?;
         if operations.is_empty() {
@@ -2903,6 +2941,7 @@ fn parse_statistical_datasets(
                 "read-live"
                     | "read-exact"
                     | "list-releases"
+                    | "list-release-definitions"
                     | "read-released-series"
                     | "read-latest-release"
                     | "read-release-version"

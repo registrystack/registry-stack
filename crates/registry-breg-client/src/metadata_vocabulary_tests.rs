@@ -13,15 +13,18 @@ fn metadata(vocabulary: &str) -> Value {
         "operations": [],
         "statisticalDatasets": [{
             "id": "item-counts",
-            "unit": "item",
+            "unitType": "item",
             "periodKind": "flow",
             "granularity": "month",
             "firstPeriod": "2025-01",
             "dimensions": [{
                 "field": "status",
                 "vocabulary": vocabulary,
-                "codes": ["active", "_T"]
+                "codes": ["active"]
             }],
+            "disclosure": {
+                "method": "exact-public-values"
+            },
             "definitionDigest": REVISION,
             "operations": ["read-live"]
         }],

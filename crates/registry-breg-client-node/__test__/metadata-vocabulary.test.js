@@ -18,9 +18,10 @@ function metadata(vocabulary) {
     id: 'fixture-registry', version: '1', revision, metadataVersion: '2',
     recordTypes: [], operations: [],
     statisticalDatasets: [{
-      id: 'item-counts', unit: 'item', periodKind: 'flow', granularity: 'month',
+      id: 'item-counts', unitType: 'item', periodKind: 'flow', granularity: 'month',
       firstPeriod: '2025-01', definitionDigest: revision, operations: ['read-live', 'read-exact'],
-      dimensions: [{ field: 'status', vocabulary, codes: ['active', '_T'] }],
+      disclosure: { method: 'exact-public-values' },
+      dimensions: [{ field: 'status', vocabulary, codes: ['active'] }],
     }],
     actions: [{
       id: 'update-status', apiName: 'updateStatus', revision,

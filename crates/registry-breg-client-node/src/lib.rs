@@ -2890,6 +2890,7 @@ impl BaseRegistryClient {
         limit: Option<u32>,
         cursor: Option<String>,
         access_profile: Option<String>,
+        definition_digest: Option<String>,
     ) -> Result<RawOutcome> {
         let limit = limit
             .map(|value| {
@@ -2903,7 +2904,21 @@ impl BaseRegistryClient {
                 limit,
                 cursor.as_deref(),
                 access_profile.as_deref(),
+                definition_digest.as_deref(),
             )
+            .await
+            .map(raw_value)
+            .map_err(client_error)
+    }
+
+    #[napi]
+    pub async fn statistics_release_definitions(
+        &self,
+        dataset: String,
+        access_profile: Option<String>,
+    ) -> Result<RawOutcome> {
+        self.inner
+            .statistics_release_definitions(&dataset, access_profile.as_deref())
             .await
             .map(raw_value)
             .map_err(client_error)

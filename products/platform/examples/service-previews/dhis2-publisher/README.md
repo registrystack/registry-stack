@@ -33,15 +33,16 @@ DHIS2 logic lives only in this example.
 | `source` | The dataset and the pinned `definitionDigest`. Copy the digest from a reviewed release header. The committed all-zero digest refuses every release until you do. |
 | `recipient` | The DHIS2 origin (https only), the pinned DHIS2 version, the data set, and the attribute option combination. |
 | `disclosure` | The disclosure rule that each release must state. |
-| `grain` | The dimension that maps to the organisation unit, the dimensions that form the category option combination, and the dimensions taken only as totals. |
-| `orgUnits`, `measures` | District code to organisation unit. Measure to aggregate data element. Dimension tuple to category option combination. |
+| `grain` | The dimension that maps to the organisation unit. |
+| `orgUnits`, `tables` | District code to organisation unit. Release table and measure to aggregate data element, with each remaining dimension tuple mapped to a category option combination. |
 | `removal` | Only the publisher's own values are deleted, and only while they are unchanged in DHIS2. |
 | `limits` | The most values one period can deliver in one import, up to 250. |
 
 The function refuses a mapping that maps two keys to one identifier. It also
-refuses one in which two combinations count the same detail, such as a total
-beside the detail it adds up. It never maps the district total, because DHIS2
-adds districts into their parent.
+refuses one that sends both a table and a coarser table (or two different
+tables) of the same measure to one data element, such as a total beside the
+detail it adds up. Every mapped table must include the organisation-unit
+dimension, because DHIS2 adds districts into their parent.
 
 ## Run it
 

@@ -127,17 +127,29 @@ fn parse(value: &Value) -> BRegMetadata {
 fn statistical_dataset() -> Value {
     json!({
         "id": "company-counts",
-        "unit": "company",
+        "unitType": "company",
         "periodKind": "flow",
         "granularity": "month",
         "firstPeriod": "2025-01",
         "dimensions": [{
             "field": "category",
             "vocabulary": "company-category",
-            "codes": ["Registered", "other", "_U", "_T"]
+            "codes": ["Registered", "other", "_U"]
         }],
+        "disclosure": {
+            "method": "minimum-count-and-rounding",
+            "contributor": { "type": "each-record" }
+        },
         "definitionDigest": REVISION,
-        "operations": ["read-live", "read-exact", "list-releases", "read-latest-release", "read-release-version", "read-released-series"]
+        "operations": [
+            "read-live",
+            "read-exact",
+            "list-releases",
+            "list-release-definitions",
+            "read-latest-release",
+            "read-release-version",
+            "read-released-series"
+        ]
     })
 }
 
@@ -160,6 +172,7 @@ fn runtime_v2_accepts_statistical_datasets_without_adding_entity_authority() {
     release_only["operations"] = json!([]);
     release_only["statisticalDatasets"][0]["operations"] = json!([
         "list-releases",
+        "list-release-definitions",
         "read-latest-release",
         "read-release-version",
         "read-released-series"
@@ -190,10 +203,21 @@ fn statistical_metadata_exposes_typed_measures_and_optional_display() {
     source["statisticalDatasets"] = json!([statistical_dataset()]);
     let legacy = parse(&source);
     let descriptor = &legacy.statistical_dataset_descriptors().unwrap()[0];
+    assert_eq!(descriptor.unit_type, "company");
+    assert_eq!(
+        descriptor.disclosure,
+        BRegStatisticalDisclosure::MinimumCountAndRounding {
+            contributor: BRegStatisticalContributor::EachRecord,
+        }
+    );
     assert!(descriptor.measures.is_none());
     assert!(descriptor.display.is_none());
 
     let dataset = &mut source["statisticalDatasets"][0];
+    dataset["disclosure"] = json!({
+        "method": "minimum-count-and-rounding",
+        "contributor": { "type": "field", "field": "owner" }
+    });
     dataset["display"] = json!({"description": "Registered companies"});
     dataset["measures"] = json!([
         {"id":"count","type":"count","display":{"label":"Companies"},"futureDetail":{"enabled":true}},
@@ -205,6 +229,14 @@ fn statistical_metadata_exposes_typed_measures_and_optional_display() {
     ]);
     let parsed = parse(&source);
     let descriptor = &parsed.statistical_dataset_descriptors().unwrap()[0];
+    assert_eq!(
+        descriptor.disclosure,
+        BRegStatisticalDisclosure::MinimumCountAndRounding {
+            contributor: BRegStatisticalContributor::Field {
+                field: "owner".to_owned(),
+            },
+        }
+    );
     assert_eq!(
         descriptor.display.as_ref().unwrap().description.as_deref(),
         Some("Registered companies")
@@ -222,6 +254,13 @@ fn statistical_metadata_exposes_typed_measures_and_optional_display() {
     assert_eq!(
         parsed.statistical_datasets(),
         Some(&source["statisticalDatasets"])
+    );
+
+    source["statisticalDatasets"][0]["disclosure"] = json!({"method": "exact-public-values"});
+    let exact = parse(&source);
+    assert_eq!(
+        exact.statistical_dataset_descriptors().unwrap()[0].disclosure,
+        BRegStatisticalDisclosure::ExactPublicValues
     );
 }
 
@@ -251,12 +290,50 @@ fn statistical_dataset_metadata_validates_known_domains_and_periods() {
                     json!({"reader": ["read-live"]});
             },
         ),
-        ("missing member", BRegMetadataErrorKind::Shape, |value| {
+        ("missing unitType", BRegMetadataErrorKind::Shape, |value| {
             value["statisticalDatasets"][0]
                 .as_object_mut()
                 .unwrap()
-                .remove("unit");
+                .remove("unitType");
         }),
+        (
+            "legacy unit without unitType",
+            BRegMetadataErrorKind::Shape,
+            |value| {
+                let obj = value["statisticalDatasets"][0].as_object_mut().unwrap();
+                obj.remove("unitType");
+                obj.insert("unit".to_owned(), json!("company"));
+            },
+        ),
+        (
+            "missing disclosure",
+            BRegMetadataErrorKind::Shape,
+            |value| {
+                value["statisticalDatasets"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("disclosure");
+            },
+        ),
+        (
+            "protected disclosure without contributor",
+            BRegMetadataErrorKind::Shape,
+            |value| {
+                value["statisticalDatasets"][0]["disclosure"] = json!({
+                    "method": "minimum-count-and-rounding"
+                });
+            },
+        ),
+        (
+            "field contributor without field",
+            BRegMetadataErrorKind::Shape,
+            |value| {
+                value["statisticalDatasets"][0]["disclosure"] = json!({
+                    "method": "minimum-count-and-rounding",
+                    "contributor": { "type": "field" }
+                });
+            },
+        ),
         (
             "duplicate dataset",
             BRegMetadataErrorKind::DuplicateIdentifier,
@@ -305,16 +382,13 @@ fn statistical_dataset_metadata_validates_known_domains_and_periods() {
             "duplicate code",
             BRegMetadataErrorKind::DuplicateIdentifier,
             |value| {
-                value["statisticalDatasets"][0]["dimensions"][0]["codes"] = json!(["_T", "_T"]);
+                value["statisticalDatasets"][0]["dimensions"][0]["codes"] =
+                    json!(["other", "other"]);
             },
         ),
-        (
-            "missing total code",
-            BRegMetadataErrorKind::Shape,
-            |value| {
-                value["statisticalDatasets"][0]["dimensions"][0]["codes"] = json!(["other"]);
-            },
-        ),
+        ("empty codes", BRegMetadataErrorKind::Shape, |value| {
+            value["statisticalDatasets"][0]["dimensions"][0]["codes"] = json!([]);
+        }),
         ("empty operations", BRegMetadataErrorKind::Shape, |value| {
             value["statisticalDatasets"][0]["operations"] = json!([]);
         }),
@@ -384,8 +458,20 @@ fn unsupported_statistical_vocabulary_omits_only_the_affected_dataset() {
         ("granularity", |dataset| {
             dataset["granularity"] = json!("week");
         }),
-        ("reserved dimension code", |dataset| {
-            dataset["dimensions"][0]["codes"] = json!(["_X", "_T"]);
+        ("reserved dimension code _X", |dataset| {
+            dataset["dimensions"][0]["codes"] = json!(["other", "_X"]);
+        }),
+        ("retired total code _T", |dataset| {
+            dataset["dimensions"][0]["codes"] = json!(["other", "_T"]);
+        }),
+        ("disclosure method", |dataset| {
+            dataset["disclosure"] = json!({"method": "future-disclosure"});
+        }),
+        ("contributor type", |dataset| {
+            dataset["disclosure"] = json!({
+                "method": "minimum-count-and-rounding",
+                "contributor": {"type": "future-contributor"}
+            });
         }),
         ("operation", |dataset| {
             dataset["operations"] = json!(["future-statistical-operation"]);
@@ -439,7 +525,7 @@ fn statistical_dataset_metadata_retains_duplicate_member_and_resource_bounds() {
         BRegMetadataErrorKind::DuplicateMember
     );
 
-    value["statisticalDatasets"][0]["dimensions"][0]["codes"] = json!(["x".repeat(65_537), "_T"]);
+    value["statisticalDatasets"][0]["dimensions"][0]["codes"] = json!(["x".repeat(65_537)]);
     assert_eq!(
         BRegMetadata::from_slice(&serde_json::to_vec(&value).unwrap())
             .unwrap_err()

@@ -29,6 +29,7 @@ import {
   RecordEnvelope,
   VerifiedHookDelivery,
   HookVerificationRefusalCode,
+  STATISTICS_TOTAL_TABLE,
   verifyHookDelivery,
 } from '..'
 
@@ -127,6 +128,8 @@ metadata.proposalActions[0].operations.push('apply')
 if (metadata.statisticalDatasets !== null) {
   const dataset = metadata.statisticalDatasets[0]
   dataset?.id.toUpperCase()
+  dataset?.unitType.toUpperCase()
+  dataset?.disclosure.method satisfies 'minimum-count-and-rounding' | 'exact-public-values'
   dataset?.periodKind satisfies 'flow' | 'stock'
   dataset?.granularity satisfies 'day' | 'month' | 'quarter' | 'year'
   dataset?.dimensions[0]?.codes[0]?.toUpperCase()
@@ -308,9 +311,12 @@ client.statisticsExact('population', '2025-01', '2025-03', 'reader', 'csv').then
 client.statisticsExact('population', '2025-01', '2025-03')
 // @ts-expect-error Both period bounds are required.
 client.statisticsExact('population', '2025-01')
+client.statisticsReleases('population', 50, null, 'reader', 'sha256:0000000000000000000000000000000000000000000000000000000000000000')
+client.statisticsReleaseDefinitions('population', 'reader')
 client.statisticsReleaseDryRun('population', '2025-01', 'provisional', 'publisher').then((raw) => raw.reprDigest?.toUpperCase())
-client.statisticsRead({ dataset: 'population', operation: 'read-live', dimension: { region: ['north', '_T'] } }, 'csv')
-client.statisticsBatchRead([{ dataset: 'population', operation: 'read-release-version', period: '2025-01', version: 2, measure: ['count'] }])
+client.statisticsRead({ dataset: 'population', operation: 'read-live', table: 'region', dimension: { region: ['north', '_U'] } }, 'csv')
+client.statisticsRead({ dataset: 'population', operation: 'read-latest-release', period: '2025-01', table: STATISTICS_TOTAL_TABLE, definitionDigest: 'sha256:0000000000000000000000000000000000000000000000000000000000000000' })
+client.statisticsBatchRead([{ dataset: 'population', operation: 'read-release-version', period: '2025-01', version: 2, table: STATISTICS_TOTAL_TABLE, measure: ['count'] }])
 // @ts-expect-error an operation outside the closed set is refused
 client.statisticsRead({ dataset: 'population', operation: 'read-everything' })
 // @ts-expect-error The dry run takes no idempotency key.

@@ -211,13 +211,25 @@ export type BRegStatisticalMeasureDescriptor = {
   | { readonly type: 'percentile'; readonly field: string; readonly percentile: number; readonly scale: number }
 )
 
+export type BRegStatisticalContributor =
+  | { readonly type: 'each-record' }
+  | { readonly type: 'field'; readonly field: string }
+
+export type BRegStatisticalDisclosure =
+  | {
+      readonly method: 'minimum-count-and-rounding'
+      readonly contributor: BRegStatisticalContributor
+    }
+  | { readonly method: 'exact-public-values' }
+
 export interface BRegStatisticalDatasetDescriptor {
   readonly id: string
-  readonly unit: string
+  readonly unitType: string
   readonly periodKind: 'flow' | 'stock'
   readonly granularity: 'day' | 'month' | 'quarter' | 'year'
   readonly firstPeriod: string
   readonly dimensions: ReadonlyArray<BRegStatisticalDimensionDescriptor>
+  readonly disclosure: BRegStatisticalDisclosure
   readonly measures?: ReadonlyArray<BRegStatisticalMeasureDescriptor>
   readonly display?: BRegStatisticalDisplay
   readonly definitionDigest: string
@@ -225,6 +237,7 @@ export interface BRegStatisticalDatasetDescriptor {
     | 'read-live'
     | 'read-exact'
     | 'list-releases'
+    | 'list-release-definitions'
     | 'read-released-series'
     | 'read-latest-release'
     | 'read-release-version'
@@ -361,6 +374,8 @@ export interface RawOutcome {
   reprDigest?: string
 }
 
+/** Reserved table id carrying the dataset's grand total (no dimensions). */
+export declare const STATISTICS_TOTAL_TABLE: '_total'
 export type StatisticsFormat = 'json' | 'csv'
 export type StatisticsReleaseStatus = 'provisional' | 'final'
 export type StatisticsReleaseSelection = 'any' | 'final'
@@ -370,19 +385,23 @@ export type StatisticsOperation =
   | 'read-released-series'
   | 'read-latest-release'
   | 'read-release-version'
-/** One statistics read with an optional cell selection, as a batch item carries it. */
+/** One statistics read with an optional table and cell selection, as a batch item carries it. */
 export interface StatisticsRead {
   dataset: string
   operation: StatisticsOperation
   accessProfile?: string | null
+  /** Read releases stored under an earlier definition digest (release operations only). */
+  definitionDigest?: string | null
   from?: string | null
   to?: string | null
   status?: 'final' | null
   period?: string | null
   version?: SafeInteger | null
+  /** Published table id (use STATISTICS_TOTAL_TABLE for '_total'); required for CSV and dimension selections. */
+  table?: string | null
   /** Measure ids to keep; 1 to 32. */
   measure?: string[]
-  /** Codes to keep per dimension field id; 1 to 32 each. */
+  /** Codes to keep per dimension field id; 1 to 32 each. Requires table and a dimension of that table. */
   dimension?: Record<string, string[]>
 }
 export type StatisticsWithdrawalReason =
@@ -1021,7 +1040,8 @@ export declare class BaseRegistryClient {
   eventRecordCreationRevision(recordRoute: string, recordId: string, accessProfile?: string | null, request?: ReadRequestOptions): Promise<string | null>
   statisticsLive(dataset: string, from?: string | null, to?: string | null, accessProfile?: string | null, format?: StatisticsFormat | null): Promise<RawOutcome>
   statisticsExact(dataset: string, from: string, to: string, accessProfile?: string | null, format?: StatisticsFormat | null): Promise<RawOutcome>
-  statisticsReleases(dataset: string, limit?: SafeInteger | null, cursor?: string | null, accessProfile?: string | null): Promise<RawOutcome>
+  statisticsReleases(dataset: string, limit?: SafeInteger | null, cursor?: string | null, accessProfile?: string | null, definitionDigest?: string | null): Promise<RawOutcome>
+  statisticsReleaseDefinitions(dataset: string, accessProfile?: string | null): Promise<RawOutcome>
   statisticsLatestRelease(dataset: string, period: string, selection: StatisticsReleaseSelection, accessProfile?: string | null, format?: StatisticsFormat | null): Promise<RawOutcome>
   statisticsReleaseVersion(dataset: string, period: string, version: SafeInteger, accessProfile?: string | null, format?: StatisticsFormat | null): Promise<RawOutcome>
   statisticsReleaseSeries(dataset: string, from: string, to: string, selection: StatisticsReleaseSelection, accessProfile?: string | null, format?: StatisticsFormat | null): Promise<RawOutcome>

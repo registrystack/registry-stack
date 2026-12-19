@@ -136,6 +136,7 @@
     - ['`statistical-dataset.release-refused`', '422', 'The period or lifecycle state is ineligible; `refusalCode` names a closed reason.']
     - ['`statistical-dataset.version-conflict`', '409', 'The active package changed or a fresher computation superseded this publication.']
     - ['`statistical-dataset.version-withdrawn`', '410', 'The directly requested version was withdrawn; `reasonCode` names the recorded reason.']
+    - ['`statistics.table-not-published`', '404', 'The statistical dataset does not publish the requested `table`.']
 - id: read-refusals
   title: Read refusals outside the caller's boundary
   columns: [Read, Answer]

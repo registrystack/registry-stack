@@ -18,24 +18,24 @@
     "roundingBase": 5
   },
   "grain": {
-    "orgUnit": "district",
-    "categories": ["sex"],
-    "totalOnly": []
+    "orgUnit": "district"
   },
   "orgUnits": {
     "north": "OuNorth0001",
     "south": "OuSouth0001",
     "central": "OuCentral01"
   },
-  "measures": {
-    "count": {
+  "tables": [
+    {
+      "table": "district.sex",
+      "measure": "count",
       "dataElement": "BrthLive001",
       "categoryOptionCombos": {
         "female": "CocFemale01",
         "male": "CocMale0001"
       }
     }
-  },
+  ],
   "removal": {
     "withdrawn": "delete-owned-unchanged",
     "newlySuppressed": "delete-owned-unchanged"

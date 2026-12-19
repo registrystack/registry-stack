@@ -26,12 +26,13 @@ def metadata(vocabulary: str) -> dict[str, object]:
         "id": "fixture-registry", "version": "1", "revision": REVISION,
         "metadataVersion": "2", "recordTypes": [], "operations": [],
         "statisticalDatasets": [{
-            "id": "item-counts", "unit": "item", "periodKind": "flow",
+            "id": "item-counts", "unitType": "item", "periodKind": "flow",
             "granularity": "month", "firstPeriod": "2025-01",
+            "disclosure": {"method": "exact-public-values"},
             "definitionDigest": REVISION, "operations": ["read-live", "read-exact"],
             "dimensions": [{
                 "field": "status", "vocabulary": vocabulary,
-                "codes": ["active", "_T"],
+                "codes": ["active"],
             }],
         }],
         "actions": [{

@@ -1,8 +1,9 @@
-from typing import Any, Literal, NotRequired, Sequence, TypedDict
+from typing import Any, Final, Literal, NotRequired, Sequence, TypedDict
 
 JsonScalar = str | int | float | bool | None
 JsonValue = JsonScalar | list["JsonValue"] | tuple["JsonValue", ...] | dict[str, "JsonValue"]
 RecordFormat = Literal["json", "json-ld"]
+STATISTICS_TOTAL_TABLE: Final[Literal["_total"]]
 StatisticsFormat = Literal["json", "csv"]
 StatisticsReleaseStatus = Literal["provisional", "final"]
 StatisticsReleaseSelection = Literal["any", "final"]
@@ -10,17 +11,19 @@ StatisticsOperation = Literal[
     "read-live", "read-exact", "read-released-series", "read-latest-release",
     "read-release-version",
 ]
-# One statistics read with an optional cell selection, keyed as the batch item
-# wire carries it (`from` is a keyword, hence the functional form).
+# One statistics read with an optional table and cell selection, keyed as the
+# batch item wire carries it (`from` is a keyword, hence the functional form).
 StatisticsRead = TypedDict("StatisticsRead", {
     "dataset": str,
     "operation": StatisticsOperation,
     "accessProfile": NotRequired[str | None],
+    "definitionDigest": NotRequired[str | None],
     "from": NotRequired[str | None],
     "to": NotRequired[str | None],
     "status": NotRequired[Literal["final"] | None],
     "period": NotRequired[str | None],
     "version": NotRequired[int | None],
+    "table": NotRequired[str | None],
     "measure": NotRequired[list[str]],
     "dimension": NotRequired[dict[str, list[str]]],
 })
@@ -129,13 +132,38 @@ BRegStatisticalMeasureDescriptor = (
     | _BRegStatisticalPercentile
 )
 
+class _BRegStatisticalContributorEachRecord(TypedDict):
+    type: Literal["each-record"]
+
+class _BRegStatisticalContributorField(TypedDict):
+    type: Literal["field"]
+    field: str
+
+BRegStatisticalContributor = (
+    _BRegStatisticalContributorEachRecord
+    | _BRegStatisticalContributorField
+)
+
+class _BRegStatisticalDisclosureProtected(TypedDict):
+    method: Literal["minimum-count-and-rounding"]
+    contributor: BRegStatisticalContributor
+
+class _BRegStatisticalDisclosureExact(TypedDict):
+    method: Literal["exact-public-values"]
+
+BRegStatisticalDisclosure = (
+    _BRegStatisticalDisclosureProtected
+    | _BRegStatisticalDisclosureExact
+)
+
 class BRegStatisticalDatasetDescriptor(TypedDict):
     id: str
-    unit: str
+    unitType: str
     periodKind: Literal["flow", "stock"]
     granularity: Literal["day", "month", "quarter", "year"]
     firstPeriod: str
     dimensions: Sequence[BRegStatisticalDimensionDescriptor]
+    disclosure: BRegStatisticalDisclosure
     measures: NotRequired[Sequence[BRegStatisticalMeasureDescriptor]]
     display: NotRequired[BRegStatisticalDisplay]
     definitionDigest: str
@@ -143,6 +171,7 @@ class BRegStatisticalDatasetDescriptor(TypedDict):
         "read-live",
         "read-exact",
         "list-releases",
+        "list-release-definitions",
         "read-released-series",
         "read-latest-release",
         "read-release-version",
@@ -650,6 +679,10 @@ class BaseRegistryClient:
     def statistics_releases(
         self, dataset: str, *, limit: int | None = None,
         cursor: str | None = None, access_profile: str | None = None,
+        definition_digest: str | None = None,
+    ) -> dict[str, Any]: ...
+    def statistics_release_definitions(
+        self, dataset: str, *, access_profile: str | None = None,
     ) -> dict[str, Any]: ...
     def statistics_latest_release(
         self, dataset: str, period: str, selection: StatisticsReleaseSelection,
