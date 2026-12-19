@@ -208,9 +208,6 @@ const ML_DSA_87_PARAMETERS: MlDsaParameters = MlDsaParameters {
 /// RFC 9964 section 4: an ML-DSA `priv` is the 32-byte FIPS 204 seed.
 const ML_DSA_SEED_BYTES: usize = 32;
 
-/// The largest signature any supported algorithm produces: ML-DSA-87.
-pub(crate) const MAX_SIGNATURE_BYTES: usize = ML_DSA_87_PARAMETERS.signature_bytes;
-
 /// Define a closed string vocabulary once for its Rust enum, parser labels,
 /// diagnostics, and schema consumers.
 macro_rules! define_string_roster {

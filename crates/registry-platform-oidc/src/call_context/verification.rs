@@ -23,7 +23,7 @@ use registry_platform_audit::{
 };
 use registry_platform_authcommon::FailedCheck;
 use registry_platform_config::{CallContextVerifierConfig, SecretResolver};
-use registry_platform_crypto::jws::{parse_compact_jws, JwsLimits};
+use registry_platform_crypto::jws::{parse_compact_jws_for, JwsLimits};
 use registry_platform_crypto::{constant_time_eq, parse_json_strict, PublicJwk, SigningAlgorithm};
 use reqwest::header::HeaderMap;
 use serde_json::Value;
@@ -669,7 +669,7 @@ impl CallContextVerifier {
         if token.is_empty() || token.bytes().any(|byte| byte.is_ascii_whitespace()) {
             return Err(CallContextVerificationError::MalformedToken);
         }
-        let jws = parse_compact_jws(token, &CALL_CONTEXT_JWS_LIMITS)
+        let jws = parse_compact_jws_for(token, &CALL_CONTEXT_JWS_LIMITS, &CALL_CONTEXT_ALGORITHMS)
             .map_err(|_| CallContextVerificationError::MalformedToken)?;
         let header = jws.header();
         if FORBIDDEN_HEADER_PARAMETERS
