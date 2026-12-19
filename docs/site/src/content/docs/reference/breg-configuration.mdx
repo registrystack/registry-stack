@@ -93,12 +93,13 @@ A service calls [`POST /v1/mandate-checks`](../mandate-checks/) to check whether
 
 ## Statistical dataset declarations
 
-Each `statisticalDatasets` entry aggregates one `recordType` across at most 12 dimensions (`breg.statistical-dataset.dimensions-exceeded`, and `period`, `measure`, `value`, and `status` are reserved: `breg.statistical-dataset.dimension-reserved`).
-See [Publish a statistical series](../../configure/breg-statistics/) for usage.
+Each `statisticalDatasets` entry aggregates one `recordType` across up to 12 dimensions (`breg.statistical-dataset.dimensions-exceeded`).
+The limit is 4 if the dataset uses `distinct-count` or `percentile`, releases a sum, or counts contributors by field in a release (`breg.statistical-dataset.non-additive-dimensions`).
+The names `period`, `measure`, `value` and `status` are reserved (`breg.statistical-dataset.dimension-reserved`).
+See [Declare a dataset](../../configure/breg-statistics/#declare-a-dataset) for the field rules.
 
 - **Measures:** omit `measures` for one default `count` measure, or declare a non-empty map (`measures-empty`, `measure-id-collision` on `-`/`_`, `measure-count-duplicate`, `measure-distinct-count-duplicate`) of `count`, `sum` (`int64`/`decimal`), `mean` (`field`, `scale` 0..38), `distinct-count` (`reference` field, non-additive), `ratio` (`numerator`/`denominator` from `count`/`distinct-count`/`sum` only, `scale`, rounded half away from zero: `ratio-operand`), or `percentile` (`field`, `percentile` 1..99, `scale`, Hyndman & Fan def. 2, non-additive).
   Fields must exist, be unencrypted (`field-unknown`, `field-encrypted`, `measure-field-type`), and be readable by every `read-live`, `publish`, and `exactReads` profile (`measure-field-not-readable`).
-  Non-additive measures (`distinct-count`, `percentile`) and released sums cap dimensions at 4 (`non-additive-dimensions`).
 - **Disclosure methods:**
   - `minimum-count-and-rounding`: requires `minimumCount >= 3`, `roundingBase >= 2` and `disclosure.contributor` (`{type: field, field}` readable `reference`, or `{type: each-record}`, with no default: `disclosure-contributor-missing`), and reports a finding when `roundingBase` exceeds twice `minimumCount`. Releases `count`, `distinct-count`, and `sum` only (`mean`, `ratio`, and `percentile` fail `measure-release-unsupported`, while sums under this method remain held for review with `sum-release-held`).
     Released sums also require `disclosure.dominancePercent` (1..100), non-negative `decimal` minimum (`sum-release-negative-values`), non-day granularity (`sum-release-day-granularity`), and at most one dataset releasing a sum of a field per unit (`sum-field-released-twice`). The definition digest includes every disclosure parameter except `dominancePercent`.

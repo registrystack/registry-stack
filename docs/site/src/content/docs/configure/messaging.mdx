@@ -1,6 +1,6 @@
 ---
 title: Author a Messaging package
-description: Add a French SMS to the Registry Messaging starter, preview it, and package the project with messagingctl so an operator can record the digest.
+description: Add a French SMS to the Registry Messaging starter, preview it, and package the project with rstack messaging so an operator can record the digest.
 status: draft
 owner: registry-docs
 source_repos:
@@ -13,12 +13,16 @@ standards_referenced:
 ---
 
 A Messaging package defines the providers, sender profiles, templates, and access profiles a deployment may send.
-Continue in the `tutorial-work` directory from [Send your first message](../../tutorials/first-messaging/) with `messagingctl` on `PATH` (no running service required).
+Continue from [Send your first message](../../tutorials/first-messaging/) in the directory that contains `tutorial-work`.
+You should see `tutorial-work/notices/messaging.yaml` from here. You can leave the service stopped.
+
+Check `rstack messaging --version` before continuing. These commands take the project directory as a positional argument and need 0.60 or later.
+For an earlier release, choose its documentation in the version picker or [update the managed installation](../run-a-project-with-rstack-dev/#add-a-component-or-upgrade).
 
 ## Check the project
 
 ```sh
-messagingctl check tutorial-work/notices
+rstack messaging check tutorial-work/notices
 ```
 
 `check` renders every locale's sample, prints SMS segment counts, and reports the package digest.
@@ -98,12 +102,12 @@ JINJA
 ```
 
 ```sh
-messagingctl preview --locale fr --data "$sms/sample.json" \
+rstack messaging preview --locale fr --data "$sms/sample.json" \
   appointment-reminder-sms 1 tutorial-work/notices
 ```
 
 ```sh
-messagingctl check tutorial-work/notices
+rstack messaging check tutorial-work/notices
 ```
 
 Template rules:
@@ -152,15 +156,15 @@ Return `maybe-sent` whenever the provider may have accepted the message so `onUn
 Write the sealed package into a new directory (`SHA256SUMS`, no runtime config or secrets) and verify it as an operator:
 
 ```sh
-messagingctl package tutorial-work/notices --output tutorial-work/notices-package
+rstack messaging package tutorial-work/notices --output tutorial-work/notices-package
 ```
 
 ```sh
-messagingctl check --package tutorial-work/notices-package
+rstack messaging check --package tutorial-work/notices-package
 ```
 
 To validate the project and report the same digest without writing a directory, run
-`messagingctl package tutorial-work/notices --dry-run` instead of passing `--output`
+`rstack messaging package tutorial-work/notices --dry-run` instead of passing `--output`
 (`--output` and `--dry-run` are mutually exclusive).
 
 Hand the package directory and printed digest to the operator.

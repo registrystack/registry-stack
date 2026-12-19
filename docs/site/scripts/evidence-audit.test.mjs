@@ -44,6 +44,14 @@ test('every Evidence audit schema the page names is a string literal in audit.rs
   }
 });
 
+test('operators can identify both status changes and reconciliation runs in the audit log', () => {
+  for (const name of ['STATUS_AUDIT_SCHEMA', 'STATUS_RUN_AUDIT_SCHEMA']) {
+    const schema = source.match(new RegExp(`pub const ${name}: &str =\\s*"([^"]+)"`))?.[1];
+    assert.ok(schema, name);
+    assert.ok(page.includes('`' + schema + '`'), `missing ${schema} in the audit guide`);
+  }
+});
+
 test('every record phase and decision in the Record phase table is an audit.rs enum value', () => {
   const tokens = recordPhaseTokens();
   assert.ok(tokens.length > 0, 'the Record phase table should name phases and decisions');

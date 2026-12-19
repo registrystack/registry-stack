@@ -184,11 +184,25 @@ A credential from a requirement that declares `credentialStatus` carries a statu
 - **What the ledger keeps**: keyed pseudonyms of the subject's selector values and of the holder key thumbprint, the status, revisions and times. It keeps no selector value, record identifier or raw thumbprint, and the status audit records name entries only by a keyed reference. A test searches every ledger row, the audit journal and the logs of an issuing journey for those values and finds none.
 - **The status database is a new dependency**: whoever can write the `evidence_status` schema can change any credential's status. Evidence grants the runtime login only that schema's tables at startup, so keep the migration login for startup alone and restrict access to the database as you restrict the audit journal.
 - **Hook publisher keys**: `POST /status/v1/source-changes` exists only when `credentialStatus.hookSources` lists a publisher. A delivery must verify under that publisher's HMAC key within the freshness window, and must name that publisher as its source. During a rotation, `previousHmacSha256KeyRef` is accepted beside the current key. A refused delivery answers 401 without a `WWW-Authenticate` challenge, because a publisher authenticates by signature, never by a bearer token.
-- **Who may end access**: automation may pause access and only a person makes it permanent, and another system can end access here and never grant it. A hook revokes only for a source value the mapping names `revoked`, because that is one signed change in which the source recorded the decision. A tombstone only suspends, and no hook or reconciliation run reinstates.
+- **Who can change a status**. An operator can suspend or revoke a credential.
+  A signed source change mapped to `revoked` can revoke even a suspended credential.
+  A tombstone or a reconciliation run can only suspend.
+  Only an operator can [lift a suspension](../../operate/evidence-credential-status/#change-a-status-as-an-operator).
+  Revocation is final.
 - **Operator and case references**: the `evidence credential-status` commands take a stated `--operator-reference` and `--case-reference`, and the ledger and audit keep only keyed references of both. The identity is stated, not verified, so access to these commands is access to the runtime file, its secrets and the status database login. Restrict all three to the people allowed to change status.
-- **Long-lived credentials and key compromise**: an answer may be valid for up to ten years only when its requirement declares `credentialStatus`. Anything valid for more than one year must be withdrawable. A retired signing key stays published for as long as an answer it signed can be valid, so up to ten years. The same key signs the credentials and the status lists. Whoever holds a compromised key can sign a list that marks a withdrawn credential valid, as well as new credentials. Once the key is in the revoked set and verifiers add it to their revoked key IDs, every credential and list it signed fails verification. Reissue the credentials that are still needed under the new key.
+- **Long-lived credentials**. An answer can be valid for up to ten years.
+  Above one year without `credentialStatus`, `evidencectl check` warns and still passes.
+  [Enable status](../../reference/evidence-configuration/#credential-status) before issuance if you need to withdraw an individual credential before it expires.
+- **Signing key compromise**. Normally you keep the public key available while any answer it signed can still be valid.
+  The same key signs credentials and status lists.
+  A compromised key can sign new credentials or a list that marks a withdrawn credential valid.
+  When verifiers reject the key ID, every credential and list it signed fails verification.
+  Reissue credentials that are still needed under the replacement key.
 
 {/* Evidence: products/evidence/contracts/status-list-profile.yaml;
+    crates/registry-evidence/src/config.rs, validity_past_one_year_without_credential_status_is_accepted;
+    crates/registry-evidencectl/tests/credential_status_check.rs;
+    crates/registry-evidence/src/status/transition.rs;
     products/evidence/contracts/sd-jwt-vc-profile-v2.yaml;
     products/evidence/contracts/security-invariant-matrix.yaml, credential_status_reference_placement,
     credential_status_unavailable_never_valid, status_list_token_refusals, status_list_fetch_bounds;
@@ -211,7 +225,10 @@ A credential from a requirement that declares `credentialStatus` carries a statu
 
 ## Limits a deployment accepts
 
-- **No assertion revocation or presentation status check**: signed JWS assertions, and SD-JWT VC credentials from a requirement without `credentialStatus`, verify until `validUntil` while their public key remains published. Holder-presented wallet sources require `status: not-checked` (revoked third-party credentials are undetected), accept `dc+sd-jwt` only (no mdoc), and have no reviewed device-run wallet receipt yet ([wallet interoperability](../../configure/evidence-oid4vp/#check-wallet-interoperability)).
+- **Answers without status**. Evidence cannot withdraw an individual signed JWS assertion or an SD-JWT VC issued without `credentialStatus`.
+  It can still verify until `validUntil` while its signing key remains trusted.
+- **Wallet credentials used as a source**. Evidence requires `status: not-checked` here, so it cannot detect a revoked third-party credential.
+  This flow accepts only `dc+sd-jwt` and has no reviewed device-run wallet receipt yet ([wallet interoperability](../../configure/evidence-oid4vp/#check-wallet-interoperability)).
 - **Cross-device relay and plain wallet errors**: `possession` proves only issuer-signed presentation into the session, not presenter identity. Use `attribute-match` for constant-time claim-vs-selector binding (enforced by Evidence's verifier, catching lying scripts via `require_channel_facts` -> `422` + `channel-mismatch` audit). Unencrypted OpenID4VP error replies echoing `state` can abort a session if the QR/link leaks (keep invocations private and rate-limit `/v1/responses/`). Run one relying party per Evidence wallet deployment (Evidence checks session creator principal, not relying-party intent).
 - **Unsigned output and disclosure families**: unsigned envelopes are refused by the strict verifier. `disclosureGuard` families are operator attestations, not semantic classifiers.
 - **Per-process limits and bearer tokens**: rate and failed-selector budgets are per-process in memory (enforce per-client quotas at the gateway). Bearer tokens carry no PoP (`cnf` refused). One deployment shares one issuer claim map (separate mutually distrustful issuers). Overlapping authority paths are detected as request-time denials, not startup errors.

@@ -57,7 +57,9 @@ For a DPO or privacy reviewer, the absences matter as much as the controls (see 
 - **Per-product retained-detail erasure only**: Evidence never erases source records. BReg erases retained history (`bregctl history erase --apply`), Proposal detail (`bregctl proposal-retention erase --apply`), and expired Evidence responses (`bregctl evidence-retention erase-expired --apply`), previewing without `--apply` and leaving live records and audit journals intact ([Retain, erase, and audit](../../operate/breg-retention/)). Casework, Messaging, and Document Store erase expired review data, message payloads/records, and removed document bytes under their own schedules.
 - **Rectification is a normal change**: BReg patches mutable Record types, runs Actions/Proposals, or appends `corrects`/`supersedes` event records.
 - **Opt-in subject access logs**: BReg Record types can enable `accessLog` so subjects see who read their Record, when, and why ([Give subjects a log of reads](../../operate/breg-access-log/)).
-- **No assertion revocation, cross-authority federation, or aggregate privacy budget**: Evidence assertions stay valid until expiry, and statistical datasets have no cumulative privacy budget.
+- **Withdrawal**. Evidence can suspend or revoke individual SD-JWT VC credentials issued with [status](../../security/evidence/#credential-status).
+  Signed JWS assertions and credentials without status can still verify until expiry.
+- **Other limits**. Registry Stack provides no cross-authority federation or cumulative privacy budget for statistical datasets.
 
 {/* Evidence: crates/registry-bregctl/src/lib.rs, HistoryCommand::Erase, ProposalRetentionCommand::Erase, EvidenceRetentionCommand::EraseExpired;
     crates/registry-casework/src/review/maintenance.rs, erase_expired_reviews_at;

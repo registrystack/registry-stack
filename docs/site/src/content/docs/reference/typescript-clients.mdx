@@ -28,14 +28,16 @@ Each generated module exports one `Client` class and its types (no factory) buil
 
 Construct Discovery, Evidence OpenID4VP, and Render clients with a `Transport` for their own origin.
 For shared services, use the generated factories under [Construct a client](#construct-a-client).
-Functions that only verify webhooks can import `webhook.ts` alone instead of the full bundle.
+Functions that only verify webhooks can import `@registrystack/client/webhook`.
 
 {/* Evidence: clients/typescript/generate-all.ts; clients/typescript/browser.ts;
     clients/typescript/tests/service.test.ts. */}
 
 ## Generate a client for your BReg projects
 
-Install `@registrystack/client` with Node.js 24 and run `registry-generate` with `bregctl` on `PATH` (or set `RSTACK_BREGCTL_BIN`):
+Use Node.js 24 and put `bregctl` from the matching release on `PATH` (or set `RSTACK_BREGCTL_BIN`).
+The example uses two projects, a facility register and a directory of contacts.
+Replace their paths and author profiles with yours.
 
 ```sh test-skip="requires an npm release and local BReg projects"
 npm install @registrystack/client
@@ -74,20 +76,25 @@ party uses the Rust client or sets the headers over HTTP.
 
 ## Construct a client
 
-Each generated service file exports two factories.
-All registers (`registry.<member>`) and products (`registry.<product>`) share one transport, base URL, and timeout policy.
+Import the factory you need from a file beside the generated `src/service.ts`.
+All registers and products on that client share one transport, base URL and timeout policy.
+
+On a browser page behind Registry Session, the browser sends its session cookie.
 
 ```ts
-// Browser page behind Registry Session (no token)
-import { createRegistryClient } from './generated/services/breg-facility-documents-casework-evidence.ts'
-const pageClient = createRegistryClient({ baseUrl: '/registry' })
+import { createRegistryClient } from './service.ts'
 
-// Server, function, or script (requires token function)
-import { createRegistryServerClient } from './generated/services/breg-facility-documents-casework-evidence.ts'
-const serverClient = createRegistryServerClient({
-  baseUrl: 'https://registry.example.org',
-  token: () => session.currentAccessToken(),
-})
+const pageClient = createRegistryClient({ baseUrl: '/registry' })
+```
+
+On a server, pass a function that supplies a current bearer token for the service.
+
+```ts
+import { createRegistryServerClient } from './service.ts'
+
+export function serverClient(token: () => Promise<string>) {
+  return createRegistryServerClient({ baseUrl: 'https://registry.example.org', token })
+}
 ```
 
 | Setting | `createRegistryClient` (page) | `createRegistryServerClient` (server) |
@@ -281,10 +288,12 @@ Generated `…Page` methods on read operations work with `pages` (async generato
 Both cap at 100 pages by default (configurable as the second argument) and throw `RangeError` on a repeated cursor or exceeded cap.
 A failed `next()` keeps the walk at the same cursor without counting toward the cap, so a "Next" button can retry safely.
 
-```ts
-import { allPages, pages } from './browser.ts'
+For the directory of contacts, use the [page client you constructed](#construct-a-client).
 
-const contacts = await allPages(cursor => client.records_contact_listPage({
+```ts
+import { allPages } from '@registrystack/client'
+
+const contacts = await allPages(cursor => pageClient.directory.records_contact_listPage({
   query: { accessProfile: 'directory-editor', limit: 25 },
 }, cursor))
 ```
@@ -328,7 +337,7 @@ When passing `cursor` for the next page, omit `where`, `orderBy`, `select`, `cou
 
 ## Verify a signed delivery
 
-Import `verifyRequest` or `verifyDelivery` from `webhook.ts` to verify Standard Webhooks deliveries in edge functions.
+Import `verifyRequest` or `verifyDelivery` from `@registrystack/client/webhook` to verify Standard Webhooks deliveries in edge functions.
 In a service function, declare a [webhook caller](../../configure/run-a-project-with-rstack-dev/#receive-a-webhook) instead. Session verifies each delivery before the function runs, and the function never holds the key.
 `verifyRequest` checks headers before reading the body stream once (1 MiB cap, never clone the request).
 `verifyDelivery(headers, body, options)` verifies raw header pairs and body bytes directly.
@@ -341,7 +350,7 @@ In a service function, declare a [webhook caller](../../configure/run-a-project-
 | `now` | Optional clock function returning Unix seconds |
 
 ```ts
-import { DeliveryError, verifyRequest } from './webhook.ts'
+import { DeliveryError, verifyRequest } from '@registrystack/client/webhook'
 
 const currentKey = new TextEncoder().encode(Deno.env.get('REGISTRY_WEBHOOK_KEY') ?? '')
 if (currentKey.length < 32 || currentKey.length > 64) {

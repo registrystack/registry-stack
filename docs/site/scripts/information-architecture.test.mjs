@@ -1196,6 +1196,11 @@ test('retired pages take web and Markdown readers to a live task in the selected
     '\nreturn foldedPageRedirects((path) => "/dev" + path);')();
   assert.ok(configSource.includes('...foldedPageRedirects(internalRedirect)'));
   const consolidated = {
+    'reference/bregctl-dev': 'configure/run-a-project-with-rstack-dev/',
+    'tutorials/verify-a-registered-parent-with-opencrvs': 'tutorials/connect-an-institution-source/#what-evidence-needs-from-your-api',
+    'tutorials/issue-a-birth-certificate-vc-from-opencrvs': 'tutorials/connect-an-institution-source/#what-evidence-needs-from-your-api',
+    'tutorials/issue-immunization-evidence-from-dhis2': 'tutorials/connect-an-institution-source/#what-evidence-needs-from-your-api',
+    'explanation/evidence-deployment-patterns': 'operate/evidence-audit/#production-configuration-decisions',
     'operate/advanced': 'operate/',
     'configure/casework-directory': 'operate/casework/#establish-directory-authority',
     'reference/apis': 'reference/#product-apis',

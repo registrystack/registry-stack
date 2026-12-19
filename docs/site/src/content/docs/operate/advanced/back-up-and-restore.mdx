@@ -11,14 +11,15 @@ locale: en
 standards_referenced: []
 ---
 
-Use this runbook when you operate Base Registry Engine (BReg), Registry Casework, Evidence, or
-Registry Messaging and need a recovery plan. Each product restores differently: BReg restores a
-database and then proves it is the one instance serving the registry, Casework returns to its database backup point
-and stays isolated while you reconcile later producer and source effects, and Evidence holds no database at all. Messaging
-restores a database whose dispatch state must be reconciled with sends and receipts the provider
-already holds. The procedures below link each product's own guide for the details and state what a
-restore does not bring back. Source reads cannot reconstruct lost Casework reviews or decisions.
-The maintained logical-restore checks exercise backup-point state and independent audit continuity.
+Keep a restored service isolated until you know which work happened after the backup.
+What you need to check depends on the service.
+
+- Prove that only one Base Registry Engine (BReg) instance serves the registry.
+- Reconcile Registry Casework decisions with the producer and source systems.
+  Reading the source again cannot reconstruct lost reviews or decisions.
+- If Registry Evidence publishes credential status lists, recover the latest suspensions and
+  revocations before a verifier can read a list.
+- Compare Registry Messaging's queue with the sends and receipts the provider already holds.
 
 ## Know what a database backup leaves out
 
@@ -88,7 +89,13 @@ up these alongside every database backup, on the same schedule:
 
 ### Evidence state
 
-- The governed bundle, the runtime file, and the public JWK files.
+- The governed bundle, runtime file, public JWK files and, for an activated deployment, the
+  authority store under `authority.root` and the packages it references.
+- If you enable [credential status](../../../reference/evidence-configuration/#credential-status),
+  back up the PostgreSQL ledger in `credentialStatus.database` (the `evidence_status` schema).
+  Keep the transaction logs you need to recover through the last committed change.
+  Preserve the current and retained versions of both `pseudonymKeys` and `holderDigestKeys`
+  in your key backup.
 - The Transit signing key, which Transit keeps. Escrow it through your Transit backup; a local
   JWK signer is for local assurance only.
 - The audit master and subject-binding secrets, including every previous audit master whose
@@ -363,23 +370,47 @@ Prove archive continuity by retaining the old path through its final entry and t
 
 ## Restore Evidence
 
-Evidence keeps no application database, so a restore is a redeploy. Install the same release,
-bundle, runtime file, public JWK files, and secrets, then check them before serving:
+Stop issuance, status changes and reconciliation, and keep public traffic off the recovery host.
+Install the same release and restore the [Evidence state](#evidence-state) for that target.
+Keep the same issuer (`service.providerId`) and public list URLs.
+
+If the deployment has never used credential status, there is no Evidence database to restore.
+Otherwise recover the PostgreSQL ledger through the last committed change **before starting Evidence**.
+Include source observations even if you have yet to issue your first credential.
+An empty or older ledger can make a revoked credential appear valid.
+Reading the source again cannot recreate the list and index assigned to each credential.
+If you cannot account for the missing interval, keep the service isolated.
+
+Check the runtime and its dependencies.
 
 ```sh
 evidence check --runtime-config /etc/evidence/runtime.yaml --require-runtime-dependencies
 ```
 
-Rate limits and caches start empty. Restore audit history into your archive, never into the live
-audit directory. When `evidence-oid4vci` delivers credentials, start it after Evidence is ready:
-its offers live in memory, so a restart invalidates every outstanding offer and wallets must ask
-for a fresh one. Preserve and resume the adapter's separate audit journal and hash key. The audit
-survives restart; the exchange state does not, so an outstanding exchange can remain recorded as
-attempted or unfinished without becoming valid after recovery. See
-[Serve](../../../configure/evidence-oid4vci/#serve).
+Start Evidence in isolation.
+Rate limits and caches start empty.
+Restore audit history into your archive, never into the live audit directory.
 
-{/* Evidence: products/evidence/OPERATOR-CONTRACT.md, "no application database" and the audit
-    restore rule; crates/registry-evidence/src/main.rs, check subcommand;
+Resume [reconciliation](../../evidence-credential-status/) for each requirement that uses source changes.
+If you have issued credentials with status, [check the published lists](../../../configure/verify-an-evidence-answer/#check-a-credentials-status)
+before reopening traffic.
+Use a version 2 verification policy.
+For known suspended and revoked credentials, confirm each original index has the expected
+value on a fresh, signed list.
+A refusal because the list is unavailable does not prove the recovery worked.
+
+If you use `evidence-oid4vci`, [start it](../../../configure/evidence-oid4vci/#serve) after Evidence is ready.
+Preserve its separate audit journal and hash key.
+Offers live in memory, so wallets must request fresh ones after a restart.
+An attempted or unfinished exchange can remain in the audit journal even though the offer has expired.
+
+{/* Evidence: products/evidence/OPERATOR-CONTRACT.md, Supported deployment and audit restore;
+    products/evidence/contracts/runtime.schema.yaml, credentialStatus;
+    crates/registry-evidence/src/runtime.rs, open_credential_status;
+    crates/registry-evidence/src/status/ledger.rs, ListPolicy;
+    crates/registry-evidence/src/status/issuance.rs;
+    crates/registry-evidence/src/authority.rs, STATE_FILE;
+    crates/registry-evidence/src/main.rs, check subcommand;
     crates/registry-evidence-oid4vci/src/store.rs, module docs. */}
 
 ## Restore Registry Messaging
@@ -438,8 +469,9 @@ callback registrations. Keep the drill and its sinks unable to reach real provid
 or production systems. Test credentials alone do not prevent delivery to a real recipient.
 :::
 
-1. Restore the latest BReg and Casework backups onto drill hosts, and redeploy Evidence, using only
-   what your backup store and secret escrow hold. A secret you have to fetch from a production host
+1. Restore the latest BReg and Casework backups and [restore Evidence](#restore-evidence) on drill
+   hosts using only what your backup store and secret escrow hold.
+   A secret you have to fetch from a production host
    is a gap in the backup set. When Messaging runs, restore its dump into a fresh drill database,
    keep `messaging` stopped, and follow [Restore Registry Messaging](#restore-registry-messaging)
    with the backed-up `messagingctl`. Compare the lost window with the archived audit and provider
@@ -453,6 +485,8 @@ or production systems. Test credentials alone do not prevent delivery to a real 
 4. Read a known record through BReg, a known review task through Casework, and a synthetic assertion
    through Evidence. Read one encrypted field, when the project encrypts one, to prove the
    field-encryption key restored.
+   For credential status, suspend one test credential and revoke another after taking the base backup.
+   Check both entries on the restored lists.
 5. For Messaging, keep the restored runtime stopped until reconciliation succeeds. For an upgrade
    rehearsal, first make the project and runtime-file changes the target release's notes list on
    the drill copy, and build the package again with the target release's `messagingctl package`

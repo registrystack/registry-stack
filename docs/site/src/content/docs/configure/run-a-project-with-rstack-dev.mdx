@@ -17,6 +17,13 @@ import ConfigurationFormatChecks from '../../../components/ConfigurationFormatCh
 
 Run one product locally with test data. `rstack dev` starts the services your project declares and runs its startup checks.
 
+In v0.49.0, `rstack dev` replaced `bregctl dev`.
+Replace `dev-clients.yaml` with a [development plan in `dev.yaml`](#write-the-development-plan).
+Move your test people and bindings into the plan and keep deployment settings in the project's runtime file.
+
+{/* Evidence: release/notes/v0.49.0.md; products/breg/CHANGELOG.md;
+    products/platform/generated/dev/dev.v1alpha1.schema.json. */}
+
 ## Run one product on its own
 
 To try Base Registry Engine (BReg), [install rstack with the BReg component](#install-or-update-rstack) and start Docker.
@@ -315,7 +322,7 @@ Use a least-privilege role with `LOGIN CREATEROLE CREATEDB` (spatial projects ne
 - Private-network plaintext: on an operator-isolated Compose or private development network with synthetic data only, pass `?transport=private-network-plaintext` and leave `RSTACK_DEV_DATABASE_CA` unset. Never use plaintext on shared, hosted, or routed CI networks.
 
 Wait for PostgreSQL to become healthy before `rstack dev start`, and keep it reachable until `rstack dev stop` drops the run's databases and roles.
-Pass the same cluster URL to `stop --recover`.
+Keep the same administrator URL available for [run recovery](#recover-a-run).
 Recovery checks PostgreSQL's cluster identifier before dropping anything.
 
 {/* Evidence: crates/registry-rstack-dev/src/lib.rs has_postgres_connections;
@@ -440,7 +447,9 @@ Before any product starts, `rstack dev` checks each statistics route against `br
 The dataset must be one the BReg project publishes, and the actor's BReg access profile must hold the grant the operation needs: `read-live` for `:live`, `read-exact` for `:exact`, and `read-releases` for the release reads.
 Otherwise the run is refused at `/preview/actors/<actor>/breg/get` with a message naming the dataset and the missing grant, for example `Preview actor analyst reads statistical dataset births with the read-exact grant, but its BReg access profile births-analyst does not hold it.`
 A route that publishes or withdraws a release is refused, because a preview page only reads statistics.
-Any other statistics route under a method other than `get` is refused with `BReg serves no <METHOD> /v1/statistics/<path>.`, because BReg serves statistics reads only with GET.
+Put each of these single-dataset preview routes under `get`.
+For any other method the preview reports `BReg serves no <METHOD> /v1/statistics/<path>.`
+The [batch read API](../breg-statistics/#select-cells-and-read-several-datasets) uses a separate route, `POST /v1/statistics:batch-read`.
 The gateway still pins the actor's access profile and refuses a request that names another.
 
 The gateway reads a product answer of up to 8 MiB, the largest statistical document BReg serves, and answers a larger one with `502`.
@@ -456,6 +465,7 @@ A [public function](#serve-a-public-search) cannot read statistics.
 {/* Evidence: crates/registry-rstack-dev/src/preview.rs valid_path, route_matches, period_code, check_statistics_routes, statistics_routes_need_a_published_dataset_and_the_actors_read_grant;
     crates/registry-rstack-dev/src/explain.rs statistical_readers;
     crates/registry-breg/src/statistics.rs parse_period_bounds;
+    crates/registry-breg/src/api/statistics.rs BATCH_READ_PATH;
     crates/registry-breg/src/compiler.rs MAX_STATISTICAL_RELEASE_DOCUMENT_BYTES;
     clients/typescript/preview/gateway.mjs compilePaths, isPeriod, maxProductAnswerSize;
     clients/typescript/preview/tests/statistics.test.mjs;
@@ -892,13 +902,19 @@ Recovery can drop the run's databases and roles, remove its containers and delet
 Use the command from the failure report only after confirming the run and its PostgreSQL cluster.
 :::
 
+For a managed run, make sure Docker is available and omit the database URL.
+For [your own PostgreSQL server](#use-a-postgresql-server-you-run), check `<run-id>/postgres-identity.json` under the [run state directory](#run-isolation).
+If it contains `null`, provisioning never began and recovery needs no URL.
+Otherwise, use `system_identifier` and `database` to identify the original cluster and maintenance database.
+Set `RSTACK_DEV_DATABASE_URL` to the administrator URL you used at startup. Keep the URL out of command arguments.
+Recovery checks both values against the server before dropping any databases or roles.
+If either differs, check the startup settings before trying again.
+
 ```sh test-skip="needs a run that lost its supervisor"
 rstack dev stop RUN_ID --recover
 ```
 
-Managed runs need Docker for recovery. Omit the database URL.
-For your own PostgreSQL server, point `RSTACK_DEV_DATABASE_URL` (or `--database-url`) at the original cluster and maintenance database.
-Recovery verifies the cluster identifier and waits for process guards to finish.
+Recovery waits for process guards to finish.
 If a managed container is already gone, recovery lists remaining rehearsal objects under `recovered.notDropped`.
 
 An abrupt machine reboot can stop a process guard before it writes its cleanup receipt.
@@ -910,7 +926,8 @@ Verify ownership and clean up manually in this exact order:
 3. Run `DROP ROLE IF EXISTS "NAME"` for each listed role (including any spatial `breg_bbox_*` role).
 4. Delete the run directory (it holds `field-key` if `recovery.field_encryption_key` is listed).
 
-{/* Evidence: crates/registry-rstack-dev/src/lib.rs CLEANUP_BUDGET, lost-supervisor, stopped_process_groups, registry.rstack.error.v1, field_encryption_key;
+{/* Evidence: crates/registry-rstack-dev/src/lib.rs CLEANUP_BUDGET, lost-supervisor, stopped_process_groups, registry.rstack.error.v1, field_encryption_key, POSTGRES_IDENTITY, run_dir;
+    crates/registry-rstack-dev/src/database.rs RECOVERY_IDENTITY_QUERY, require_recovery_identity;
     crates/registry-rstack-dev/src/recovery.rs;
     crates/registry-rstack/tests/dev_run.rs a_second_start_in_one_project_ends_with_the_stop_and_ask_again_line;
     products/platform/schemas/rstack-dev-error.v1.schema.json. */}

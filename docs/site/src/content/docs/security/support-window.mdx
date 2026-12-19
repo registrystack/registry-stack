@@ -25,7 +25,10 @@ For independently released Discovery (`discovery/vX.Y.Z`), support covers the Di
 
 ## Rolling forward and fix delivery
 
-- **Low-risk updates**: patches contain fixes only, and covered surfaces follow [API stability and versioning](../../reference/api-stability/). Stateless products (Evidence, Manifest) need no state migration, while PostgreSQL-backed products migrate via `<product>ctl apply` one release at a time unless the product documents a direct upgrade ([Upgrades and state](../../reference/api-stability/#upgrades-and-state)).
+- **Low-risk updates**. Patches contain fixes only, and covered surfaces follow [API stability and versioning](../../reference/api-stability/).
+  [Upgrade one release at a time](../../reference/api-stability/#upgrades-and-state) unless the product documents a direct upgrade.
+  Manifest has no database to migrate.
+  Evidence migrates its PostgreSQL ledger at startup when [credential status](../../reference/evidence-configuration/#credential-status) is enabled.
 - **Release verification**: security fixes ship with keyless-signed `SHA256SUMS` ([SECURITY.md](https://github.com/registrystack/registry-stack/blob/main/SECURITY.md)). Release notes flag security-relevant changes and any shortened deprecation window ([Deprecation and removal](../../reference/api-stability/#deprecation-and-removal)).
 - **Dependency advisories**: CI runs `cargo deny check` on Rust changes. Advisories without upstream fixes require a scoped ignore in `deny.toml` with a review trigger, and unsound/memory-safety advisories on direct Registry Manifest dependencies block release.
 - **Reporting**: submit suspected vulnerabilities privately via [Report a vulnerability](../report-a-vulnerability/) (target acknowledgement within 5 business days).

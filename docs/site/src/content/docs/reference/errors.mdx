@@ -72,8 +72,8 @@ An unreachable, timed-out, or unavailable upstream or local dependency returns `
 - **Base Registry Engine (BReg):** `503` returns a `runtime.not-ready` problem body.
 - **Evidence OID4VCI:** `503` returns `{"status":"not_ready"}`.
 - **Casework and Scheduling:** `200` returns JSON with `status: ready`, `posture`, and `developmentSettings` (`/health` returns `{"status":"ok"}`).
-- **Coordinator:** `200` returns `{"ready":true,"status":"ready"}` and `503` returns `{"ready":false}`.
-- **Messaging and Documents:** `200` has no body, and `503` returns a `service.unavailable` problem with `Retry-After`.
+- **Coordinator:** `200` returns JSON with `ready: true`, `status: ready`, `posture` and `developmentSettings`. A `503` returns `{"ready":false}`.
+- **Messaging and the Document Store:** `200` returns JSON with `status: ready`, `posture` and `developmentSettings`. A `503` returns a `service.unavailable` problem with `Retry-After`.
 
 {/* Evidence: crates/registry-adapter-core/src/problem.rs adapter.upstream.unmapped;
     crates/registry-render/src/problem.rs render.timestamp-failed;
@@ -90,13 +90,18 @@ An unreachable, timed-out, or unavailable upstream or local dependency returns `
 
 ## Idempotency and retries
 
-- **Same-key recovery:** keep the caller-owned `Idempotency-Key`, body, headers, and binding when reconciling an uncertain mutation. Reusing a key with a different request returns `409 idempotency.key-reused` across BReg, Casework, Coordinator, Messaging, and Scheduling. `idempotency.key-invalid` reports a malformed key.
+- **Same-key recovery:** keep the caller-owned `Idempotency-Key`, body, headers, and binding when reconciling an uncertain mutation. Reusing a key with a different request can return `409 idempotency.key-reused` across BReg, Casework, Coordinator, Messaging, and Scheduling.
+- **Malformed key:** Coordinator returns `400 idempotency.key-invalid`. BReg, Casework, Messaging and Scheduling return `400 request.invalid`. BReg names the header in `fieldPath`.
 - **Key length:** 128 bytes is portable across products. BReg and Coordinator accept up to 256 bytes (never treat 129 to 256 bytes as invalid on those routes).
 - **`Retry-After`:** sent only when a useful wait is known (such as Messaging rate/quota refusals). Omitted on indeterminate outages (for example Evidence `503 source.unavailable`). A `Retry-After` header never authorises a fresh key for an uncertain write. See [same-key client retries](../client-api/#unknown-outcomes-and-the-same-key-retry).
 - **Pagination:** BReg, Casework, Scheduling, and Coordinator use `limit` and `cursor`, and clients never auto-paginate.
 
 {/* Evidence: crates/registry-coordinator/src/problem.rs IDEMPOTENCY_KEY_REUSED_PROBLEM, IDEMPOTENCY_KEY_INVALID_PROBLEM;
     crates/registry-casework/src/problem.rs IDEMPOTENCY_KEY_REUSED_PROBLEM;
+    crates/registry-casework/src/http.rs, idempotency_key;
+    crates/registry-messaging/src/http.rs, valid_idempotency_key;
+    crates/registry-scheduling/src/http.rs, idempotency_key;
+    crates/registry-breg/src/api/mod.rs, invalid_idempotency_key, missing_idempotency_key;
     crates/registry-breg/src/artifacts.rs idempotency.key-reused;
     crates/registry-breg/src/idempotency.rs MAX_IDEMPOTENCY_KEY_BYTES;
     crates/registry-breg/src/api/metadata.rs cursor. */}

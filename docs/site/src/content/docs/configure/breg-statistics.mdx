@@ -35,12 +35,10 @@ declare statistical datasets). Each dataset declares:
   inclusive on `lastDayField`, evaluated on the ended period's final day or, for the current
   period, on today's date). Period bounds are calendar dates, never converted to UTC, and today is
   the date in `project.timezone`, which projects with statistical datasets must declare.
-- `dimensions`: up to 12 boolean or closed-vocabulary logical field IDs (`breg.statistical-dataset.dimensions-exceeded`),
-  or at most 4 when the dataset includes a non-additive measure (`distinct-count` or `percentile`,
-  `breg.statistical-dataset.non-additive-dimensions`), releases a sum, or releases under a
-  contributor field. Encrypted fields,
-  consent-gated sources, vocabulary codes starting with `_` (reserved: `_U` is no value), and
-  dimension IDs `period`, `measure`, `value`, or `status` are refused.
+- `dimensions`: choose boolean or closed-vocabulary fields by their logical IDs.
+  Check the [dimension limits and reserved IDs](../../reference/breg-configuration/#statistical-dataset-declarations) for your measures and disclosure method.
+  BReg refuses encrypted fields, consent-gated sources and vocabulary codes starting with `_`.
+  The code `_U` means the field has no value.
 - `measures`: optional map keyed by measure ID (defaults to one `count` measure).
 - `disclosure`: either `type: minimum-count-and-rounding` (`minimumCount >= 3`, `roundingBase >= 2`,
   and a `contributor`) or `type: exact-public-values`. `contributor` says what the minimum count
@@ -75,9 +73,6 @@ Record type so a unit has one match on any date (a unit with none lands in `_U`)
 can name a project vocabulary without repeating its values. `bregctl check` reports
 `breg.statistical-dataset.dimension-mutable-stored-field` for a released dimension that a profile or
 an Action can patch.
-
-See the [configuration reference](../../reference/breg-configuration/#statistical-dataset-declarations)
-for every key and refusal code.
 
 {/* Evidence: crates/registry-breg/src/contract.rs; crates/registry-breg/src/compiler/statistics.rs;
     crates/registry-breg/src/api/statistics.rs statistics_today and
@@ -214,13 +209,14 @@ dataset to be exempt (`statistics-withheld-field`).
 
 ### Serve exact values to a named consumer
 
-To give a costing or simulation service exact ended-period values without granting record reads,
-set `exactReads.accessProfile` on the dataset to a caller-independent visibility profile and grant
-the consumer `read-exact` only:
+To give a costing service exact values for ended periods without granting Record reads, use a separate dataset.
+Here `statistics-scope` determines which Records the calculation includes, independently of the caller.
+Give `costing-service` only `read-exact`.
+This dataset includes a sum under `minimum-count-and-rounding`, so [BReg refuses publication](#release-sums).
 
 ```yaml
 statisticalDatasets:
-  monthly-discharge-reports:
+  discharge-costs:
     recordType: discharge-report
     population: "substanceCode ne null"
     period:
@@ -247,7 +243,7 @@ accessProfiles:
   costing-service:
     permissions:
       datasets:
-        - dataset: monthly-discharge-reports
+        - dataset: discharge-costs
           operations: [read-exact]
 ```
 
@@ -314,9 +310,17 @@ changes and derived SQL as disclosure decisions
 
 ## Publish, read, and withdraw releases
 
-BReg has no built-in release scheduler: run `bregctl statistics publish` from your cron or CI with
-an `Idempotency-Key` (replays return the retained response for `retention.receiptRetentionDays`,
-then `410 idempotency.expired`, key reuse with another body returns `409 idempotency.key-reused`):
+Use a running registry with the [facility project's count dataset and grants](https://github.com/registrystack/registry-stack/blob/main/products/breg/acceptance/facility/registry.yaml).
+Its `monthly-discharge-reports` dataset counts reports by administrative boundary and whether a quantity was measured.
+It publishes no sums.
+
+Set `BREG_URL` to the registry's base URL. Use separate access tokens for the two profiles.
+Set `PUBLISHER_TOKEN_FILE` and `READER_TOKEN_FILE` to the absolute paths of private files holding one access token each, for `statistics-publisher` and `statistics-reader` respectively.
+
+Publish one ended period. BReg has no built-in scheduler, so you can run the same command from cron or CI.
+Use a new idempotency key for each publication and keep it for retries of that exact request.
+Retries return the retained response for `retention.receiptRetentionDays`, then `410 idempotency.expired`.
+Reusing a key with a different body returns `409 idempotency.key-reused`.
 
 ```sh test-skip="needs a live registry"
 bregctl statistics publish \
@@ -337,9 +341,15 @@ bregctl api \
   --url "$BREG_URL" --token-file "$READER_TOKEN_FILE" --accept text/csv
 ```
 
-List headers via `GET /v1/statistics/<dataset>/releases` (`limit` 1 to 100, opaque caller-bound
-`cursor`). Withdraw a mistaken release (`computation-error`, `source-data-error`, or
-`disclosure-risk`):
+To correct a mistake, check the period and version in `GET /v1/statistics/<dataset>/releases` first
+(`limit` 1 to 100, opaque caller-bound `cursor`).
+Withdraw only the affected version. Choose `computation-error`, `source-data-error` or `disclosure-risk` as the reason.
+
+:::danger[Withdrawal permanently deletes the stored release content]
+BReg keeps the header. It cannot recall copies readers have already downloaded.
+After withdrawal, a request for the latest version returns the most recent remaining version for that period and definition.
+If none remains, they get `404`. A direct read of the withdrawn version returns `410 statistical-dataset.version-withdrawn`.
+:::
 
 ```sh test-skip="needs a live registry"
 bregctl statistics withdraw \
@@ -349,9 +359,6 @@ bregctl statistics withdraw \
   --idempotency-key monthly-discharge-reports-2025-01-withdraw-1
 ```
 
-Withdrawal atomically deletes stored release content through a migration-owned function while
-keeping the header (direct reads return `410 statistical-dataset.version-withdrawn` and latest
-reads fall back to the prior version, withdrawal cannot recall already downloaded copies).
 Withdrawn responses and listings omit `contentDigest` so readers cannot confirm guessed cells
 offline against the unsalted SHA-256 hash.
 
@@ -376,7 +383,8 @@ Wire and operational rules:
   same `Idempotency-Key`. Audit logs record lifecycle metadata only, never cell values or
   individual subject access-log entries.
 
-{/* Evidence: crates/registry-breg/src/api/statistics.rs; crates/registry-breg/src/statistics.rs;
+{/* Evidence: products/breg/acceptance/facility/registry.yaml;
+    crates/registry-breg/src/api/statistics.rs; crates/registry-breg/src/statistics.rs;
     crates/registry-breg/src/postgres/statistics.rs; crates/registry-breg/src/statistics_store.rs;
     crates/registry-breg/tests/postgres_statistics.rs;
     crates/registry-breg/tests/postgres_statistics_http.rs;

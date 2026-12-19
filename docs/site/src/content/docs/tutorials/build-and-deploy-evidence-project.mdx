@@ -161,7 +161,7 @@ wrote deploy-target/public-keys/signing.jwk.json
 
 `keygen` writes private material only to owner-only files, never to standard output.
 Production signs through Vault or OpenBao Transit instead.
-The next tutorial moves `signer` there.
+The next tutorial binds the same project to a production target and changes the signer.
 
 Point the package root, secret root, public key, and audit path at this host's directories,
 relative to the target directory:
@@ -458,4 +458,5 @@ When you finish locally, press Ctrl+C in the service and test register terminals
 
 ## Next
 
-[Configure Transit signing for Registry Evidence](../move-evidence-to-production-signing/) to replace the local signing key with Vault or OpenBao Transit before production.
+Keep the `age-check` project and [configure Transit signing](../move-evidence-to-production-signing/) with Vault or OpenBao.
+Bind the `standalone-evidence` project ID and source to a new target, then review the grants.

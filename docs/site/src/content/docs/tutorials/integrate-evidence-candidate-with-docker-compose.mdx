@@ -30,7 +30,7 @@ The package digest stays identical to a host deployment.
 ## Set the Compose adapter inputs
 
 You own `compose/docker-compose.yaml` in `evidence-compose/` (`rstack evidence package` never writes it).
-Set its five variables and verify the rendered config:
+Use absolute host paths for the four file and directory inputs. Set the image by digest and verify the rendered config.
 
 ```sh test-skip="needs the reader's candidate, secrets, Transit proxy, and reviewed image"
 export EVIDENCE_CANDIDATE_DIR='<candidate>'
@@ -45,10 +45,12 @@ docker compose -f compose/docker-compose.yaml config
 The Compose adapter mounts:
 
 - `bundle/` read-only at `/etc/registry-evidence/bundle` (`package.root` must match this path).
+- `compiled-authority.yaml` read-only at `/etc/registry-evidence/compiled-authority.yaml`.
 - The container runtime file read-only at `/etc/registry-evidence/runtime.yaml`.
 - The secret root read-only at `/run/secrets/registry-evidence`.
 - The Transit socket directory read-only at `/run/registry-evidence`.
-- The `evidence-audit` named volume at `/var/lib/registry-evidence`, the only writable mount.
+- The `evidence-audit` named volume at `/var/lib/registry-evidence`, writable by the service.
+- The `evidence-authority` named volume at `/var/lib/registry-evidence/authority`, writable during activation and read-only while serving.
 
 The container runs as `65532:65532` with `read_only`, `cap_drop: [ALL]`, `no-new-privileges` and a read-only `/dev/shm` tmpfs.
 Registry Evidence receives the proxy socket and never a provider token.
@@ -61,16 +63,15 @@ Start from `compose/runtime.docker.yaml`.
 It already sets container mount paths, binds `0.0.0.0:8080` under `networkExposure: container-private` and selects a Transit signer.
 Update `signer.keyName` and `signer.keyVersion` to match your candidate's `runtime.yaml` (the template pins key version `1`).
 
-Add an `authority` block so the runtime can load the activated target authority.
-Keep `authority.root` inside `/var/lib/registry-evidence` (the only writable mount the preflight permits) and set `target` to the `id` in your `target.yaml`:
+Edit the existing `authority.target` to match the `id` in your `target.yaml` (already `production` in the example).
+Keep `authority.root` at `/var/lib/registry-evidence/authority` so both services use the same volume.
 
-```yaml
-authority:
-  root: /var/lib/registry-evidence/authority
-  target: <target-id>
-```
+Copy `sourceConnections` from the candidate's `runtime.yaml` if present, including `synthetic-register` for the age check.
+Keep the connection names and use container paths for referenced files. A missing connection fails with `evidence.runtime.source-connection-unbound`.
 
-{/* Evidence: crates/registry-evidence/src/bundle.rs, bind_target_authority; products/evidence/contracts/runtime.schema.yaml; docker/runtime-preflight.py, validate_named_audit_volume */}
+{/* Evidence: docker/compose/runtime.docker.yaml; docker/compose/docker-compose.yaml;
+    crates/registry-evidence/src/bundle.rs, bind_target_authority, runtime_binding_findings;
+    crates/registry-evidencectl/src/normalized.rs, runtime_source_connections. */}
 
 ## Bind SQLite extracts
 
@@ -125,8 +126,8 @@ Use `sudo` to edit the file after this.
 ## Activate the target authority
 
 Run the one-shot activation service inside the container, so the authority store is created and
-owned by the service identity. The service mounts the candidate's `compiled-authority.yaml` and
-the authority volume writable for this operation:
+owned by the service identity. It reads the candidate's `compiled-authority.yaml` and writes the
+activated state to the `evidence-authority` volume.
 
 ```sh
 docker compose -f compose/docker-compose.yaml run --rm authority-activate
@@ -198,12 +199,15 @@ Follow your configured retry budget, and do not invent a `Retry-After` interval 
 
 ## Stop without deleting the audit history
 
-`docker compose down` removes the containers and the network and keeps named volumes, so the audit
-log and the activated authority survive.
+From `evidence-compose/`, remove the containers and network while keeping both named volumes.
+
+```sh
+docker compose -f compose/docker-compose.yaml down
+```
 
 :::danger
-`docker compose down -v` deletes the `evidence-audit` volume. Unless you shipped the audit files to
-append-only storage first, the history is gone and cannot be reconstructed.
+Adding `-v` deletes both `evidence-audit` and `evidence-authority`. You lose the activated authority and any audit history you have not shipped to append-only storage.
+You cannot reconstruct lost audit entries.
 :::
 
 ## Next

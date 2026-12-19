@@ -81,10 +81,9 @@ Query and key boundaries:
 
 ## Refresh plans and the in-process worker
 
-Declare `externalRefresh.plans` beside `externalSources` in `runtime.yaml` for every bound
-indexed link (`breg.external-refresh.plan-missing` if omitted). BReg runs resolved plans in
-process under PostgreSQL leases (no external scheduler or bearer token, unresolved plans fail
-`bregctl check --runtime-config` and log a startup warning while other plans run):
+In `runtime.yaml`, add a plan under `externalRefresh.plans` for each indexed link you bind in `externalSources`.
+In the [licensing example](../breg-external-views/#author-live-and-indexed-views), the `holder` link reads `person-indexed`.
+Use that projection's name under `sourceChanges` so the population register can notify BReg when a holder's details change.
 
 ```yaml
 externalRefresh:
@@ -101,10 +100,14 @@ externalRefresh:
           jurisdiction: zone-a
       intervalSeconds: 120
       sourceChanges:
-        holdings-indexed:
-          requesterClient: business-change-notifier
-          requiredScope: registry:licensing:source-change
+        person-indexed:
+          requesterClient: population-change-notifier
+          requiredScope: registry:licensing:person-change-hint
 ```
+
+BReg runs the plans under PostgreSQL leases without an external scheduler or bearer token.
+If a plan is missing, `bregctl check --runtime-config` reports `breg.external-refresh.plan-missing`.
+If BReg cannot resolve a plan, the check fails. At startup BReg logs a warning and runs the other plans.
 
 The worker profile must live on the root Record type, grant List and `refreshExternalProjections`,
 omit `requireConsent`, admit `requesterClient`, and pin every row-boundary claim (`1..64` values
@@ -123,7 +126,9 @@ queue full, triggering a reconciliation sweep within 60s):
   profile with Record Get + `refreshExternalProjections`, audited as
   `external-projection-refresh`).
 
-{/* Evidence: crates/registry-breg/src/external_refresh_config.rs;
+{/* Evidence: products/breg/examples/external-views/registry.yaml;
+    products/breg/loadtest/external-views/scale_exercise.py;
+    crates/registry-breg/src/external_refresh_config.rs;
     crates/registry-breg/src/postgres/external_runtime/managed.rs;
     crates/registry-breg/src/postgres/external_refresh_queue.rs;
     crates/registry-breg/src/api/external_views.rs; crates/registry-breg/src/external_views.rs. */}

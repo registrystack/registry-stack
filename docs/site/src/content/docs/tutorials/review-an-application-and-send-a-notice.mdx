@@ -274,16 +274,22 @@ caseworkctl api "/v1/review-tasks/$task_id/context?accessProfile=staff" \
 }
 ```
 
-Claim the task at the revision you read (passing `--idempotency-key` so retrying a timed-out claim is safe):
+Save the revision you read and generate the claim key once. Keep this terminal open for both operations.
 
 ```sh
-revision="$(jq -r '.items[] | select(.state == "open") | .revision' tutorial-work/tasks.json)"
+claim_revision="$(jq -r '.items[] | select(.state == "open") | .revision' tutorial-work/tasks.json)"
+claim_key="$(openssl rand -hex 16)"
+```
+
+Send the claim. If the reply is lost, repeat only this command so the key and revision stay the same.
+
+```sh
 caseworkctl api "/v1/review-tasks/$task_id/claim?accessProfile=staff" \
   --url "$casework_url" \
   --header @"$staff_headers" \
   --method POST \
-  --if-match "\"$revision\"" \
-  --idempotency-key "$(openssl rand -hex 16)" \
+  --if-match "\"$claim_revision\"" \
+  --idempotency-key "$claim_key" \
   --output /dev/null
 ```
 
@@ -302,27 +308,37 @@ jq .coordinatorRestarts "$session"
 1
 ```
 
-Now approve at the task's current revision, with the policy's `approved` outcome:
+Read the claimed task's new revision. Prepare an approval with a separate key and the policy's `approved` outcome.
 
 ```sh
 caseworkctl api "/v1/review-tasks/$task_id?accessProfile=staff" \
   --url "$casework_url" \
   --header @"$staff_headers" \
   --output tutorial-work/task.json
-revision="$(jq -r .revision tutorial-work/task.json)"
+decision_revision="$(jq -r .revision tutorial-work/task.json)"
+decision_key="$(openssl rand -hex 16)"
 cat > tutorial-work/decision.json <<'JSON'
 {"decision":{"type":"approve","outcome":"approved"}}
 JSON
+```
+
+Submit the decision. If the reply is lost, repeat only this command with the original key, revision and unchanged `decision.json`.
+
+```sh
 caseworkctl api "/v1/review-tasks/$task_id/decisions?accessProfile=staff" \
   --url "$casework_url" \
   --header @"$staff_headers" \
-  --if-match "\"$revision\"" \
-  --idempotency-key "$(openssl rand -hex 16)" \
+  --if-match "\"$decision_revision\"" \
+  --idempotency-key "$decision_key" \
   --input tutorial-work/decision.json \
   --output /dev/null
 ```
 
 The command exits successfully when Casework records the decision and answers `204`.
+If either operation returns `412`, read the task again and check its current state before deciding whether to act.
+
+{/* Evidence: crates/registry-casework/src/review.rs, claim_review_task, decide_review_task, review_idempotent_response;
+    crates/registry-casework/src/http.rs, if_match_with_minimum. */}
 
 Refresh the staff and Coordinator tokens before inspecting the finished run.
 Use the same commands if an expired token causes a `401` response.

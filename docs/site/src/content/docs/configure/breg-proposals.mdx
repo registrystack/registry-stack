@@ -216,30 +216,75 @@ Activation compares each Proposal Action in the active package's verified archiv
 | Switched between manual and automatic application | Blocked; the reviewed migration states `openWork: resubmit`, and `continue` is refused |
 | Removed, or taken out of Proposal mode | Activation is refused while a draft or submitted Proposal is open on it; there is no `openWork` to state |
 
-A carried submission is still blocked when its frozen review authority is no longer declared, when the candidate names another exact review `version` and `digest` and the review request was never sent (`review-pin-changed`), when a field its frozen effects write is removed or changes contract (`field-changed`), when it holds a file in a slot whose promotions into Record file slots changed (`promotion-changed`), when a Record type its frozen effects write changes shape (an added index is not a shape change), when a frozen effect, guard read or input target falls outside what the candidate's Action may write or read, or when, after the reviewed migrations, a record a frozen Patch targets has moved past the revision Submit read (`target-changed`, checked only for a Proposal not blocked yet).
-Submit records the revision of the Action's review context schema, which covers what each context field shows and its published classification.
-When the new package publishes another revision, a submission whose required Review has no result yet is blocked (`review-context-changed`), because its reviewer would read frozen work through the new mapping. This needs no `openWork` statement, and `plan` counts it.
-Once any result is stored, that Review has ended and the submission is carried, but its review context is no longer served.
-A submission from v0.60.0 or earlier recorded no revision, so this check does not cover it.
-A submission frozen before Submit recorded which inputs its commit Evidence compares as timestamps is blocked (`evidence-input-changed`) when one of those inputs changes type or is removed, whatever the statement says.
-Apply evaluates a carried submission's frozen commit guards and commit Evidence rules, never the candidate Action's.
-A submission that did not stand under the replaced activation is blocked too.
-When only the exact review pin changed, a submission the provider accepted keeps its Review under the pin it was sent with. One that may have been sent is carried too: activation neither sends nor cancels it, and the handoff afterwards ends accepted or refused.
-Without the verified archive every Action counts as changed.
-Drafts are never blocked: a draft takes the current revision, and Submit checks its input against it.
-Such a carried submission's document states the current revision as `actionRevision` and the revision it was submitted under as `submittedActionRevision`, also once it is applied or cancelled, until a later activation.
-Blocking marks a submitted Proposal `package-changed`, records why in `blocked_detail` on its state row (for example `statement-missing`, `shape-changed` or `outside-ceiling`; `bregctl proposal-retention list` shows it as `blockedDetail`), closes its queued or blocked application jobs, and withdraws its open Review in the same transaction.
-The block stays: a later activation never lifts it, even one that restores the Action, so the requester must Rebase and Submit (or Cancel).
-A Proposal already blocked by an application refusal keeps that block, its Review, and its Revise path when it is carried, also when a record its frozen Patch targets has moved; when it is blocked, `package-changed` replaces the application block and the `proposal.blocked` event names the earlier reason as `fromBlockedReason`.
-Each Proposal an activation newly blocks advances its revision and emits one `proposal.blocked` lifecycle event with authority kind `system`; a hook without a `transitions` filter receives it.
-`plan` and `apply` refuse with `apply.proposals.event-destination-required` when such a Proposal's Action has a `url` hook that receives `blocked` and the runtime configuration binds no destination for it; nothing changes.
-When the requester cannot act, an operator can end a blocked submitted Proposal with [`bregctl review-recovery cancel-proposal`](../../operate/breg-changes/#cancel-a-blocked-proposal-as-an-operator).
-`plan` and `apply` refuse with `apply.proposals.recovery-required` when the activation would leave open Proposals blocked, newly or from before, and no access profile holds Get on their Action or none holds Cancel with Get or List, or when it removes an Action, or takes it out of Proposal mode, while any of its Proposals are open.
-They also refuse when those profiles' Proposal grants do not name the Record type of every input target a blocked Proposal stores, because Get and Cancel check each of them.
-After an input reference moves to another Record type, keep the old one in the grant's `targets` until those Proposals are closed, or state `openWork: resubmit` in the reviewed migration and end them with `bregctl review-recovery cancel-proposal`.
-Removing a Record type is refused while any draft references it, and no statement changes that: drafts do not expire and an operator cannot end one, so their requesters must cancel them first.
-`bregctl review-recovery resubmit` and `retry-application` refuse Proposals blocked by `package-changed` or `application-refused`.
-Track affected jobs via the `breg_proposal_application_blocked_jobs` metric.
+Without the verified archive BReg treats every Action as changed.
+Drafts take the current Action revision. Submit checks their inputs again.
+
+#### Check why a submission is blocked
+
+When activation blocks a submission, list the retained Proposals using your runtime file.
+
+```sh
+bregctl --format json proposal-retention list --runtime-config /etc/breg/runtime.yaml
+```
+
+Look for `package-changed` and read `blockedDetail` in the JSON report.
+For example, `statement-missing` means the change needed an `openWork` statement.
+Even when the table allows the Action to continue, BReg checks each submission.
+
+- **Previous activation.** The replaced package must have accepted or carried the submission (`not-carried-forward`).
+- **Review authority.** The candidate must still declare the authority named at Submit (`review-authority-absent`).
+  If the exact review `version` and `digest` change, BReg blocks requests it never sent (`review-pin-changed`).
+  A provider that already accepted the request keeps the original Review.
+  If the request may have been sent, activation neither sends nor cancels it. The handoff settles afterwards.
+- **Review context.** Submit records the schema revision that determines what each field shows and its classification.
+  A change blocks a required Review that still has no result (`review-context-changed`).
+  `plan` counts these blocks without an `openWork` statement.
+  Once a result exists, this change stops BReg serving that review context but does not block the submission.
+  BReg cannot make this comparison for submissions from v0.60.0 or earlier because they recorded no revision.
+- **Evidence inputs.** Older submissions did not record which inputs their commit Evidence rules compare as timestamps.
+  Removing an input those rules read or changing its type blocks the submission regardless of `openWork` (`evidence-input-changed`).
+- **Frozen changes.** A field the submission writes has disappeared or changed contract (`field-changed`), or the Record type has changed shape (`shape-changed`).
+  Adding an index alone does not change the shape.
+  A file in a Proposal slot also blocks the submission if the rules for promoting it to Record slots change (`promotion-changed`).
+- **Action permissions.** A frozen effect, guard read or input target falls outside what the candidate Action may write or read (`outside-ceiling`).
+- **Target revision.** After the reviewed migrations, a Record targeted by a frozen Patch has gone or advanced past the revision Submit read (`target-changed`).
+  BReg checks this only for submissions that are still unblocked.
+
+A carried Proposal shows the current revision in `actionRevision` and the original revision in `submittedActionRevision`.
+It keeps both after Apply or Cancel until a later activation.
+Apply checks the frozen commit guards and Evidence rules.
+
+#### Recover after activation
+
+Activation closes the blocked submission's application jobs and withdraws its open Review in the same transaction.
+Restoring the Action later cannot lift this block.
+Ask the requester to [Rebase and Submit again or Cancel](../../operate/breg-changes/#recover-a-blocked-proposal).
+If the requester cannot act, an operator can [cancel a blocked submission](../../operate/breg-changes/#cancel-a-blocked-proposal-as-an-operator).
+
+A carried Proposal already blocked by an application refusal keeps its block, Review and Revise path even if the Patch target moved.
+If activation blocks it instead, `package-changed` replaces the earlier block.
+Each newly blocked Proposal advances one revision and emits one `proposal.blocked` event with authority kind `system`.
+The event names any earlier block in `fromBlockedReason`.
+Hooks without a `transitions` filter receive this event.
+Neither `bregctl review-recovery resubmit` nor `retry-application` accepts a Proposal blocked by `package-changed` or `application-refused`.
+Track affected jobs with `breg_proposal_application_blocked_jobs`.
+
+#### If the package change is refused
+
+Both `plan` and `apply` check that the package leaves a way to recover blocked Proposals and deliver events.
+
+- For `apply.proposals.event-destination-required`, bind the destination of each `url` hook that receives `blocked` for a newly blocked Proposal.
+  The refusal leaves the registry unchanged.
+- For `apply.proposals.recovery-required`, keep the Action in Proposal mode while it has open Proposals.
+  For all blocked submissions, including earlier blocks, keep a profile with Get and a profile with Cancel and either Get or List.
+  Include every stored input target's Record type in the relevant grants.
+  If an input now refers to another Record type, keep the old one in `targets` until those Proposals close.
+  Alternatively, specify `openWork: resubmit` in the reviewed migration and use `bregctl review-recovery cancel-proposal` to close the blocked submissions.
+
+Only the requester can cancel a draft. Drafts never expire.
+BReg refuses to remove a Record type while a draft references it, regardless of `openWork`.
+
+#### Who can apply the Proposal
 
 Review approval never grants BReg Apply authority:
 
@@ -256,7 +301,8 @@ To stop a submitted Proposal after a mandate ends, a caller with Cancel authorit
     crates/registry-breg/src/lifecycle.rs proposal_status_and_turn_follow_the_exhaustive_lifecycle_table;
     crates/registry-breg/src/review_recovery.rs PackageChanged, cancel_proposal;
     crates/registry-breg/src/proposal_retention.rs mark_incompatible_proposals, blocked_event_destinations_bound;
-    crates/registry-breg/src/proposal_retention/carry.rs review_context_differs_sql;
+    crates/registry-breg/src/proposal_retention/carry.rs BlockDetail, submission_block_detail_sql, review_context_differs_sql;
+    crates/registry-bregctl/src/proposal_retention.rs blockedDetail;
     crates/registry-breg/tests/support/review_go_live.rs a_changed_review_context_blocks_only_a_review_without_a_result;
     crates/registry-breg/tests/postgres_proposal_hooks.rs activation_records_one_blocked_event_that_an_unfiltered_hook_receives;
     crates/registry-breg/src/metrics.rs breg_proposal_application_blocked_jobs;

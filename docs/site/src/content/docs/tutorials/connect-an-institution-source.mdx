@@ -41,15 +41,33 @@ export REGISTRY_STACK_POSTURE=development
 
 ## What Evidence needs from your API
 
-Settle three decisions about the operation you connect:
+For DHIS2 Tracker or OpenCRVS, download the [source recipe catalogue](../../examples/evidence-source-recipes.tar.gz).
+Read the assumptions in `dhis2-tracker/README.md` or `opencrvs-event-search/README.md`.
+From the unpacked catalogue, run `bash ./run-fixtures.sh` to check both recipes offline.
+Use the catalogue's `README.md` to import a recipe.
 
-- A fixed request shape: one method and one path template. Selector values fill path parameters, and the caller never chooses the operation, query or headers.
-- Matching authentication and secret reference: the pack endpoint declares the authentication type, and the target declares the same type plus any secret reference (`check --target` refuses mismatches). A secret provider supplies the credential bytes so the caller's token never reaches your API.
-- Retained response fields: list the exact fields the integration may keep. Nothing else in the response reaches the assertion logic.
+Set your API address and credentials in the deployment target.
+Check the connection against your API.
+To issue a credential, define the question, grant access and [enable SD-JWT VC](../../configure/enable-sd-jwt-vc/).
 
-Without a real API at hand, you connect a FHIR R4 `Coverage` read on a synthetic public server.
-Every step applies to your own API.
-For DHIS2 Tracker or OpenCRVS, download the [source recipe catalogue](../../examples/evidence-source-recipes.tar.gz) and follow its README to validate and import a recipe.
+{/* Evidence: products/evidence/source-recipes/README.md;
+    products/evidence/source-recipes/dhis2-tracker/README.md;
+    products/evidence/source-recipes/opencrvs-event-search/README.md;
+    crates/registry-evidencectl/tests/source_recipes.rs, exported_recipe_routes_refuse_returned_identity_mismatch_before_facts. */}
+
+Make three decisions about the operation you connect.
+
+- **What can the caller send?** The route fixes the method, path and where each lookup value goes.
+  For example, DHIS2 Tracker uses a query parameter and OpenCRVS uses a field in the request body.
+- **How does Evidence authenticate?** Set the same authentication type on the pack endpoint and in the target.
+  Add any secret reference to the target.
+  `check --target` refuses a mismatch.
+  Evidence uses its own credentials, so the caller's token never reaches your API.
+- **What can Evidence use?** List the exact response fields the integration may keep.
+  Only these fields reach the rule that evaluates the answer.
+
+The rest of this example connects a FHIR R4 `Coverage` read on a synthetic public server.
+This route puts the identifier in the URL path.
 
 ## Get the project and prove it offline
 

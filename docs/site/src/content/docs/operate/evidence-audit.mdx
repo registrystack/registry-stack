@@ -13,11 +13,15 @@ locale: en
 standards_referenced: []
 ---
 
-For every admitted operation, Registry Evidence writes one audit entry before any source read and
-one outcome entry before releasing bytes, refusing the request fail-closed if an entry cannot be
-written. Authenticated authorisation refusals write one refusal entry without touching sources.
+For each admitted assertion request, Registry Evidence records the attempt before reading a source
+and the outcome before releasing an answer.
+If it cannot write an entry, it refuses the request.
+Authenticated authorisation refusals write one refusal entry without touching sources.
 Authentication failures, malformed requests, invalid selectors, and rate-limited requests write
-nothing. Tamper evidence comes from the append-only storage you ship entries to.
+nothing.
+[Credential status changes and reconciliation runs](#trace-a-status-change-or-a-reconciliation-run)
+have separate records.
+Ship the entries to append-only storage so you can detect tampering.
 
 ## Choose and preflight the audit destination
 
@@ -75,8 +79,10 @@ if `package.root` has been removed).
 3. If a crash leaves `<path>.torn` (unacknowledged partial tail), inspect, archive, and remove it:
    the writer refuses a later torn tail while `<path>.torn` remains.
 4. In `stdout` mode, point your collector at the append-only store.
-5. Verify delivery in backup and incident drills by finding an operation's paired entries via
-   `correlation`. Restore audit history into the archive store, never into the live directory.
+5. Verify delivery in backup and incident drills by finding an assertion's paired entries via
+   `correlation`.
+   If you run `evidence credential-status`, check the [command's audit destination](#trace-a-status-change-or-a-reconciliation-run) too.
+   Restore audit history into the archive store, never into the live directory.
 
 Never rename, edit, or truncate the active audit file while running: the writer treats that as
 tampering and fails closed until restart. If a `stdout` collector stalls past 5 seconds, Evidence
@@ -88,8 +94,8 @@ write deadline`): restore the collector rather than restarting to avoid losing q
 
 ## Read what an entry establishes
 
-Each JSON line carries `posture` (`development` or `production`, retained older entries may omit
-it) and its schema: `registry.evidence.audit/v3`, `registry.evidence.audit.request-batch/v3`,
+For assertion requests and public checks, each JSON line carries `posture` (`development` or `production`,
+retained older entries may omit it) and its schema, `registry.evidence.audit/v3`, `registry.evidence.audit.request-batch/v3`,
 `registry.evidence.audit.authorization-refusal/v2`, or `registry.evidence.audit.public-check/v1`.
 Requester and subject handles are keyed pseudonyms (`hmac-sha256:v<version>:`). Entries never
 carry raw selectors, source or released values, or tokens.
@@ -132,6 +138,28 @@ present, `callContext`.
     crates/registry-evidence/src/runtime_tests.rs;
     products/evidence/contracts/audit-event.schema.yaml and
     products/evidence/contracts/request-batch-audit-event.schema.yaml. */}
+
+### Trace a status change or a reconciliation run
+
+Look in the service audit log for changes made through HTTP.
+For [operator commands](../evidence-credential-status/#change-a-status-as-an-operator), also collect
+the sibling file `evidence.credential-status.jsonl` when the service writes `evidence.jsonl`.
+If the destination is `stdout`, the command writes its audit records to stderr.
+
+- `registry.evidence.audit.status/v1` records a requested change by keyed `entryReference`.
+  Check the cause and outcome.
+  Evidence writes the record before applying the change.
+  To confirm what a verifier sees, [check the published list](../../configure/verify-an-evidence-answer/#check-a-credentials-status).
+- `registry.evidence.audit.status-reconciliation-run/v1` records the requirement, outcome, guard and counts.
+  Use `extractDigest` when present to match the [reconciliation report](../evidence-credential-status/#reconcile-with-the-source).
+  A `guard-stopped` or `refused` run changed nothing.
+  For `failed`, check the individual changes that preceded the failure.
+  Those changes stand.
+
+{/* Evidence: products/evidence/contracts/status-audit-event.schema.yaml;
+    products/evidence/contracts/status-reconciliation-run-audit-event.schema.yaml;
+    crates/registry-evidence/src/main.rs, CREDENTIAL_STATUS_AUDIT_PROCESS;
+    crates/registry-evidence/src/audit.rs, STATUS_AUDIT_SCHEMA and STATUS_RUN_AUDIT_SCHEMA. */}
 
 ## Expose the public check route
 

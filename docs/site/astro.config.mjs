@@ -461,6 +461,10 @@ export function bregRewriteRedirects(internalRedirect) {
 // the reference, security, and architecture pages that state the same facts,
 // and both retirement records share one page.
 const foldedPageMoves = [
+  ['/reference/bregctl-dev/', '/configure/run-a-project-with-rstack-dev/'],
+  ['/tutorials/verify-a-registered-parent-with-opencrvs/', '/tutorials/connect-an-institution-source/#what-evidence-needs-from-your-api'],
+  ['/tutorials/issue-a-birth-certificate-vc-from-opencrvs/', '/tutorials/connect-an-institution-source/#what-evidence-needs-from-your-api'],
+  ['/tutorials/issue-immunization-evidence-from-dhis2/', '/tutorials/connect-an-institution-source/#what-evidence-needs-from-your-api'],
   ['/operate/advanced/', '/operate/'],
   ['/configure/casework-directory/', '/operate/casework/#establish-directory-authority'],
   ['/reference/apis/', '/reference/#product-apis'],
@@ -488,7 +492,7 @@ const foldedPageMoves = [
   ['/explanation/how-scheduling-works/', '/start/scheduling/'],
   ['/explanation/discovery-as-an-index/', '/start/discovery/'],
   ['/explanation/render-determinism/', '/start/registry-render/'],
-  ['/explanation/evidence-deployment-patterns/', '/operate/evidence-audit/'],
+  ['/explanation/evidence-deployment-patterns/', '/operate/evidence-audit/#production-configuration-decisions'],
   ['/explanation/records-stay-home/', '/start/concepts/'],
   ['/explanation/trusted-context-constraints/', '/explanation/where-each-rule-lives/'],
   ['/map/boundaries-and-map/', '/explanation/architecture/'],

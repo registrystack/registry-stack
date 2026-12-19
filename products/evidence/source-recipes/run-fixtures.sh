@@ -6,7 +6,7 @@ catalog_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 scratch_parent=${TMPDIR:-/tmp}
 scratch_parent=${scratch_parent%/}
 work_root=$(mktemp -d "$scratch_parent/registry-evidence-source-recipes.XXXXXX")
-evidencectl_bin=${EVIDENCECTL_BIN:-evidencectl}
+evidence_tool=("${EVIDENCECTL_BIN:-evidencectl}")
 
 cleanup() {
 	case "$work_root" in
@@ -21,9 +21,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if ! command -v "$evidencectl_bin" >/dev/null 2>&1; then
-	printf 'Evidence fixture validation requires evidencectl. Set EVIDENCECTL_BIN to the matching binary.\n' >&2
-	exit 1
+if ! command -v "${evidence_tool[0]}" >/dev/null 2>&1; then
+	if [[ -z "${EVIDENCECTL_BIN:-}" ]] && command -v rstack >/dev/null 2>&1; then
+		evidence_tool=(rstack evidence)
+	else
+		printf 'Install the Evidence component for rstack or set EVIDENCECTL_BIN to a matching evidencectl executable.\n' >&2
+		exit 1
+	fi
 fi
 
 for recipe_name in dhis2-tracker opencrvs-event-search; do
@@ -43,7 +47,7 @@ for recipe_name in dhis2-tracker opencrvs-event-search; do
 	fi
 
 	cp -R "$recipe_dir/fixture-validation" "$project_dir"
-	"$evidencectl_bin" source import --export "$recipe_dir" "$project_dir" >/dev/null
+	"${evidence_tool[@]}" source import --export "$recipe_dir" "$project_dir" >/dev/null
 	assertion_map_count=$(awk '/^assertionDefinitions:$/ { count += 1 } END { print count + 0 }' "$project_dir/evidence.yaml")
 	if [[ "$assertion_map_count" -ne 1 ]]; then
 		printf 'Imported recipe %s requires exactly one assertionDefinitions map, found %s.\n' "$recipe_name" "$assertion_map_count" >&2
@@ -61,8 +65,8 @@ for recipe_name in dhis2-tracker opencrvs-event-search; do
   ' "$project_dir/evidence.yaml" >"$project_dir/evidence.complete.yaml"
 	mv "$project_dir/evidence.complete.yaml" "$project_dir/evidence.yaml"
 
-	"$evidencectl_bin" check "$project_dir" --target "$project_dir/local-target.yaml"
-	"$evidencectl_bin" test "$project_dir" --target "$project_dir/local-target.yaml"
+	"${evidence_tool[@]}" check "$project_dir" --target "$project_dir/local-target.yaml"
+	"${evidence_tool[@]}" test "$project_dir" --target "$project_dir/local-target.yaml"
 done
 
 printf 'Evidence source recipe fixtures passed. No live provider was contacted.\n'

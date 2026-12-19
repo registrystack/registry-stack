@@ -75,7 +75,10 @@ Product names stay in English, including on future translated pages.
   <dd>A pinned Casework policy rule measuring a subject or <a href="#stage">stage</a> against elapsed time or working days on a <a href="#calendar">calendar</a>. It sends reminders or moves due tasks and never decides outcomes.</dd>
 
   <dt id="configuration-revision">`configurationRevision`</dt>
-  <dd>The `sha256:` digest carried on an Evidence <a href="#assertion">assertion</a> pinning what its <a href="#assertion-definition">assertion definition</a> does (changes with source shapes, <a href="#lookup">lookups</a>, <a href="#derivation">Derivations</a>, codelists, outputs, or validity, and stays stable across endpoints, credentials, grants, and keys).</dd>
+  <dd>The `sha256:` digest on an Evidence <a href="#assertion">assertion</a> that identifies the behaviour of its <a href="#assertion-definition">definition</a>.
+  Changing a source endpoint or the grant ceiling changes the digest.
+  Changing target grants or rotating credentials leaves it unchanged.
+  See <a href="../../explanation/how-evidence-works/#what-changes-when-a-question-changes">what changes a revision</a>.</dd>
 
   <dt id="content-verification">content verification</dt>
   <dd>Document Store's check of each stored <a href="#document-version">document version</a> by an operator-configured verifier, binding approval to digest, media type, and verifier before release (rejections never release). BReg applies the same check to <a href="#proposal-attachment">Proposal attachments</a>.</dd>
@@ -279,7 +282,7 @@ Product names stay in English, including on future translated pages.
   <dd>A post-commit `after` URL observer for confirmed, rescheduled, or cancelled <a href="#appointment">appointments</a> receiving a closed projection without altering outcomes.</dd>
 
   <dt id="sd-jwt-vc">SD-JWT VC</dt>
-  <dd>Selective Disclosure JWT Verifiable Credential (`application/dc+sd-jwt`), an alternative stateless serialisation for an Evidence <a href="#assertion">assertion</a> adding no credential lifecycle.</dd>
+  <dd>Selective Disclosure JWT Verifiable Credential (`application/dc+sd-jwt`). A holder can present selected claims from an Evidence <a href="#assertion">assertion</a>. If issued with <a href="../../security/evidence/#credential-status">status</a>, the credential can be suspended or revoked.</dd>
 
   <dt id="seal">seal (document)</dt>
   <dd>A PAdES B-B or B-T <a href="#electronic-seal">electronic seal</a> applied by <a href="#registry-render">Registry Render</a> to a PDF it rendered in the same request (<a href="../../operate/registry-render/#seal-documents">Seal documents</a>). Distinct from field encryption (`seal_field`) and closed rotated audit files ("sealed segments").</dd>

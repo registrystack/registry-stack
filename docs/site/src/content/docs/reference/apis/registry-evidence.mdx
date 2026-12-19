@@ -109,10 +109,10 @@ See the [public certificate check example](https://github.com/registrystack/regi
 
 - `application/jose+json`, the default when `Accept` is missing or `*/*`: the assertion as a
   signed flattened JWS that you can verify later against the published keys.
-- `application/dc+sd-jwt`: the same assertion as an SD-JWT VC response under the frozen profile in
-  [`sd-jwt-vc-profile.yaml`](https://github.com/registrystack/registry-stack/blob/main/products/evidence/contracts/sd-jwt-vc-profile.yaml).
-  It is a second encoding of one response, never a credential lifecycle
-  ([Request evidence as an SD-JWT VC](../../../configure/enable-sd-jwt-vc/#permit-the-representation)).
+- `application/dc+sd-jwt` returns the assertion as an [SD-JWT VC](../../../configure/enable-sd-jwt-vc/#permit-the-representation).
+  A requirement that declares [credential status](../../evidence-configuration/#credential-status)
+  issues credentials with a signed reference to a status list.
+  [Check the entry](../../../configure/verify-an-evidence-answer/#check-a-credentials-status) before accepting the credential.
 
 A grant may also permit the visibly unsigned envelope
 `application/vnd.registrystack.evidence-unsigned+json`, which is not later-verifiable evidence, and

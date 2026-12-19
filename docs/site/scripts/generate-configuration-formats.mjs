@@ -144,7 +144,8 @@ export const PRODUCTS = [
     id: 'platform',
     title: 'Registry Platform',
     docsetProduct: null,
-    checkPage: 'reference/cli/evidencectl',
+    // Platform checks span several binaries, some without published CLI pages.
+    checkPage: null,
     references: [],
   },
 ];

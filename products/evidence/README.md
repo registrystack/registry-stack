@@ -1,10 +1,16 @@
 # Evidence
 
-Evidence evaluates fixed, authorized requests against authoritative sources and
-returns minimum-disclosure assertions. Callers select a public Requirement URI,
-a purpose and the subject selectors required by that definition. An optional
-`expectedConfigurationRevision` refuses a stale definition before protected
-source effects.
+A benefits office needs to know whether an applicant is at least 18.
+Registry Evidence reads the civil registry's records and signs a yes or no answer without sending the office the date of birth.
+The office decides whether to grant the benefit.
+
+[Try the age check](https://docs.registrystack.org/tutorials/first-evidence-assertion/) or
+[follow the request through the service](https://docs.registrystack.org/explanation/how-evidence-works/).
+
+## How the service runs
+
+Callers select a public Requirement URI, a purpose and the subject selectors required by that definition.
+With `expectedConfigurationRevision`, the service can refuse a request for a stale definition before it reads the source.
 
 One `evidence` process serves one operator-controlled trust domain. The immutable
 bundle contains compiled definitions, digest-pinned Adapter packs, thin Source
@@ -37,8 +43,9 @@ pack version and route to one target connection, and maps only authorized
 selector fields into the route's closed inputs. The route owns the complete
 bounded sequence of provider operations and the projection to private facts.
 Request-batch evaluation runs that same Source independently for each item.
-Evidence needs no Base Registry Engine (BReg), Casework or Coordinator service
-or database. Assertions establish claims and bindings, and confer no review
+Evidence runs independently of Base Registry Engine (BReg), Casework and Coordinator.
+When credential status is enabled, it needs a PostgreSQL ledger for status entries and source observations.
+Assertions establish claims and bindings, and confer no review
 approval or downstream write authority.
 
 The maintained runtime contracts include the [operator contract](OPERATOR-CONTRACT.md),
@@ -327,8 +334,7 @@ intersection of bundle and grant permissions, and the `evidence.denied` and
 [the operator contract](OPERATOR-CONTRACT.md#response-formats). Unsigned output is
 never later-verifiable evidence and never a fallback when signing fails.
 
-The SD-JWT VC format is a second encoding of the one stateless assertion the
-signed default carries, under the frozen RFC 9901 and SD-JWT VC draft 18 profile in
+The SD-JWT VC format is a second encoding of the assertion, under the frozen RFC 9901 and SD-JWT VC draft 18 profile in
 [the SD-JWT VC profile](contracts/sd-jwt-vc-profile.yaml). A requirement that
 declares credential status under version 2 of the profile gets a status list
 entry in every SD-JWT VC it issues, and Evidence signs and serves the lists

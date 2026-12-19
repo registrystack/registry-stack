@@ -970,6 +970,8 @@ If you cannot account for every effect, keep traffic stopped and repair the upgr
   Restore the matching pair. To undo a model change alone,
   [activate a successor](../../breg-changes/#roll-back-by-rolling-forward).
 - For Evidence, stop the wallet adapter first. Restore the matching bundle, authority and audit paths.
+  If you issue credentials with status, [check the current ledger and published lists](../back-up-and-restore/#restore-evidence).
+  Never roll back a suspension or revocation with the software.
   [Keep verification keys available](#retire-evidence) for outstanding assertions.
   Restart the adapter after Evidence is ready.
 
@@ -1042,18 +1044,27 @@ has a decommission command, so the steps below are yours.
 
 ### Retire Evidence
 
-1. Stop `evidence-oid4vci`, then stop routing requests to Evidence.
-2. Keep the published public keys available. An assertion Evidence issued stays valid for up to
-   `maximumAssertionValiditySeconds` (at most ten years), and the JWKS is served only by the running
-   process, so publish the key set elsewhere or give it to each relying party, and keep it until
-   that period and the verifier clock skew have passed since the last issuance.
-3. Ship the final audit files after the process stops, and keep every audit master whose
-   pseudonyms an investigation may still need; see
-   [Rotate the audit master](../../evidence-audit/#rotate-the-audit-master).
-4. Retire the signing key in Transit only after step 2's period ends; see
-   [Retire the predecessor](../../../tutorials/rotate-evidence-signing-keys/#retire-the-predecessor).
-5. Retire or rebind the Evidence provider in every BReg project whose governed actions call it,
-   since an action that resolves against a retired provider fails.
+1. Retire or rebind the provider in each BReg project that calls it so those actions can still run.
+   Stop `evidence-oid4vci` and block new issuance.
+   Record the time of the last issuance.
+2. Keep verification keys available until the last assertion expires, plus the verifier clock skew.
+   Allow up to `maximumAssertionValiditySeconds` (at most ten years) after the last issuance.
+   Evidence serves its public key set only while running.
+   If you stop it earlier, publish the keys elsewhere or give them to each relying party.
+3. If credentials carry [status](../../../reference/evidence-configuration/#credential-status),
+   keep Evidence serving their original list URLs for that whole period.
+   Keep the declaring requirements, runtime settings, ledger, key rings and signer in place.
+   Continue to process status changes and [reconcile mapped sources](../../evidence-credential-status/)
+   so the lists stay current.
+   [Verify a list](../../../configure/verify-an-evidence-answer/#check-a-credentials-status) after changing the routing.
+4. Once no credential needs a list, stop Evidence and ship the final audit files.
+   Keep every [audit master](../../evidence-audit/#rotate-the-audit-master) whose pseudonyms an investigation may still need.
+5. [Retire the signing key in Transit](../../../tutorials/rotate-evidence-signing-keys/#retire-the-predecessor)
+   only after the period in step 2.
+
+{/* Evidence: crates/registry-evidence/src/runtime.rs, open_credential_status;
+    crates/registry-evidence/src/status/publisher.rs;
+    products/evidence/OPERATOR-CONTRACT.md, Supported deployment. */}
 
 ### Retire Casework
 

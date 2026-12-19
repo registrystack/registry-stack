@@ -1,6 +1,6 @@
 ---
 title: Configure an Adapter project
-description: Write Adapter project artifacts, understand the facade and exchange contract, configure writes, authorisation, audit, mapping, fixtures, projections, and payments.
+description: Check an Adapter project, replay a simulated write offline and configure routes, access, audit and mappings for your source system.
 status: current
 owner: registry-docs
 source_repos:
@@ -13,8 +13,36 @@ standards_referenced: []
 
 import ConfigurationFormatChecks from '../../../components/ConfigurationFormatChecks.astro';
 
-Registry Adapter runs reviewed integration routes over a source system, either as a live HTTP facade or as bounded ingestion jobs.
-This page covers Adapter artifacts, the facade and exchange contracts, idempotent and asynchronous writes, authorisation, audit, field mapping, fixture replay, external projection acquisition, and optional typed payment hosting.
+Check what Registry Adapter would send to a source system when an application creates a person record.
+The starter replays both requests offline. You need no upstream service, database or credentials.
+
+## Replay a write offline
+
+[Install rstack](../run-a-project-with-rstack-dev/#install-or-update-rstack) 0.60 or later.
+Choose the `adapter` component during installation. If you already have `rstack`, add the component with `rstack install adapter`.
+From an empty working directory, create the starter and check its contracts.
+
+```sh
+rstack adapter init ./adapter
+rstack adapter check ./adapter
+```
+
+Look for `fixtures: contracts only, replay not run`. The project passed its offline checks, including the fixture contracts.
+To run the route through the runtime engine, replay the fixture.
+
+```sh
+rstack adapter fixtures replay ./adapter
+```
+
+Expect one fixture, one entry, two upstream exchanges and one simulated write.
+Open `adapter/fixtures/recovery.yaml` and follow the two requests under `upstream`.
+The reply to `POST /drafts` supplies `source-17`. The route passes it to `POST /finalizations` as `source_id=source-17`.
+The fixture intercepts both requests and checks the final `201` response. No record is written upstream.
+
+{/* Evidence: crates/registry-adapterctl/src/lib.rs, init, fixtures_command, human_lead;
+    products/adapter/examples/facade-recovery/fixture.yaml. */}
+
+The reference below uses `adapterctl` for the same commands you run with `rstack adapter`.
 See [Adapter route language](../adapter-routes/) for route steps and [Adapter ingestion jobs](../adapter-jobs/) for ingestion jobs.
 
 ## Deployment posture
@@ -304,7 +332,9 @@ Place an optional `expected.yaml` (`kind: AdapterPreviewExpectations`) beside pr
 ## Fixture replay
 
 Every pack ships `AdapterFixture` suites with mandatory provenance (`captured` with instance version, or `documented` with API doc URL).
-`adapterctl fixtures replay` and `adapterctl check` run routes offline against recorded exchanges, verifying exact request method, path, query, body digest, and byte-identical schema-valid facade responses (writes are simulated and establish no durable custody).
+`adapterctl check` validates the fixture contracts without running the routes.
+Run `adapterctl fixtures replay` to compare each request method, path, query and body digest with the recorded exchanges and verify byte-identical, schema-valid facade responses.
+Replay simulates writes and establishes no durable custody.
 
 :::caution[Scrub live tokens before committing captured fixtures]
 `adapterctl check` refuses recorded credential headers and token request bodies (`adapter.fixture.credential-recorded`), but it does not inspect recorded token responses.

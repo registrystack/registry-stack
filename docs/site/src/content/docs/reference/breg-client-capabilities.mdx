@@ -39,6 +39,8 @@ Methods outside the generated inventory:
 | `openapi`, `registryMetadata`, and schema reads | Caller-filtered raw documents for the selected profile |
 | `executeRecoveredCreate`, `executeRecoveredAction`, `executeRecoveredProposalStart` | Send a [recovered attempt](#recovery-after-a-restart) |
 | `verifyHookDelivery` | [Verify a Standard Webhooks delivery](../client-api/#verify-a-hook-delivery) |
+| `statisticsRead` | Select a table or cells from one [statistical dataset](../breg-api/#statistical-datasets). CSV needs a table. Rust and Python use `statistics_read`. |
+| `statisticsBatchRead` | Read up to 10 statistical documents in one JSON request. Rust and Python use `statistics_batch_read`. |
 
 Read options take a request struct in Rust (`BRegListRequest`), keyword arguments in Python, and one object in Node.js.
 Mutations take positional arguments in all three languages.
@@ -50,6 +52,8 @@ In 0.60 the Node.js and Python clients send neither a party nor an actor.
 {/* Evidence: products/breg/contracts/client-capabilities.json,
     products/breg/scripts/check_client_capabilities.py,
     crates/registry-breg-client/src/client.rs, BRegListRequest,
+    crates/registry-breg-client/src/statistics.rs, statistics_read, statistics_batch_read,
+    crates/registry-stack-client-node/breg/client.d.ts, statisticsRead, statisticsBatchRead,
     crates/registry-breg-client/README.md, with_actor_statement,
     crates/registry-breg-client-node/client.d.ts, executeRecoveredProposalStart, registryMetadata,
     startProposal, listProposals, prepareProposal, getRecordJson, invokeActionJson, valueJson,

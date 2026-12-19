@@ -7,6 +7,10 @@ Imagine a developer responsible for both building a service and keeping it runni
 They may be reading in a second language.
 They know what their office needs. They have no reason to know what the project calls it.
 
+For examples of plain English in technical documentation, see GOV.UK
+[Notify](https://docs.notifications.service.gov.uk/), [Pay](https://docs.payments.service.gov.uk/)
+and [One Login](https://docs.sign-in.service.gov.uk/).
+
 ## What belongs in the docs
 
 Ask what someone would struggle to do if this page disappeared.
@@ -19,6 +23,16 @@ Ask what someone would struggle to do if this page disappeared.
 A feature can ship without a page. A demo can live in a working example, video or article.
 Keep the information someone needs to operate safely in versioned docs.
 That includes permissions, data disclosure, irreversible actions and recovery.
+
+When a sentence is hard to place, ask whether it does one of these jobs.
+
+1. Describes behaviour you can check against a release, contract, implementation or test.
+2. Explains a choice the product requires and the consequences of each option.
+3. Names a responsibility the institution keeps. Explain it once and link back to it.
+4. Gives the reason for a product behaviour or a step the reader takes.
+
+Keep the facts an institution needs to assess the product.
+Leave general advice on register design, law and policy to the people responsible for those decisions.
 
 Use the closest existing page first. A separate page earns its upkeep when a distinct task has no good home.
 On a long page, cut duplication and put the common task first before considering a split.

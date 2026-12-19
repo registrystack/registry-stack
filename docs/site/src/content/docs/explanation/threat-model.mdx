@@ -76,7 +76,10 @@ BReg compiles statistical datasets with caller-independent visibility across der
 Product-specific residuals live in each product's security model (especially [Evidence limits](../../security/evidence/#limits-a-deployment-accepts) for revocation, OID4VP relay/attribute-match, and per-process limits). Cross-cutting non-goals and operator duties:
 
 - **Operator duties**: key custody/escrow (health checks do not certify Transit policy), combined disclosure review, overlapping authority checks, edge quotas, audit shipping, backups, network/TLS isolation, incident response, and lawful basis.
-- **No credential lifecycle or presentation replay state**: SD-JWT VC and `evidence-oid4vci` add no status list, revocation, or replay table. Relying parties own presentation challenge lifecycles per RFC 9901 section 7.3 ([Replay protection](../../security/evidence/#replay-protection)). Holder-bound credentials accept holder key reuse correlation across verifiers.
+- **Credential status and replay**. An issuer can suspend or revoke an SD-JWT VC issued with [credential status](../../security/evidence/#credential-status).
+  Delivery through `evidence-oid4vci` alone adds no status check.
+  Relying parties still manage [presentation challenges](../../security/evidence/#replay-protection) under RFC 9901 section 7.3.
+  Reusing a holder key can connect presentations across verifiers.
 - **No federated evaluation, identity resolution, or external PDP**: no cross-deployment evaluation, fuzzy matching, ODRL enforcement, or policy decision point. Published Manifest policies describe intent only.
 - **No certified standards conformance**: aligning with OIDC, OAuth 2.0, SD-JWT VC, or CCCEV does not certify compliance (CCCEV-shaped output is not CCCEV 2.2.0 conformant).
 - **Single-user local tooling**: `*ctl` commands assume a trusted single-user machine. While some `bregctl` writes use descriptor-held `SafeDir` walks (`openat`/`O_NOFOLLOW`), other tooling (including `keygen`) uses path-based directory creation, so generate production keys where no other local account can write parent directories.

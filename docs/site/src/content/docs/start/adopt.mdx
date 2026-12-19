@@ -54,12 +54,13 @@ Choose this path when you need your own screens, user steps, or system integrati
 Use the [native clients](../../reference/client-api/#install-a-native-client) for Python, Node.js, or Rust, the [TypeScript client](../../reference/typescript-clients/) for browsers and edge functions, or the HTTP APIs directly.
 Try [Query from your app](../../tutorials/query-breg-client/) or [Check age from your app](../../tutorials/request-evidence-from-an-application/).
 
-Your team owns four things:
+Your team is responsible for four things.
 
-- User interface: screens and user steps.
-- Credentials: client keys and [access tokens](../../configure/request-an-access-token/) from your OAuth issuer.
-- Correlation: matching asynchronous results, such as review outcomes, back to your request IDs.
-- Recovery: retrying timed-out writes with the same `Idempotency-Key`. After BReg's 7-day default receipt window, `410 idempotency.expired` means the first request completed. Read back the Record or Proposal instead of sending the request again.
+- Design the screens and the steps people take.
+- Manage client keys and [access tokens](../../configure/request-an-access-token/) from your OAuth issuer.
+- Match each result to the original request, even when a review decision arrives days later.
+- [Recover after a timeout](../../reference/client-api/#unknown-outcomes-and-the-same-key-retry) without doing the work twice.
+  Keep the original request and its key so your application can retry safely or check what happened.
 
 Add [Registry Messaging](../messaging/) when the application needs reviewed templates and provider delivery tracking.
 
