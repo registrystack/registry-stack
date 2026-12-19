@@ -224,6 +224,11 @@ Find them in `backupReferences`.
     apply_accepts_shared_operator_references_unmodified_and_spaced_backups;
     crates/registry-platform-activation/src/lib.rs, Activation. */}
 
+Run `apply` for pending schema versions even when the package digest is unchanged.
+For v0.61.0, allow time for index builds and confirm `schemaVersion` is `204` in `status` before restarting.
+
+{/* Evidence: crates/registry-casework/src/store.rs, MIGRATIONS, crates/registry-casework/src/activation.rs, ActivationStatus. */}
+
 If `apply` returns `casework.activation.applied-unaudited`, the database committed without audit: repair audit, inspect `status`, and record recovery.
 If the runtime role hits `casework.activation.ledger-unreadable`, rerun `apply` (or `provision` if `USAGE` on `public` was lost).
 Exit codes are `0` success, `1` refusal, `2` usage, `3` operational failure.

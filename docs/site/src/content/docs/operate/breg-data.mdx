@@ -267,7 +267,7 @@ A register whose subjects are keyed by a field that is not declared unique canno
 
 The output file must not exist, and the command never replaces one.
 It writes an owner-only temporary file beside it and links the output name only once the trailer is synced.
-A failed or interrupted run leaves no output.
+After a failed or interrupted run, check for files it left behind, remove them and retry at a fresh path.
 A run killed with `SIGKILL` may leave a `.bregctl-data-<pid>-<n>.tmp` file behind: remove it by hand.
 The report gives the record count and the file's SHA-256 digest, and no record values.
 A transport failure or an unavailable BReg exits with code 3 and a diagnostic code ending in `.unavailable`: retry once the cause is fixed.
@@ -276,6 +276,7 @@ On success, [pass the completed file to Evidence](../evidence-credential-status/
 The [scheduled Job](../evidence-credential-status/#schedule-the-run) runs the writer first and uses the same requirement handle for both commands.
 
 {/* Evidence: crates/registry-bregctl/src/lib.rs, status-extract;
+    crates/registry-bregctl/src/status_extract.rs, DirectorySync and OutputExists;
     products/evidence/contracts/status-reconciliation-extract.yaml, header and who_may_read;
     deploy/helm/registry-stack/templates/evidence-status-reconcile-cronjob.yaml. */}
 

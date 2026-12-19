@@ -186,7 +186,12 @@ schedulingctl apply --runtime-config /etc/registry-scheduling/runtime.yaml \
 ```
 
 Callers pass the published `policyRevision` on each booking.
-Reapplying the active package fails with `schedulingctl.activation.package-already-active`.
+Reapplying the active package with no pending changes fails with `schedulingctl.activation.package-already-active`.
+If `schedulingctl status` reports `schedulingctl.activation.ledger-unreadable`, run `schedulingctl apply --runtime-config FILE` with the migration credential to restore grants.
+Run `schedulingctl status --runtime-config FILE` again and confirm the active package.
+
+{/* Evidence: crates/registry-scheduling/src/store/activation.rs, already_active, grant_runtime_role,
+    crates/registry-schedulingctl/src/activation.rs, LedgerUnreadable. */}
 
 Invalid IDs cause exit `2` before Scheduling reads the runtime file.
 Keep the original ID in your change record.
@@ -343,7 +348,8 @@ Set the key to the period callers need to look up a booking again.
 
 ## Upgrade
 
-Before 1.0, upgrade one release at a time: install the next release, run `plan` to check pending schema versions, take a backup, run `apply --backup`, and restart `serve`.
+Before 1.0, upgrade one release at a time. Install the next release and run `plan` to check pending changes.
+If a change is pending, take a backup and run `apply --backup` with its reference before restarting `serve`.
 A runtime refuses to start against an older schema.
 
 :::danger
