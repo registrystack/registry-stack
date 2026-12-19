@@ -1484,17 +1484,49 @@ async fn activation_blocked_resubmit_names_package_change_instead_of_resending()
     fixture.finish().await;
 }
 
+/// What `plan` answers for activating `package` over `current`.
+async fn plan_activation(
+    fixture: &client_http::ClientFixture,
+    package: &registry_breg::package::VerifiedPackage,
+    current: &ExpectedRegistryIdentity,
+) -> Result<(), registry_breg::migration::MigrationError> {
+    use registry_breg::migration::{
+        plan_verified_package, ActivationDeployment, ApplyPrecondition, ApplyRoles, ApplyTimeouts,
+        ApplyVerifiedPackageRequest,
+    };
+    let database = &fixture.database;
+    plan_verified_package(ApplyVerifiedPackageRequest::plan(
+        &database.migration_config,
+        package,
+        ActivationDeployment::new("local", "review-upgrade-test", &current.database_id),
+        ApplyPrecondition::Successor { current },
+        ApplyRoles::new(&database.migration_role, &database.runtime_role),
+        ApplyTimeouts::new(
+            std::time::Duration::from_secs(2),
+            std::time::Duration::from_secs(10),
+        )
+        .unwrap(),
+    ))
+    .await
+    .map(|_| ())
+}
+
 #[tokio::test]
 async fn upgrade_fences_failed_reviews_that_can_be_resubmitted() {
     use registry_breg::{
         migration::MigrationError,
-        review_store::{
-            check_review_initiator_upgrade, verify_retained_bindings, RetainedReviewBindingError,
-        },
+        review_store::{verify_retained_bindings, RetainedReviewBindingError},
     };
 
     let authority = Authority::start(false, true).await;
-    let (fixture, _) = reviewed_fixture(&authority, false).await;
+    let (fixture, source) = reviewed_fixture(&authority, false).await;
+    let package = proposal_activation::verified_successor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &relabelled(&source),
+    )
+    .await;
     let id = submitted(&fixture, "upgrade-failed-review").await;
     let db = &fixture.database.admin;
     let snapshot = || async {
@@ -1531,7 +1563,7 @@ async fn upgrade_fences_failed_reviews_that_can_be_resubmitted() {
         .unwrap();
         let before = snapshot().await;
         assert_eq!(
-            check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id()).await,
+            plan_activation(&fixture, &package, &fixture.identity).await,
             Err(MigrationError::ReviewInitiatorUpgrade),
             "{code}"
         );
@@ -1579,7 +1611,7 @@ async fn upgrade_fences_failed_reviews_that_can_be_resubmitted() {
     )
     .await
     .unwrap();
-    check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id())
+    plan_activation(&fixture, &package, &fixture.identity)
         .await
         .unwrap();
     assert_eq!(
@@ -1628,11 +1660,17 @@ async fn previous_named_review(
 
 #[tokio::test]
 async fn upgrade_preserves_terminal_status_for_a_previous_named_initiator() {
-    use registry_breg::review_store::check_review_initiator_upgrade;
     use registry_breg_client::{BRegProposalReviewHandoffState, BRegProposalState};
 
     let authority = Authority::start(false, true).await;
     let (fixture, source) = reviewed_fixture_with_recovery(&authority, false, true).await;
+    let package = proposal_activation::verified_successor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &relabelled(&source),
+    )
+    .await;
     let proposal = submitted_proposal(&fixture, "retained-review-status").await;
     let id = Uuid::parse_str(proposal.id()).unwrap();
     let db = &fixture.database.admin;
@@ -1678,7 +1716,7 @@ async fn upgrade_preserves_terminal_status_for_a_previous_named_initiator() {
         .unwrap();
     assert_eq!(updated, 1);
 
-    check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id())
+    plan_activation(&fixture, &package, &fixture.identity)
         .await
         .unwrap();
     let (package, active) = activate(&fixture, &source).await;
@@ -1721,13 +1759,20 @@ async fn upgrade_preserves_terminal_status_for_a_previous_named_initiator() {
 
 #[tokio::test]
 async fn upgrade_preserves_owner_status_after_a_previous_review_was_refused() {
-    use registry_breg::review_store::{check_review_initiator_upgrade, verify_retained_bindings};
+    use registry_breg::review_store::verify_retained_bindings;
     use registry_breg_client::{
         BRegProposalReviewHandoffReason, BRegProposalReviewHandoffState, BRegProposalState,
     };
 
     let authority = Authority::start(false, true).await;
-    let (fixture, _) = reviewed_fixture_with_recovery(&authority, false, true).await;
+    let (fixture, source) = reviewed_fixture_with_recovery(&authority, false, true).await;
+    let package = proposal_activation::verified_successor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &relabelled(&source),
+    )
+    .await;
     let proposal = submitted_proposal(&fixture, "retained-refused-review").await;
     let id = Uuid::parse_str(proposal.id()).unwrap();
     let (previous, digest) = previous_named_review(&fixture, id).await;
@@ -1745,7 +1790,7 @@ async fn upgrade_preserves_owner_status_after_a_previous_review_was_refused() {
         .unwrap();
     assert_eq!(updated, 1);
 
-    check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id())
+    plan_activation(&fixture, &package, &fixture.identity)
         .await
         .unwrap();
     verify_retained_bindings(&fixture.pool, &fixture.registry, Some(&authority.registry))
@@ -1843,9 +1888,7 @@ async fn previous_accepted_review_cancellation(withdraw_by_owner: bool) {
     use registry_breg::{
         migration::MigrationError,
         proposal_retention::ProposalDetailErasureScope,
-        review_store::{
-            check_review_initiator_upgrade, verify_retained_bindings, RetainedReviewBindingError,
-        },
+        review_store::{verify_retained_bindings, RetainedReviewBindingError},
     };
     use registry_breg_client::BRegProposalState;
 
@@ -1853,6 +1896,13 @@ async fn previous_accepted_review_cancellation(withdraw_by_owner: bool) {
         Authority::start_with_results(false, true, [ResultReply::Pending, ResultReply::Unknown])
             .await;
     let (fixture, mut successor) = reviewed_fixture_with_recovery(&authority, true, true).await;
+    let package = proposal_activation::verified_successor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &relabelled(&successor),
+    )
+    .await;
     let proposal = submitted_proposal(&fixture, "retained-review-cancellation").await;
     let id = Uuid::parse_str(proposal.id()).unwrap();
     send(&fixture, &authority).await;
@@ -1907,7 +1957,7 @@ async fn previous_accepted_review_cancellation(withdraw_by_owner: bool) {
     );
     *authority.state.accepted.lock().unwrap() = Some(accepted.clone());
 
-    check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id())
+    plan_activation(&fixture, &package, &fixture.identity)
         .await
         .unwrap();
     let ReviewRecoveryError::Ineligible {
@@ -1940,7 +1990,7 @@ async fn previous_accepted_review_cancellation(withdraw_by_owner: bool) {
             proposal_trace(&fixture, id).await["reviews"][0][1] == true,
             "Cancel withdraws the Review only while leaving Submitted"
         );
-        check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id())
+        plan_activation(&fixture, &package, &fixture.identity)
             .await
             .expect("an owner withdrawal leaves only the retained cancellation to dispatch");
     }
@@ -1970,6 +2020,13 @@ async fn previous_accepted_review_cancellation(withdraw_by_owner: bool) {
         .expect("startup admits the exact retained cancellation after activation");
 
     if withdraw_by_owner {
+        let next = proposal_activation::verified_successor(
+            &fixture,
+            package.registry(),
+            &active,
+            &relabelled(&successor),
+        )
+        .await;
         // A retained JSON object alone is insufficient to resolve the acceptance.
         db.execute(
             "UPDATE registry_internal.registry_proposal_review_submissions
@@ -1979,7 +2036,7 @@ async fn previous_accepted_review_cancellation(withdraw_by_owner: bool) {
         .await
         .unwrap();
         assert_eq!(
-            check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id()).await,
+            plan_activation(&fixture, &next, &active).await,
             Err(MigrationError::ReviewInitiatorUpgrade)
         );
         assert_eq!(
@@ -2089,10 +2146,17 @@ async fn previous_accepted_review_cancellation(withdraw_by_owner: bool) {
 
 #[tokio::test]
 async fn upgrade_allows_failed_reviews_that_cannot_be_resubmitted() {
-    use registry_breg::review_store::{check_review_initiator_upgrade, verify_retained_bindings};
+    use registry_breg::review_store::verify_retained_bindings;
 
     let authority = Authority::start(false, true).await;
-    let (fixture, _) = reviewed_fixture(&authority, false).await;
+    let (fixture, source) = reviewed_fixture(&authority, false).await;
+    let package = proposal_activation::verified_successor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &relabelled(&source),
+    )
+    .await;
     let proposal = submitted_proposal(&fixture, "upgrade-terminal-review").await;
     let id = Uuid::parse_str(proposal.id()).unwrap();
     let db = &fixture.database.admin;
@@ -2155,7 +2219,7 @@ async fn upgrade_allows_failed_reviews_that_cannot_be_resubmitted() {
         )
         .await
         .unwrap();
-        check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id())
+        plan_activation(&fixture, &package, &fixture.identity)
             .await
             .unwrap();
         verify_retained_bindings(&fixture.pool, &fixture.registry, Some(&authority.registry))
@@ -2199,7 +2263,7 @@ async fn upgrade_allows_failed_reviews_that_cannot_be_resubmitted() {
     )
     .await
     .unwrap();
-    check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id())
+    plan_activation(&fixture, &package, &fixture.identity)
         .await
         .unwrap();
     let ReviewRecoveryError::Ineligible { reason, .. } = operator

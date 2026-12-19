@@ -85,7 +85,7 @@ recheck and package with the target release. Follow the Casework release notes
 for its retained-state requirements before restarting the paired runtimes and
 clients on the same release.
 
-{/* Evidence: crates/registry-breg/src/review_store.rs, check_review_initiator_upgrade;
+{/* Evidence: crates/registry-breg/src/review_store.rs, review_initiator_upgrade_required;
     crates/registry-breg/tests/support/review_go_live.rs, upgrade_preserves_terminal_status_for_a_previous_named_initiator;
     crates/registry-breg/tests/support/review_go_live.rs, upgrade_preserves_owner_status_after_a_previous_review_was_refused;
     crates/registry-breg/src/review_recovery.rs, ReviewRecoveryRefusal::InitiatorUpgrade;
