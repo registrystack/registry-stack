@@ -13,6 +13,8 @@ This crate is test-only. It fails to compile unless callers enable the
   in-process authorization server with the authorization-code, client
   credentials, and token-exchange grants.
 - `MockHttpUpstream`, a WireMock-backed upstream.
+- `CommitProxy`, a loopback PostgreSQL proxy that withholds a COMMIT reply
+  while a test observes or changes the committed state, then drops the connection.
 - Ed25519 JWK fixtures for signing and verification tests.
 - `assert_json_absent_strings` for focused audit non-leak checks over JSON
   records.

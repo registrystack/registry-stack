@@ -35,6 +35,9 @@ use tokio::sync::{oneshot, watch, Barrier, Notify};
 use tokio_postgres::{NoTls, Row, Transaction};
 use uuid::Uuid;
 
+#[path = "postgres_dispatch/commit_fate.rs"]
+mod commit_fate;
+
 const JOB_TABLE: &str = "test_message_jobs";
 const RECIPIENT: &str = "recipient-1";
 
