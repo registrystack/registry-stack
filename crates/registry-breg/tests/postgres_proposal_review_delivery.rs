@@ -598,6 +598,26 @@ async fn accept(fixture: &client_http::ClientFixture, id: Uuid, binding: &Review
 async fn job(fixture: &client_http::ClientFixture, id: Uuid) -> Value {
     fixture.database.admin.query_one("SELECT jsonb_build_object('state',state,'lease',lease_until,'error',last_error_code,'binding',accepted_binding,'attempts',attempt_count,'deadline',recovery_deadline,'next',next_attempt_at) FROM registry_internal.registry_proposal_review_submissions WHERE proposal_id=$1", &[&id]).await.unwrap().get(0)
 }
+/// The `review-request-refused` events captured for one Proposal.
+async fn refused_request_events(fixture: &client_http::ClientFixture, id: Uuid) -> Vec<Value> {
+    fixture
+        .database
+        .admin
+        .query(
+            "SELECT payload FROM registry_internal.registry_outbox
+              WHERE event_type='proposal.review-request-refused' AND record_reference=$1
+              ORDER BY record_revision",
+            &[&format!("/v1/proposals/{id}")],
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| {
+            let envelope: Value = serde_json::from_slice(&row.get::<_, Vec<u8>>(0)).unwrap();
+            envelope["data"].clone()
+        })
+        .collect()
+}
 async fn result_count(fixture: &client_http::ClientFixture) -> i64 {
     fixture
         .database
@@ -653,14 +673,15 @@ async fn configured_source_namespace_settles_new_and_legacy_submissions() {
                 &[&id, &stored_digest.as_str()],
             ).await.unwrap();
         }
-        let client = fixture.pool.get_for_test().await.unwrap();
+        let mut client = fixture.pool.get_for_test().await.unwrap();
         let delivered = run_one_submission(
-            &**client,
+            &mut client,
             AUTHORITY,
             &authority.client,
             "producer",
             &BearerToken::new(OUTGOING_TOKEN).unwrap(),
             30,
+            &fixture.mutations,
         )
         .await;
         drop(client);
@@ -766,14 +787,15 @@ async fn uncertain_legacy_digest_recovers_remote_acceptance_without_rewriting_it
         .unwrap()
         .get(0);
 
-    let client = fixture.pool.get_for_test().await.unwrap();
+    let mut client = fixture.pool.get_for_test().await.unwrap();
     assert!(run_one_submission(
-        &**client,
+        &mut client,
         AUTHORITY,
         &authority.client,
         "producer",
         &BearerToken::new(OUTGOING_TOKEN).unwrap(),
         30,
+        &fixture.mutations,
     )
     .await
     .unwrap());
@@ -892,7 +914,7 @@ async fn operator_reset_preserves_a_possibly_delivered_legacy_digest() {
         .await
         .unwrap();
     let reset = job(&fixture, id).await;
-    assert_eq!(reset["state"], "pending");
+    assert_eq!(reset["state"], "uncertain");
     assert_eq!(reset["attempts"], 0);
     assert!(reset["binding"].is_null());
     let frozen: Value = fixture
@@ -911,14 +933,15 @@ async fn operator_reset_preserves_a_possibly_delivered_legacy_digest() {
         .unwrap()
         .get(0);
 
-    let client = fixture.pool.get_for_test().await.unwrap();
+    let mut client = fixture.pool.get_for_test().await.unwrap();
     assert!(run_one_submission(
-        &**client,
+        &mut client,
         AUTHORITY,
         &authority.client,
         "producer",
         &BearerToken::new(OUTGOING_TOKEN).unwrap(),
         30,
+        &fixture.mutations,
     )
     .await
     .unwrap());
@@ -965,14 +988,15 @@ async fn accepted_legacy_digest_recovers_then_cancels_without_rewriting_its_clos
         })
         .await;
     let id = submitted(&fixture, "accepted-legacy-cancellation").await;
-    let client = fixture.pool.get_for_test().await.unwrap();
+    let mut client = fixture.pool.get_for_test().await.unwrap();
     assert!(run_one_submission(
-        &**client,
+        &mut client,
         AUTHORITY,
         &authority.client,
         "producer",
         &BearerToken::new(OUTGOING_TOKEN).unwrap(),
         30,
+        &fixture.mutations,
     )
     .await
     .unwrap());
@@ -1029,12 +1053,13 @@ async fn accepted_legacy_digest_recovers_then_cancels_without_rewriting_its_clos
         .unwrap()
         .get(0);
     let recovered = run_one_submission(
-        &**client,
+        &mut client,
         AUTHORITY,
         &authority.client,
         "producer",
         &BearerToken::new(OUTGOING_TOKEN).unwrap(),
         30,
+        &fixture.mutations,
     )
     .await;
     assert!(recovered.unwrap());
@@ -1088,14 +1113,15 @@ async fn compatible_activation_preserves_application_refused_review_delivery() {
         })
         .await;
     let id = submitted(&fixture, "compatible-activation-refusal").await;
-    let client = fixture.pool.get_for_test().await.unwrap();
+    let mut client = fixture.pool.get_for_test().await.unwrap();
     assert!(run_one_submission(
-        &**client,
+        &mut client,
         AUTHORITY,
         &authority.client,
         "producer",
         &BearerToken::new(OUTGOING_TOKEN).unwrap(),
         30,
+        &fixture.mutations,
     )
     .await
     .unwrap());
@@ -1254,15 +1280,16 @@ async fn submission_logs_identify_first_delivery_retry_and_settlement_without_va
     let id = submitted(&fixture, "delivery-log-canary").await;
     let logs = CapturedDiagnosticLogs::default();
     let subscriber = logs.subscriber();
-    let client = fixture.pool.get_for_test().await.unwrap();
+    let mut client = fixture.pool.get_for_test().await.unwrap();
     for _ in 0..2 {
         assert!(run_one_submission(
-            &**client,
+            &mut client,
             AUTHORITY,
             &authority.client,
             "producer",
             &BearerToken::new(OUTGOING_TOKEN).unwrap(),
             30,
+            &fixture.mutations,
         )
         .with_subscriber(subscriber.clone())
         .await
@@ -1516,16 +1543,18 @@ async fn native_submission_reclaims_exact_work_and_fences_late_success_and_failu
             if index == 1 {
                 fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_review_submissions SET lease_until=transaction_timestamp()-interval '1 second' WHERE proposal_id=$1", &[&id]).await.unwrap();
             }
-            let client = fixture.pool.get_for_test().await.unwrap();
+            let mut client = fixture.pool.get_for_test().await.unwrap();
             let review = authority.client.clone();
+            let mutations = fixture.mutations.clone();
             workers.push(tokio::spawn(async move {
                 run_one_submission(
-                    &**client,
+                    &mut client,
                     AUTHORITY,
                     &review,
                     "producer",
                     &BearerToken::new(OUTGOING_TOKEN).unwrap(),
                     30,
+                    &mutations,
                 )
                 .await
             }));
@@ -2006,14 +2035,15 @@ async fn first_acceptance_refuses_wrong_policy_id_or_exact_pin() {
         // concrete policy differs, so this exercises the Review client's
         // selection check before BReg can persist an accepted binding.
         *authority.state.accepted.lock().unwrap() = Some(accepted.clone());
-        let client = fixture.pool.get_for_test().await.unwrap();
+        let mut client = fixture.pool.get_for_test().await.unwrap();
         assert!(run_one_submission(
-            &**client,
+            &mut client,
             AUTHORITY,
             &authority.client,
             "producer",
             &BearerToken::new(OUTGOING_TOKEN).unwrap(),
-            30
+            30,
+            &fixture.mutations,
         )
         .await
         .unwrap());
@@ -2070,27 +2100,29 @@ async fn current_policy_delivery_recovers_original_request_without_rewriting_fro
     let before: Value = fixture.database.admin.query_one(
         "SELECT jsonb_build_object('request',create_request,'digest',expected_submission_digest,'proposalDigest',proposal_digest,'policy',expected_policy) FROM registry_internal.registry_proposal_review_submissions WHERE proposal_id=$1", &[&id]
     ).await.unwrap().get(0);
-    let client = fixture.pool.get_for_test().await.unwrap();
+    let mut client = fixture.pool.get_for_test().await.unwrap();
     // The provider retains acceptance but returns an unavailable response.
     assert!(run_one_submission(
-        &**client,
+        &mut client,
         AUTHORITY,
         &authority.client,
         "producer",
         &BearerToken::new(OUTGOING_TOKEN).unwrap(),
-        30
+        30,
+        &fixture.mutations,
     )
     .await
     .unwrap());
     assert_ne!(job(&fixture, id).await["state"], "accepted");
     fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_review_submissions SET next_attempt_at=transaction_timestamp()-interval '1 second' WHERE proposal_id=$1", &[&id]).await.unwrap();
     assert!(run_one_submission(
-        &**client,
+        &mut client,
         AUTHORITY,
         &authority.client,
         "producer",
         &BearerToken::new(OUTGOING_TOKEN).unwrap(),
-        30
+        30,
+        &fixture.mutations,
     )
     .await
     .unwrap());
@@ -2132,15 +2164,16 @@ async fn operator_resubmit_preserves_acceptance_and_refuses_replacement_after_pr
         )
         .await;
         let id = submitted(&fixture, changed).await;
-        let client = fixture.pool.get_for_test().await.unwrap();
+        let mut client = fixture.pool.get_for_test().await.unwrap();
         let token = BearerToken::new(OUTGOING_TOKEN).unwrap();
         assert!(run_one_submission(
-            &**client,
+            &mut client,
             AUTHORITY,
             &authority.client,
             "producer",
             &token,
-            30
+            30,
+            &fixture.mutations,
         )
         .await
         .unwrap());
@@ -2185,12 +2218,13 @@ async fn operator_resubmit_preserves_acceptance_and_refuses_replacement_after_pr
         }
         *authority.state.accepted.lock().unwrap() = Some(response);
         assert!(run_one_submission(
-            &**client,
+            &mut client,
             AUTHORITY,
             &authority.client,
             "producer",
             &token,
-            30
+            30,
+            &fixture.mutations,
         )
         .await
         .unwrap());
@@ -2202,9 +2236,11 @@ async fn operator_resubmit_preserves_acceptance_and_refuses_replacement_after_pr
         );
         if changed == "none" {
             assert_eq!(recovered["state"], "accepted");
+            assert!(refused_request_events(&fixture, id).await.is_empty());
         } else {
             assert_eq!(recovered["state"], "failed");
             assert_eq!(recovered["error"], "review-acceptance-changed");
+            assert_eq!(refused_request_events(&fixture, id).await.len(), 1);
         }
         let after: Value = fixture.database.admin.query_one(
             "SELECT jsonb_build_object('request',create_request,'digest',expected_submission_digest,'proposalDigest',proposal_digest,'policy',expected_policy) FROM registry_internal.registry_proposal_review_submissions WHERE proposal_id=$1", &[&id]
@@ -2257,14 +2293,15 @@ async fn native_submission_remote_refusal_warns_the_operator_without_values() {
     .unwrap();
     let logs = CapturedDiagnosticLogs::default();
     let subscriber = logs.subscriber_with_max_level(tracing::Level::DEBUG);
-    let client = fixture.pool.get_for_test().await.unwrap();
+    let mut client = fixture.pool.get_for_test().await.unwrap();
     assert!(run_one_submission(
-        &**client,
+        &mut client,
         AUTHORITY,
         &refusing,
         "producer",
         &BearerToken::new(OUTGOING_TOKEN).unwrap(),
-        30
+        30,
+        &fixture.mutations,
     )
     .with_subscriber(subscriber)
     .await
@@ -2382,14 +2419,15 @@ async fn review_status_reports_the_handoff_state_before_and_after_acceptance() {
         endpoint.parse().unwrap(),
     ))
     .unwrap();
-    let client = fixture.pool.get_for_test().await.unwrap();
+    let mut client = fixture.pool.get_for_test().await.unwrap();
     assert!(run_one_submission(
-        &**client,
+        &mut client,
         AUTHORITY,
         &refusing,
         "producer",
         &BearerToken::new(OUTGOING_TOKEN).unwrap(),
-        30
+        30,
+        &fixture.mutations,
     )
     .await
     .unwrap());
@@ -2564,14 +2602,15 @@ async fn native_submission_remote_refusal_names_only_an_allowlisted_reason_on_th
             endpoint.parse().unwrap(),
         ))
         .unwrap();
-        let client = fixture.pool.get_for_test().await.unwrap();
+        let mut client = fixture.pool.get_for_test().await.unwrap();
         assert!(run_one_submission(
-            &**client,
+            &mut client,
             AUTHORITY,
             &refusing,
             "producer",
             &BearerToken::new(OUTGOING_TOKEN).unwrap(),
-            30
+            30,
+            &fixture.mutations,
         )
         .await
         .unwrap());
@@ -2581,6 +2620,23 @@ async fn native_submission_remote_refusal_names_only_an_allowlisted_reason_on_th
 
         let expected = json!({"code": expected});
         let proposal = read_raw(&fixture, &format!("/v1/proposals/{id}")).await;
+        let events = refused_request_events(&fixture, id).await;
+        assert_eq!(events.len(), 1, "{authority_code}: {events:?}");
+        assert_eq!(events[0]["transition"], "review-request-refused");
+        assert_eq!(events[0]["authorityKind"], "system");
+        assert_eq!(events[0]["fromState"], "submitted");
+        assert_eq!(events[0]["state"], "submitted");
+        assert_eq!(events[0]["turn"], "party");
+        assert_eq!(
+            events[0]["revision"], proposal["revision"],
+            "the refusal advances the revision the Proposal reads"
+        );
+        assert!(
+            !events[0].to_string().contains("review.")
+                && !events[0].to_string().contains("authority-detail-canary"),
+            "the event carries no reason: {}",
+            events[0]
+        );
         assert_eq!(proposal["handoffRefusal"], expected, "{authority_code}");
         let list = read_raw(&fixture, "/v1/proposals?limit=100").await;
         let item = list["items"]
@@ -2663,14 +2719,15 @@ async fn deliver(
     review_client: &ReviewClient,
     profile: &str,
 ) {
-    let client = fixture.pool.get_for_test().await.unwrap();
+    let mut client = fixture.pool.get_for_test().await.unwrap();
     assert!(run_one_submission(
-        &**client,
+        &mut client,
         AUTHORITY,
         review_client,
         profile,
         &BearerToken::new(OUTGOING_TOKEN).unwrap(),
-        30
+        30,
+        &fixture.mutations,
     )
     .await
     .unwrap());
@@ -2802,17 +2859,32 @@ async fn a_handoff_refusal_is_named_only_while_the_refused_submission_is_current
     let revised = submitted_proposal(&fixture, "handoff-revised").await;
     let id = Uuid::parse_str(revised.id()).unwrap();
     deliver(&fixture, &refusing, "producer").await;
-    // The Proposal read before the refusal: this lane's Rust client does not
-    // yet accept the `handoffRefusal` member on a re-read.
     let client = &fixture.http.client;
-    let revise = client
-        .prepare_proposal(
-            &revised,
-            "revise",
-            json!({}),
-            &BRegIdempotencyKey::parse("handoff-revised-second-revise").unwrap(),
-        )
-        .unwrap();
+    let revise_from = |observed: &registry_breg_client::BRegProposal, key: &str| {
+        client
+            .prepare_proposal(
+                observed,
+                "revise",
+                json!({}),
+                &BRegIdempotencyKey::parse(key).unwrap(),
+            )
+            .unwrap()
+    };
+    // The refusal advances the Proposal's revision, so a command prepared
+    // from an earlier read is stale.
+    assert_eq!(
+        client
+            .execute_proposal(&revise_from(&revised, "handoff-revised-stale-revise"))
+            .await
+            .unwrap_err()
+            .status(),
+        Some(412)
+    );
+    let metadata = client.registry_contract(Some("clerk")).await.unwrap();
+    let get = metadata.value.select_proposal_get("clerk").unwrap();
+    let observed = client.get_proposal(&get, revised.id()).await.unwrap().value;
+    assert!(observed.handoff_refusal().is_some());
+    let revise = revise_from(&observed, "handoff-revised-second-revise");
     let draft = client.execute_proposal(&revise).await.unwrap().value;
     let submit = client
         .prepare_proposal(

@@ -30,11 +30,11 @@
       "description": "Base Registry Engine fixed Proposal lifecycle event schema, reproduced byte-for-byte from its packaged artifact.",
       "source": {
         "path": "crates/registry-breg/src/proposal_hooks.rs",
-        "sha256": "c1a66ded6f0ff0ff31d3db204276d38ca44fb31d1c48efe59881ada0843cecfb"
+        "sha256": "c5eb24381c11cbae8440d7fedf082e620461437747d927909a1551694343b857"
       },
       "artifact": {
         "path": "products/breg/generated/event-schemas/proposal-lifecycle.schema.json",
-        "sha256": "7aa3fb244f8197058da750169f906bf9a26438ba8200d465f17b3439f5f773ac",
+        "sha256": "186662c5adf8f01b095dbc7457125d3aeb2370b6d7ea0d0c29821cf041d86852",
         "mediaType": "application/schema+json"
       }
     },
@@ -6925,11 +6925,11 @@
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/EventsExplanation.schema.json",
-        "sha256": "ebb6969a65be243c5b3edab4879a402dff5d9fa7892df45c80cfc7e914b3d1b2"
+        "sha256": "d09979d5ddc1e88f8d0eebd3b50ecf20e3f25133bf9cb3c9d282696a235b3796"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/EventsExplanation.schema.json",
-        "sha256": "ebb6969a65be243c5b3edab4879a402dff5d9fa7892df45c80cfc7e914b3d1b2",
+        "sha256": "d09979d5ddc1e88f8d0eebd3b50ecf20e3f25133bf9cb3c9d282696a235b3796",
         "mediaType": "application/schema+json"
       }
     },
@@ -7073,7 +7073,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-module.schema.json",
-        "sha256": "aff7d46a6fa7619662024a8b08e0294ebf450749c8c629ca3249208b2355810a",
+        "sha256": "1596462d7c88cc4b0d863034a1b12c076735a303e0c87c41b09b3807ba418885",
         "mediaType": "application/schema+json"
       }
     },
@@ -7091,7 +7091,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-project.schema.json",
-        "sha256": "4e72f82a6f32b1b948712a27a769271a49033881ccabac539361b9a2bc235754",
+        "sha256": "9a675d2331ccc0e19aabaa8abe73b423c6e169e359a8b645bb00049e70ee9896",
         "mediaType": "application/schema+json"
       }
     },

@@ -17299,7 +17299,7 @@ fn write_review_recovery_success(
         let recovery = &report.outcome.recovery;
         render_report(
             match recovery.state {
-                "pending" => "Queued the review for resubmission.",
+                "uncertain" => "Queued the review for resubmission.",
                 "queued" => "Queued the approved application for retry.",
                 _ => "Closed the review.",
             },

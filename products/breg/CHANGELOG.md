@@ -448,6 +448,19 @@
   gains `operator`, and a `blocked` event may carry `fromBlockedReason`. Receivers that filter on `transitions` see no change.
   Hooks without a filter receive `blocked`, and receivers that validate
   `data` against a copy of the lifecycle schema must refresh that copy.
+- BREAKING: a review request that ends refused (`remote-refused`,
+  `producer-identity-mismatch`, `review-acceptance-changed` or
+  `review-policy-changed`) advances the Proposal's revision and records one
+  `proposal.review-request-refused` lifecycle event with authority kind
+  `system`. The `transition` enum gains `review-request-refused`. The event
+  carries no reason: read `handoffRefusal` on the Proposal. A command
+  prepared from a read before the refusal now answers `412`. Receivers that
+  filter on `transitions` see no change. Hooks without a filter receive it,
+  and receivers that validate `data` against a copy of the lifecycle schema
+  must refresh that copy.
+- Changed: `bregctl review-recovery resubmit` reports and stores the state
+  `uncertain` instead of `pending`, because the authority may already hold
+  the request.
 - Fixed: Cancel no longer answers `503` for a Proposal whose stored input
   target names a Record type no Action writes any more. Cancel checks the
   caller's current boundaries on each target without locking its row.

@@ -29,14 +29,15 @@ async fn uncertain_submission_logs_one_bounded_value_free_transition() {
     .unwrap();
     let logs = CapturedDiagnosticLogs::default();
     let subscriber = logs.subscriber_with_max_level(tracing::Level::DEBUG);
-    let client = fixture.pool.get_for_test().await.unwrap();
+    let mut client = fixture.pool.get_for_test().await.unwrap();
     assert!(run_one_submission(
-        &**client,
+        &mut client,
         AUTHORITY,
         &remote,
         "producer",
         &BearerToken::new(OUTGOING_TOKEN).unwrap(),
-        30
+        30,
+        &fixture.mutations,
     )
     .with_subscriber(subscriber)
     .await

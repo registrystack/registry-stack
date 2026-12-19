@@ -27,8 +27,10 @@ pub const MAX_PROPOSAL_EVENT_PAYLOAD_BYTES: u32 = 8192;
 
 /// Every lifecycle transition an event can carry, in schema order. An
 /// authored hook without a `transitions` filter receives each of them,
-/// including `blocked`, which activation records when it blocks a Proposal.
-pub const PROPOSAL_EVENT_TRANSITIONS: [ProposalEventTransition; 15] = [
+/// including `blocked`, which activation records when it blocks a Proposal,
+/// and `review-request-refused`, which the hand-off worker records when a
+/// review request ends refused.
+pub const PROPOSAL_EVENT_TRANSITIONS: [ProposalEventTransition; 16] = [
     ProposalEventTransition::Started,
     ProposalEventTransition::Edited,
     ProposalEventTransition::Submitted,
@@ -44,6 +46,7 @@ pub const PROPOSAL_EVENT_TRANSITIONS: [ProposalEventTransition; 15] = [
     ProposalEventTransition::Answered,
     ProposalEventTransition::Messaged,
     ProposalEventTransition::Blocked,
+    ProposalEventTransition::ReviewRequestRefused,
 ];
 
 /// Who caused a lifecycle transition: a verified caller, the built-in

@@ -198,6 +198,9 @@ When the provider permanently refuses a submission, Proposal Get, List (while `s
 BReg never copies raw provider error text.
 `review.initiator-required` and `review.initiator-excluded` normally mean a service submitted work that a person must file.
 `handoffRefusal` is absent for local BReg failures, withdrawn submissions, and non-refusal handoff failures.
+A handoff that ends as `remote-refused`, `producer-identity-mismatch`, `review-acceptance-changed` or `review-policy-changed` advances the Proposal's revision and emits one `proposal.review-request-refused` lifecycle event with authority kind `system`.
+The event carries no reason: the receiver reads `handoffRefusal` on the Proposal.
+The requester refetches the Proposal and then Revises or Cancels it; `bregctl review-recovery resubmit` refuses such a submission and sends nothing.
 
 ### Package activation blocks and apply authority
 
