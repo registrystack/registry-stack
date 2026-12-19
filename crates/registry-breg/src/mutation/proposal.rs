@@ -2209,16 +2209,9 @@ impl MutationTransaction {
                             trusted_now,
                         )
                         .map_err(MutationError::ActionHandlerFailure)?;
-                        let candidate = crate::action_handler::evaluate_plan_detailed(
-                            action,
-                            &values,
-                            evaluation_date,
-                            deadline.into_std(),
-                        )
-                        .map_err(|diagnostic| {
-                            diagnostic.log_failure(action, "submit");
-                            submit_handler_error(action, &diagnostic)
-                        })?;
+                        let candidate =
+                            evaluate_submission_plan(action, &values, evaluation_date, deadline)
+                                .await?;
                         let effects = match candidate {
                             crate::action_handler::ActionHandlerOutcome::Effects(effects) => {
                                 effects
@@ -6292,6 +6285,44 @@ fn transition_context(actor: &str) -> Result<TrustedTransitionContext, MutationE
         TrustedTimestamp::from_server_clock(chrono::Utc::now().to_rfc3339())
             .map_err(workflow_error)?,
     ))
+}
+
+/// Evaluate the plan a Submit freezes. A handler computes on a blocking
+/// thread, so other requests on the async threads keep running meanwhile.
+async fn evaluate_submission_plan(
+    action: &CompiledAction,
+    values: &Map<String, Value>,
+    evaluation_date: Option<time::Date>,
+    deadline: tokio::time::Instant,
+) -> Result<crate::action_handler::ActionHandlerOutcome, MutationError> {
+    let evaluated = if action.handler.is_none() {
+        crate::action_handler::evaluate_plan_detailed(
+            action,
+            values,
+            evaluation_date,
+            deadline.into_std(),
+        )
+    } else {
+        // The blocking worker owns only bounded inputs and compiled
+        // declarations. It holds no database authority, so it cannot settle
+        // the Proposal after the caller leaves.
+        let compiled_action = action.clone();
+        let handler_inputs = values.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::action_handler::evaluate_plan_detailed(
+                &compiled_action,
+                &handler_inputs,
+                evaluation_date,
+                deadline.into_std(),
+            )
+        })
+        .await
+        .map_err(|_| MutationError::Unavailable)?
+    };
+    evaluated.map_err(|diagnostic| {
+        diagnostic.log_failure(action, "submit");
+        submit_handler_error(action, &diagnostic)
+    })
 }
 
 fn submit_handler_error(
