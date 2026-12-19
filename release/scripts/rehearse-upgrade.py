@@ -1596,8 +1596,18 @@ def finish_breg_proposals(origin: str, headers: dict[str, str], opened: dict[str
                                                  expect_package_block=action_changed)
     if not draft.get("input") or carried.get("input") != draft["input"]:
         failures.append("draft Proposal lost its saved input")
+    # Both predecessor Proposals were opened on the same Action. Check the
+    # public revision format before using it as evidence of carry or recovery.
+    for label, document in (("original draft", draft), ("original submission", submitted),
+                            ("retained draft", carried), ("retained submission", frozen)):
+        value = document.get("actionRevision")
+        if not isinstance(value, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", value):
+            failures.append(f"{label} Proposal has an invalid actionRevision")
+    previous_revision = draft.get("actionRevision")
     revision = carried.get("actionRevision")
-    if action_changed and (not draft.get("actionRevision") or not revision or revision == draft["actionRevision"]):
+    if previous_revision != submitted.get("actionRevision"):
+        failures.append("predecessor Proposals disagree on actionRevision")
+    if action_changed and revision == previous_revision:
         failures.append("draft Proposal did not take the new actionRevision")
     if failures:
         raise RehearsalError("BReg open Proposals did not survive the upgrade: " + "; ".join(failures))
@@ -1636,7 +1646,7 @@ def finish_breg_proposals(origin: str, headers: dict[str, str], opened: dict[str
     # On a cross-release upgrade, a new revision shows the original submission
     # was applied through its activation carry.
     return {**counts, "draftProposalsSubmittedAfterUpgrade": 1,
-            "proposalActionRevisionChanged": revision != submitted.get("actionRevision")}
+            "proposalActionRevisionChanged": revision != previous_revision}
 
 
 def prepare_breg_successor(project: Path, previous_tool: str, candidate_tool: str) -> bool:
