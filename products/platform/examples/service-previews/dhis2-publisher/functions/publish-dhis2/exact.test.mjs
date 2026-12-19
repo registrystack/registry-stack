@@ -90,6 +90,46 @@ test('a disputed revocation blocks delivery even when removal could not finish',
   assert.equal(dhis2.current(cell), '7')
 })
 
+test('revoking a batch refused at dry run needs no destination and blocks replay', async () => {
+  const { store, run, dhis2, approval, calls } = deployment()
+  dhis2.locked.add('202603')
+  assert.match((await run()).body, /dry-run-refused/u)
+  const requests = dhis2.requests.length
+  approval.action = 'revoke'
+  assert.equal((await run()).status, 200)
+  const marker = await store.get('runs', 'exact|' + month)
+  assert.deepEqual(JSON.parse(marker.value), { state: 'revoked', batch: 1 })
+  assert.equal(marker.expiresAt, undefined)
+  approval.action = 'deliver'
+  assert.match((await run()).body, /exact-revoked/u)
+  assert.equal(dhis2.requests.length, requests)
+  assert.equal(calls.length, 1)
+})
+
+test('an approved patch upgrade permits correction and revocation without changing the recipient', async () => {
+  const { mapping, run, approval, document, dhis2 } = deployment()
+  assert.equal((await run()).status, 200)
+  const fetch = dhis2.fetch
+  let version = '2.42.7.2'
+  dhis2.fetch = (input, init) => new URL(input).pathname === '/api/system/info'
+    ? Response.json({ version }) : fetch(input, init)
+  approval.batch++
+  Object.assign(document, exactDocument(2))
+  assert.match((await run()).body, /target-version/u)
+  mapping.recipient.version = version
+  assert.equal((await run()).status, 200)
+  assert.equal(dhis2.current(cell), '2')
+  approval.action = 'revoke'
+  version = '2.42.7.3'
+  mapping.recipient.version = version
+  const original = mapping.recipient.dataSet
+  mapping.recipient.dataSet = 'AnotherSet1'
+  assert.match((await run()).body, /exact-batch/u)
+  mapping.recipient.dataSet = original
+  assert.equal((await run()).status, 200)
+  assert.equal(dhis2.current(cell), undefined)
+})
+
 test('an exact read must bind the dataset, scope, evaluation day and one ended month without rounding', async () => {
   for (const change of [
     doc => { doc.dataset.definitionDigest = 'sha256:' + 'f'.repeat(64) },

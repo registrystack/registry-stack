@@ -62,9 +62,21 @@ test('the built publisher reads releases through its service pass and delivers a
     '/v1/statistics/births/releases', '/v1/statistics/births/releases/2026-03', '/v1/statistics/births/releases/2026-03/versions/1',
   ])
 
+  // BReg still lists and serves releases of the previous definition by
+  // digest. Without it, the list is empty and both document reads give 404.
+  breg.publish('2026-02', 1)
+  breg.changeDefinition()
   breg.withdraw('2026-03', 1)
   const withdrawn = await call()
-  assert.deepEqual(withdrawn.body, { status: 'complete', periods: [{ period: '2026-03', version: 1, outcome: 'withdrawn' }] })
+  assert.deepEqual(withdrawn.body, { status: 'complete', periods: [
+    { period: '2026-03', version: 1, outcome: 'withdrawn' },
+    { period: '2026-02', version: 1, outcome: 'delivered' },
+  ] })
+  assert.equal(dhis2.current(key('2026-03', 'north', 'female')), undefined)
+  assert.ok([...dhis2.values].every(([key, row]) => !key.includes('|202603|') || row.deleted))
+  assert.equal(dhis2.current(key('2026-02', 'north', 'female')), '10')
+  breg.withdraw('2026-02', 1)
+  assert.deepEqual((await call()).body, { status: 'complete', periods: [{ period: '2026-02', version: 1, outcome: 'withdrawn' }] })
   assert.equal([...dhis2.values.values()].filter(stored => !stored.deleted).length, 0)
   assert.doesNotMatch(JSON.stringify(logs), /synthetic-token/u)
 })

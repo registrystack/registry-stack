@@ -63,7 +63,8 @@ Each call is one bounded run. The run:
    organisation unit and data element belongs to the data set, and that the
    effective category combination holds each mapped combination. Each mapped
    data element must store zero, sum values, and hold integers.
-3. Rechecks periods it delivered before by reading each pinned version. A
+3. Pins the mapped `definitionDigest` on all release reads, even after a
+   definition change. Rechecks each previously delivered version. A
    confirmed withdrawal (`410 statistical-dataset.version-withdrawn`)
    removes the values it owns.
 4. Reads up to four pages of release headers, newest period first and
@@ -121,11 +122,12 @@ and unchanged body to the preview's webhook path.
 
 Session verifies Standard Webhooks before calling the function. Every
 admitted copy starts a fresh scan. No event field directs a change. The
-function answers 204 only for a complete scan. Busy, incomplete or refused
-runs answer 503 and a transport failure can also cause a retry. The event
-may reach BReg's retry limit. Cron retains its own cursor and catches up
-even after missed events. Keep this inline example small enough to finish
-in four pages and within the sender's timeout.
+function answers 204 only for a complete scan. BReg waits at most five
+seconds, so only small changes typically finish on the first attempt.
+Busy or incomplete runs answer 503. One period needing the owner makes
+every scan that encounters it answer 503 until resolved. Keep the scan
+within four pages. A retry or the next event can finish the work. Cron
+retains its own cursor and catches up even after missed events.
 
 ## Send an approved exact batch
 
@@ -145,14 +147,18 @@ In the copy's `functions/publish-dhis2/`, review both files before running:
   `exact-base-url` and `exact-token` as owner-only secrets in `fixture/`.
 - `approval.json` requires the data-sharing agreement ID, the approving
   authority's ID and `smallCells: owner-approved`. This authorises counts
-  of one. Use one ended month, batch 1, and today's UTC evaluation date
-  (`evaluatedAt`, YYYY-MM-DD). Set `retainUntil` to an exclusive UTC date
-  within 365 days. The function refuses the last five minutes.
+  of one. Use one ended month and batch 1. BReg uses the registry's own
+  date for `evaluatedAt` (YYYY-MM-DD) here. This example assumes UTC and
+  a dataset independent of the evaluation date. It refuses delivery if
+  the date differs from today in UTC. Set `retainUntil` to an exclusive
+  UTC date within 365 days. Set a reminder. The function gives no warning
+  and refuses the last five minutes.
 
 Run `rstack function call publish-dhis2 --as dhis2-exact` in that service.
 Retry the same batch only for the same computation. A reread can change.
 For a correction, review again and increment the batch by one. Keep the
-mapping, agreement, approver, scope and retention deadline fixed.
+mapping, agreement, approver, scope and retention deadline fixed. After
+a DHIS2 patch upgrade, update only `recipient.version` in the mapping.
 To revoke, set `action` to `revoke` on the current batch and call again.
 This stops delivery, removes only unchanged owned values and forgets the
 counts and digests. A revocation marker blocks replay. Resolve any conflict

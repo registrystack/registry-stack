@@ -13,7 +13,7 @@ function docker(args, env = {}) {
 }
 
 export async function target(t) {
-  const name = 'w3363-' + randomBytes(6).toString('hex')
+  const name = 'dhis2-publisher-test-' + randomBytes(6).toString('hex')
   const db = name + '-db'
   const network = name + '-net'
   const env = { POSTGRES_PASSWORD: randomBytes(32).toString('hex') }

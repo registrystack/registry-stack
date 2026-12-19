@@ -4,7 +4,7 @@
 // Logs and the answer name periods, versions and fixed codes, never values.
 import { RegistryError } from '@registrystack/client/core'
 import { FunctionProblem } from '@registrystack/client/functions'
-import { Attention, connect, Delivery, leaseSeconds, type Context, type Dependencies, type Receipt, type Store } from './delivery.ts'
+import { Attention, connect, Delivery, leaseSeconds, readReceipt, type Context, type Dependencies, type Receipt, type Store } from './delivery.ts'
 import { approvedOrigin, checkMapping, checkRelease, desiredValues, PublishRefusal,
   type Desired, type Mapping, type ReleaseHeader } from './mapping.ts'
 
@@ -17,7 +17,7 @@ class Run extends Delivery {
   async read(period: string, version: number): Promise<{ data: unknown } | { refused: RegistryError }> {
     try {
       const { data } = await this.ctx.asService.births.call('statistics.births.read-release-version', {
-        path: { period, version }, signal: this.ctx.signal,
+        path: { period, version }, query: { definitionDigest: this.mapping.source.definitionDigest }, signal: this.ctx.signal,
       })
       return { data }
     } catch (error) {
@@ -34,7 +34,7 @@ class Run extends Delivery {
   async latestFinal(period: string): Promise<number> {
     try {
       const { data } = await this.ctx.asService.births.call('statistics.births.read-latest-release', {
-        path: { period }, query: { status: 'final' }, signal: this.ctx.signal,
+        path: { period }, query: { status: 'final', definitionDigest: this.mapping.source.definitionDigest }, signal: this.ctx.signal,
       })
       const release = (data as { release?: { period?: unknown; version?: unknown; status?: unknown } }).release
       if (release?.period !== period || release.status !== 'final' || !Number.isSafeInteger(release.version)) {
@@ -67,11 +67,11 @@ class Run extends Delivery {
 
   /** Acts on one period as its newest headers on a page describe it. */
   async period(period: string, headers: ReleaseHeader[]): Promise<void> {
-    const { receipt, version: entry } = await this.receipt(period)
+    const { receipt, version: entry } = await readReceipt(this.receipts, this.prefix, period)
     const finals = headers.filter(header => header.status === 'final' && header.withdrawal === undefined)
     const newest = finals.reduce<ReleaseHeader | undefined>((best, header) => !best || header.version > best.version ? header : best, undefined)
     const acted = receipt?.pending?.version ?? (receipt?.state === 'none' ? 0 : receipt?.version ?? 0)
-    if (newest && (newest.version > (receipt?.version ?? 0) || receipt?.pending?.version === newest.version)) {
+    if (newest && (newest.version > acted || receipt?.pending?.version === newest.version)) {
       // A newer final listed on an earlier page supersedes this one; the scan
       // delivers it when it reaches that page again.
       if (await this.latestFinal(period) > newest.version) {
@@ -82,7 +82,7 @@ class Run extends Delivery {
       return
     }
     const withdrawn = headers.find(header => header.withdrawal !== undefined && header.version === acted)
-    if (receipt && withdrawn && receipt.state !== 'withdrawn') {
+    if (receipt && withdrawn && (receipt.state !== 'withdrawn' || receipt.pending)) {
       await this.withdraw(period, receipt, entry, withdrawn.version)
       return
     }
@@ -108,13 +108,13 @@ class Run extends Delivery {
         const read = await this.read(receipt.period, pinned)
         if (!('refused' in read)) {
           if (!receipt.pending) return
-          // The notification may arrive while an older send is pending.
-          // Let the header scan deliver a newer final in this same run.
-          if (await this.latestFinal(receipt.period) > pinned) return
+          // Finish even when the cron cursor has passed the newer final.
           const desired: Desired = new Map(Object.entries(receipt.pending.values))
           for (const owned of Object.keys(receipt.values)) if (!desired.has(owned)) desired.set(owned, null)
           const { action, contentDigest } = receipt.pending
           this.record(receipt.period, pinned, await this.apply(receipt.period, receipt, entry, { version: pinned, contentDigest, action, desired }))
+          // A notification can still deliver a newer final in this same run.
+          this.handled.delete(receipt.period)
           return
         }
         if (read.refused.status === 410 && read.refused.code === 'statistical-dataset.version-withdrawn') {
@@ -190,7 +190,7 @@ async function reconcile(ctx: Context, dependencies: Dependencies, webhook: bool
       let headers: { items: ReleaseHeader[]; nextCursor: string | null }
       try {
         headers = await ctx.asService.births.statistics_births_list_releasesPage(
-          { query: { limit: budget.pageSize }, signal: ctx.signal }, cursor ?? undefined)
+          { query: { limit: budget.pageSize, definitionDigest: mapping.source.definitionDigest }, signal: ctx.signal }, cursor ?? undefined)
       } catch (error) {
         if (!(error instanceof RegistryError)) throw error
         // BReg refuses a saved cursor once it expires or the package changes.
