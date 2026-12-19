@@ -2026,9 +2026,11 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
         }
     };
     let mut open_proposals = Vec::new();
-    // A role change keeps the compiled model, but activation reads the targets
-    // of carried submissions again, so the guard runs for it too.
-    if let Some(current) = current {
+    // Activating the same package again, as a role change does, blocks no open
+    // Proposal, so no guard runs on it. A carried submission whose target was
+    // edited stays carried, and Apply refuses it: it writes at the target
+    // revision Submit froze.
+    if let Some(current) = current.filter(|_| !role_change) {
         match guard_open_proposals_reading_targets(&mut connection, &request, current).await {
             Ok(impacts) => open_proposals = impacts,
             Err(error) => {
@@ -2381,21 +2383,11 @@ async fn guard_open_proposals(
     reads: RecordReads,
 ) -> crate::proposal_retention::Result<Vec<OpenProposalImpact>> {
     use crate::proposal_retention::{
-        guard_open_work, lift_target_row_security, open_work_statements, same_package_predecessor,
-        OpenWorkStatements,
+        guard_open_work, lift_target_row_security, open_work_statements,
     };
     let candidate = request.package.registry();
-    // Activation classifies a role change against the package itself and
-    // states nothing for it, so the guard does the same.
-    let same_package =
-        same_package_predecessor(candidate, Some(current), request.package.package_digest());
-    let (predecessor, statements) = match &same_package {
-        Some(package) => (Some(package), OpenWorkStatements::new()),
-        None => (
-            request.verified_predecessor_baseline(),
-            open_work_statements(request.package.reviewed_migration_plan(), candidate),
-        ),
-    };
+    let predecessor = request.verified_predecessor_baseline();
+    let statements = open_work_statements(request.package.reviewed_migration_plan(), candidate);
     if reads == RecordReads::Included {
         lift_target_row_security(client, candidate, predecessor, &statements).await?;
     }

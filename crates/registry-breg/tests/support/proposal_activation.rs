@@ -532,17 +532,6 @@ pub async fn reactivate_for_role_change(
     package: &registry_breg::package::VerifiedPackage,
     current: &ExpectedRegistryIdentity,
 ) -> ExpectedRegistryIdentity {
-    try_reactivate_for_role_change(fixture, package, current)
-        .await
-        .expect("a role change activates the active package again")
-}
-
-/// As [`reactivate_for_role_change`], with the refusal left to the caller.
-pub async fn try_reactivate_for_role_change(
-    fixture: &ClientFixture,
-    package: &registry_breg::package::VerifiedPackage,
-    current: &ExpectedRegistryIdentity,
-) -> registry_breg::migration::Result<ExpectedRegistryIdentity> {
     fixture
         .database
         .admin
@@ -565,6 +554,7 @@ pub async fn try_reactivate_for_role_change(
         fixture.database.activation_audit(),
     ))
     .await
+    .expect("a role change activates the active package again")
 }
 
 /// Activate a successor with no verified predecessor: activation carries no

@@ -1694,6 +1694,7 @@ fn proposal_checks<'a>(
     candidate: &'a CompiledRegistry,
     carries: &ActivationCarry<'_>,
     statements: &OpenWorkStatements,
+    reads: RecordReads,
 ) -> Result<BTreeMap<&'a str, carry::SubmissionChecks>> {
     candidate
         .actions()
@@ -1702,7 +1703,7 @@ fn proposal_checks<'a>(
         .filter(|action| action.execution.is_proposal())
         .map(|action| {
             let checks = carries.checks(action, statements.get(&action.id))?;
-            Ok((action.id.as_str(), checks))
+            Ok((action.id.as_str(), checks.reading(reads)))
         })
         .collect()
 }
@@ -1738,27 +1739,9 @@ pub(crate) async fn lift_target_row_security(
         return Ok(());
     }
     let carries = ActivationCarry::new(candidate, predecessor);
-    let checks = proposal_checks(candidate, &carries, statements)?;
+    let checks = proposal_checks(candidate, &carries, statements, RecordReads::Included)?;
     lift_row_security(transaction, &checks).await?;
     Ok(())
-}
-
-/// The predecessor of an activation of the active package again, as a role
-/// change is. It changes no Action: the database names the package, so the
-/// package is its own verified predecessor.
-pub(crate) fn same_package_predecessor(
-    candidate: &CompiledRegistry,
-    current: Option<&ExpectedRegistryIdentity>,
-    target_digest: &str,
-) -> Option<crate::package::CompiledRegistryMigrationBaseline> {
-    current
-        .filter(|current| current.package_digest == target_digest)
-        .map(|_| {
-            crate::package::CompiledRegistryMigrationBaseline::from_compiled(
-                target_digest,
-                candidate,
-            )
-        })
 }
 
 /// Call only inside the successful activation transaction. Rehearsals and
@@ -1787,6 +1770,10 @@ pub(crate) fn same_package_predecessor(
 /// authority kind `system`, naming the application block it replaces. A
 /// Proposal blocked `package-changed` already keeps its revision and detail,
 /// and gets no event.
+///
+/// Activating the package that is active already, as a role change does,
+/// blocks no open Proposal: it reads no target record, so a carried submission
+/// whose target was edited stays carried and Apply refuses it.
 pub(crate) async fn mark_incompatible_proposals(
     transaction: &tokio_postgres::Transaction<'_>,
     candidate: &CompiledRegistry,
@@ -1811,7 +1798,13 @@ pub(crate) async fn mark_incompatible_proposals(
         .transpose()
         .map_err(|_| ProposalRetentionError::Unavailable)?;
     let carries = ActivationCarry::new(candidate, predecessor);
-    let checks = proposal_checks(candidate, &carries, statements)?;
+    let reads = if replaced.is_some_and(|replaced| replaced.package_digest == target.package_digest)
+    {
+        RecordReads::LeftOut
+    } else {
+        RecordReads::Included
+    };
+    let checks = proposal_checks(candidate, &carries, statements, reads)?;
     // Record tables force row-level security on the migration role; lift it
     // for this transaction on the tables `target-changed` reads, as an
     // existing-data migration does, and restore it before commit.
