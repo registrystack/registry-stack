@@ -285,7 +285,10 @@ class UnpublishedFloorTest(unittest.TestCase):
                 self.assertEqual(status, 1)
                 self.assertIn("no release from v0.40.0 onward is published", stderr)
                 self.assertFalse(work.exists())
-                self.assertFalse(report.exists())
+                if chosen:
+                    self.assertFalse(report.exists())
+                else:
+                    self.assertEqual(json.loads(report.read_text()), {"platform": "linux-amd64", "legs": {}})
                 self.assertEqual(seen["fetched"], [])
                 self.assertEqual(seen["sides"], [])
                 self.assertEqual(seen["legs"], [])
@@ -547,7 +550,7 @@ class ForwardPathFloorTest(unittest.TestCase):
             root = Path(temporary).resolve()
             report = root / "report.json"
             status, _, stderr, seen = self.run_main(
-                ["--platform", "linux-amd64", "--to-bin-dir", str(root / "bin"),
+                ["--platform", "linux-amd64", "--casework-v053-migration", "--to-bin-dir", str(root / "bin"),
                  "--work-dir", str(root / "work"), "--report", str(report)],
                 failing="messaging")
             document = json.loads(report.read_text(encoding="utf-8"))
@@ -557,7 +560,7 @@ class ForwardPathFloorTest(unittest.TestCase):
         self.assertEqual(document["fromProvenance"], "cosign and SHA256SUMS verified")
         self.assertEqual(document["legs"], {"evidence": "passed", "messaging": "failed",
                                             "breg": "not run", "casework": "not run",
-                                            "scheduling": "not run"})
+                                            "scheduling": "not run", "casework-v053-migration": "not run"})
         self.assertEqual([leg[0] for leg in seen["legs"]], ["evidence", "messaging"])
 
     def test_the_predecessor_is_downloaded_and_named(self) -> None:
@@ -660,7 +663,7 @@ class ForwardPathFloorTest(unittest.TestCase):
                     "--to-bin-dir", temporary, "--work-dir", str(Path(temporary) / "work"),
                     "--report", str(report),
                 ])
-            self.assertFalse(report.exists())
+            self.assertEqual(json.loads(report.read_text()), {"platform": "macos-arm64", "legs": {}})
             self.assertFalse((Path(temporary) / "work").exists())
         self.assertEqual(status, 1)
         self.assertIn("no predecessor leg is selected", stderr.getvalue())
@@ -834,6 +837,9 @@ class SideTest(unittest.TestCase):
             self.assertEqual(sorted(versions), ["evidence", "evidencectl"])
             with self.assertRaisesRegex(Error, "lack messaging"):
                 MODULE.check_binaries(side, "0.33.0", MODULE.BINARIES)
+            (bin_dir / "evidencectl").write_text("#!/bin/sh\necho 'unexpected output evidencectl 0.33.0'\n")
+            with self.assertRaisesRegex(Error, "version"):
+                MODULE.check_binaries(side, None, ("evidencectl",))
 
 
 def load_json(path: Path) -> object:
@@ -3192,6 +3198,7 @@ class MessagingAssertionsTest(unittest.TestCase):
 
     def rehearse(self, *, erase_events: int = 1,
                  ledger_differences: tuple[str, ...] = (),
+                 changed_view: bool = False,
                  dispatch_shape: str | None = None,
                  rebuilt: str | None = None) -> tuple[dict, Any, Any]:
         """Run rehearse_messaging with every process and database faked. The
@@ -3204,6 +3211,8 @@ class MessagingAssertionsTest(unittest.TestCase):
         messaging.rewrite_in_map_form.return_value = rebuilt
         messaging.submit.return_value = {"id": "m"}
         messaging.views.return_value = {}
+        if changed_view:
+            messaging.views.side_effect = [{"message/private-id": {}}, {}]
         runtime_stream, operator_stream = MODULE.MESSAGING_AUDIT, MODULE.MESSAGING_OPERATOR_AUDIT
         written = {"events": 0, runtime_stream: 9, operator_stream: 2}
 
@@ -3244,8 +3253,8 @@ class MessagingAssertionsTest(unittest.TestCase):
     def test_the_leg_erases_expired_data_with_the_new_release_and_expects_its_records(
             self) -> None:
         report, new, _messaging = self.rehearse()
-        self.assertEqual(report["messaging"]["viewDifferences"], [])
-        self.assertEqual(report["messaging"]["rowLosses"], [])
+        self.assertEqual(report["messaging"]["viewDifferences"], 0)
+        self.assertEqual(report["messaging"]["rowLosses"], 0)
         erase = [call.args for call in new.run.call_args_list
                  if "erase-expired" in call.args]
         self.assertEqual(len(erase), 1)
@@ -3253,6 +3262,12 @@ class MessagingAssertionsTest(unittest.TestCase):
         self.assertEqual(erase[0][:3], ("messagingctl", "retention", "erase-expired"))
         # `messagingctl` writes the erase records, so the operator stream holds them.
         self.assertEqual(self.event_streams, {MODULE.MESSAGING_OPERATOR_AUDIT})
+
+    def test_failure_report_does_not_include_message_ids_or_diagnostics(self) -> None:
+        with self.assertRaises(Error):
+            self.rehearse(changed_view=True, ledger_differences=("private-diagnostic",))
+        self.assertNotIn("private-", json.dumps(self.report))
+        self.assertEqual(self.report["messaging"]["viewDifferences"], 2)
 
     def test_the_leg_fails_when_the_erase_leaves_no_audit_record(self) -> None:
         with self.assertRaisesRegex(MODULE.RehearsalError, "retention.erased"):

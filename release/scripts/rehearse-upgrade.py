@@ -1453,8 +1453,9 @@ def rehearse_messaging(work: Path, keys: Keys, postgres: Postgres, old: Side, ne
         "tables": len(before_counts),
         "auditRecordsBefore": records_before,
         "auditRecordsAfter": records_after,
-        "viewDifferences": differences,
-        "rowLosses": losses,
+        # A view difference can name a message. Keep diagnostics out of the artifact.
+        "viewDifferences": len(differences),
+        "rowLosses": len(losses),
     }
     if differences or losses:
         raise RehearsalError("Messaging state did not survive the upgrade: "
@@ -3045,9 +3046,13 @@ def check_binaries(side: Side, expected_version: str | None,
         if not (side.bin_dir / binary).is_file():
             raise RehearsalError(f"{side.label} binaries lack {binary} in {side.bin_dir}")
         output = side.run(binary, "--version").stdout.strip()
-        if expected_version is not None and not output.endswith(" " + expected_version):
-            raise RehearsalError(f"{side.label} {binary} reports {output!r}, "
-                                 f"expected version {expected_version}")
+        # Only the binary name and build version belong in the report.
+        name, _, version = output.partition(" ")
+        if name != binary or not re.fullmatch(
+                r"[0-9]+\.[0-9]+\.[0-9]+(?:-dev|-nightly\.[0-9]{8}\.[0-9a-f]{40})?", version):
+            raise RehearsalError(f"{side.label} {binary} returned invalid version output")
+        if expected_version is not None and version != expected_version:
+            raise RehearsalError(f"{side.label} {binary} reports {version}, expected version {expected_version}")
         versions[binary] = output
     return versions
 
@@ -3089,6 +3094,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
+    report: dict[str, Any] = {"platform": args.platform}
+    legs: dict[str, str] = {}
+    if not args.fetch_only:
+        report["legs"] = legs
+    status = 0
     try:
         version = workspace_version(ROOT)
         check_floor_is_current(released_versions(ROOT), version)
@@ -3110,8 +3120,11 @@ def main(argv: list[str]) -> int:
             raise RehearsalError(f"{args.work_dir} already exists")
         work = private_directory(args.work_dir.resolve())
         tls = work / "tls"
-        report: dict[str, Any] = {"from": from_tag, "toWorkspaceVersion": version,
-                                  "platform": args.platform, "omitted": omitted}
+        report.update({"from": from_tag, "toWorkspaceVersion": version, "omitted": omitted})
+        if not args.fetch_only:
+            legs.update(dict.fromkeys(products, "not run"))
+            if args.casework_v053_migration:
+                legs["casework-v053-migration"] = "not run"
         for product, reason in omitted.items():
             print(f"omitting {product}: {reason}", flush=True)
         binaries = product_binaries(products)
@@ -3145,7 +3158,6 @@ def main(argv: list[str]) -> int:
                 Postgres._make_certificates(tls)
             # A leg is marked failed while it runs, so a report written after a
             # failure names it and the legs that never ran.
-            legs = report["legs"] = dict.fromkeys(products, "not run")
             for product in products:
                 legs[product] = "failed"
                 print(f"rehearsing {product}: {from_tag} -> workspace {version}", flush=True)
@@ -3177,13 +3189,19 @@ def main(argv: list[str]) -> int:
         finally:
             if postgres is not None:
                 postgres.remove()
-            if args.report:
-                args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     except (RehearsalError, subprocess.SubprocessError, OSError, KeyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
-        return 1
-    print(json.dumps(report, indent=2, sort_keys=True))
-    return 0
+        status = 1
+    finally:
+        if args.report and not args.fetch_only:
+            try:
+                args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+            except OSError as exc:
+                print(f"error: cannot write upgrade report: {exc}", file=sys.stderr)
+                status = 1
+    if status == 0:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    return status
 
 
 if __name__ == "__main__":
