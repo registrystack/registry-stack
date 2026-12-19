@@ -1090,9 +1090,8 @@ async fn accepted_legacy_digest_recovers_then_cancels_without_rewriting_its_clos
     .await;
     assert!(recovered.unwrap());
     assert_eq!(job(&fixture, id).await["state"], "cancelling");
-    let mut cancel_client = fixture.pool.get_for_test().await.unwrap();
     assert!(run_one_cancellation(
-        &mut cancel_client,
+        &fixture.pool,
         AUTHORITY,
         &authority.client,
         "producer",
@@ -1120,7 +1119,6 @@ async fn accepted_legacy_digest_recovers_then_cancels_without_rewriting_its_clos
         .unwrap()
         .get(0);
     assert_eq!(after, immutable);
-    drop(cancel_client);
     fixture.finish().await;
 }
 
@@ -1778,9 +1776,8 @@ async fn cancellation_names_a_package_change_under_its_own_key() {
             .await
             .unwrap()
             .get(0);
-        let mut client = fixture.pool.get_for_test().await.unwrap();
         assert!(run_one_cancellation(
-            &mut client,
+            &fixture.pool,
             AUTHORITY,
             &authority.client,
             "producer",
@@ -1805,9 +1802,23 @@ async fn cancellation_names_a_package_change_under_its_own_key() {
         };
         assert_eq!(key, expected_key);
         assert_eq!(request.reason, expected_reason);
-        drop(client);
         fixture.finish().await;
     }
+}
+
+#[tokio::test]
+async fn cancellation_allows_record_reads_during_delivery() {
+    let authority = Authority::start(true, true).await;
+    let fixture = single_connection_fixture(&authority).await;
+    let id = submitted(&fixture, "cancel").await;
+    accepted_due(&fixture, &authority, id).await;
+    fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_review_submissions SET state='cancelling',withdrawn=true WHERE proposal_id=$1", &[&id]).await.unwrap();
+    let worker = run_worker(&fixture, &authority);
+    read_during_call(&fixture, &authority.state.gates[0]).await;
+    assert!(worker.await.unwrap().unwrap());
+    assert_eq!(job(&fixture, id).await["state"], "cancelled");
+    assert_eq!(result_count(&fixture).await, 1);
+    fixture.finish().await;
 }
 
 #[tokio::test]
@@ -1825,12 +1836,12 @@ async fn native_cancellation_reclaims_exact_work_and_rolls_back_stale_reconcilia
             if index == 1 {
                 fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_review_submissions SET lease_until=transaction_timestamp()-interval '1 second' WHERE proposal_id=$1", &[&id]).await.unwrap();
             }
-            let mut client = fixture.pool.get_for_test().await.unwrap();
+            let pool = fixture.pool.clone();
             let review = authority.client.clone();
             let mutations = Arc::clone(&fixture.mutations);
             workers.push(tokio::spawn(async move {
                 run_one_cancellation(
-                    &mut client,
+                    &pool,
                     AUTHORITY,
                     &review,
                     "producer",

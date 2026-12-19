@@ -598,9 +598,8 @@ async fn late_approval_after_activation(automatic: bool, already_terminal: bool)
             .state
             .cancel_already_terminal
             .store(true, Ordering::SeqCst);
-        let mut client = fixture.pool.get_for_test().await.unwrap();
         assert!(run_one_cancellation(
-            &mut client,
+            &fixture.pool,
             AUTHORITY,
             &authority.client,
             "producer",
@@ -707,10 +706,9 @@ async fn activation_delivers_existing_producer_cancellation() {
     let id = submitted(&fixture, "activation-cancellation-canary").await;
     send(&fixture, &authority).await;
     let _ = activate(&fixture, &source).await;
-    let mut client = fixture.pool.get_for_test().await.unwrap();
     assert!(
         run_one_cancellation(
-            &mut client,
+            &fixture.pool,
             AUTHORITY,
             &authority.client,
             "producer",
@@ -725,7 +723,6 @@ async fn activation_delivers_existing_producer_cancellation() {
     assert_eq!(job(&fixture, id).await["state"], "cancelled");
     assert_eq!(result_count(&fixture).await, 1);
     assert!(application_jobs(&fixture, id).await.is_empty());
-    drop(client);
     fixture.finish().await;
 }
 
@@ -767,9 +764,8 @@ async fn late_approval_after_rollback(finish_cancellation: bool, automatic: bool
     )
     .await;
     if finish_cancellation {
-        let mut client = fixture.pool.get_for_test().await.unwrap();
         assert!(run_one_cancellation(
-            &mut client,
+            &fixture.pool,
             AUTHORITY,
             &authority.client,
             "producer",
@@ -2326,9 +2322,8 @@ async fn activation_fences_inflight_submission_and_recovers_only_to_cancel() {
             "recovery keeps the exact request and idempotency key"
         );
     }
-    let mut client = fixture.pool.get_for_test().await.unwrap();
     assert!(run_one_cancellation(
-        &mut client,
+        &fixture.pool,
         AUTHORITY,
         &authority.client,
         "producer",
@@ -2340,7 +2335,6 @@ async fn activation_fences_inflight_submission_and_recovers_only_to_cancel() {
     .unwrap());
     assert_eq!(job(&fixture, id).await["state"], "cancelled");
     assert!(application_jobs(&fixture, id).await.is_empty());
-    drop(client);
     fixture.finish().await;
 }
 
@@ -3802,9 +3796,8 @@ async fn a_changed_action_replaces_an_application_block_with_a_package_change() 
 
     let (_, mutations) =
         active_package_service(&fixture, package.registry(), &identity, &authority);
-    let mut client = fixture.pool.get_for_test().await.unwrap();
     assert!(run_one_cancellation(
-        &mut client,
+        &fixture.pool,
         AUTHORITY,
         &authority.client,
         "producer",
@@ -3820,7 +3813,6 @@ async fn a_changed_action_replaces_an_application_block_with_a_package_change() 
         request.reason,
         registry_breg::review_store::PACKAGE_CHANGED_CANCELLATION_REASON
     );
-    drop(client);
     fixture.finish().await;
 }
 
