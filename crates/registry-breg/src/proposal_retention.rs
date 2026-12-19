@@ -1451,8 +1451,8 @@ async fn drafts_naming_removed_record_types(
         .collect()
 }
 
-/// A Record type the candidate leaves out of a profile's recovery grant on an
-/// Action, with the open Proposals that store such an input target.
+/// A Record type on which a profile loses Get or Cancel for an Action, with
+/// the open Proposals that store such an input target.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DroppedRecoveryTarget {
     pub action_id: String,
@@ -1461,10 +1461,11 @@ pub struct DroppedRecoveryTarget {
     pub open: u64,
 }
 
-/// The open Proposals a profile can no longer read or cancel because the
-/// candidate keeps its Get or Cancel on the Action and drops a Record type
-/// those Proposals store as an input target. This alone blocks nothing, so
-/// activation does not refuse it.
+/// The open Proposals that some callers of a profile can no longer read or
+/// cancel, because the candidate drops a Record type those Proposals store as
+/// an input target from one of the profile's Proposal entries, or drops Get or
+/// Cancel itself. The count does not say which party lost it. This alone
+/// blocks nothing, so activation does not refuse it.
 pub async fn count_dropped_recovery_targets(
     client: &impl GenericClient,
     candidate: &CompiledRegistry,
@@ -1487,53 +1488,67 @@ pub async fn count_dropped_recovery_targets(
         else {
             continue;
         };
-        let next = recovery_record_types(next);
-        for (profile_id, record_types) in recovery_record_types(prior) {
-            let Some(kept) = next.get(profile_id) else {
-                continue;
-            };
-            for record_type in record_types.difference(kept) {
-                let row = client
-                    .query_one(
-                        "SELECT count(*)::bigint FROM registry_internal.registry_proposal_state s
-                          WHERE s.action_id=$1 AND s.state IN ('draft','submitted')
-                            AND EXISTS (SELECT 1 FROM jsonb_array_elements(s.input_targets) target
-                                         WHERE target->>0=$2)",
-                        &[&before.id, record_type],
-                    )
-                    .await
-                    .map_err(map_retention_error)?;
-                let open = stored_count(&row, 0)?;
-                if open > 0 {
-                    dropped.push(DroppedRecoveryTarget {
-                        action_id: before.id.clone(),
-                        profile_id: profile_id.to_owned(),
-                        record_type: (*record_type).to_owned(),
-                        open,
-                    });
-                }
+        for (profile_id, record_type) in lost_recovery(prior, next) {
+            let row = client
+                .query_one(
+                    "SELECT count(*)::bigint FROM registry_internal.registry_proposal_state s
+                      WHERE s.action_id=$1 AND s.state IN ('draft','submitted')
+                        AND EXISTS (SELECT 1 FROM jsonb_array_elements(s.input_targets) target
+                                     WHERE target->>0=$2)",
+                    &[&before.id, &record_type],
+                )
+                .await
+                .map_err(map_retention_error)?;
+            let open = stored_count(&row, 0)?;
+            if open > 0 {
+                dropped.push(DroppedRecoveryTarget {
+                    action_id: before.id.clone(),
+                    profile_id: profile_id.to_owned(),
+                    record_type: record_type.to_owned(),
+                    open,
+                });
             }
         }
     }
     Ok(dropped)
 }
 
-/// The Record types each profile's Get or Cancel grants name.
-fn recovery_record_types(
-    proposal: &crate::model::CompiledProposalPolicy,
-) -> BTreeMap<&str, BTreeSet<&str>> {
+/// Each profile and Record type for which an entry of `prior` held Get or
+/// Cancel that `next` no longer gives the same callers. A profile holds one
+/// entry for each party, or one entry without a party that covers every caller.
+fn lost_recovery<'a>(
+    prior: &'a crate::model::CompiledProposalPolicy,
+    next: &crate::model::CompiledProposalPolicy,
+) -> BTreeSet<(&'a str, &'a str)> {
     use crate::model::ProposalOperation;
-    let mut named = BTreeMap::<&str, BTreeSet<&str>>::new();
-    for grant in proposal.permissions.iter().filter(|grant| {
-        grant.operations.contains(&ProposalOperation::Get)
-            || grant.operations.contains(&ProposalOperation::Cancel)
-    }) {
-        named
-            .entry(grant.profile_id.as_str())
-            .or_default()
-            .extend(grant.targets.iter().map(|target| target.entity_id.as_str()));
+    let mut lost = BTreeSet::new();
+    for before in &prior.permissions {
+        for operation in [ProposalOperation::Get, ProposalOperation::Cancel] {
+            if !before.operations.contains(&operation) {
+                continue;
+            }
+            let kept = next.permissions.iter().find(|after| {
+                after.profile_id == before.profile_id
+                    && (after.party == before.party || after.party.is_none())
+                    && after.operations.contains(&operation)
+            });
+            lost.extend(
+                before
+                    .targets
+                    .iter()
+                    .filter(|target| {
+                        !kept.is_some_and(|after| {
+                            after
+                                .targets
+                                .iter()
+                                .any(|granted| granted.entity_id == target.entity_id)
+                        })
+                    })
+                    .map(|target| (before.profile_id.as_str(), target.entity_id.as_str())),
+            );
+        }
     }
-    named
+    lost
 }
 
 /// How many submissions, by Action, the candidate carries with an exact
