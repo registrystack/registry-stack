@@ -6023,8 +6023,12 @@ pub(crate) mod tests {
             max_header_bytes: 4096,
             max_payload_bytes: signed.token.len(),
         };
-        let jws = registry_platform_crypto::jws::parse_compact_jws(&signed.token, &limits)
-            .expect("compact txn-token");
+        let jws = registry_platform_crypto::jws::parse_compact_jws_for(
+            &signed.token,
+            &limits,
+            &[registry_platform_crypto::SigningAlgorithm::MlDsa65],
+        )
+        .expect("compact txn-token");
         assert_eq!(
             jws.algorithm().ok(),
             Some(registry_platform_crypto::SigningAlgorithm::MlDsa65)
