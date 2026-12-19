@@ -1276,6 +1276,155 @@ async fn a_purge_keeps_only_old_observations_that_a_live_entry_still_needs() {
     assert_eq!(deleted, 5);
 }
 
+/// A pass walks every observation past the retention, so a window of
+/// observations that live entries still need does not end it before the
+/// expired ones behind it.
+#[tokio::test]
+async fn a_purge_pass_reaches_expired_observations_behind_retained_ones() {
+    let ledger = ledger().await;
+    register(&ledger, 1).await;
+    let keys = status_support::pseudonym_keys();
+    let mut people = (0..8)
+        .map(|index| format!("person-walk-{index}"))
+        .collect::<Vec<_>>();
+    people.sort_by_key(|person| {
+        keys.pseudonym(&subject(person))
+            .unwrap()
+            .as_bytes()
+            .to_vec()
+    });
+    let (retained, expired) = people.split_at(4);
+    for person in retained {
+        allocate(&ledger, person, 1).await;
+    }
+    for person in &people {
+        observe(
+            &ledger,
+            person,
+            &observation(EntryStatus::Suspended, 1, now() - TimeDelta::days(10)),
+        )
+        .await;
+    }
+
+    // A batch of one: each of the four windows in front holds a retained
+    // observation and deletes nothing.
+    let deleted = ledger
+        .ledger
+        .purge_observations(&ledger.reserved, Duration::from_secs(7 * 24 * 60 * 60), 1)
+        .await
+        .unwrap();
+
+    assert_eq!(deleted, 4);
+    for (group, held) in [(retained, true), (expired, false)] {
+        for person in group {
+            let latest = ledger
+                .ledger
+                .latest_observation(&ledger.reserved, REQUIREMENT_ID, &subject(person))
+                .await
+                .unwrap();
+            assert_eq!(latest.is_some(), held, "{person}");
+        }
+    }
+}
+
+/// A pass reads its windows without a lock and locks only what it deletes:
+/// an observation a hook is replacing when the pass reaches it is skipped,
+/// and the replacement stays.
+#[tokio::test]
+async fn an_observation_being_replaced_when_the_purge_reaches_it_stays() {
+    let ledger = ledger().await;
+    register(&ledger, 1).await;
+    observe(
+        &ledger,
+        "person-replaced",
+        &observation(EntryStatus::Suspended, 1, now() - TimeDelta::days(10)),
+    )
+    .await;
+    let mut hook = inspector().await;
+    let replacing = hook.transaction().await.unwrap();
+    replacing
+        .execute(
+            &format!(
+                "UPDATE \"{}\".observations \
+                 SET captured_at = statement_timestamp(), source_revision = 2",
+                ledger.schema
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
+
+    let deleted = ledger
+        .ledger
+        .purge_observations(
+            &ledger.reserved,
+            Duration::from_secs(7 * 24 * 60 * 60),
+            PURGE_BATCH_ROWS,
+        )
+        .await
+        .unwrap();
+    replacing.commit().await.unwrap();
+
+    assert_eq!(deleted, 0);
+    let latest = ledger
+        .ledger
+        .latest_observation(
+            &ledger.reserved,
+            REQUIREMENT_ID,
+            &subject("person-replaced"),
+        )
+        .await
+        .unwrap()
+        .expect("the replacement stays");
+    assert_eq!(latest.revision.get(), 2);
+}
+
+/// After a pseudonym key rotation, a subject's credential is allocated under
+/// the retained key while its observations are written under the promoted
+/// one. A purge keeps them while the credential lives, so a redelivered older
+/// revision is still shown to be old.
+#[tokio::test]
+async fn a_purge_keeps_observations_under_a_promoted_key_while_a_retained_key_entry_lives() {
+    let ledger = ledger().await;
+    register(&ledger, 1).await;
+    allocate(&ledger, "person-rotated", 1).await;
+    let promoted =
+        status_support::ledger_on(&ledger.schema, status_support::promoted_pseudonym_keys());
+    let person = subject("person-rotated");
+    let old = now() - TimeDelta::days(10);
+    assert_eq!(
+        promoted
+            .record_observation(
+                &ledger.reserved,
+                REQUIREMENT_ID,
+                &person,
+                &observation(EntryStatus::Valid, 6, old),
+            )
+            .await
+            .unwrap(),
+        ObservationOutcome::Recorded
+    );
+
+    let deleted = promoted
+        .purge_observations(&ledger.reserved, Duration::from_secs(7 * 24 * 60 * 60), 2)
+        .await
+        .unwrap();
+
+    assert_eq!(deleted, 0);
+    assert_eq!(
+        promoted
+            .record_observation(
+                &ledger.reserved,
+                REQUIREMENT_ID,
+                &person,
+                &observation(EntryStatus::Suspended, 5, now()),
+            )
+            .await
+            .unwrap(),
+        ObservationOutcome::Stale
+    );
+}
+
 #[tokio::test]
 async fn a_new_allocation_inherits_a_withdrawal_captured_after_its_source_read() {
     let ledger = ledger().await;

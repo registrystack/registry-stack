@@ -331,6 +331,7 @@ pub(crate) struct Statements {
     pub(crate) latest_observation_provenance: String,
     pub(crate) latest_observation: String,
     pub(crate) upsert_observation: String,
+    pub(crate) live_key_versions: String,
     pub(crate) purge_observations: String,
     pub(crate) purge_operator_requests: String,
     pub(crate) set_staleness_clock: String,
@@ -462,24 +463,62 @@ impl Statements {
                      captured_at = EXCLUDED.captured_at, \
                      mapping_version = EXCLUDED.mapping_version"
             ),
-            // Locking the rows first re-reads the capture time, so an
-            // observation a hook has just replaced is never deleted. A row
-            // another transaction holds waits for the next pass.
+            // The (requirement, key version) pairs of live entries, read
+            // once at the start of a purge pass.
+            live_key_versions: format!(
+                "SELECT DISTINCT requirement_id, pseudonym_key_version FROM {s}.allocations \
+                 WHERE status <> 1 AND not_after > statement_timestamp()"
+            ),
+            // One window of a purge pass: the next $2 observations past the
+            // retention ($1 milliseconds) after the cursor ($5, $6), in
+            // primary key order, read without a lock. Only the window's rows
+            // that no live entry needs are locked, and locking re-reads the
+            // capture time, so an observation a hook has just replaced is
+            // never deleted; a row another transaction holds waits for the
+            // next pass. $3 and $4 are the live (requirement, key version)
+            // pairs. The live checks run on the window alone, so a batch
+            // costs one probe a row whatever the table holds. Answers the
+            // window's size, the rows deleted and the window's last key, the
+            // next cursor.
             purge_observations: format!(
-                "WITH expired AS ( \
-                     SELECT o.requirement_id, o.selector_pseudonym FROM {s}.observations o \
-                     WHERE o.captured_at < statement_timestamp() \
-                           - ($1::bigint::double precision * interval '1 millisecond') \
-                       AND NOT EXISTS ( \
+                "WITH cutoff AS MATERIALIZED ( \
+                     SELECT statement_timestamp() \
+                            - ($1::bigint::double precision * interval '1 millisecond') AS at), \
+                 scanned AS MATERIALIZED ( \
+                     SELECT o.requirement_id, o.selector_pseudonym, o.pseudonym_key_version \
+                     FROM {s}.observations o \
+                     WHERE (o.requirement_id, o.selector_pseudonym) > ($5::text, $6::bytea) \
+                       AND o.captured_at < (SELECT at FROM cutoff) \
+                     ORDER BY o.requirement_id, o.selector_pseudonym \
+                     LIMIT $2::bigint), \
+                 unneeded AS MATERIALIZED ( \
+                     SELECT w.requirement_id, w.selector_pseudonym FROM scanned w \
+                     WHERE NOT EXISTS ( \
                            SELECT 1 FROM {s}.allocations a \
-                           WHERE a.requirement_id = o.requirement_id \
-                             AND a.selector_pseudonym = o.selector_pseudonym \
-                             AND a.pseudonym_key_version = o.pseudonym_key_version \
+                           WHERE a.requirement_id = w.requirement_id \
+                             AND a.selector_pseudonym = w.selector_pseudonym \
+                             AND a.pseudonym_key_version = w.pseudonym_key_version \
                              AND a.status <> 1 AND a.not_after > statement_timestamp()) \
-                     LIMIT $2::bigint FOR UPDATE OF o SKIP LOCKED) \
-                 DELETE FROM {s}.observations o USING expired \
-                 WHERE o.requirement_id = expired.requirement_id \
-                   AND o.selector_pseudonym = expired.selector_pseudonym"
+                       AND NOT EXISTS ( \
+                           SELECT 1 FROM unnest($3::text[], $4::integer[]) AS k(requirement_id, key_version) \
+                           WHERE k.requirement_id = w.requirement_id \
+                             AND k.key_version <> w.pseudonym_key_version)), \
+                 expired AS ( \
+                     SELECT o.requirement_id, o.selector_pseudonym FROM unneeded u \
+                     JOIN {s}.observations o ON o.requirement_id = u.requirement_id \
+                                            AND o.selector_pseudonym = u.selector_pseudonym \
+                     WHERE o.captured_at < (SELECT at FROM cutoff) \
+                     FOR UPDATE OF o SKIP LOCKED), \
+                 deleted AS ( \
+                     DELETE FROM {s}.observations o USING expired \
+                     WHERE o.requirement_id = expired.requirement_id \
+                       AND o.selector_pseudonym = expired.selector_pseudonym \
+                     RETURNING 1), \
+                 last AS ( \
+                     SELECT requirement_id, selector_pseudonym FROM scanned \
+                     ORDER BY requirement_id DESC, selector_pseudonym DESC LIMIT 1) \
+                 SELECT (SELECT count(*) FROM scanned), (SELECT count(*) FROM deleted), \
+                        (SELECT requirement_id FROM last), (SELECT selector_pseudonym FROM last)"
             ),
             purge_operator_requests: format!(
                 "WITH expired AS ( \
