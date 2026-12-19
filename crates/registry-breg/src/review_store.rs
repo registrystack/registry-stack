@@ -1020,7 +1020,7 @@ impl ReviewAuthorityRegistry {
                         continue;
                     };
                     Self::back_off_token_failure(
-                        &**client,
+                        &client,
                         &authority.authority,
                         &["pending", "uncertain", "submitting"],
                     )
@@ -1055,7 +1055,7 @@ impl ReviewAuthorityRegistry {
                     let Ok(client) = review_connection(pool).await else {
                         continue;
                     };
-                    Self::back_off_token_failure(&**client, &authority.authority, &["cancelling"])
+                    Self::back_off_token_failure(&client, &authority.authority, &["cancelling"])
                         .await?;
                     continue;
                 }
