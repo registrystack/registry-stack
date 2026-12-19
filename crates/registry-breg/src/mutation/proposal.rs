@@ -1466,11 +1466,16 @@ impl MutationTransaction {
                     )
                 );
             let row = load_proposal_row(tx, entity, *id, lock).await?;
+            // Cancel writes no target, so it checks the caller's current row
+            // boundaries without a row lock, which would need a write
+            // privilege on a Record type no Action may write any more. The
+            // Proposal's own row lock serializes it with Apply.
             require_proposal_target_snapshot(tx, authority, entity, *id, &row.data).await?;
         }
         if document.header.state == "submitted" && !document.header.current_proposal_erased {
             let workflow =
                 proposal_store::load(tx, &document.action_id, document.proposal_id, false).await?;
+                            | ProposalOperation::Cancel
             let frozen = workflow
                 .current_proposal()
                 .ok_or(MutationError::PreconditionFailed)?;

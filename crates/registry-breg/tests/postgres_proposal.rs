@@ -7190,6 +7190,106 @@ async fn concurrent_submit_and_apply_each_commit_once_under_revision_fences() {
     fixture.finish().await;
 }
 
+/// Cancel takes no lock on a target Record, so the Proposal's own row lock
+/// alone must keep it and Apply from both committing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_concurrent_cancel_and_apply_never_both_commit() {
+    let mut fixture =
+        client_http::ClientFixture::start(registry(false), claims("author", "zone-a")).await;
+    let draft = start(&fixture, "Contested", "contested-start").await;
+    let client = &fixture.http.client;
+    let submit = client
+        .prepare_proposal(&draft, "submit", json!({}), &key("contested-submit"))
+        .unwrap();
+    let submitted = client.execute_proposal(&submit).await.unwrap().value;
+    let cancel = client
+        .prepare_proposal(&submitted, "cancel", json!({}), &key("contested-cancel"))
+        .unwrap();
+    let apply = client
+        .prepare_proposal(
+            &submitted,
+            "apply",
+            json!({"submissionVersion":submitted.submission_version(),
+                "effectDigest":submitted.effect_digest().unwrap()}),
+            &key("contested-apply"),
+        )
+        .unwrap();
+    // Hold the Proposal's row until both commands wait for it.
+    let hold = fixture.database.admin.transaction().await.unwrap();
+    hold.query_one(
+        "SELECT 1 FROM registry_internal.registry_proposal_state FOR UPDATE",
+        &[],
+    )
+    .await
+    .unwrap();
+    let release = async move {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            hold.execute("SELECT pg_stat_clear_snapshot()", &[])
+                .await
+                .unwrap();
+            let waiting: i64 = hold
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity waiter
+                      WHERE datname=current_database() AND wait_event_type='Lock'
+                        AND EXISTS (SELECT 1 FROM pg_locks held
+                            WHERE held.pid=waiter.pid AND held.granted
+                              AND held.relation='registry_internal.registry_proposal_state'::regclass
+                              AND held.mode='RowShareLock')",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if waiting == 2 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "both commands wait for the Proposal's own row"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        hold.commit().await.unwrap();
+    };
+    let (cancelled, applied, ()) = tokio::join!(
+        client.execute_proposal(&cancel),
+        client.execute_proposal(&apply),
+        release
+    );
+    let (committed, refused, state, applications) = match (cancelled, applied) {
+        (Ok(value), Err(error)) => (value.value, error, BRegProposalState::Cancelled, 0),
+        (Err(error), Ok(value)) => (value.value, error, BRegProposalState::Applied, 1),
+        outcome => panic!("exactly one command must commit: {outcome:?}"),
+    };
+    assert_eq!(committed.state(), state);
+    assert_eq!(
+        refused.problem_code(),
+        Some(BRegProblemCode::PreconditionFailed)
+    );
+    let retained: i64 = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT count(*) FROM registry_internal.registry_proposal_applications",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(retained, applications);
+    assert_eq!(
+        client
+            .read_proposal(&submitted)
+            .await
+            .unwrap()
+            .value
+            .state(),
+        state
+    );
+    fixture.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn prepared_lifecycle_recovery_uses_current_authority_and_the_original_exact_condition() {
     let mut source = registry_source(false);
