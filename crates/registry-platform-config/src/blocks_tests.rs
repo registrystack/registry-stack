@@ -355,7 +355,11 @@ fn database_pool_config_defaults_and_enforces_bounds() {
         24
     );
 
-    for bad in ["maximumConnections: 0", "maximumConnections: 129"] {
+    for bad in [
+        "maximumConnections: 0",
+        "maximumConnections: 1",
+        "maximumConnections: 129",
+    ] {
         let error = read_block::<crate::DatabasePoolConfig>(bad).unwrap_err();
         assert_eq!(codes(&error), ["config.out-of-range"], "{bad}: {error}");
     }
@@ -369,7 +373,10 @@ fn database_pool_config_schema_declares_bounds_and_default() {
     let schema = serde_json::to_value(schemars::schema_for!(crate::DatabasePoolConfig)).unwrap();
     assert_eq!(schema["additionalProperties"], false);
     let max_conn = &schema["properties"]["maximumConnections"];
-    assert_eq!(max_conn["minimum"], 1);
+    assert_eq!(
+        max_conn["minimum"],
+        crate::MIN_DATABASE_POOL_MAXIMUM_CONNECTIONS
+    );
     assert_eq!(
         max_conn["maximum"],
         crate::MAX_DATABASE_POOL_MAXIMUM_CONNECTIONS
@@ -404,13 +411,21 @@ fn pooled_database_config_defaults_and_enforces_pool_bounds() {
     assert_eq!(unpooled.ca_bundle_ref, omitted.ca_bundle_ref);
     assert_eq!(unpooled.transport, omitted.transport);
 
-    for connections in [1_u32, 24, crate::MAX_DATABASE_POOL_MAXIMUM_CONNECTIONS] {
+    for connections in [
+        crate::MIN_DATABASE_POOL_MAXIMUM_CONNECTIONS,
+        24,
+        crate::MAX_DATABASE_POOL_MAXIMUM_CONNECTIONS,
+    ] {
         let yaml = format!("{base}pool:\n  maximumConnections: {connections}\n");
         let parsed: PooledDatabaseConfig = read_block(&yaml).unwrap();
         assert_eq!(parsed.effective_maximum_connections(), connections as usize);
     }
 
-    for bad in [0_u32, crate::MAX_DATABASE_POOL_MAXIMUM_CONNECTIONS + 1] {
+    for bad in [
+        0_u32,
+        crate::MIN_DATABASE_POOL_MAXIMUM_CONNECTIONS - 1,
+        crate::MAX_DATABASE_POOL_MAXIMUM_CONNECTIONS + 1,
+    ] {
         let yaml = format!("{base}pool:\n  maximumConnections: {bad}\n");
         let error = read_block::<PooledDatabaseConfig>(&yaml).unwrap_err();
         assert_eq!(codes(&error), ["config.out-of-range"], "{bad}: {error}");

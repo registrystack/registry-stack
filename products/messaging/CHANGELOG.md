@@ -18,7 +18,7 @@
   `messagingctl apply` before starting the new binary: the runtime is not ready
   without schema version 103.
 - The runtime request pool opens at most 10 PostgreSQL connections by default
-  instead of 32, sized by `database.pool.maximumConnections` (1 to 128,
+  instead of 32, sized by `database.pool.maximumConnections` (2 to 128,
   default 10), and its sessions carry a 30 second statement timeout and a 30
   second idle-in-transaction timeout. To keep the earlier size set
   `database.pool.maximumConnections: 32`. The session settings are sent as

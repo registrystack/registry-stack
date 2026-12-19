@@ -17,7 +17,7 @@
 - The startup verifier binding sweep re-arms and cancels verification jobs in a
   single batched statement each instead of two statements per version.
 - The runtime PostgreSQL pool opens at most 10 connections by default, down
-  from 32, sized by `database.pool.maximumConnections` (1 to 128). The
+  from 32, sized by `database.pool.maximumConnections` (2 to 128). The
   verification and erasure workers can hold 8 connections across verifier and
   object storage calls, so set `database.pool.maximumConnections: 32` to keep
   the earlier headroom. The migration pool `documentsctl apply` uses opens at
