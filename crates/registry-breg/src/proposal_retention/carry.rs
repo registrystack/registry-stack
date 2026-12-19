@@ -578,7 +578,9 @@ pub(crate) const SUBMISSION_CHECK_PARAMETERS: usize = 13;
 ///
 /// The checks run after the reviewed migrations, in the activation
 /// transaction, so a record a frozen Patch targets is read as the migrations
-/// left it, from `stored_tables`.
+/// left it, from `stored_tables`. A Proposal already blocked is not checked
+/// for it: an application refusal may be that very move, and its block
+/// already asks for the Rebase.
 ///
 /// A frozen effect's target keeps the snake-case member names of its
 /// tagged form (`entity_id`); every other frozen member is camelCase.
@@ -694,7 +696,7 @@ fn submission_block_detail_sql(first: usize, stored_tables: &BTreeMap<String, St
               SELECT 1 FROM jsonb_array_elements(COALESCE(p.snapshot->'inputTargets','[]'::jsonb)) i
                WHERE NOT COALESCE({ceiling}::jsonb->'read' ? (i->>'recordType'),false))
             THEN 'outside-ceiling'
-          WHEN {moved_targets} THEN 'target-changed'
+          WHEN s.blocked_reason IS NULL AND ({moved_targets}) THEN 'target-changed'
           ELSE NULL
         END"
     )
