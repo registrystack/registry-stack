@@ -930,7 +930,47 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             handle.stop.side_effect = lambda: events.append(("service_stop", side.label, name))
             return handle
 
+        opened = {
+            label: {"id": label, "state": label, "actionRevision": "old", "submissionVersion": 1,
+                    "input": {"name": f"Proposal {label}", "email": f"proposal-{label}@example.test",
+                              "jurisdiction": MODULE.BREG_PROPOSAL_JURISDICTION}}
+            for label in ("draft", "submitted")
+        }
+        opened["submitted"]["effectDigest"] = "sha256:" + "c" * 64
+        proposals = {}
+        proposal_calls = []
+
         def http(method, url, *, headers, body=None):
+            if "/v1/proposals/" in url:
+                if not proposals:
+                    fields = models["to"]["recordTypes"]["contact"]["fields"]
+                    changed = any(field["id"] == "notes" for field in fields)
+                    events.append(("proposals", "finish", changed))
+                    proposals.update({label: dict(document) for label, document in opened.items()})
+                    if changed:
+                        proposals["draft"]["actionRevision"] = "new"
+                        proposals["submitted"]["blockedReason"] = "package-changed"
+                path = url.split("/v1/proposals/")[1]
+                proposal_calls.append((method, path))
+                identifier, _, operation = path.partition("/")
+                current = proposals[identifier]
+                if method == "GET":
+                    return 200, {"etag": "current"}, dict(current)
+                self.assertEqual(method, "POST")
+                self.assertEqual(headers["If-Match"], "current")
+                if operation == "edit":
+                    self.assertNotEqual(body["input"], current["input"])
+                    current["input"] = body["input"]
+                elif operation == "apply":
+                    links = [{"recordType": "contact", "recordId": "applied-contact"}]
+                    current.update(state="applied", application={**body, "resultLinks": links})
+                else:
+                    current["state"] = {"submit": "submitted", "cancel": "cancelled"}[operation]
+                return 200, {}, dict(current)
+            if url.endswith("/v1/records/contacts/applied-contact"):
+                self.assertEqual(method, "GET")
+                proposal_calls.append((method, "applied-contact"))
+                return 200, {}, {"data": {"domainData": opened["submitted"]["input"]}}
             if method == "GET":
                 identifier = urlsplit(url).path.rsplit("/", 1)[-1]
                 lookups.append(identifier)
@@ -962,18 +1002,10 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 return sql_side_effect(database, statements)
             return self.HOOK_PRIVILEGES_OK if sql_return_value is None else sql_return_value
 
-        opened = {"draft": {"id": "proposal-draft"}, "submitted": {"id": "proposal-submitted"}}
-
         def open_proposals(origin, headers):
             self.assertEqual(headers["Authorization"], f"Bearer {MODULE.BREG_PROPOSAL_JURISDICTION}")
             events.append(("proposals", "open"))
             return opened
-
-        def finish_proposals(origin, headers, proposals, *, action_changed):
-            self.assertIs(proposals, opened)
-            events.append(("proposals", "finish", action_changed))
-            return {"openProposalsRetained": 2, "proposalsAppliedAfterUpgrade": 1,
-                    "draftProposalsSubmittedAfterUpgrade": 1, "proposalActionRevisionChanged": False}
 
         row_snapshots = iter(({"public.contact": 3}, rows_after or {"public.contact": 3}))
 
@@ -1000,7 +1032,6 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 patch(MODULE, "Keys") as keys, patch(MODULE, "Postgres") as postgres, \
                 patch(MODULE, "Service", side_effect=serve), patch(MODULE, "http", side_effect=http), \
                 patch(MODULE, "open_breg_proposals", side_effect=open_proposals), \
-                patch(MODULE, "finish_breg_proposals", side_effect=finish_proposals), \
                 patch(MODULE, "audit_record_count", side_effect=audit_records), \
                 patch(MODULE.Side, "run", autospec=True, side_effect=bregctl) as cli, \
                 patch(MODULE.Side, "run_json", autospec=True, side_effect=bregctl_json):
@@ -1022,6 +1053,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 "status": status, "stderr": stderr.getvalue(),
                 "document": MODULE.load_yaml(report), "work": work,
                 "fetch": fetch, "cli": cli, "postgres": postgres.return_value,
+                "proposal_calls": proposal_calls,
                 "models": models, "lookups": lookups, "allocations": allocations, "events": events,
                 "predecessor_digest": predecessor_digest, "successor_digest": successor_digest,
             }
@@ -1216,6 +1248,8 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 self.assertTrue(breg["releaseOnly"])
                 self.assertEqual(breg["recordsRetained"], 1)
                 self.assertEqual(breg["scopedSequenceAllocations"], 3)
+                self.assertEqual(len(run["proposal_calls"]), 12)
+                self.assertIn(("GET", "applied-contact"), run["proposal_calls"])
                 self.assertEqual(breg["openProposalsRetained"], 2)
                 self.assertEqual(breg["proposalsAppliedAfterUpgrade"], 1)
                 self.assertEqual(breg["draftProposalsSubmittedAfterUpgrade"], 1)
@@ -1235,6 +1269,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             self.assertEqual(run["status"], 1)
             self.assertIn("the BReg audit stream held 5 records before the upgrade and 6 after it",
                           run["stderr"])
+            self.assertIn("upgraded binaries write at least 32", run["stderr"])
             self.assertNotIn("breg", run["document"])
 
     def test_proposal_action_is_held_for_a_manual_apply_by_the_editor(self) -> None:
@@ -1268,20 +1303,59 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 [failure] = failures("submitted", before, after)
                 self.assertRegex(failure, pattern)
 
-    def test_same_release_successor_expects_its_changed_action_to_block_proposals(self) -> None:
-        with self.mocked_breg_rehearsal(from_version="0.60.0", candidate_version="0.60.0-dev") as run:
-            self.assertEqual(run["status"], 0, run["stderr"])
-            self.assertFalse(run["document"]["breg"]["releaseOnly"])
-            self.assertIn(("proposals", "finish", True), run["events"])
+    def test_same_compiler_rejects_lost_proposal_state_before_recovery(self) -> None:
+        draft = {"id": "d", "state": "draft", "actionRevision": "old", "input": {"name": "saved"}}
+        submitted = {"id": "s", "state": "submitted", "submissionVersion": 1, "effectDigest": "original"}
+        opened = {"draft": draft, "submitted": submitted}
+        carried = {**draft, "actionRevision": "new"}
+        blocked = {**submitted, "blockedReason": "package-changed"}
+        for label, after_draft, after_submission, pattern in (
+            ("draft blocked", {**carried, "blockedReason": "package-changed"}, blocked, "draft Proposal is blocked"),
+            ("unchanged revision", draft, blocked, "actionRevision"),
+            ("missing revision", {**carried, "actionRevision": None}, blocked, "actionRevision"),
+            ("lost input", {**carried, "input": {}}, blocked, "input"),
+            ("no block", carried, submitted, "not blocked"),
+            ("version", carried, {**blocked, "submissionVersion": 2}, "submissionVersion"),
+            ("digest", carried, {**blocked, "effectDigest": "other"}, "effectDigest"),
+        ):
+            reads = [(after_draft, "etag"), (after_submission, "etag")]
+            with self.subTest(label), unittest.mock.patch.object(MODULE, "breg_proposal", side_effect=reads), \
+                    unittest.mock.patch.object(MODULE, "breg_proposal_transition") as transition:
+                with self.assertRaisesRegex(Error, pattern):
+                    MODULE.finish_breg_proposals("http://fixture", {}, opened, action_changed=True)
+                transition.assert_not_called()
 
-    def test_open_proposal_on_a_changed_action_must_stay_blocked(self) -> None:
-        failures = MODULE.breg_proposal_block_failures
+    def test_same_compiler_carries_the_draft_and_cancels_only_the_blocked_submission(self) -> None:
+        versions = {"from_version": "0.61.0", "candidate_version": "0.61.0-dev", "workspace_version": "0.61.0"}
+        # Five predecessor records plus two audit entries for each of 15 requests.
+        with self.mocked_breg_rehearsal(**versions, audit_after=35) as run:
+            self.assertEqual(run["status"], 0, run["stderr"])
+            breg = run["document"]["breg"]
+            self.assertFalse(breg["releaseOnly"])
+            self.assertIn(("proposals", "finish", True), run["events"])
+            self.assertEqual(breg["openProposalsRetained"], 1)
+            self.assertEqual(breg["openProposalsBlocked"], 1)
+            self.assertEqual(breg["blockedProposalsCancelled"], 1)
+            self.assertEqual(breg["draftProposalsSubmittedAfterUpgrade"], 1)
+            self.assertTrue(breg["proposalActionRevisionChanged"])
+            self.assertEqual(len(run["proposal_calls"]), 11)
+            self.assertNotIn("proposalsAppliedAfterUpgrade", breg)
+            self.assertEqual([path for method, path in run["proposal_calls"] if method == "POST"],
+                             ["submitted/cancel", "draft/edit", "draft/submit"])
+        with self.mocked_breg_rehearsal(**versions, audit_after=34) as run:
+            self.assertEqual(run["status"], 1)
+            self.assertIn("upgraded binaries write at least 30", run["stderr"])
+            self.assertNotIn("breg", run["document"])
+
+    def test_incompatible_submission_must_stay_blocked(self) -> None:
+        failures = MODULE.breg_proposal_retention_failures
         before = {"id": "p", "state": "submitted", "submissionVersion": 1}
         blocked = {**before, "blockedReason": "package-changed"}
-        self.assertEqual(failures("submitted", before, blocked), [])
-        self.assertEqual(failures("submitted", before, before),
+        self.assertEqual(failures("submitted", before, blocked, expect_package_block=True), [])
+        self.assertEqual(failures("submitted", before, before, expect_package_block=True),
                          ["submitted Proposal is not blocked by the package change"])
-        self.assertEqual(failures("submitted", before, {**blocked, "state": "applied"}),
+        self.assertEqual(failures("submitted", before, {**blocked, "state": "applied"},
+                                  expect_package_block=True),
                          ["submitted Proposal state changed from 'submitted' to 'applied'"])
 
     def test_applied_proposal_must_use_the_predecessor_submission(self) -> None:
