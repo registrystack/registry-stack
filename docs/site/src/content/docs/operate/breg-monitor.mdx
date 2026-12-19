@@ -134,8 +134,9 @@ class) and keep serving.
 | `external-refresh` | Runs configured [refresh plans](../../configure/breg-external-views/#refresh-plans-and-the-in-process-worker) in process |
 
 The review worker returns its database connection before fetching a token or calling a review authority.
-If the pool is full when the authority accepts a submission, the worker retries until its lease ends.
-The next worker can recover the acceptance with the same idempotency key.
+After a reply, the worker tries to borrow a connection even if the lease has expired.
+If the pool is full, it retries while the lease lasts.
+Within the submission's recovery window, the next worker can recover the acceptance with the same idempotency key while the authority retains the receipt.
 
 Alert signals:
 

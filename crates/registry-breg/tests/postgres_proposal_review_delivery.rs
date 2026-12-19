@@ -158,6 +158,7 @@ struct AuthorityState {
     result_id: Uuid,
 }
 struct Authority {
+    endpoint: String,
     registry: Arc<ReviewAuthorityRegistry>,
     client: Arc<ReviewClient>,
     state: Arc<AuthorityState>,
@@ -169,6 +170,27 @@ impl Drop for Authority {
     }
 }
 impl Authority {
+    fn worker_client(
+        &self,
+        id: &str,
+        token: Arc<dyn registry_platform_httputil::TokenProvider>,
+    ) -> ReviewAuthorityClient {
+        ReviewAuthorityClient::new(
+            id.into(),
+            ReviewClient::new(ReviewClientConfig::new_without_peer_policy(
+                self.endpoint.parse().unwrap(),
+            ))
+            .unwrap(),
+            token,
+            "producer".into(),
+            PRODUCER.into(),
+            7,
+            None,
+            None,
+        )
+        .unwrap()
+    }
+
     async fn start(gated: bool, first_succeeds: bool) -> Self {
         Self::start_with_results(gated, first_succeeds, [ResultReply::Pending; 2]).await
     }
@@ -248,6 +270,7 @@ impl Authority {
             .unwrap(),
         );
         Self {
+            endpoint,
             registry,
             client,
             state,
