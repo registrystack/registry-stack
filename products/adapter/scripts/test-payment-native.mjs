@@ -312,6 +312,9 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
   const workflowBill = await createBill('workflow');
   const providerRequests = () => simulatorProxy.records.filter((record) => record.path === '/rtpRequest').length;
   const priorRequests = providerRequests();
+  const receiptActions = () => registryProxy.records.filter((record) => record.path === `/v1/actions/${fixture.receipt.action}`).length;
+  const priorReceipts = receiptActions();
+  const priorReferences = new Set(ledger().payments.map((entry) => entry.PaymentReferenceID));
   coordinatorProxy.drop('/v1/payments/licence-fees/collections');
   const run = (await exchange('POST', `${coordinatorOrigin}/v1/runs`, { token: caller, key: `run-${suffix}`,
     body: { workflow: 'payment-collections', workflowRevision: contract.workflowRevision, input: intent(workflowBill) } })).body;
@@ -374,12 +377,12 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
   assert(first.destination === resumed.destination && first.collectionId === resumed.collectionId, 'checkout changed');
   const token = await visit(resumed.destination);
   coordinatorProxy.drop(`/v1/payments/licence-fees/collections/${resumed.collectionId}/record-receipt`);
-  const pay = () => fetch(resumed.destination, { method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(5000),
+  const pay = (destination, token) => fetch(destination, { method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(5000),
     body: new URLSearchParams({ token, decision: 'pay' }), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
-  const paidPage = await pay();
+  const paidPage = await pay(resumed.destination, token);
   assert.equal(paidPage.status, 303);
   assert(paidPage.headers.get('location').startsWith(`${returnUrl}?`));
-  assert.equal((await pay()).status, 200);
+  assert.equal((await pay(resumed.destination, token)).status, 200);
   assert.equal(providerRequests(), priorRequests + 1);
   assert.equal(ledger().requestCount, 2); assert.equal(ledger().payments.length, 2);
   check('a current payer and representative reopen one collection and repeated submission has one payment effect');
@@ -387,16 +390,25 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
   evidence.coordinatorReceiptHold = receiptHold;
   assert.equal(receiptHold.state, 'attention'); assert.equal(receiptHold.step, 'record-receipt'); assert.equal(receiptHold.uncertain, true);
   assert.equal((await readBill(workflowBill)).paymentState, 'paid');
-  const receiptMutations = registryProxy.records.filter((record) => record.path === `/v1/actions/${fixture.receipt.action}`).length;
+  assert.equal(receiptActions(), priorReceipts + 1);
   await exchange('POST', `${coordinatorOrigin}/v1/runs/${run.runId}/retry-same`, { token: operator, body: { reasonCode: 'response-lost', operatorReference: 'native-receipt-response-loss' } });
   const settled = await untilPaused({ finish: true });
   assert(settled && settled.outcome === 'receipt-recorded', 'native Coordinator did not reach the receipt outcome');
-  assert.equal(registryProxy.records.filter((record) => record.path === `/v1/actions/${fixture.receipt.action}`).length, receiptMutations);
+  assert.equal(receiptActions(), priorReceipts + 1);
   const receiptSends = coordinatorProxy.records.filter((record) => record.path.endsWith('/record-receipt'));
   assert.equal(receiptSends.length, 2); assert.equal(receiptSends[0].key, receiptSends[1].key);
   assert.equal(receiptSends[0].bodyHash, receiptSends[1].bodyHash);
   assert.equal(settled.output.billId, workflowBill.billId); assert.equal(settled.output.simulation, true);
-  assert.equal((await readBill(workflowBill)).paymentReceiptId, settled.output.receiptId);
+  const paidBill = await readBill(workflowBill);
+  const added = ledger().payments.filter((entry) => !priorReferences.has(entry.PaymentReferenceID));
+  assert.equal(added.length, 1);
+  assert.equal(settled.output.billVersion, workflowBill.billVersion);
+  assert.equal(settled.output.bindingRevision, paidBill.providerBindingRevision);
+  assert.equal(settled.output.collectionId, paidBill.paymentAttemptId);
+  assert.equal(settled.output.receiptId, paidBill.paymentReceiptId);
+  assert.equal(settled.output.providerReference, paidBill.providerReference);
+  assert.equal(settled.output.providerReference, added[0].PaymentReferenceID);
+  assert.deepEqual(settled.output.money, { currency: added[0].currency, scale: 2, value: added[0].amount.toFixed(2) });
   assert.equal(settled.output.collectionId, resumed.collectionId);
   await exchange('POST', checkoutPath(run.runId), { token: caller, body: intent(workflowBill), expected: [404] });
   assert(!(await readFile(join(root, 'coordinator-audit.jsonl'), 'utf8')).includes(resumed.destination));
@@ -417,6 +429,36 @@ print(json.dumps({'path':str(root), 'python':platform.python_version(), 'files':
   assert.equal(ledger().payments.length, 2);
   check('provider expiry releases no checkout or receipt');
   simControl(['payer-outcome', '--address', '+99123456789', '--remove']);
+  const beforeTimeout = ledger();
+  const beforeTimeoutRequests = providerRequests();
+  const timeoutBill = await createBill('open-timeout');
+  const timeoutCollection = (await collect(timeoutBill, 'open-timeout')).body;
+  const reopen = async () => (await exchange('POST', `${collectionPath}/${timeoutCollection.collectionId}/checkout`,
+    { token: paymentToken, body: intent(timeoutBill) })).body;
+  const opened = await reopen();
+  const savedForm = await visit(opened.destination);
+  // Age the only held request in this run's private simulator. Its real
+  // status read and page submission must both enforce the original deadline.
+  command('python3', ['-c', `
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    changed = db.execute("UPDATE collection_requests SET last_update=last_update-1800 "
+                         "WHERE stage=0 AND transfer_id IN (SELECT transfer_id FROM collection_hosted WHERE hold=1)")
+    if changed.rowcount != 1:
+        raise RuntimeError("expected one open checkout")
+`, simDatabase], { json: false });
+  assert(!('destination' in await reopen()), 'an overdue checkout must no longer be offered');
+  const late = await pay(opened.destination, savedForm);
+  assert.equal(late.status, 200);
+  assert(!(await late.text()).includes('<form'));
+  assert.equal((await observe(timeoutCollection.collectionId)).body.failureReason, 'request-expired');
+  await report(timeoutCollection.collectionId, 'open-timeout-report', [409]);
+  assert.equal((await readBill(timeoutBill)).paymentState, 'attempt-bound');
+  assert.equal(receiptActions(), priorReceipts + 1);
+  assert.equal(providerRequests(), beforeTimeoutRequests + 1);
+  assert.equal(ledger().requestCount, beforeTimeout.requestCount + 1);
+  assert.equal(ledger().payments.length, beforeTimeout.payments.length);
+  check('a saved form and the owner read expire together without a payment or receipt');
   configuration.connections[0].binding = originalBinding;
   await privateFile(paymentsPath, configuration); await restartAdapter();
   simControl(['collection-scenario', '--outcome', 'failed']);

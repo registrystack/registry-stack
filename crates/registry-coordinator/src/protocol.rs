@@ -445,6 +445,7 @@ pub trait AdapterSet: Send + Sync {
         _connection: &str,
         _accepted: &registry_payment_client::CollectionAccepted,
         _origin: &url::Url,
+        _trace: Option<&registry_platform_httpsec::TraceContext>,
     ) -> crate::Result<registry_payment_client::CollectionCheckout> {
         Err(crate::CoordinatorError::new(
             "status-unavailable",

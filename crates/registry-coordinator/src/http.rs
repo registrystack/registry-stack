@@ -2138,7 +2138,14 @@ async fn collection_checkout(
             deployment::check(&s.store, &s.runtime, s.workflows.digest()).await?;
             encode(
                 s.store
-                    .collection_checkout(&status, &c.actor, &bill, &s.runtime, s.adapters.as_ref())
+                    .collection_checkout(
+                        &status,
+                        &c.actor,
+                        &bill,
+                        &s.runtime,
+                        s.adapters.as_ref(),
+                        TraceContext::from_inbound(&headers).as_ref(),
+                    )
                     .await?,
             )
         }

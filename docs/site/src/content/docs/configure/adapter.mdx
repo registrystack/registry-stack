@@ -356,7 +356,9 @@ The Rust client's `collection_checkout` also takes the trusted simulator origin 
 If Coordinator requested collection, use [the run owner's checkout route](../../reference/coordinator-configuration/#payment-connections) instead.
 
 Send the browser to `destination` only when present.
-The simulator allows the payer to leave and return for 30 minutes from acceptance.
+Run the simulator from the same checkout as the Adapter.
+The simulator enforces the 30-minute limit from acceptance, including on forms the payer already opened.
+Older versions can leave a saved form payable.
 A missing destination or a return from the browser tells you nothing about payment success.
 Read the collection or workflow status on the server and require a recorded receipt before issuing the service.
 
