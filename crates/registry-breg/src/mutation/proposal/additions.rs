@@ -13,6 +13,7 @@ impl MutationTransaction {
         claims: &crate::api::VerifiedRequestClaims,
         permission: &crate::model::CompiledProposalPermission,
         read: Option<&ProposalAuthority>,
+        status: ProposalStatus,
         value: &mut Value,
     ) -> Result<(), MutationError> {
         let CompiledActionExecution::Proposal { proposal } = &action.execution else {
@@ -105,11 +106,7 @@ impl MutationTransaction {
                 progress,
                 ProposalReviewProgress::Pending | ProposalReviewProgress::Retrying
             ) {
-                Some(
-                    progress
-                        .apply_refusal()
-                        .unwrap_or(LinkRefusal::ApplicationPending),
-                )
+                Some(progress.addition_refusal(status))
             } else if metadata.len() >= slot.maximum_count as usize {
                 Some(LinkRefusal::LimitReached)
             } else {

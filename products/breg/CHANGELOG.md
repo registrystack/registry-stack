@@ -176,11 +176,12 @@
   project with modules still names one, and leaving it out is now the refusal
   `migration.draft.module-required` with exit code 1, not a usage error.
 - Fixed: on an approved Proposal the closed links that answer an ask, add a
-  form entry or add a file say `application-pending` with recovery `refresh`.
-  They said `review-ended` with recovery `revise`, which the same Proposal
-  refuses. On a rejected Proposal the message link has recovery
-  `receipt-only`, like every other link, instead of `revise`. Both were wrong
-  in v0.60.0 too.
+  form entry or add a file say `application-pending` with recovery `refresh`,
+  or `invalid-input` with recovery `revise` once an automatic application has
+  stopped and Revise is open. They said `review-ended` with recovery
+  `revise`, even where the same Proposal refuses Revise. On a rejected
+  Proposal the message link has recovery `receipt-only`, like every other
+  link, instead of `revise`. Both were wrong in v0.60.0 too.
 - Fixed: the `apply.proposals.recovery-required` message says what the check
   accepts, a profile with Get and a profile with Cancel plus Get or List, and
   that it also covers Proposals blocked before this activation.
