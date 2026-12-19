@@ -875,6 +875,56 @@ async fn snapshot_reads_only_the_stored_bytes_of_the_revisions_it_selects() {
     database.cleanup().await;
 }
 
+/// A disclosure condition reads a record's newest revision beside the selected
+/// one. Unreadable bytes there refuse the read of a caller who may see the
+/// record, and leave the answer of a caller outside its row boundary as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn snapshot_ignores_an_unreadable_newest_revision_outside_the_row_boundary() {
+    let database = prepared_database_for(compiled_disclosure_registry()).await;
+    let app = snapshot_router(
+        database.pool.clone(),
+        database.compiled.clone(),
+        database.identity.clone(),
+        database.lock_key,
+        database.database.audit(database.audit_profile.clone()),
+        database.cursors.clone(),
+        None,
+    );
+    let uri = format!(
+        "/v1/records/memberships:snapshot?snapshot={}&$select=householdCode&$orderby=householdCode&$count=true",
+        snapshot_ref(OLD_REFERENCE_UUID)
+    );
+    let undamaged = send(&app, &uri, Some(history_claims(["zone-b"]))).await;
+    assert_eq!(undamaged.status(), StatusCode::OK);
+    let undamaged = body_json(undamaged).await;
+    assert_eq!(item_ids(&undamaged), vec![OTHER_JURISDICTION]);
+    assert_eq!(undamaged["count"], 1);
+
+    for unreadable in [&b"\xf0\x28\x8c\x28"[..], &b"{\"unterminated\""[..]] {
+        // The older snapshot selects revision 1 of this zone-a record, and
+        // revision 3 is its newest.
+        overwrite_retained_snapshot(&database.migration, MEMBERSHIP, 3, unreadable).await;
+
+        let outside = send(&app, &uri, Some(history_claims(["zone-b"]))).await;
+        assert_eq!(
+            outside.status(),
+            StatusCode::OK,
+            "an unreadable newest revision outside the row boundary does not refuse the read"
+        );
+        assert_eq!(body_json(outside).await, undamaged);
+
+        let inside = send(&app, &uri, Some(history_claims(["zone-a"]))).await;
+        assert_eq!(
+            inside.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the unreadable newest revision refuses the read whose disclosure depends on it"
+        );
+        assert_eq!(body_json(inside).await["code"], "source.unavailable");
+    }
+
+    database.cleanup().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn snapshot_valid_at_does_not_depend_on_the_database_time_zone() {
     let database = prepared_database().await;
@@ -961,9 +1011,15 @@ impl PreparedHistoryDatabase {
 }
 
 async fn prepared_database() -> PreparedHistoryDatabase {
+    prepared_database_for(compiled_registry()).await
+}
+
+async fn prepared_database_for(
+    compiled: registry_breg::CompiledRegistry,
+) -> PreparedHistoryDatabase {
     let database = TestDatabase::create(8).await;
     let (mut migration, migration_task) = database.connect_migration().await;
-    let compiled = Arc::new(compiled_registry());
+    let compiled = Arc::new(compiled);
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs compiled schema and internal history tables");
@@ -1100,8 +1156,25 @@ fn compiled_timestamp_registry() -> registry_breg::CompiledRegistry {
     compiled_registry_for_temporal_type("timestamp")
 }
 
+/// The date fixture with a condition that withholds a record by its newest
+/// revision, so a snapshot reads that revision beside the selected one.
+fn compiled_disclosure_registry() -> registry_breg::CompiledRegistry {
+    let project = history_project("date").replace(
+        r#""temporal":"#,
+        r#""disclosureConditions":{"hide-sealed":{
+          "when":[{"type":"field-equals","field":"case-note","value":"sealed"}],
+          "withhold":"record","exemptProfiles":["archivist"]}},
+        "temporal":"#,
+    );
+    compile_history_project(&project)
+}
+
 fn compiled_registry_for_temporal_type(temporal_type: &str) -> registry_breg::CompiledRegistry {
-    let project = r#"{"datasets":{"test-dataset": {}},
+    compile_history_project(&history_project(temporal_type))
+}
+
+fn history_project(temporal_type: &str) -> String {
+    r#"{"datasets":{"test-dataset": {}},
       "apiVersion":"id.registrystack.org/formats/breg/project/v1",
       "kind":"BRegProject",
       "project":{"id":"history-demo","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
@@ -1135,7 +1208,10 @@ fn compiled_registry_for_temporal_type(temporal_type: &str) -> registry_breg::Co
         }]}
       }}
     }"#
-    .replace("\"type\":\"date\"", &format!("\"type\":\"{temporal_type}\""));
+    .replace("\"type\":\"date\"", &format!("\"type\":\"{temporal_type}\""))
+}
+
+fn compile_history_project(project: &str) -> registry_breg::CompiledRegistry {
     let project = parse_project_json(project.as_bytes()).expect("history fixture parses");
     let sql = "SELECT m.id AS id, 1::bigint AS member_count FROM registry_source.membership m";
     compile_project_with_assets(
