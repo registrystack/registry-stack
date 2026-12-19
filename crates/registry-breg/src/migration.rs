@@ -2387,7 +2387,11 @@ async fn guard_open_proposals(
     };
     let candidate = request.package.registry();
     let predecessor = request.verified_predecessor_baseline();
-    let statements = open_work_statements(request.package.reviewed_migration_plan(), candidate);
+    let plan = request.package.reviewed_migration_plan();
+    let statements = open_work_statements(plan, candidate);
+    let rewritten = plan
+        .map(crate::migration_plan::ValidatedReviewedMigrationPlan::rewritten_record_types)
+        .unwrap_or_default();
     if reads == RecordReads::Included {
         lift_target_row_security(client, candidate, predecessor, &statements).await?;
     }
@@ -2398,6 +2402,7 @@ async fn guard_open_proposals(
         request.event_destinations,
         &statements,
         reads,
+        &rewritten,
     )
     .await?;
     open_proposal_impacts_reading(client, candidate, predecessor, current, &statements, reads).await

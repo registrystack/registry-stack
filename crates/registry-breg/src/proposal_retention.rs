@@ -1114,6 +1114,9 @@ pub struct UnrecoverableProposals {
 ///
 /// This reads no target record, so it cannot see a submission activation
 /// blocks `target-changed`. `apply` runs [`guard_open_work`] with those reads.
+/// `plan` and `apply` also give it the Record types the reviewed migration's
+/// data steps rewrite, since a rewrite moves a target only once the
+/// migrations run.
 pub async fn guard_successor_activation(
     client: &impl GenericClient,
     candidate: &CompiledRegistry,
@@ -1128,12 +1131,15 @@ pub async fn guard_successor_activation(
         destinations,
         statements,
         RecordReads::LeftOut,
+        &BTreeSet::new(),
     )
     .await
 }
 
 /// See [`guard_successor_activation`]. With [`RecordReads::Included`] the
-/// caller passes a transaction prepared by [`lift_target_row_security`].
+/// caller passes a transaction prepared by [`lift_target_row_security`]. A
+/// submission frozen under another Action revision with a Patch target of a
+/// type in `rewritten` counts as one activation blocks `target-changed`.
 pub(crate) async fn guard_open_work(
     client: &impl GenericClient,
     candidate: &CompiledRegistry,
@@ -1141,6 +1147,7 @@ pub(crate) async fn guard_open_work(
     destinations: Option<&crate::event_destination::ActivatedEventDestinationRegistry>,
     statements: &OpenWorkStatements,
     reads: RecordReads,
+    rewritten: &BTreeSet<String>,
 ) -> Result<()> {
     if !proposal_tables_exist(client).await? {
         return Ok(());
@@ -1157,7 +1164,9 @@ pub(crate) async fn guard_open_work(
         )
         .await
         .map_err(map_retention_error)?;
-    let checks = OpenWorkChecks::load(client, candidate, predecessor, statements, reads).await?;
+    let checks = OpenWorkChecks::load(client, candidate, predecessor, statements, reads)
+        .await?
+        .assuming_rewritten(rewritten);
     let blocks = checks.count_blocks(client).await?;
     let mut stranded: Vec<UnrecoverableProposals> = Vec::new();
     let mut unbound: Vec<String> = Vec::new();
@@ -1227,6 +1236,7 @@ struct OpenWorkChecks<'a> {
     carries: ActivationCarry<'a>,
     replaced_digest: Option<String>,
     replaced_activation: Option<Uuid>,
+    rewritten: BTreeSet<String>,
 }
 
 impl<'a> OpenWorkChecks<'a> {
@@ -1254,7 +1264,14 @@ impl<'a> OpenWorkChecks<'a> {
             carries: ActivationCarry::new(candidate, predecessor),
             replaced_digest: replaced.as_ref().and_then(|row| row.get(0)),
             replaced_activation: replaced.as_ref().and_then(|row| row.get(1)),
+            rewritten: BTreeSet::new(),
         })
+    }
+
+    /// See [`carry::SubmissionChecks::assuming_rewritten`].
+    fn assuming_rewritten(mut self, types: &BTreeSet<String>) -> Self {
+        self.rewritten = types.clone();
+        self
     }
 
     /// Run `sql` for one Action with the expression that gives the detail
@@ -1269,7 +1286,8 @@ impl<'a> OpenWorkChecks<'a> {
         let checks = self
             .carries
             .checks(action, self.statements.get(&action.id))?
-            .reading(self.reads);
+            .reading(self.reads)
+            .assuming_rewritten(&self.rewritten);
         client
             .query(
                 &sql(&checks.detail_sql(3)),
