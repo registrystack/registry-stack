@@ -227,7 +227,7 @@
           "description": "Maximum number of PostgreSQL connections the runtime pool keeps open.",
           "format": "uint32",
           "maximum": 128,
-          "minimum": 1,
+          "minimum": 2,
           "type": "integer"
         }
       },

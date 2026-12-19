@@ -422,6 +422,13 @@ pub fn describe_secret_reason(field: &str, error: &SecretError) -> String {
     format!("the secret reference configured at {field} could not be resolved: {reason}")
 }
 
+/// Smallest PostgreSQL runtime pool size accepted by
+/// `database.pool.maximumConnections`. Stateful runtimes can hold an outer
+/// transaction or advisory lock while taking a second connection for recovery,
+/// payment saves, or commit read-back, so with a single-connection pool the
+/// second checkout waits out its 5-second timeout and answers unavailable.
+pub const MIN_DATABASE_POOL_MAXIMUM_CONNECTIONS: u32 = 2;
+
 /// Default maximum PostgreSQL connections a runtime pool opens when
 /// `database.pool.maximumConnections` is omitted.
 pub const DEFAULT_DATABASE_POOL_MAXIMUM_CONNECTIONS: u32 = 10;
@@ -442,7 +449,9 @@ pub struct DatabasePoolConfig {
     )]
     #[cfg_attr(
         feature = "schema",
-        schemars(with = "BoundedU32<1, MAX_DATABASE_POOL_MAXIMUM_CONNECTIONS>")
+        schemars(
+            with = "BoundedU32<MIN_DATABASE_POOL_MAXIMUM_CONNECTIONS, MAX_DATABASE_POOL_MAXIMUM_CONNECTIONS>"
+        )
     )]
     pub maximum_connections: u32,
 }
@@ -2702,7 +2711,7 @@ fn database_pool_maximum_connections<'de, D>(deserializer: D) -> Result<u32, D::
 where
     D: Deserializer<'de>,
 {
-    BoundedU32::<1, MAX_DATABASE_POOL_MAXIMUM_CONNECTIONS>::deserialize(deserializer)
+    BoundedU32::<MIN_DATABASE_POOL_MAXIMUM_CONNECTIONS, MAX_DATABASE_POOL_MAXIMUM_CONNECTIONS>::deserialize(deserializer)
         .map(BoundedU32::get)
 }
 

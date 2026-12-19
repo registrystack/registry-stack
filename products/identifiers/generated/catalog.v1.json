@@ -6804,7 +6804,7 @@
       },
       "artifact": {
         "path": "products/adapter/schemas/runtime.v1alpha1.schema.json",
-        "sha256": "9d0dd8c21f0da81d8fbfae6a7c697260c220fd3c915732a14240137b423940b6",
+        "sha256": "c9005b83f5ec0fd0ca6d12333933538f79575151b4d0c6ede506c623cb9a29a8",
         "mediaType": "application/schema+json"
       }
     },
@@ -7308,7 +7308,7 @@
       },
       "artifact": {
         "path": "products/casework/generated/runtime/runtime.schema.json",
-        "sha256": "29253d072ea670fa1b22cbd75c8acce2bf84964cb993004d23985d036d001eaf",
+        "sha256": "e8548260355acd83753c1dd4858e72681ca6a45f71bdebb01b3b11a70f4c936f",
         "mediaType": "application/schema+json"
       }
     },
@@ -7362,7 +7362,7 @@
       },
       "artifact": {
         "path": "products/coordinator/generated/runtime/runtime.schema.json",
-        "sha256": "5f890052624922c9d420dcf3927833a27e800e55c29d5ed899c89caeec5b6e42",
+        "sha256": "d798d9ae2891472ce93aa70308172a93848652f66abbe8757c754fd42b993f85",
         "mediaType": "application/schema+json"
       }
     },
@@ -7524,7 +7524,7 @@
       },
       "artifact": {
         "path": "products/documents/generated/runtime/runtime.schema.json",
-        "sha256": "c95222981b44446fb8f791e7a70556573b22d45cfa74b9088f1b63cb85bf7dcd",
+        "sha256": "31d5c9101e8e7bbe9529a4f5c64d38bebb8d7561254c2638b78aa89583d76c86",
         "mediaType": "application/schema+json"
       }
     },
@@ -7974,7 +7974,7 @@
       },
       "artifact": {
         "path": "products/messaging/generated/runtime/runtime.schema.json",
-        "sha256": "9330e940f22d052d5b1f6545dbbc096fcc5336d228c2c7b8152ccb8734db299e",
+        "sha256": "47f5bbf32fb802a56d889b74ea6c310dcb974712f11f714e998eafc1f01de419",
         "mediaType": "application/schema+json"
       }
     },
@@ -8496,7 +8496,7 @@
       },
       "artifact": {
         "path": "products/scheduling/generated/runtime/runtime.schema.json",
-        "sha256": "677d9ed41cf7b21b6e1a5ff6abf1a58157a82dfbab77959dabd37efc16ca206c",
+        "sha256": "78e85f94436336ada8d134a24c109fcba44228ed9b953e2564065b743838552f",
         "mediaType": "application/schema+json"
       }
     },

@@ -1809,3 +1809,53 @@ async fn a_stale_discard_is_refused_against_the_job_of_a_new_binding() {
     assert_eq!(stale.json()["currentGeneration"], 2);
     assert_eq!(ok(&api.get(OPERATOR, &item).await), current);
 }
+
+#[tokio::test]
+async fn operator_replay_completes_at_the_minimum_configured_pool_size() {
+    let deployment = deployment().await;
+    let base_yaml = std::fs::read_to_string(&deployment.runtime).unwrap();
+    let with_pool = |connections: u32| {
+        base_yaml.replacen(
+            "  transport: loopback-plaintext\n",
+            &format!(
+                "  transport: loopback-plaintext\n  pool:\n    maximumConnections: {connections}\n"
+            ),
+            1,
+        )
+    };
+
+    // A single-connection pool cannot complete an operator replay, so runtime
+    // configuration loading refuses values below the shared minimum.
+    let too_small_path = deployment.runtime.with_file_name("runtime-pool-1.yaml");
+    std::fs::write(&too_small_path, with_pool(1)).unwrap();
+    let refused = registry_documents::config::RuntimeConfig::load_with_posture(
+        &too_small_path,
+        support::TEST_POSTURE,
+    )
+    .expect_err("a 1-connection pool must be refused at configuration load");
+    assert!(
+        refused.to_string().contains("maximumConnections"),
+        "expected maximumConnections refusal, got: {refused}"
+    );
+
+    let min_connections = registry_platform_config::MIN_DATABASE_POOL_MAXIMUM_CONNECTIONS;
+    let min_yaml = with_pool(min_connections);
+    assert!(min_yaml.contains(&format!("maximumConnections: {min_connections}")));
+    std::fs::write(&deployment.runtime, &min_yaml).unwrap();
+
+    let verifier = FakeVerifier::new("binding-a", UNAVAILABLE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (_, version) = uploaded(&api, POLICY_A, 28).await;
+    dead_letter_verifications(&deployment, &prepared, &[&version]).await;
+
+    let item = format!("{VERIFICATION_JOBS}/{version}");
+    let replayed = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        act_at(&api, OPERATOR, &item, "replay", 1),
+    )
+    .await
+    .expect("operator replay must not deadlock on a minimum-sized pool");
+    let view = ok(&replayed);
+    assert_eq!(view["state"], "pending");
+    assert_eq!(view["generation"], 2);
+}
