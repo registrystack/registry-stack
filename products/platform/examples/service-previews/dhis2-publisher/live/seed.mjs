@@ -75,7 +75,7 @@ export async function seed(origin) {
   dataSet.sharing = sharing
   await api('dataSets', dataSet)
   await api('dataSets', {
-    ...dataSet, ...named('ExactMonth1', 'Restricted counts'), sharing: share(restricted, clerk),
+    ...dataSet, ...named(ids.exactDataSet, 'Restricted counts'), sharing: share(restricted, clerk),
     dataSetElements: [{ dataElement: ref('ExactBirth1') }],
   })
   async function tokenFor(account) {

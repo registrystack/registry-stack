@@ -9,8 +9,9 @@ import { buildBundle, listen, publisherHost, statisticsBreg } from '../functions
 import { target } from './containers.mjs'
 import { seed } from './seed.mjs'
 
-function observerUrl(requestTarget, origin, dataSet) {
+function observerUrl(requestTarget, origin, restricted) {
   const [pathname] = requestTarget.split('?', 1)
+  const dataSet = restricted ? ids.exactDataSet : ids.dataSet
   const paths = ['/api/dataValueSets', '/api/me', '/api/system/info', '/api/dataSets/' + dataSet]
   const path = paths.find(candidate => candidate === pathname)
   assert.ok(path, 'Unexpected DHIS2 request path')
@@ -20,11 +21,17 @@ function observerUrl(requestTarget, origin, dataSet) {
 }
 
 test('machine delivery to an empty DHIS2 with separate publisher and clerk accounts', async t => {
-  assert.throws(() => observerUrl('/api/./me', 'http://127.0.0.1', ids.dataSet), assert.AssertionError)
+  const origin = 'http://127.0.0.1'
+  const releasePath = '/api/dataSets/' + ids.dataSet
+  assert.throws(() => observerUrl('/api/./me', origin, false), assert.AssertionError)
+  assert.equal(observerUrl(releasePath, origin, false).pathname, releasePath)
+  assert.throws(() => observerUrl(releasePath, origin, true), assert.AssertionError)
   const server = await target(t)
   const fixture = await seed(server.origin)
   const { mapping, token, other, read, edit } = fixture
   const exact = JSON.parse(await readFile(new URL('../restricted/mapping.json', import.meta.url), 'utf8'))
+  assert.equal(mapping.recipient.dataSet, ids.dataSet)
+  assert.equal(exact.recipient.dataSet, ids.exactDataSet)
   exact.source.definitionDigest = definitionDigest
   const breg = await statisticsBreg()
   t.after(() => breg.close())
@@ -41,7 +48,7 @@ test('machine delivery to an empty DHIS2 with separate publisher and clerk accou
       const restricted = request.headers.authorization === 'ApiToken ' + fixture.exactToken
       const destination = restricted ? exact : mapping
       const credential = restricted ? fixture.exactToken : token
-      const url = observerUrl(request.url, server.origin, destination.recipient.dataSet)
+      const url = observerUrl(request.url, server.origin, restricted)
       assert.ok(url.origin === server.origin && request.headers.authorization === 'ApiToken ' + credential)
       if (url.pathname === '/api/dataValueSets' && request.method === 'GET') {
         assert.equal(url.searchParams.get('dataSet'), destination.recipient.dataSet)
@@ -140,7 +147,7 @@ test('machine delivery to an empty DHIS2 with separate publisher and clerk accou
   summaries.push(result.body)
   assert.equal(result.status, 200)
   assert.equal(exactReads, 1)
-  const exactRows = await read('202603', exact.recipient.dataSet)
+  const exactRows = await read('202603', ids.exactDataSet)
   assert.equal(exactRows.length, 6)
   assert.ok(exactRows.some(row => row.dataElement === exact.tables[0].dataElement && row.orgUnit === ids.north
     && row.categoryOptionCombo === ids.female && row.value === '1' && row.storedBy === 'restricted-importer'))
@@ -208,7 +215,7 @@ test('machine delivery to an empty DHIS2 with separate publisher and clerk accou
   assert.ok(JSON.stringify(preserved) === JSON.stringify(unrelated))
   assert.ok(breg.calls.every(([method, path, profile]) => method === 'GET' && path.startsWith('/v1/statistics/births/releases')
     && profile === 'births-release-reader'))
-  assert.ok(JSON.stringify(exactRows) === JSON.stringify(await read('202603', exact.recipient.dataSet)))
+  assert.ok(JSON.stringify(exactRows) === JSON.stringify(await read('202603', ids.exactDataSet)))
   const output = JSON.stringify([host.logs, summaries, restricted.logs]) + server.logs()
   for (const canary of [token, fixture.exactToken, 'birthDate', 'Bearer service.']) {
     assert.ok(!output.includes(canary), 'sensitive output')
