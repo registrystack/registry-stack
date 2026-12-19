@@ -240,7 +240,8 @@ Run `documentsctl check PROJECT` and [repackage changed projects](../../document
 
 Drain Document Store before its backfill. One apply runs migrations 103 and 104.
 Run each applicable row with the migration credential available **even if the package digest is unchanged**.
-Allow a quiet window for the indexes. The five-second timeout covers each migration lock wait. Casework and Messaging take activation locks before it applies.
+Allow a quiet window for the indexes. The five-second timeout applies to each lock wait while running the migration SQL.
+Casework and Messaging take activation locks before that timeout starts. The full apply can take longer.
 Confirm the active digest and schema version before restarting each service.
 
 | Service | Apply | Check | Schema field | Version |
@@ -255,6 +256,7 @@ After an unacknowledged swap, repeat `schedulingctl records apply --runtime-conf
 Handle `409 booking.duplicate-active` when confirming an arrival-window hold. The hold stays active.
 
 {/* Evidence: crates/registry-caseworkctl/src/provider_pair.rs, crates/registry-documents-core/src/project.rs,
+    crates/registry-platform-postgres/src/lib.rs, migration_lock_timeout_sql,
     crates/registry-casework/src/{store,activation}.rs, crates/registry-documents/src/{store,activation}.rs,
     crates/registry-documents/migrations/0104_verification_job_part.sql, crates/registry-messaging/src/{store,activation}.rs,
     crates/registry-scheduling/src/store.rs, crates/registry-scheduling/src/store/activation.rs,
@@ -272,10 +274,14 @@ Handle `409 booking.duplicate-active` when confirming an arrival-window hold. Th
    Collect the separate command audit stream and [schedule reconciliation](../../evidence-credential-status/#reconcile-with-the-source) for mapped sources.
    If the Evidence package changed, install `DIR/bundle` at `package.root` outside `DIR` and install `DIR/runtime.yaml` as `FILE`.
    Set `package.expectedDigest` to the new digest if pinned. Keep the intended authority root, target and audit paths.
-   Make the bundle and runtime file read-only for the service. Review the compiled authority, then run
+   Keep the filename `runtime.yaml`. Use read-only mounts for the installed bundle and runtime file.
+   On writable filesystems, clear all write bits on the runtime file and every directory and file in the bundle.
+   Keep the authority store and audit destination separate and writable.
+   If the package or the authority revision changed, review the compiled authority and run
    `evidence authority activate --runtime-config FILE --document DIR/compiled-authority.yaml`.
-   Run `evidencectl --format json status --runtime-config FILE`. Confirm the new digest and require `activeBindsPackage` to be `true`.
-   If the package is unchanged, confirm the active sequence with `evidence authority history --runtime-config FILE`.
+   Run `evidencectl --format json status --runtime-config FILE`. Check the package digest and latest authority revision.
+   Require `activeBindsPackage` to be `true`.
+   If both are unchanged, confirm the active sequence with `evidence authority history --runtime-config FILE`.
    In both cases, run `evidence check --runtime-config FILE --require-runtime-dependencies`.
    Start `evidence serve --runtime-config FILE` only after the check passes.
    Treat any non-zero start exit, including 3, as failure. With status enabled, check for `credentialStatus: current` on `/ready`.
@@ -291,6 +297,8 @@ Handle `409 booking.duplicate-active` when confirming an arrival-window hold. Th
 
 {/* Evidence: crates/registry-adapter-core/src/runtime.rs, AdapterAudit, crates/registry-adapter/src/serve.rs,
     crates/registry-evidencectl/src/{build,status}.rs, crates/registry-evidence/src/{authority,check}.rs,
+    crates/registry-evidence/src/bundle.rs, validate_read_only,
+    crates/registry-evidence/tests/cli.rs, bundle_check_reports_a_writable_bundle_naming_the_path_and_the_fix,
     crates/registry-evidence/src/main.rs, refuse_start, products/evidence/contracts/runtime.schema.yaml,
     crates/registry-evidence/src/status/publisher.rs, deploy/stack_operator.py, crates/registry-coordinator/src/cli.rs,
     crates/registry-session/src/store_postgres.rs, crates/registry-session/src/store_postgres/migrations.rs. */}
