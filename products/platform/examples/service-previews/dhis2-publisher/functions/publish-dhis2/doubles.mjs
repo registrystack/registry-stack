@@ -14,7 +14,7 @@ export const user = 'births-publisher'
 const timestamp = '2026-04-02T09:00:00+00:00'
 
 export const ids = {
-  dataSet: 'BrthMnthly1', aoc: 'HllvX50cXC0', element: 'BrthLive001',
+  dataSet: 'BrthMnthly1', exactDataSet: 'ExactMonth1', aoc: 'HllvX50cXC0', element: 'BrthLive001',
   female: 'CocFemale01', male: 'CocMale0001', total: 'CocTotal001',
   north: 'OuNorth0001', south: 'OuSouth0001', central: 'OuCentral01',
 }
