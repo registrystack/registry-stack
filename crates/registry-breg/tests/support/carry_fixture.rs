@@ -220,6 +220,44 @@ pub async fn submitted(
     (record, submitted)
 }
 
+/// The effect digest of a rewritten `snapshot`, recomputed and verified the way
+/// the runtime restores it.
+pub fn effect_digest(snapshot: &Value, id: uuid::Uuid, action_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let key = registry_breg::proposal_workflow::ProposalKey::new(
+        registry_breg::proposal_workflow::EntityId::new(action_id).unwrap(),
+        registry_breg::proposal_workflow::RecordId::new(id.to_string()).unwrap(),
+    );
+    let mut digest_input = json!({"schema":"breg.proposal/v1","inputs":snapshot["inputs"],
+        "inputTargets":snapshot["inputTargets"],"proposal":key,
+        "submissionVersion":snapshot["submissionVersion"],"inputRevision":snapshot["inputRevision"],
+        "contractFingerprint":snapshot["contractFingerprint"],"originatingPackage":snapshot["originatingPackage"],
+        "review":snapshot["reviewRequirement"],"application":snapshot["applicationPolicy"],
+        "systemGrantRevision":snapshot["systemGrantRevision"],"planningBinding":snapshot["planningBinding"],
+        "effects":snapshot["effects"]});
+    for member in ["applicationPreconditions", "attachments"] {
+        if let Some(value) = snapshot.get(member) {
+            digest_input[member] = value.clone();
+        }
+    }
+    let bytes = registry_platform_canonical_json::canonicalize_json(&digest_input).unwrap();
+    let digest = format!(
+        "sha256:{}",
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    let mut restored = snapshot.clone();
+    restored["effectDigest"] = json!(digest);
+    let frozen: registry_breg::proposal_workflow::ProposalSnapshot =
+        serde_json::from_value(restored).unwrap();
+    frozen
+        .verify_digest(&key)
+        .expect("the rewritten snapshot restores as the runtime restores it");
+    digest
+}
+
 pub struct NoToken;
 
 #[async_trait::async_trait]
@@ -367,7 +405,7 @@ pub fn scripted(source: &Value, action: &str, target: Value, operation: &str) ->
             "fields":["name","note","jurisdiction","activates-at","activation-not-after",
                 "activation-revision"]}]
     });
-    source["x-fixture-scripts"] = json!({ TIMED_PLAN_PATH: TIMED_PLAN });
+    source["x-fixture-assets"] = json!({ TIMED_PLAN_PATH: TIMED_PLAN });
     source
 }
 

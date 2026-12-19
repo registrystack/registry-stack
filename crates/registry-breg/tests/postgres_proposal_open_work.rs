@@ -5,6 +5,9 @@
 //! predecessor archive inside a transaction that rolls back.
 #![cfg(all(feature = "postgres-test", feature = "tooling"))]
 
+#[path = "support/action_evidence_provider.rs"]
+#[allow(dead_code)]
+mod action_evidence_provider;
 #[path = "support/carry_fixture.rs"]
 #[allow(dead_code)]
 mod carry_fixture;
@@ -17,8 +20,12 @@ mod postgres_harness;
 #[path = "support/proposal_activation.rs"]
 #[allow(dead_code)]
 mod proposal_activation;
+#[path = "support/proposal_commit_evidence.rs"]
+#[allow(dead_code)]
+mod proposal_commit_evidence;
 use carry_fixture::*;
 
+use registry_breg as breg;
 use registry_breg::migration_plan::{OpenWorkMode, OpenWorkStatement};
 use registry_breg::package::VerifiedPredecessorPackage;
 use registry_breg::proposal_retention::OpenWorkStatements;
@@ -390,6 +397,178 @@ async fn a_changed_promotion_blocks_only_a_submission_holding_its_file() {
         );
         fixture.finish().await;
     }
+}
+
+/// A `correct-name` whose commit Evidence must answer its `expected` input.
+fn evidence_compares_an_input() -> Value {
+    let mut source = proposal_commit_evidence::project_source(false);
+    let action = &mut source["actions"]["correct-name"];
+    action["inputs"].as_array_mut().unwrap().push(json!(
+        {"id":"expected","type":"boolean","required":true,"classification":"internal"}
+    ));
+    action["commitGuards"]["targets"] = json!([{"input":"target","revision":"unchanged"}]);
+    action["commitGuards"]["evidence"][0]["requires"] =
+        json!([{"output":"active","equalsFromInput":"expected"}]);
+    source["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["readableInputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("expected"));
+    source
+}
+
+/// Store the submission as Submit froze it before it recorded which inputs
+/// its commit Evidence compares as timestamps.
+async fn forget_evidence_timestamp_inputs(fixture: &client_http::ClientFixture, id: &str) {
+    let id = uuid::Uuid::parse_str(id).unwrap();
+    let admin = &fixture.database.admin;
+    let mut snapshot: Value = admin
+        .query_one(
+            "SELECT snapshot FROM registry_internal.registry_proposal_submissions
+              WHERE proposal_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    snapshot["applicationPreconditions"]
+        .as_object_mut()
+        .unwrap()
+        .remove("evidenceTimestampInputs")
+        .expect("Submit records the Evidence timestamp inputs");
+    let digest = effect_digest(&snapshot, id, "correct-name");
+    snapshot["effectDigest"] = json!(digest);
+    admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_submissions
+                SET effect_digest=$2,snapshot=$3 WHERE proposal_id=$1",
+            &[&id, &digest, &snapshot],
+        )
+        .await
+        .unwrap();
+}
+
+/// A submission frozen before Submit recorded its Evidence timestamp inputs
+/// reads them from the active Action, so activation blocks it once an input
+/// its commit Evidence compares changed type or is gone. With the input
+/// unchanged it carries and applies.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_frozen_evidence_rule_without_timestamp_inputs_blocks_when_its_input_changed() {
+    use proposal_commit_evidence::{compile_source, ProposalCommitEvidenceHarness, FARMER_NUMBER};
+    let source = evidence_compares_an_input();
+    let provider = action_evidence_provider::EvidenceProvider::start().await;
+    let evidence = provider.client();
+    let with_evidence = |mutations: registry_breg::postgres::PostgresRecordMutationService| {
+        mutations.with_evidence_evaluator(std::sync::Arc::new(
+            registry_breg::action_evidence::ActionEvidenceEvaluator::new(evidence.clone()),
+        ))
+    };
+    let packaged = |source: &Value| {
+        let mut source = source.clone();
+        let contracts = proposal_commit_evidence::farmer_contracts_asset();
+        source["x-fixture-assets"] =
+            json!({contracts.path: String::from_utf8(contracts.bytes).unwrap()});
+        source
+    };
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &packaged(&source),
+        claims(),
+        with_evidence,
+        None,
+    )
+    .await;
+    let mut harness = ProposalCommitEvidenceHarness {
+        fixture,
+        provider,
+        expected_outage_status: registry_breg_client::BRegProposalStatus::Processing,
+    };
+    let (draft, _) = harness
+        .create_and_start_with(FARMER_NUMBER, "evidence", json!({"expected":true}))
+        .await;
+    let submitted = harness.submit(&draft, "evidence-submit").await.unwrap();
+
+    // The candidate's own rule no longer reads `expected`; the frozen one does.
+    let mut retyped = source.clone();
+    let action = &mut retyped["actions"]["correct-name"];
+    action["commitGuards"]["evidence"][0]["requires"] = json!([{"output":"active","equals":true}]);
+    action["inputs"][2] = json!({"id":"expected","type":"string","required":true,
+        "maximumLength":8,"classification":"internal"});
+    let mut removed = retyped.clone();
+    removed["actions"]["correct-name"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    removed["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["readableInputs"] =
+        json!(["target", "value"]);
+    let candidates = [
+        ("retyped", compile_source(retyped)),
+        ("removed", compile_source(removed)),
+    ];
+    let predecessor = published.predecessor();
+    let continued = || stated(OpenWorkMode::Continue, None);
+    let (fixture, id) = (&harness.fixture, submitted.id());
+    for (change, candidate) in &candidates {
+        assert_eq!(
+            classify(fixture, &predecessor, candidate, continued(), id).await,
+            CARRIED,
+            "{change}: the submission holds its own timestamp inputs"
+        );
+    }
+    forget_evidence_timestamp_inputs(fixture, id).await;
+    for (change, candidate) in &candidates {
+        assert_eq!(
+            classify(fixture, &predecessor, candidate, continued(), id).await,
+            blocked("evidence-input-changed"),
+            "{change}: the active Action no longer answers as at Submit"
+        );
+    }
+
+    let successor =
+        proposal_activation::stating(&packaged(&guarded(&source)), "correct-name", "continue");
+    let (package, active) = proposal_activation::activate_successor_over_verified_predecessor(
+        fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &predecessor,
+        &successor,
+    )
+    .await;
+    assert_ne!(
+        revision(&fixture.registry, "correct-name"),
+        revision(package.registry(), "correct-name"),
+        "the submission is carried, not frozen under the active revision"
+    );
+    harness.fixture = client_http::ClientFixture::from_activated_with_mutations(
+        harness.fixture.database,
+        package.registry().clone(),
+        active,
+        claims(),
+        with_evidence,
+    )
+    .await;
+    let client = &harness.fixture.http.client;
+    let metadata = client.registry_contract(Some("clerk")).await.unwrap();
+    let get = metadata.value.select_proposal_get("clerk").unwrap();
+    let carried = client
+        .get_proposal(&get, submitted.id())
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(carried.blocked_reason(), None);
+    assert_eq!(harness.provider.calls(), 0);
+    let applied = harness
+        .apply_once(&carried, "evidence-apply")
+        .await
+        .unwrap();
+    assert_eq!(
+        applied.state(),
+        registry_breg_client::BRegProposalState::Applied
+    );
+    assert_eq!(
+        harness.provider.calls(),
+        1,
+        "Apply verified the frozen rule"
+    );
+    harness.fixture.finish().await;
 }
 
 /// `bregctl plan` reads what activation would block, by Action and detail,
