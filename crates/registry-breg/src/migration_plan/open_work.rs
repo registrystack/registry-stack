@@ -149,9 +149,18 @@ pub enum OpenWorkChange {
     ActionRemoved,
     ProposalModeRemoved,
     TargetRecordTypeRemoved(String),
+    /// A reference input, named by its id, points at another Record type or
+    /// is gone. Frozen work keeps the Record it names, so this needs no
+    /// statement; `resubmit` ends it when no grant names that type.
+    ReferenceInputMoved(String),
 }
 
 impl OpenWorkChange {
+    /// Whether the migration must state what happens to open Proposals.
+    pub fn needs_statement(&self) -> bool {
+        !matches!(self, Self::ReferenceInputMoved(_))
+    }
+
     /// Whether open Proposals can continue across this change. Nothing
     /// continues on an Action or Record type that no longer exists.
     pub fn allows_continue(&self) -> bool {
@@ -173,6 +182,9 @@ impl OpenWorkChange {
             Self::ProposalModeRemoved => "the Action no longer runs as a Proposal".to_owned(),
             Self::TargetRecordTypeRemoved(record_type) => {
                 format!("its input targets name Record type `{record_type}`, which is removed")
+            }
+            Self::ReferenceInputMoved(input) => {
+                format!("its reference input `{input}` points at another Record type or is removed")
             }
         }
     }
@@ -375,7 +387,9 @@ pub fn decide_open_work(
     parts: &BTreeSet<OpenWorkChange>,
     statement: Option<&OpenWorkStatement>,
 ) -> OpenWorkDecision {
-    if parts.is_empty() {
+    let resubmits = !parts.is_empty()
+        && statement.is_some_and(|statement| statement.mode == OpenWorkMode::Resubmit);
+    if !resubmits && !parts.iter().any(OpenWorkChange::needs_statement) {
         return match statement {
             Some(_) => OpenWorkDecision::Refused(OpenWorkRefusal::StatementUnused),
             None => OpenWorkDecision::NoStatementNeeded,
@@ -395,7 +409,11 @@ pub fn decide_open_work(
         // The draft placeholder states nothing yet.
         Some(OpenWorkMode::ChooseContinueOrResubmit) | None => {
             OpenWorkDecision::Refused(OpenWorkRefusal::StatementRequired {
-                changes: parts.iter().cloned().collect(),
+                changes: parts
+                    .iter()
+                    .filter(|change| change.needs_statement())
+                    .cloned()
+                    .collect(),
             })
         }
     }
@@ -418,15 +436,20 @@ fn absent_authority<'a>(
     }
 }
 
+/// The Record type a reference input names.
+fn reference_target(input: &crate::model::CompiledActionInput) -> Option<&str> {
+    match &input.field_type {
+        FieldTypeSource::Reference { target, .. } => Some(target.as_str()),
+        _ => None,
+    }
+}
+
 /// The Record types a frozen submission's stored inputs and targets name.
 fn stored_target_record_types(action: &CompiledAction) -> BTreeSet<&str> {
     let mut record_types = action
         .inputs
         .iter()
-        .filter_map(|input| match &input.field_type {
-            FieldTypeSource::Reference { target, .. } => Some(target.as_str()),
-            _ => None,
-        })
+        .filter_map(reference_target)
         .collect::<BTreeSet<_>>();
     record_types.extend(
         action
@@ -437,9 +460,9 @@ fn stored_target_record_types(action: &CompiledAction) -> BTreeSet<&str> {
     record_types
 }
 
-/// The changes from a predecessor Action to its candidate that need an
-/// `openWork` statement; `after` is `None` when the candidate removes the
-/// Action. Empty when open Proposals continue with no statement, and always
+/// The changes from a predecessor Action to its candidate that need or allow
+/// an `openWork` statement ([`OpenWorkChange::needs_statement`]); `after` is
+/// `None` when the candidate removes the Action. Always
 /// empty for an Immediate predecessor, which has no Proposals. A Record type
 /// the Action's stored inputs or targets name being removed is found from the
 /// package change list by [`classify_open_work`], not here.
@@ -473,6 +496,21 @@ pub fn open_work_changes(
     {
         changes.insert(OpenWorkChange::CommitGuards);
     }
+    changes.extend(
+        before
+            .inputs
+            .iter()
+            .filter(|input| {
+                reference_target(input).is_some()
+                    && after
+                        .inputs
+                        .iter()
+                        .find(|next| next.id == input.id)
+                        .and_then(reference_target)
+                        != reference_target(input)
+            })
+            .map(|input| OpenWorkChange::ReferenceInputMoved(input.id.clone())),
+    );
     if commit_evidence(before) != commit_evidence(after) {
         changes.insert(OpenWorkChange::CommitEvidence);
     }

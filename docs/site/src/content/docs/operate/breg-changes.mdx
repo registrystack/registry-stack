@@ -131,7 +131,9 @@ beside the project (covering every non-additive `diff` item, see
 When the change touches a Proposal Action's commit guards, commit evidence rules, review requirement
 or application policy, add `"openWork": [{"action": "<action id>", "mode": "continue"}]` beside
 `covers` to decide its open Proposals under the new rule, or `"mode": "resubmit"` to block them
-(`revisions` limits that to Proposals submitted under those Action revisions). `bregctl test` and
+(`revisions` limits that to Proposals submitted under those Action revisions). When a reference
+input moves to another Record type or is removed, `"resubmit"` is accepted but not required.
+`bregctl test` and
 `bregctl package` refuse a missing or unneeded statement and name the Action and the change, and
 `bregctl migration draft` writes `choose-continue-or-resubmit` for you to replace.
 

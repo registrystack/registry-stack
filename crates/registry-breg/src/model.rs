@@ -624,17 +624,62 @@ impl CompiledProposalPolicy {
     /// lifecycle condition (Get or List) and Cancel, so a single profile holds
     /// the precondition it needs to cancel.
     pub fn has_recovery_grant(&self) -> bool {
-        let inspection = self
-            .permissions
+        self.recovery_grants()
             .iter()
-            .any(|grant| grant.operations.contains(&ProposalOperation::Get));
-        let cancellation = self.permissions.iter().any(|grant| {
-            grant.operations.contains(&ProposalOperation::Cancel)
-                && grant.operations.iter().any(|operation| {
-                    matches!(operation, ProposalOperation::Get | ProposalOperation::List)
-                })
-        });
-        inspection && cancellation
+            .all(|grants| !grants.is_empty())
+    }
+
+    /// The grants that inspect, then the grants that cancel.
+    fn recovery_grants(&self) -> [Vec<&CompiledProposalPermission>; 2] {
+        let holding = |holds: fn(&BTreeSet<ProposalOperation>) -> bool| {
+            self.permissions
+                .iter()
+                .filter(|grant| holds(&grant.operations))
+                .collect()
+        };
+        [
+            holding(|operations| operations.contains(&ProposalOperation::Get)),
+            holding(|operations| {
+                operations.contains(&ProposalOperation::Cancel)
+                    && (operations.contains(&ProposalOperation::Get)
+                        || operations.contains(&ProposalOperation::List))
+            }),
+        ]
+    }
+
+    /// The Record types that keep a Proposal storing `record_types` as input
+    /// targets from recovery, each with the profiles whose grant leaves it
+    /// out. Get and Cancel inspect every stored input target under the
+    /// caller's own grant, so one grant must name them all. Empty when the
+    /// Proposal can be recovered.
+    pub fn unrecoverable_record_types(
+        &self,
+        record_types: &BTreeSet<String>,
+    ) -> BTreeMap<String, BTreeSet<String>> {
+        let names = |grant: &CompiledProposalPermission, record_type: &str| {
+            grant
+                .targets
+                .iter()
+                .any(|target| target.entity_id == record_type)
+        };
+        let mut missing = BTreeMap::<String, BTreeSet<String>>::new();
+        for grants in self.recovery_grants() {
+            if grants
+                .iter()
+                .any(|grant| record_types.iter().all(|id| names(grant, id)))
+            {
+                continue;
+            }
+            for grant in grants {
+                for id in record_types.iter().filter(|id| !names(grant, id)) {
+                    missing
+                        .entry(id.clone())
+                        .or_default()
+                        .insert(grant.profile_id.clone());
+                }
+            }
+        }
+        missing
     }
 }
 

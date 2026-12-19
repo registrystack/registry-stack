@@ -353,6 +353,408 @@ async fn successor_recovery_requires_one_profile_with_a_condition_source_and_can
     fixture.finish().await;
 }
 
+/// The Action's `target` input now names Record type `site`, and the clerk's
+/// Proposal grant names `granted`. A Proposal submitted before the move
+/// still stores a `target` Record.
+fn moved_reference_source(source: &Value, granted: &[&str]) -> Value {
+    let mut candidate = source.clone();
+    let mut site = candidate["recordTypes"]["target"].clone();
+    site["route"] = json!("sites");
+    candidate["recordTypes"]["site"] = site;
+    candidate["actions"]["correct-name"]["inputs"][0]["target"] = json!("site");
+    let permissions = &mut candidate["accessProfiles"]["clerk"]["permissions"];
+    let mut record = permissions["records"][0].clone();
+    record["recordType"] = json!("site");
+    permissions["records"].as_array_mut().unwrap().push(record);
+    permissions["actions"][0]["targets"][0]["recordType"] = json!("site");
+    let target = permissions["proposals"][0]["targets"][0].clone();
+    permissions["proposals"][0]["targets"] = granted
+        .iter()
+        .map(|record_type| {
+            let mut target = target.clone();
+            target["recordType"] = json!(record_type);
+            target
+        })
+        .collect();
+    candidate
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recovery_grant_must_name_the_record_type_of_every_stored_input_target() {
+    let source = registry_source();
+    let fixture = client_http::ClientFixture::start(compile(&source), claims()).await;
+    let draft = start_proposal(&fixture).await;
+    let _submitted = submit_proposal(&fixture, &draft).await;
+    let guard = |candidate: registry_breg::CompiledRegistry| {
+        let fixture = &fixture;
+        async move {
+            registry_breg::proposal_retention::guard_successor_activation(
+                &fixture.database.admin,
+                &candidate,
+                None,
+                None,
+                &registry_breg::proposal_retention::OpenWorkStatements::new(),
+            )
+            .await
+        }
+    };
+
+    guard(compile(&moved_reference_source(
+        &source,
+        &["site", "target"],
+    )))
+    .await
+    .expect("a grant that keeps the stored Record type can still Cancel");
+    assert_eq!(
+        guard(compile(&moved_reference_source(&source, &["site"]))).await,
+        Err(unrecoverable(1, target_not_granted(false))),
+        "Cancel inspects the stored `target` Record, which this grant no longer names"
+    );
+
+    fixture.finish().await;
+}
+
+fn target_not_granted(can_resubmit: bool) -> ProposalRecoveryGap {
+    ProposalRecoveryGap::RecordTypeNotGranted {
+        record_type: "target".into(),
+        profiles: vec!["clerk".into()],
+        can_resubmit,
+    }
+}
+
+/// [`moved_reference_source`] with Record type `target` removed.
+fn removed_reference_source(source: &Value) -> Value {
+    let mut candidate = moved_reference_source(source, &["site"]);
+    candidate["recordTypes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("target");
+    candidate["accessProfiles"]["clerk"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|record| record["recordType"] != "target");
+    candidate
+}
+
+#[cfg(feature = "tooling")]
+fn resubmit(
+    revisions: Option<Vec<String>>,
+) -> registry_breg::proposal_retention::OpenWorkStatements {
+    BTreeMap::from([(
+        "correct-name".to_owned(),
+        registry_breg::migration_plan::OpenWorkStatement {
+            action: "correct-name".to_owned(),
+            mode: registry_breg::migration_plan::OpenWorkMode::Resubmit,
+            revisions,
+        },
+    )])
+}
+
+#[cfg(feature = "tooling")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn resubmit_waives_only_the_record_types_of_the_submissions_it_names() {
+    let source = registry_source();
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let draft = start_proposal(&fixture).await;
+    let _submitted = submit_proposal(&fixture, &draft).await;
+    let predecessor = published.predecessor();
+    let guard = |candidate: Value, statements| {
+        let (fixture, predecessor) = (&fixture, &predecessor);
+        async move {
+            registry_breg::proposal_retention::guard_successor_activation(
+                &fixture.database.admin,
+                &compile(&candidate),
+                Some(predecessor.migration_baseline()),
+                None,
+                &statements,
+            )
+            .await
+        }
+    };
+    let none = registry_breg::proposal_retention::OpenWorkStatements::new;
+    let moved = moved_reference_source(&source, &["site"]);
+    assert_eq!(
+        guard(moved.clone(), none()).await,
+        Err(unrecoverable(1, target_not_granted(true)))
+    );
+    guard(moved.clone(), resubmit(None))
+        .await
+        .expect("the operator ends the Proposals a stated resubmit blocks");
+    assert_eq!(
+        guard(moved.clone(), resubmit(Some(vec!["sha256:other".into()]))).await,
+        Err(unrecoverable(1, target_not_granted(true))),
+        "a resubmit of other revisions ends nothing here"
+    );
+    let mut without_cancel = moved;
+    set_operations(
+        &mut without_cancel["accessProfiles"]["clerk"],
+        json!(["get", "list", "apply"]),
+    );
+    assert_eq!(
+        guard(without_cancel, resubmit(None)).await,
+        Err(unrecoverable(1, ProposalRecoveryGap::NoRecoveryGrant)),
+        "resubmit never waives the recovery grant itself"
+    );
+
+    let removed = removed_reference_source(&source);
+    assert_eq!(
+        guard(removed.clone(), none()).await,
+        Err(unrecoverable(
+            1,
+            ProposalRecoveryGap::RecordTypeRemoved {
+                record_type: "target".into(),
+                can_resubmit: true,
+            }
+        ))
+    );
+    guard(removed.clone(), resubmit(None))
+        .await
+        .expect("a stated resubmit ends submissions that name a removed Record type");
+    fixture
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_state SET state='draft'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        guard(removed, resubmit(None)).await,
+        Err(unrecoverable(
+            1,
+            ProposalRecoveryGap::DraftRecordTypeRemoved {
+                record_type: "target".into(),
+            }
+        )),
+        "no statement waives a draft that names a removed Record type"
+    );
+    fixture.finish().await;
+}
+
+#[cfg(feature = "tooling")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dropped_grant_target_is_counted_and_not_refused() {
+    let source = registry_source();
+    let fixture = client_http::ClientFixture::start(compile(&source), claims()).await;
+    let draft = start_proposal(&fixture).await;
+    let _submitted = submit_proposal(&fixture, &draft).await;
+    let before = compile(&moved_reference_source(&source, &["site", "target"]));
+    let after = compile(&moved_reference_source(&source, &["site"]));
+    assert_same_action_revision(&before, &after);
+    // The submission stands under the Action both packages share.
+    fixture
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_state SET action_revision=$1",
+            &[&after.actions().actions[0].definition_revision],
+        )
+        .await
+        .unwrap();
+    let baseline = registry_breg::package::CompiledRegistryMigrationBaseline::from_compiled(
+        "sha256:prior",
+        &before,
+    );
+    registry_breg::proposal_retention::guard_successor_activation(
+        &fixture.database.admin,
+        &after,
+        Some(&baseline),
+        None,
+        &registry_breg::proposal_retention::OpenWorkStatements::new(),
+    )
+    .await
+    .expect("a permission-only successor blocks nothing");
+    assert_eq!(
+        registry_breg::proposal_retention::count_dropped_recovery_targets(
+            &fixture.database.admin,
+            &after,
+            &baseline,
+        )
+        .await
+        .unwrap(),
+        [registry_breg::proposal_retention::DroppedRecoveryTarget {
+            action_id: "correct-name".into(),
+            profile_id: "clerk".into(),
+            record_type: "target".into(),
+            open: 1,
+        }]
+    );
+    assert!(
+        registry_breg::proposal_retention::count_dropped_recovery_targets(
+            &fixture.database.admin,
+            &before,
+            &baseline,
+        )
+        .await
+        .unwrap()
+        .is_empty()
+    );
+    fixture.finish().await;
+}
+
+#[cfg(feature = "tooling")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_requester_cancels_across_a_moved_reference_the_grant_still_names() {
+    let source = registry_source();
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let draft = start_proposal(&fixture).await;
+    let submitted = submit_proposal(&fixture, &draft).await;
+    let (package, identity) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &proposal_activation::stating(
+            &moved_reference_source(&source, &["site", "target"]),
+            "correct-name",
+            "continue",
+        ),
+    )
+    .await;
+    // The moved Plan no longer writes `target`, so the submission is blocked.
+    let blocked: Option<String> = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT blocked_detail FROM registry_internal.registry_proposal_state",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(blocked.as_deref(), Some("outside-ceiling"));
+    let current = successor_client(&fixture, package.registry().clone(), identity).await;
+    let metadata = current
+        .client
+        .registry_contract(Some("clerk"))
+        .await
+        .unwrap();
+    let get = metadata.value.select_proposal_get("clerk").unwrap();
+    let observed = current
+        .client
+        .get_proposal(&get, submitted.id())
+        .await
+        .expect("the requester still reads the blocked Proposal")
+        .value;
+    let cancel = current
+        .client
+        .prepare_proposal(&observed, "cancel", json!({}), &key("moved-cancel"))
+        .unwrap();
+    let cancelled = current
+        .client
+        .execute_proposal(&cancel)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(cancelled.state(), BRegProposalState::Cancelled);
+    drop(current);
+    fixture.finish().await;
+}
+
+/// The operator path never loads an input target, so it still lists and ends
+/// a Proposal whose stored input target names a Record type that is gone.
+#[cfg(feature = "tooling")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_operator_ends_a_proposal_whose_input_record_type_is_gone() {
+    use registry_breg::postgres::{ExpectedManagedCatalog, RegistryLockKey};
+    use registry_breg::proposal_retention::ProposalRetentionOperatorService;
+    use registry_breg::review_recovery::{
+        ProposalCancellationScope, ReviewRecoveryOperatorService,
+    };
+    let source = registry_source();
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let draft = start_proposal(&fixture).await;
+    let submitted = submit_proposal(&fixture, &draft).await;
+    let (package, identity) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &proposal_activation::stating(
+            &moved_reference_source(&source, &["site"]),
+            "correct-name",
+            "resubmit",
+        ),
+    )
+    .await;
+    let detail: Option<String> = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT blocked_detail FROM registry_internal.registry_proposal_state",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(detail.as_deref(), Some("statement-resubmit"));
+
+    // The operator's view of the registry has no `target` Record type. The
+    // catalog stays that of the verified active package.
+    let service = || {
+        ProposalRetentionOperatorService::new_for_test(
+            compile(&removed_reference_source(&source)),
+            identity.clone(),
+            ExpectedManagedCatalog::compiled(package.registry()),
+            RegistryLockKey::derive(package.registry().registry_id()).unwrap(),
+            fixture.database.migration_config.clone(),
+            fixture.database.migration_role.clone(),
+            fixture.database.runtime_role.clone(),
+            fixture.database.activation_audit(),
+        )
+    };
+    let listed = service()
+        .list(Some("correct-name"), None, 100)
+        .await
+        .unwrap();
+    assert!(serde_json::to_string(&listed)
+        .unwrap()
+        .contains(submitted.id()));
+    let cancelled = ReviewRecoveryOperatorService::over_retention_service_for_test(service())
+        .cancel_proposal(ProposalCancellationScope {
+            action_id: "correct-name",
+            proposal_id: uuid::Uuid::parse_str(submitted.id()).unwrap(),
+            operator_reference: "case-1",
+        })
+        .await
+        .unwrap();
+    assert_eq!(cancelled.state, "cancelled");
+    let events: Vec<String> = fixture
+        .database
+        .admin
+        .query(
+            "SELECT event_type FROM registry_internal.registry_outbox
+              WHERE trigger='proposal-lifecycle' ORDER BY record_revision DESC LIMIT 2",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(events, ["proposal.cancelled", "proposal.blocked"]);
+    fixture.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn successor_that_keeps_the_action_revision_needs_no_recovery_grant() {
     let source = registry_source();
