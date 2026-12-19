@@ -1095,10 +1095,17 @@ async fn a_caseload_preview_checks_the_team_before_it_reads_the_caseload() {
     hold("other-many", "other", 101).await;
     assert_eq!(preview("a", None).await.unwrap().tasks.len(), 1);
     assert!(preview("b", None).await.unwrap().tasks.is_empty());
+    assert!(preview("b", Some("reviews"))
+        .await
+        .unwrap()
+        .tasks
+        .is_empty());
 
     // A person outside the team is not found.
     for (from, queue) in [
         ("nobody", None),
+        ("nobody", Some("reviews")),
+        ("b", Some("other")),
         ("other-none", None),
         ("other-many", None),
         ("other-many", Some("other")),
