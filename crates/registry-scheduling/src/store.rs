@@ -40,7 +40,7 @@ use registry_platform_config::{
 use std::borrow::Cow;
 use std::collections::HashMap;
 #[cfg(feature = "postgres-test")]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 #[cfg(feature = "postgres-test")]
@@ -399,10 +399,10 @@ pub struct PostgresStore {
     pool: Pool,
     clock: SharedClock,
     busy_source_bindings: Arc<std::collections::BTreeMap<String, Vec<String>>>,
-    /// Test switches that report the next capacity commit that took effect
+    /// Test switches that report the next capacity commits that took effect
     /// as unacknowledged, and the next read-back of one as unreadable.
     #[cfg(feature = "postgres-test")]
-    lose_acknowledgment: Arc<AtomicBool>,
+    lose_acknowledgment: Arc<AtomicUsize>,
     #[cfg(feature = "postgres-test")]
     fail_read_back: Arc<AtomicBool>,
     #[cfg(feature = "postgres-test")]
@@ -483,7 +483,14 @@ impl PostgresStore {
     /// shared by every handle cloned from this store.
     #[cfg(feature = "postgres-test")]
     pub fn lose_next_commit_acknowledgment(&self) {
-        self.lose_acknowledgment.store(true, Ordering::SeqCst);
+        self.lose_next_commit_acknowledgments(1);
+    }
+
+    /// [`Self::lose_next_commit_acknowledgment`] for the next `commits`
+    /// capacity commits. Test-only.
+    #[cfg(feature = "postgres-test")]
+    pub fn lose_next_commit_acknowledgments(&self, commits: usize) {
+        self.lose_acknowledgment.store(commits, Ordering::SeqCst);
     }
 
     /// Make the next read-back of an unacknowledged commit unreadable, as a
@@ -577,7 +584,11 @@ impl PostgresStore {
     fn acknowledgment_lost(&self) -> bool {
         #[cfg(feature = "postgres-test")]
         {
-            self.lose_acknowledgment.swap(false, Ordering::SeqCst)
+            self.lose_acknowledgment
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok()
         }
         #[cfg(not(feature = "postgres-test"))]
         {
@@ -603,15 +614,15 @@ impl PostgresStore {
     /// A `COMMIT` whose acknowledgment never arrives may still have taken
     /// effect, as when the connection is lost after it reached the database.
     /// One the server refused at `ERROR` severity rolled back. Any other is
-    /// read back on another connection by its `witness`, the row only this
-    /// writer writes, never by its transaction id: after a failover to a
-    /// standby that never received the `COMMIT`, the promoted server can
-    /// hand the same id to another transaction. The read-back first waits a
-    /// bounded time for the lock the transaction held, so a commit still in
-    /// flight lands before the witness is read. A witness present is
-    /// answered as committed, one absent as the query failure it was, and a
-    /// lock wait past the bound or an unreadable witness as
-    /// [`CommitError::Unacknowledged`].
+    /// uncertain, and [`Self::finish_commit`] reads it back on another
+    /// connection by its `witness`, the row only this writer writes, never by
+    /// its transaction id: after a failover to a standby that never received
+    /// the `COMMIT`, the promoted server can hand the same id to another
+    /// transaction. The read-back first waits a bounded time for the lock the
+    /// transaction held, so a commit still in flight lands before the witness
+    /// is read. A witness present is answered as committed, one absent as the
+    /// query failure it was, and a lock wait past the bound or an unreadable
+    /// witness as [`CommitError::Unacknowledged`].
     ///
     /// A commitment's task grant is re-checked after the witness lock is
     /// taken, so no database round trip separates that re-check from the
@@ -621,17 +632,44 @@ impl PostgresStore {
         transaction: deadpool_postgres::Transaction<'_>,
         grant: Option<&Commitment<'_>>,
         witness: Witness,
-    ) -> Result<(), CommitError> {
+    ) -> Result<CapacityCommit, CommitError> {
         witness.hold(&transaction).await?;
         if let Some(commitment) = grant {
             self.recheck_grant(commitment)?;
         }
-        let failure = match transaction.commit().await {
-            Ok(()) if !self.acknowledgment_lost() => return Ok(()),
-            Ok(()) => None,
-            Err(error) if rolled_back(&error) => return Err(CommitError::Query(error)),
-            Err(error) => Some(error),
+        match transaction.commit().await {
+            Ok(()) if !self.acknowledgment_lost() => Ok(CapacityCommit::Acknowledged),
+            Ok(()) => Ok(CapacityCommit::Uncertain {
+                witness,
+                failure: None,
+            }),
+            Err(error) if rolled_back(&error) => Err(CommitError::Query(error)),
+            Err(error) => Ok(CapacityCommit::Uncertain {
+                witness,
+                failure: Some(error),
+            }),
+        }
+    }
+
+    /// Finish what [`Self::commit_capacity`] answered, reading an uncertain
+    /// commit back. `client` is the connection that commit ran on.
+    async fn finish_commit(
+        &self,
+        client: deadpool_postgres::Client,
+        committed: Result<CapacityCommit, CommitError>,
+    ) -> Result<(), CommitError> {
+        let (witness, failure) = match committed? {
+            CapacityCommit::Acknowledged => return Ok(()),
+            CapacityCommit::Uncertain { witness, failure } => (witness, failure),
         };
+        // Give up the first connection before the read-back takes one, so
+        // uncertain commits never wait for each other's connection. Closing
+        // it is safe: this session can no longer tell the outcome, and
+        // closing cannot change it. A server still committing finishes and
+        // keeps the witness lock until then, and the read-back waits for that
+        // lock. The session is not returned to the pool, because its state is
+        // unknown.
+        drop(deadpool_postgres::Client::take(client));
         match self.read_back(witness).await {
             ReadBack::Committed => {
                 tracing::warn!(
@@ -766,6 +804,18 @@ fn witness_lock(id: Uuid) -> i64 {
     i64::from_be_bytes([
         bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
     ])
+}
+
+/// What a capacity `COMMIT` answered, short of a refusal.
+#[derive(Debug)]
+enum CapacityCommit {
+    Acknowledged,
+    /// The commit may or may not have taken effect. `failure` is the error it
+    /// returned, if any.
+    Uncertain {
+        witness: Witness,
+        failure: Option<tokio_postgres::Error>,
+    },
 }
 
 /// What reading back an unacknowledged capacity commit found.
@@ -1614,8 +1664,10 @@ impl PostgresStore {
         .await?;
         // The swap takes every supply anchor, so its commit is read back
         // like a capacity commit when its acknowledgment is lost.
-        self.commit_publication(transaction, Witness::FactsRevision)
-            .await
+        let committed = self
+            .commit_capacity(transaction, None, Witness::FactsRevision)
+            .await;
+        self.finish_publication(client, committed).await
     }
 
     /// Replace the environment records only while `expected` is the active
@@ -1640,19 +1692,21 @@ impl PostgresStore {
             &self.busy_source_bindings,
         )
         .await?;
-        self.commit_publication(transaction, Witness::FactsRevision)
-            .await
+        let committed = self
+            .commit_capacity(transaction, None, Witness::FactsRevision)
+            .await;
+        self.finish_publication(client, committed).await
     }
 
-    /// Commit a transaction that holds every supply anchor and no task
-    /// grant, reading its status back like a capacity commit when the
+    /// Finish the commit of a transaction that held every supply anchor and
+    /// no task grant, reading its status back like a capacity commit when the
     /// acknowledgment is lost.
-    async fn commit_publication(
+    async fn finish_publication(
         &self,
-        transaction: deadpool_postgres::Transaction<'_>,
-        witness: Witness,
+        client: deadpool_postgres::Client,
+        committed: Result<CapacityCommit, CommitError>,
     ) -> Result<(), StoreError> {
-        match self.commit_capacity(transaction, None, witness).await {
+        match self.finish_commit(client, committed).await {
             Ok(()) => Ok(()),
             Err(CommitError::Store(error)) => Err(error),
             Err(CommitError::Query(error)) => Err(error.into()),
@@ -2060,8 +2114,10 @@ impl PostgresStore {
                 ),
             )
             .await?;
-        self.commit_capacity(transaction, Some(&commitment), Witness::Attempt(attempt_id))
-            .await?;
+        let committed = self
+            .commit_capacity(transaction, Some(&commitment), Witness::Attempt(attempt_id))
+            .await;
+        self.finish_commit(client, committed).await?;
         Ok(CommitOutcome::Hold(claim))
     }
 
@@ -2136,8 +2192,10 @@ impl PostgresStore {
                 ),
             )
             .await?;
-        self.commit_capacity(transaction, Some(&commitment), Witness::Attempt(attempt_id))
-            .await?;
+        let committed = self
+            .commit_capacity(transaction, Some(&commitment), Witness::Attempt(attempt_id))
+            .await;
+        self.finish_commit(client, committed).await?;
         Ok(CommitOutcome::Booking(claim))
     }
 
@@ -2283,8 +2341,10 @@ impl PostgresStore {
                 ),
             )
             .await?;
-        self.commit_capacity(transaction, Some(&commitment), Witness::Attempt(attempt_id))
-            .await?;
+        let committed = self
+            .commit_capacity(transaction, Some(&commitment), Witness::Attempt(attempt_id))
+            .await;
+        self.finish_commit(client, committed).await?;
         Ok(CommitOutcome::Booking(claim))
     }
 
@@ -2359,8 +2419,10 @@ impl PostgresStore {
                 Value::Null,
             )
             .await?;
-        self.commit_capacity(transaction, Some(&commitment), Witness::Attempt(attempt_id))
-            .await?;
+        let committed = self
+            .commit_capacity(transaction, Some(&commitment), Witness::Attempt(attempt_id))
+            .await;
+        self.finish_commit(client, committed).await?;
         Ok(CommitOutcome::Released)
     }
 
@@ -2521,8 +2583,10 @@ impl PostgresStore {
                 ),
             )
             .await?;
-        self.commit_capacity(transaction, Some(&commitment), Witness::Attempt(attempt_id))
-            .await?;
+        let committed = self
+            .commit_capacity(transaction, Some(&commitment), Witness::Attempt(attempt_id))
+            .await;
+        self.finish_commit(client, committed).await?;
         Ok(CommitOutcome::Booking(moved))
     }
 
@@ -2635,8 +2699,10 @@ impl PostgresStore {
                 ),
             )
             .await?;
-        self.commit_capacity(transaction, Some(&commitment), Witness::Attempt(attempt_id))
-            .await?;
+        let committed = self
+            .commit_capacity(transaction, Some(&commitment), Witness::Attempt(attempt_id))
+            .await;
+        self.finish_commit(client, committed).await?;
         Ok(CommitOutcome::Cancelled(cancelled))
     }
 

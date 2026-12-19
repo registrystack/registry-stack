@@ -150,8 +150,10 @@ impl PostgresStore {
                     .map_err(|_| StoreError::Corrupt)?,
             )
             .await?;
-        self.commit_capacity(transaction, Some(&commitment), Witness::Attempt(attempt_id))
-            .await?;
+        let committed = self
+            .commit_capacity(transaction, Some(&commitment), Witness::Attempt(attempt_id))
+            .await;
+        self.finish_commit(client, committed).await?;
         Ok(CommitOutcome::Attendance(observation))
     }
 

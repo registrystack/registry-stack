@@ -495,8 +495,14 @@ impl PostgresStore {
         .map_err(platform_error)?;
         // The activation takes every supply anchor, so its commit is read
         // back like a records swap when its acknowledgment is lost.
-        self.commit_publication(transaction, Witness::Activation(request.activation_id))
-            .await?;
+        let committed = self
+            .commit_capacity(
+                transaction,
+                None,
+                Witness::Activation(request.activation_id),
+            )
+            .await;
+        self.finish_publication(client, committed).await?;
         Ok(ActivationOutcome {
             activation,
             schema_versions_applied,
