@@ -45,6 +45,16 @@ async fn every_casework_method_names_its_types(
     let _: CaseworkComplete<ReviewCancelResponse> = client
         .cancel_review_request(auth(), accepted, key, cancel)
         .await?;
+    let _: CaseworkComplete<OperatorReviewRequestPage> = client
+        .operator_review_requests(auth(), &OperatorReviewRequestQuery::default())
+        .await?;
+    let _: CaseworkComplete<OperatorReviewRequest> =
+        client.operator_review_request(auth(), request_id).await?;
+    let _: CaseworkComplete<CompletionDeliveryPage> = client
+        .completion_deliveries(auth(), &CompletionDeliveryQuery::default())
+        .await?;
+    let _: CaseworkComplete<CompletionDelivery> =
+        client.completion_delivery(auth(), event_id).await?;
     let _: CaseworkComplete<ReviewTaskPage> = client.review_tasks(auth(), staffing).await?;
     let _: CaseworkComplete<Option<ReviewTask>> = client.next_review_task(auth(), staffing).await?;
     let _: CaseworkComplete<ReviewTaskPage> = client.review_task_holdings(auth(), staffing).await?;

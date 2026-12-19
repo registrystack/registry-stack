@@ -151,3 +151,12 @@ void client.reviewTasks(token, profile, undefined, undefined, { sourceProfile: '
 
 const liveAnswer: import("../client").ReviewContextAnswer = { text: "Why", documents: [], answeredAt: "2026-11-27T00:00:00Z" }
 void liveAnswer
+
+void client.operatorReviewRequests(token, 'operator', { state: 'reviewing', minAgeSeconds: 300, limit: 1 })
+void client.operatorReviewRequest(token, 'operator', id)
+void client.completionDeliveries(token, 'operator', { requestId: id, state: 'dead-lettered', cursor: id })
+void client.completionDelivery(token, 'operator', id)
+// @ts-expect-error delivery states cannot select review requests
+void client.operatorReviewRequests(token, 'operator', { state: 'pending' })
+// @ts-expect-error operator reads take no source profile
+void client.completionDelivery(token, 'operator', id, 'source')

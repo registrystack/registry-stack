@@ -958,3 +958,31 @@ async fn source_paired_request_routes_exclude_requester_from_implicit_fit_and_ke
     assert_eq!(explicit_body["code"], "source-profile.not-applicable");
     idp.stop().await;
 }
+
+#[tokio::test]
+async fn operator_reads_are_closed_in_existing_projects_even_for_explicit_administrators() {
+    let idp = MockIdp::start().await;
+    let root = tempfile::tempdir().expect("tempdir");
+    let recorder = Arc::new(RefusalRecorder::new("casework").expect("recorder"));
+    let project = CaseworkProject::from_slice(project_yaml(None).as_bytes()).expect("project");
+    let app = build_app(&idp, root.path(), project, recorder);
+    let cred = token(&idp, "casework:admin casework:operator", "human");
+    for collection in ["review-requests", "completion-deliveries"] {
+        for suffix in [
+            "",
+            "?accessProfile=administrator",
+            "?accessProfile=operator",
+        ] {
+            let (status, _, body) = send(
+                &app,
+                "GET",
+                &format!("/v1/operator/{collection}{suffix}"),
+                &[("authorization", format!("Bearer {cred}"))],
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+            assert_eq!(body["code"], "profile.not-authorized");
+        }
+    }
+    idp.stop().await;
+}

@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 const CODE: &str = "casework.access-profile.mixed-principal-claims";
 
-/// A project with every profile kind the code distinguishes: three reviewer
+/// A project with the required profile kinds and requesters: three reviewer
 /// roles, an initiator profile, a plain requester profile and a producer
 /// profile, all naming `principal`.
 fn project_value() -> Value {
@@ -92,16 +92,20 @@ fn an_initiator_excluding_producer_pins_the_human_principal_claim() {
 
 #[test]
 fn every_human_profile_kind_must_share_the_claim_of_the_others() {
-    // Reviewer roles are staff, supervisor and administrator; the other two
-    // human kinds are requester profiles an initiator or a requester uses.
+    // Optional deployment-wide operators use the same identity as the other
+    // human roles, including human requesters and initiators.
     for odd in [
         "reviewer",
         "supervisor",
         "administrator",
+        "operator",
         "initiator",
         "requester",
     ] {
         let mut value = project_value();
+        value["accessProfiles"]["operator"] = json!({
+            "actsAs":"operator","principalClaim":"principal","requiredScopes":["casework:observe"]
+        });
         value["accessProfiles"][odd]["principalClaim"] = json!("sub");
         let refused = refusals(&value);
         assert_eq!(refused.len(), 1, "{odd}: {refused:?}");

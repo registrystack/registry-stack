@@ -162,7 +162,7 @@ impl CaseworkAudit {
 
 /// `identifiers` is a JSON object of the identifiers the request names, keyed
 /// by the record field that carries them (`reviewTaskId`, `grantId`, `teamId`,
-/// `queueId`, `reviewRequestId`); minimization keeps only their keyed
+/// `queueId`, `reviewRequestId`, `completionEventId`); minimization keeps only their keyed
 /// pseudonyms.
 ///
 /// The `request` fields an audited operation names before it opens its
@@ -705,6 +705,7 @@ fn published_audit_record(
         ("teamId", "teamPseudonym"),
         ("queueId", "queuePseudonym"),
         ("reviewRequestId", "reviewRequestPseudonym"),
+        ("completionEventId", "completionEventPseudonym"),
     ] {
         if let Some(value) = raw.get(field) {
             let value = value.as_str().ok_or(())?;

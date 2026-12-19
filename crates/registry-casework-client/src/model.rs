@@ -179,6 +179,36 @@ pub struct ReviewPageQuery {
     pub limit: Option<usize>,
 }
 
+/// Filters for a single page of Casework operator request metadata.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OperatorReviewRequestQuery {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<registry_casework_core::OperatorReviewState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_age_seconds: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+/// Filters for a single page of completion delivery metadata.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CompletionDeliveryQuery {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<registry_casework_core::CompletionDeliveryState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_age_seconds: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
 /// Bounded discovery of the current principal's retained authored decisions.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

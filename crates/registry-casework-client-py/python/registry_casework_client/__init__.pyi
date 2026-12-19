@@ -540,6 +540,39 @@ class ReviewStaffingQuery(ReviewPageQuery, total=False):
     queue: str
     ownership: ReviewTaskOwnership
     marker: ReviewTaskMarker
+OperatorReviewState: TypeAlias = Literal["reviewing", "closed"]
+class OperatorReviewRequestQuery(ReviewPageQuery, total=False):
+    state: OperatorReviewState
+    minAgeSeconds: SafeInteger
+class OperatorReviewRequest(TypedDict):
+    requestId: Uuid
+    state: OperatorReviewState
+    createdAt: str
+class OperatorReviewRequestPage(TypedDict):
+    items: list[OperatorReviewRequest]
+    nextCursor: NotRequired[Uuid]
+CompletionDeliveryState: TypeAlias = Literal[
+    "pending", "retrying", "leased", "unknown", "dead-lettered", "expired", "delivered", "cancelled",
+]
+CompletionFailureClass: TypeAlias = Literal[
+    "delivery_failed", "destination_unconfigured", "delivery_unreadable", "attempts_exhausted",
+    "policy_refused", "recovery_failed", "expiry_failed", "other",
+]
+class CompletionDeliveryQuery(ReviewPageQuery, total=False):
+    requestId: Uuid
+    state: CompletionDeliveryState
+    minAgeSeconds: SafeInteger
+class CompletionDelivery(TypedDict):
+    eventId: Uuid
+    requestId: Uuid
+    state: CompletionDeliveryState
+    attempts: SafeInteger
+    lastFailureClass: NotRequired[CompletionFailureClass]
+    completedAt: str
+    updatedAt: str
+class CompletionDeliveryPage(TypedDict):
+    items: list[CompletionDelivery]
+    nextCursor: NotRequired[Uuid]
 class SupervisoryReviewTaskQuery(ReviewPageQuery, total=False):
     queue: str
     requestId: Uuid
@@ -924,6 +957,10 @@ class CaseworkClient:
     def review_result(self, token: str, profile: str | None, accepted: ReviewRequestAccepted) -> ReviewResultOutcome: ...
     def review_results(self, token: str, profile: str | None = None, query: ReviewPageQuery | None = None) -> Complete[ReviewResultFeedPage]: ...
     def cancel_review_request(self, token: str, profile: str | None, accepted: ReviewRequestAccepted, idempotency_key: str, request: ReviewCancelRequest) -> Complete[ReviewCancelResponse]: ...
+    def operator_review_requests(self, token: str, profile: str | None = None, query: OperatorReviewRequestQuery | None = None) -> Complete[OperatorReviewRequestPage]: ...
+    def operator_review_request(self, token: str, profile: str | None, request_id: Uuid) -> Complete[OperatorReviewRequest]: ...
+    def completion_deliveries(self, token: str, profile: str | None = None, query: CompletionDeliveryQuery | None = None) -> Complete[CompletionDeliveryPage]: ...
+    def completion_delivery(self, token: str, profile: str | None, event_id: Uuid) -> Complete[CompletionDelivery]: ...
     def review_policies(self, token: str, profile: str | None = None) -> Complete[list[ReviewPolicyClosure]]: ...
     def review_policy(self, token: str, profile: str | None, policy_id: str) -> Complete[ReviewPolicyClosure]: ...
     def next_review_task(self, token: str, profile: str | None = None, query: ReviewStaffingQuery | None = None, source_profile: str | None = None, source_credential: HumanSourceCredential | None = None) -> Complete[ReviewTask | None]: ...

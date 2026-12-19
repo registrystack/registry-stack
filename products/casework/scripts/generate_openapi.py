@@ -47,6 +47,10 @@ ENDPOINTS = [
     Endpoint("GET","/ready","readiness","ReadyStatus",public=True),
     Endpoint("GET","/.well-known/jwks.json","getTaskAuthorityKeys","TaskAuthorityJwks",public=True),
     Endpoint("GET","/v1/casework","describeCasework","Description"),
+    Endpoint("GET","/v1/operator/review-requests","listOperatorReviewRequests","OperatorReviewRequestPage",query="operator-requests"),
+    Endpoint("GET","/v1/operator/review-requests/{request_id}","getOperatorReviewRequest","OperatorReviewRequest"),
+    Endpoint("GET","/v1/operator/completion-deliveries","listCompletionDeliveries","CompletionDeliveryPage",query="operator-deliveries"),
+    Endpoint("GET","/v1/operator/completion-deliveries/{event_id}","getCompletionDelivery","CompletionDelivery"),
     Endpoint("GET","/v1/review-policies","listReviewPolicies","ReviewPolicyClosureList"),
     Endpoint("GET","/v1/review-policies/{policy_id}","getReviewPolicy","ReviewPolicyClosure"),
     Endpoint("POST","/v1/review-requests","createOrRecoverReviewRequest","ReviewRequestAccepted","ReviewCreateRequest",idempotency=True,review=True),
@@ -172,6 +176,19 @@ def query_parameters(kind: str, schemas: dict) -> list[dict]:
         return [parameter(name,"query",value,name in schema.get("required",[])) for name,value in schema["properties"].items()]
     properties={"cursor":{"type":"string","format":"uuid"},"limit":{"type":"integer","minimum":1,"maximum":100}}
     descriptions = {}
+    if kind in ("operator-requests", "operator-deliveries"):
+        delivery = kind == "operator-deliveries"
+        properties["state"] = ref("CompletionDeliveryState" if delivery else "OperatorReviewState")
+        properties["minAgeSeconds"] = {"type":"integer","minimum":0,"maximum":4294967295}
+        descriptions = {
+            "state": "Filter by current state before pagination.",
+            "minAgeSeconds": "Minimum elapsed seconds since " + ("completion." if delivery else "request creation."),
+            "cursor": "Exclusive last " + ("eventId" if delivery else "requestId") + " from the previous page in ascending UUID order.",
+            "limit": "Page size. Defaults to inbox.defaultPageSize.",
+        }
+        if delivery:
+            properties["requestId"] = {"type":"string","format":"uuid"}
+            descriptions["requestId"] = "Filter by exact review request ID before pagination."
     if kind in ("supervision","own-decisions"): properties["queue"]=bounded_identifier()
     if kind=="supervision":
         properties["requestId"]={"type":"string","format":"uuid"}

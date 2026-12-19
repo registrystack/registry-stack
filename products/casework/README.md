@@ -192,6 +192,41 @@ with event, request and result identifiers. Delivery is at-least-once. A wake ca
 no decision payload; the producer fetches the result and authorizes any later
 mutation independently.
 
+## Observe review and delivery status
+
+Use a separate human access profile for people responsible for all queues and
+producers in one deployment. Omit the profile to keep these reads disabled.
+For example, add the following entry under the project's existing `accessProfiles`
+when its human profiles use `sub`.
+
+```yaml
+review-monitor:
+  principalClaim: sub
+  requiredScopes: [casework:observe]
+  actsAs: operator
+```
+
+Reserve this scope for the named operators. Upgrade clients that read policy
+descriptions first. Adding the profile changes every policy digest, so check
+the new bindings and update exact pins for new submissions before rollout.
+Accepted requests retain their pinned policy.
+
+Use the operator's Casework token without source headers. Start with
+`GET /v1/operator/review-requests?state=reviewing&minAgeSeconds=3600` to find
+requests open for at least an hour. The only other state is `closed`, which
+withholds the outcome. Append `/{requestId}` to the collection path to check
+one request. Use `GET /v1/operator/completion-deliveries?state=dead-lettered`
+to investigate failed deliveries, filter by `requestId` or append `/{eventId}`
+to the collection path for one delivery. A pending delivery after an attempt
+appears as `retrying`. Acknowledgement does not prove the producer applied a
+result. Check with the producer before taking further action.
+
+Both lists filter before paging. Age starts at creation for requests and
+completion for deliveries. The default limit is `inbox.defaultPageSize`
+(25 unless configured). Choose `limit` from 1 to 100. Pass `nextCursor` as
+`cursor` with the same filters to continue in ascending UUID order. Each page
+reflects current state. An absent or expired detail returns 404.
+
 ## Distinct approvals and source versions
 
 Each approval in a stage must come from a different eligible person.

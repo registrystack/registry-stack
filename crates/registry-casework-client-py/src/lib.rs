@@ -12,12 +12,13 @@ use casework_client_sdk::{
     AbsenceInput, AbsencesQuery, AssignmentRequest, BearerToken, BootstrapDirectoryRequest,
     CaseworkAuth, CaseworkClient as RustClient, CaseworkClientConfig,
     CaseworkClientError as RustClientError, CaseworkComplete, CaseworkProblemCode,
-    CaseworkProtocolFailure, DelegateRequest, DirectoryTargetsQuery, DirectoryTeamUpdateRequest,
-    HolidaySetRevisionInput, OwnReviewDecisionQuery, ReviewCancelRequest,
-    ReviewCaseloadApplyRequest, ReviewCaseloadMoveRequest, ReviewClockRecomputeApplyRequest,
-    ReviewClockRecomputeRequest, ReviewCreateRequest, ReviewNoteRequest, ReviewPageQuery,
-    ReviewRequestAccepted, ReviewResultResponse, ReviewStaffingQuery, ReviewTaskAskRequest,
-    ReviewTaskDecisionRequest, ReviewTaskDraftInput, SubmissionDigest, SupervisoryReviewTaskQuery,
+    CaseworkProtocolFailure, CompletionDeliveryQuery, DelegateRequest, DirectoryTargetsQuery,
+    DirectoryTeamUpdateRequest, HolidaySetRevisionInput, OperatorReviewRequestQuery,
+    OwnReviewDecisionQuery, ReviewCancelRequest, ReviewCaseloadApplyRequest,
+    ReviewCaseloadMoveRequest, ReviewClockRecomputeApplyRequest, ReviewClockRecomputeRequest,
+    ReviewCreateRequest, ReviewNoteRequest, ReviewPageQuery, ReviewRequestAccepted,
+    ReviewResultResponse, ReviewStaffingQuery, ReviewTaskAskRequest, ReviewTaskDecisionRequest,
+    ReviewTaskDraftInput, SubmissionDigest, SupervisoryReviewTaskQuery,
 };
 use pyo3::{
     exceptions::{PyException, PyRuntimeError},
@@ -684,6 +685,88 @@ impl CaseworkClient {
                     idempotency_key,
                     &request,
                 ))
+            }),
+        )
+    }
+
+    #[pyo3(signature = (token, profile=None, query=None))]
+    fn operator_review_requests<'py>(
+        &self,
+        py: Python<'py>,
+        token: &str,
+        profile: Option<&str>,
+        query: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let token = bearer(py, token)?;
+        let query: OperatorReviewRequestQuery = optional_input(py, query)?;
+        complete(
+            py,
+            py.detach(|| {
+                self.runtime.block_on(
+                    self.inner
+                        .operator_review_requests(auth(&token, profile, None, None), &query),
+                )
+            }),
+        )
+    }
+
+    fn operator_review_request<'py>(
+        &self,
+        py: Python<'py>,
+        token: &str,
+        profile: Option<&str>,
+        request_id: &str,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let token = bearer(py, token)?;
+        let request_id = uuid(py, request_id)?;
+        complete(
+            py,
+            py.detach(|| {
+                self.runtime.block_on(
+                    self.inner
+                        .operator_review_request(auth(&token, profile, None, None), request_id),
+                )
+            }),
+        )
+    }
+
+    #[pyo3(signature = (token, profile=None, query=None))]
+    fn completion_deliveries<'py>(
+        &self,
+        py: Python<'py>,
+        token: &str,
+        profile: Option<&str>,
+        query: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let token = bearer(py, token)?;
+        let query: CompletionDeliveryQuery = optional_input(py, query)?;
+        complete(
+            py,
+            py.detach(|| {
+                self.runtime.block_on(
+                    self.inner
+                        .completion_deliveries(auth(&token, profile, None, None), &query),
+                )
+            }),
+        )
+    }
+
+    fn completion_delivery<'py>(
+        &self,
+        py: Python<'py>,
+        token: &str,
+        profile: Option<&str>,
+        event_id: &str,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let token = bearer(py, token)?;
+        let event_id = uuid(py, event_id)?;
+        complete(
+            py,
+            py.detach(|| {
+                self.runtime.block_on(
+                    self.inner
+                        .completion_delivery(auth(&token, profile, None, None), event_id),
+                )
             }),
         )
     }

@@ -35,6 +35,20 @@ PROBLEM_RESPONSES = json.loads((
 ).read_text(encoding="utf-8"))
 
 
+REVIEW = {"requestId": ITEM_ID, "state": "closed", "createdAt": "2026-11-01T00:00:00Z"}
+DELIVERY = {
+    "requestId": ITEM_ID, "eventId": OTHER_ITEM_ID, "state": "retrying",
+    "attempts": 2, "lastFailureClass": "delivery_failed",
+    "completedAt": REVIEW["createdAt"], "updatedAt": REVIEW["createdAt"],
+}
+OPERATOR_ROWS = {
+    "/tenant/v1/operator/review-requests": {"items": [REVIEW], "nextCursor": ITEM_ID},
+    f"/tenant/v1/operator/review-requests/{ITEM_ID}": REVIEW,
+    "/tenant/v1/operator/completion-deliveries": {"items": [DELIVERY]},
+    f"/tenant/v1/operator/completion-deliveries/{OTHER_ITEM_ID}": DELIVERY,
+}
+
+
 class _Handler(BaseHTTPRequestHandler):
     observations: list[dict[str, str]] = []
     review_feed_responses: list[dict] = []
@@ -62,6 +76,9 @@ class _Handler(BaseHTTPRequestHandler):
                 "Cursor expired",
                 "This cursor has expired. Start again without a cursor and deduplicate entries by eventId.",
             )
+            return
+        if parts.path in OPERATOR_ROWS:
+            self.respond(OPERATOR_ROWS[parts.path])
             return
         if parts.path == "/tenant/v1/review-results":
             self.respond(self.review_feed_responses.pop(0))
@@ -641,6 +658,29 @@ class NativeRequestTests(unittest.TestCase):
         self.assertEqual(observation["profile"], "")
         self.assertEqual(observation["review_profile"], "")
         self.assertEqual(observation["source_profile"], "source-one")
+
+    def test_operator_reads_preserve_filters_and_exclude_source_authority(self) -> None:
+        auth = ("fixture", "operator")
+        page = self.client.operator_review_requests(*auth, {"state": "closed", "limit": 1})
+        self.assertEqual(page["value"], {"items": [REVIEW], "nextCursor": ITEM_ID})
+        self.assertEqual(self.client.operator_review_request(*auth, ITEM_ID)["value"], REVIEW)
+        query = {"state": "retrying", "requestId": ITEM_ID, "minAgeSeconds": 300}
+        page = self.client.completion_deliveries(*auth, query)
+        self.assertEqual(page["value"], {"items": [DELIVERY]})
+        self.assertEqual(self.client.completion_delivery(*auth, OTHER_ITEM_ID)["value"], DELIVERY)
+        for bad in ({"state": "closed"}, {"minAgeSeconds": 2**32}, {"limit": 101}, {"requestId": "bad"}):
+            with self.assertRaises(CaseworkClientError) as raised:
+                self.client.completion_deliveries(*auth, bad)
+            self.assertEqual(raised.exception.kind, "invalid-request")
+        self.assertEqual(len(_Handler.observations), 4)
+        self.assertEqual(parse_qs(urlsplit(_Handler.observations[2]["path"]).query), {
+            "requestId": [ITEM_ID], "minAgeSeconds": ["300"],
+            "state": ["retrying"], "accessProfile": ["operator"],
+        })
+        for call in _Handler.observations:
+            self.assertEqual(call["access_profile"], "operator")
+            self.assertEqual(call["source_profile"], "")
+            self.assertEqual(call["source_authorization"], "")
 
     def test_supervisory_review_tasks_use_exact_route_and_bounded_row(self) -> None:
         page = self.client.supervisory_review_tasks(

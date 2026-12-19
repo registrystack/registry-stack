@@ -10,6 +10,10 @@ export declare class CaseworkClient {
   reviewResult(token: string, profile: string | undefined | null, accepted: any): Promise<CaseworkOutcome>
   reviewResults(token: string, profile?: string | undefined | null, query?: any | undefined | null): Promise<CaseworkOutcome>
   cancelReviewRequest(token: string, profile: string | undefined | null, accepted: any, idempotencyKey: string, request: any): Promise<CaseworkOutcome>
+  operatorReviewRequests(token: string, profile?: string | undefined | null, query?: any | undefined | null): Promise<CaseworkOutcome>
+  operatorReviewRequest(token: string, profile: string | undefined | null, requestId: string): Promise<CaseworkOutcome>
+  completionDeliveries(token: string, profile?: string | undefined | null, query?: any | undefined | null): Promise<CaseworkOutcome>
+  completionDelivery(token: string, profile: string | undefined | null, eventId: string): Promise<CaseworkOutcome>
   reviewPolicies(token: string, profile?: string | undefined | null): Promise<CaseworkOutcome>
   reviewPolicy(token: string, profile: string | undefined | null, policyId: string): Promise<CaseworkOutcome>
   reviewTasks(token: string, profile?: string | undefined | null, query?: any | undefined | null, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>

@@ -32,6 +32,28 @@ class PackageVersionTests(unittest.TestCase):
 
 
 class PublishedReleaseContractTests(unittest.TestCase):
+    def test_operator_reads_have_closed_filters_and_no_source_authority(self):
+        paths = json.loads(GEN.OUTPUT.read_text())["paths"]
+        for collection, key, state in (
+            ("review-requests", "requestId", "OperatorReviewState"),
+            ("completion-deliveries", "eventId", "CompletionDeliveryState"),
+        ):
+            route = "/v1/operator/" + collection
+            for suffix in ("", "/{" + key + "}"):
+                operations = paths[route + suffix]
+                self.assertEqual(list(operations), ["get"])
+                params = operations["get"]["parameters"]
+                query = {p["name"]:p["schema"] for p in params if p["in"]=="query"}
+                expected = {"accessProfile"}
+                if not suffix:
+                    expected.update(("cursor", "limit", "state", "minAgeSeconds"))
+                    if key == "eventId":
+                        expected.add("requestId")
+                    self.assertEqual(query["state"], GEN.ref(state))
+                    self.assertEqual(query["minAgeSeconds"]["minimum"], 0)
+                self.assertEqual(set(query), expected)
+                self.assertFalse(any("source" in p["name"].lower() for p in params))
+
     def test_only_supervision_accepts_optional_task_state(self):
         document = json.loads(GEN.OUTPUT.read_text())
         schemas = document["components"]["schemas"]
@@ -42,7 +64,7 @@ class PublishedReleaseContractTests(unittest.TestCase):
         path = "/v1/review-tasks/supervision"
         for route, operations in document["paths"].items():
             for method, operation in operations.items():
-                if (route, method) != (path, "get"):
+                if (route, method) != (path, "get") and not route.startswith("/v1/operator/"):
                     names = [p["name"] for p in operation.get("parameters", []) if p["in"] == "query"]
                     self.assertNotIn("state", names, operation["operationId"])
 

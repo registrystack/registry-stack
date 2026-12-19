@@ -353,7 +353,9 @@ impl PostgresStore {
         let membership = match actor.role {
             CaseworkActsAs::Staff => "staff",
             CaseworkActsAs::Supervisor => "supervisor",
-            CaseworkActsAs::Administrator | CaseworkActsAs::Requester => {
+            CaseworkActsAs::Administrator
+            | CaseworkActsAs::Requester
+            | CaseworkActsAs::Operator => {
                 return Err(ReviewRuntimeError::Forbidden(FailedCheck::Operation));
             }
         };
@@ -449,7 +451,9 @@ impl PostgresStore {
         let membership = match actor.role {
             CaseworkActsAs::Staff => "staff",
             CaseworkActsAs::Supervisor => "supervisor",
-            CaseworkActsAs::Administrator | CaseworkActsAs::Requester => {
+            CaseworkActsAs::Administrator
+            | CaseworkActsAs::Requester
+            | CaseworkActsAs::Operator => {
                 return Err(ReviewRuntimeError::Forbidden(FailedCheck::Operation));
             }
         };

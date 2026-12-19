@@ -74,6 +74,7 @@ mod directory_member_tests {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum CaseworkActsAs {
+    Operator,
     Staff,
     Supervisor,
     Administrator,

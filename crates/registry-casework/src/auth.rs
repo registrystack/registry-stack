@@ -544,6 +544,7 @@ impl CaseworkAuthenticator {
             CaseworkActsAs::Supervisor,
             CaseworkActsAs::Administrator,
             CaseworkActsAs::Requester,
+            CaseworkActsAs::Operator,
         ];
         match self
             .authenticate_for_roles(token, Some(selected_profile), ALL_ROLES, RequesterFit::Any)

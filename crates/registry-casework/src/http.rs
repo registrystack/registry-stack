@@ -39,7 +39,7 @@ use crate::{
     ReviewRuntimeError, ReviewTaskDecisionRequest, ServiceError, StoreError,
 };
 
-const ALL_ROLES: &[CaseworkActsAs] = &[
+const PROJECT_ROLES: &[CaseworkActsAs] = &[
     CaseworkActsAs::Staff,
     CaseworkActsAs::Supervisor,
     CaseworkActsAs::Administrator,
@@ -59,6 +59,7 @@ const STAFF_DIRECTORY_ROLES: &[CaseworkActsAs] = &[
     CaseworkActsAs::Administrator,
 ];
 const ADMINISTRATOR_ROLES: &[CaseworkActsAs] = &[CaseworkActsAs::Administrator];
+const OPERATOR_ROLES: &[CaseworkActsAs] = &[CaseworkActsAs::Operator];
 
 const RETIRED_PROFILE_HEADERS: [&str; 2] = ["registry-casework-profile", "registry-review-profile"];
 
@@ -263,6 +264,22 @@ pub fn router_with_recorder(state: HttpState, recorder: Arc<RefusalRecorder>) ->
         .route(HEALTH_PATH, get(health))
         .route(READY_PATH, get(ready))
         .route("/v1/casework", get(description))
+        .route(
+            "/v1/operator/review-requests",
+            get(operator_review_requests),
+        )
+        .route(
+            "/v1/operator/review-requests/{request_id}",
+            get(operator_review_request),
+        )
+        .route(
+            "/v1/operator/completion-deliveries",
+            get(completion_deliveries),
+        )
+        .route(
+            "/v1/operator/completion-deliveries/{event_id}",
+            get(completion_delivery),
+        )
         .route("/.well-known/jwks.json", get(task_jwks))
         .route("/v1/task-grants/{grant_id}/assertion", post(task_assertion))
         .route("/v1/task-grants/{grant_id}/status", get(task_status))
@@ -745,7 +762,7 @@ async fn description(
         &state,
         &headers,
         profile.as_deref(),
-        ALL_ROLES,
+        PROJECT_ROLES,
         crate::auth::RequesterFit::Any,
     )
     .await?;
@@ -823,7 +840,7 @@ async fn review_policy_descriptions(
     OptionalAccessProfile(profile): OptionalAccessProfile,
 ) -> Result<Json<Vec<ReviewPolicyClosure>>, HttpError> {
     reject_source_profile(&headers)?;
-    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), ALL_ROLES).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), PROJECT_ROLES).await?;
     Ok(Json(state.service.review_policy_descriptions(&actor)?))
 }
 
@@ -834,12 +851,82 @@ async fn review_policy_description(
     Path(policy_id): Path<String>,
 ) -> Result<Json<ReviewPolicyClosure>, HttpError> {
     reject_source_profile(&headers)?;
-    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), ALL_ROLES).await?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), PROJECT_ROLES).await?;
     Ok(Json(
         state
             .service
             .review_policy_description(&actor, &policy_id)?,
     ))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OperatorDetailQuery {}
+
+async fn operator_review_requests(
+    RequestState(state): RequestState,
+    headers: HeaderMap,
+    RouteQuery {
+        access_profile,
+        query,
+    }: RouteQuery<crate::review::operator::RequestQuery>,
+) -> Result<Json<OperatorReviewRequestPage>, HttpError> {
+    reject_source_profile(&headers)?;
+    let (actor, _) =
+        authenticate(&state, &headers, access_profile.as_deref(), OPERATOR_ROLES).await?;
+    let limit = page_limit(&state, query.limit)?;
+    Ok(Json(
+        state
+            .service
+            .operator_review_requests(&actor, query, limit)
+            .await?,
+    ))
+}
+
+async fn operator_review_request(
+    RequestState(state): RequestState,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    RouteQuery { access_profile, .. }: RouteQuery<OperatorDetailQuery>,
+) -> Result<Json<OperatorReviewRequest>, HttpError> {
+    reject_source_profile(&headers)?;
+    let (actor, _) =
+        authenticate(&state, &headers, access_profile.as_deref(), OPERATOR_ROLES).await?;
+    Ok(Json(
+        state.service.operator_review_request(&actor, id).await?,
+    ))
+}
+
+async fn completion_deliveries(
+    RequestState(state): RequestState,
+    headers: HeaderMap,
+    RouteQuery {
+        access_profile,
+        query,
+    }: RouteQuery<crate::review::operator::DeliveryQuery>,
+) -> Result<Json<CompletionDeliveryPage>, HttpError> {
+    reject_source_profile(&headers)?;
+    let (actor, _) =
+        authenticate(&state, &headers, access_profile.as_deref(), OPERATOR_ROLES).await?;
+    let limit = page_limit(&state, query.limit)?;
+    Ok(Json(
+        state
+            .service
+            .completion_deliveries(&actor, query, limit)
+            .await?,
+    ))
+}
+
+async fn completion_delivery(
+    RequestState(state): RequestState,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    RouteQuery { access_profile, .. }: RouteQuery<OperatorDetailQuery>,
+) -> Result<Json<CompletionDelivery>, HttpError> {
+    reject_source_profile(&headers)?;
+    let (actor, _) =
+        authenticate(&state, &headers, access_profile.as_deref(), OPERATOR_ROLES).await?;
+    Ok(Json(state.service.completion_delivery(&actor, id).await?))
 }
 
 async fn review_tasks(
@@ -2002,6 +2089,11 @@ async fn authenticate_with_fit<'a>(
         .authenticator
         .authorize_for_roles(primary, selected_profile, admitted_roles, requester_fit)
         .map_err(HttpError::from)?;
+    // Explicit selectors ordinarily defer role checks to the service. Keep
+    // the deployment-wide operator separate even on project discovery routes.
+    if (actor.role == CaseworkActsAs::Operator) != (admitted_roles == OPERATOR_ROLES) {
+        return Err(HttpError::ProfileNotAuthorized(FailedCheck::AccessProfile));
+    }
     Ok((actor, token))
 }
 

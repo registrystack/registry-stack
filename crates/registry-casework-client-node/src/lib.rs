@@ -11,12 +11,13 @@ use napi_derive::napi;
 use registry_casework_client::{
     AbsenceInput, AbsencesQuery, AssignmentRequest, BootstrapDirectoryRequest, CaseworkAuth,
     CaseworkClient as CoreClient, CaseworkClientConfig as CoreConfig, CaseworkClientError,
-    CaseworkProblemCode, DelegateRequest, DirectoryTargetsQuery, HolidaySetRevisionInput,
-    OwnReviewDecisionQuery, ReviewCancelRequest, ReviewCaseloadApplyRequest,
-    ReviewCaseloadMoveRequest, ReviewClockRecomputeApplyRequest, ReviewClockRecomputeRequest,
-    ReviewCreateRequest, ReviewNoteRequest, ReviewPageQuery, ReviewRequestAccepted,
-    ReviewResultResponse, ReviewStaffingQuery, ReviewTaskAskRequest, ReviewTaskDecisionRequest,
-    ReviewTaskDraftInput, SubmissionDigest, SupervisoryReviewTaskQuery,
+    CaseworkProblemCode, CompletionDeliveryQuery, DelegateRequest, DirectoryTargetsQuery,
+    HolidaySetRevisionInput, OperatorReviewRequestQuery, OwnReviewDecisionQuery,
+    ReviewCancelRequest, ReviewCaseloadApplyRequest, ReviewCaseloadMoveRequest,
+    ReviewClockRecomputeApplyRequest, ReviewClockRecomputeRequest, ReviewCreateRequest,
+    ReviewNoteRequest, ReviewPageQuery, ReviewRequestAccepted, ReviewResultResponse,
+    ReviewStaffingQuery, ReviewTaskAskRequest, ReviewTaskDecisionRequest, ReviewTaskDraftInput,
+    SubmissionDigest, SupervisoryReviewTaskQuery,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -244,6 +245,58 @@ impl CaseworkClient {
                 )
                 .await,
         )
+    }
+
+    #[napi]
+    pub async fn operator_review_requests(
+        &self,
+        token: String,
+        profile: Option<String>,
+        query: Option<Value>,
+    ) -> Result<CaseworkOutcome> {
+        let token = bearer(token)?;
+        let query: OperatorReviewRequestQuery = query.map(input).transpose()?.unwrap_or_default();
+        let auth = CaseworkAuth::with_optional_profile(&token, profile.as_deref());
+        outcome(self.inner.operator_review_requests(auth, &query).await)
+    }
+
+    #[napi]
+    pub async fn operator_review_request(
+        &self,
+        token: String,
+        profile: Option<String>,
+        request_id: String,
+    ) -> Result<CaseworkOutcome> {
+        let token = bearer(token)?;
+        let request_id = uuid(&request_id)?;
+        let auth = CaseworkAuth::with_optional_profile(&token, profile.as_deref());
+        outcome(self.inner.operator_review_request(auth, request_id).await)
+    }
+
+    #[napi]
+    pub async fn completion_deliveries(
+        &self,
+        token: String,
+        profile: Option<String>,
+        query: Option<Value>,
+    ) -> Result<CaseworkOutcome> {
+        let token = bearer(token)?;
+        let query: CompletionDeliveryQuery = query.map(input).transpose()?.unwrap_or_default();
+        let auth = CaseworkAuth::with_optional_profile(&token, profile.as_deref());
+        outcome(self.inner.completion_deliveries(auth, &query).await)
+    }
+
+    #[napi]
+    pub async fn completion_delivery(
+        &self,
+        token: String,
+        profile: Option<String>,
+        event_id: String,
+    ) -> Result<CaseworkOutcome> {
+        let token = bearer(token)?;
+        let event_id = uuid(&event_id)?;
+        let auth = CaseworkAuth::with_optional_profile(&token, profile.as_deref());
+        outcome(self.inner.completion_delivery(auth, event_id).await)
     }
 
     #[napi]

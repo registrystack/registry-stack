@@ -504,6 +504,37 @@ struct TeamRecordWire {
     revision: i64,
 }
 
+response_wire!(OperatorReviewRequestWire => registry_casework_core::OperatorReviewRequest {
+    request_id: uuid::Uuid,
+    #[serde(deserialize_with = "deserialize_string_enum")]
+    state: registry_casework_core::OperatorReviewState,
+    created_at: chrono::DateTime<chrono::Utc>,
+});
+
+response_wire!(OperatorReviewRequestPageWire => registry_casework_core::OperatorReviewRequestPage {
+    items: Vec<ResponseObject<OperatorReviewRequestWire>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next_cursor: Option<uuid::Uuid>,
+});
+
+response_wire!(CompletionDeliveryWire => registry_casework_core::CompletionDelivery {
+    event_id: uuid::Uuid,
+    request_id: uuid::Uuid,
+    #[serde(deserialize_with = "deserialize_string_enum")]
+    state: registry_casework_core::CompletionDeliveryState,
+    attempts: u16,
+    #[serde(default, deserialize_with = "deserialize_optional_string_enum", skip_serializing_if = "Option::is_none")]
+    last_failure_class: Option<registry_casework_core::CompletionFailureClass>,
+    completed_at: chrono::DateTime<chrono::Utc>,
+    updated_at: chrono::DateTime<chrono::Utc>,
+});
+
+response_wire!(CompletionDeliveryPageWire => registry_casework_core::CompletionDeliveryPage {
+    items: Vec<ResponseObject<CompletionDeliveryWire>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next_cursor: Option<uuid::Uuid>,
+});
+
 response_wire!(DirectoryResponseWire => registry_casework_core::DirectoryResponse {
     revision: i64,
     teams: Vec<TeamRecordWire>,

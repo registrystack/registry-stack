@@ -633,7 +633,9 @@ async fn validate_caseload_set(
             .filter_map(|profile| match profile.acts_as {
                 CaseworkActsAs::Staff => Some("staff".to_owned()),
                 CaseworkActsAs::Supervisor => Some("supervisor".to_owned()),
-                CaseworkActsAs::Administrator | CaseworkActsAs::Requester => None,
+                CaseworkActsAs::Administrator
+                | CaseworkActsAs::Requester
+                | CaseworkActsAs::Operator => None,
             })
             .collect::<BTreeSet<_>>()
             .into_iter()
