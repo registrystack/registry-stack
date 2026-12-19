@@ -16,6 +16,7 @@ use std::{
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use registry_platform_authcommon::client_assertion::CLIENT_ASSERTION_ALGORITHMS;
 use registry_platform_crypto::PrivateJwk;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde::Deserialize;
@@ -373,7 +374,13 @@ impl FirstPartyAssertionSource {
         attributes: Map<String, Value>,
         scopes: Vec<String>,
     ) -> Result<Self, TokenError> {
-        if key.kid.as_deref().is_none_or(|value| !valid_text(value)) || key.algorithm().is_err() {
+        // A first-party assertion is a client assertion, so it uses the same
+        // classical algorithms: ML-DSA client assertions are not offered yet.
+        if key.kid.as_deref().is_none_or(|value| !valid_text(value))
+            || !key
+                .algorithm()
+                .is_ok_and(|algorithm| CLIENT_ASSERTION_ALGORITHMS.contains(&algorithm))
+        {
             return Err(TokenError::Configuration {
                 reason: "the first-party assertion key is not usable",
             });
@@ -973,6 +980,43 @@ mod tests {
             scopes.iter().map(|value| (*value).into()).collect(),
         )
         .unwrap()
+    }
+
+    /// First-party assertions are client assertions: ML-DSA ones are not
+    /// offered yet, so an ML-DSA key is refused at construction, naming no key
+    /// material. The key is the RFC 9964 Appendix A ML-DSA-65 example.
+    #[test]
+    fn an_ml_dsa_first_party_key_is_refused_at_construction() {
+        let examples: Value = serde_json::from_str(include_str!(
+            "../../../registry-platform-crypto/tests/fixtures/rfc9964-jose-examples.json"
+        ))
+        .unwrap();
+        let document = examples["examples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|example| &example["jwk"])
+            .find(|jwk| jwk["alg"] == "ML-DSA-65")
+            .unwrap();
+        let key = PrivateJwk::parse(&document.to_string()).expect("the RFC key parses");
+        let seed = key.priv_key.clone().expect("seed");
+        let error = FirstPartyAssertionSource::new(
+            key,
+            json!({"registry_actor_kind":"human"})
+                .as_object()
+                .unwrap()
+                .clone(),
+            vec!["records:read".into()],
+        )
+        .err()
+        .expect("an ML-DSA key must be refused");
+        assert_eq!(
+            error,
+            TokenError::Configuration {
+                reason: "the first-party assertion key is not usable"
+            }
+        );
+        assert!(!format!("{error} {error:?}").contains(&seed));
     }
 
     /// Waits until the wall clock has just crossed a whole-second boundary.
