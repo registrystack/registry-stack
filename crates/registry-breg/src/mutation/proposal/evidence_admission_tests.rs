@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Apply verifies a submission's frozen commit Evidence rules as its
-//! compatibility check admitted it.
+//! Apply verifies a submission's frozen commit Evidence rules and commit
+//! guards as its compatibility check admitted it.
 
 use serde_json::json;
 
-use super::{admitted_evidence_guards, frozen_evidence_timestamp_inputs, MutationError};
+use super::{
+    admit_frozen_rules, admitted_evidence_guards, frozen_evidence_timestamp_inputs, MutationError,
+};
 use crate::migration_plan::open_work::tests::{
     compile, compiled_action, source, with_commit_evidence, ACTION,
 };
@@ -80,6 +82,33 @@ fn an_unadmitted_submission_is_refused() {
         admitted_evidence_guards(&before, Some(&frozen), None),
         Err(MutationError::PreconditionFailed)
     );
+}
+
+#[test]
+fn frozen_commit_guards_must_equal_the_active_ones_only_under_the_same_revision() {
+    let mut guarded = source();
+    guarded["actions"][ACTION]["commitGuards"]["targets"] =
+        json!([{"input":"item","revision":"unchanged"}]);
+    let guards = action(&guarded).requires;
+    assert_eq!(guards.len(), 1);
+    for (frozen, active) in [(&guards[..], &[][..]), (&[][..], &guards[..])] {
+        assert_eq!(
+            admit_frozen_rules(Some(SubmissionAdmission::SameRevision), frozen, active),
+            Err(MutationError::PreconditionFailed)
+        );
+        assert_eq!(
+            admit_frozen_rules(Some(SubmissionAdmission::SameRevision), frozen, frozen),
+            Ok(())
+        );
+        assert_eq!(
+            admit_frozen_rules(Some(SubmissionAdmission::Carried), frozen, active),
+            Ok(())
+        );
+        assert_eq!(
+            admit_frozen_rules(None, frozen, frozen),
+            Err(MutationError::PreconditionFailed)
+        );
+    }
 }
 
 /// A snapshot frozen before Submit recorded its timestamp inputs reads the

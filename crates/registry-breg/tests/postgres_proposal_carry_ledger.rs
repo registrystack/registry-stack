@@ -1747,6 +1747,132 @@ async fn a_guard_change_whose_open_work_states_resubmit_blocks() {
     fixture.finish().await;
 }
 
+/// `source` with exactly `guards` as the target guards of `correct-name`.
+fn with_guards(source: &Value, guards: Value) -> Value {
+    let mut source = source.clone();
+    let action = source["actions"]["correct-name"].as_object_mut().unwrap();
+    action.remove("commitGuards");
+    if guards.as_array().is_some_and(|guards| !guards.is_empty()) {
+        action.insert("commitGuards".into(), json!({ "targets": guards }));
+    }
+    source
+}
+
+/// The guard changes a submission is carried across, as the frozen and the
+/// active guards. No frozen guard fails on the fixture's Record, and the
+/// active note guard would.
+fn guard_changes() -> [(&'static str, Value, Value); 5] {
+    let unchanged = json!({"input":"target","revision":"unchanged"});
+    let before = json!({"input":"target","field":"note","equals":"Before"});
+    let other = json!({"input":"target","field":"note","equals":"Other"});
+    [
+        ("added", json!([unchanged]), json!([unchanged, other])),
+        ("first added", json!([]), json!([unchanged, other])),
+        (
+            "changed",
+            json!([unchanged, before]),
+            json!([unchanged, other]),
+        ),
+        ("removed", json!([unchanged, before]), json!([unchanged])),
+        ("last removed", json!([unchanged, before]), json!([])),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_submission_carried_across_a_guard_change_applies_under_its_frozen_guards() {
+    let source = registry_source(false);
+    let mut answers = Vec::new();
+    let mut expected = Vec::new();
+    for (change, frozen, active) in guard_changes() {
+        let candidate =
+            proposal_activation::stating(&with_guards(&source, active), "correct-name", "continue");
+        let (fixture, id, package, identity) =
+            carried_across(&with_guards(&source, frozen), &candidate).await;
+        assert_carried(&fixture, &id, &package, &identity, change).await;
+        let service = successor_service(&fixture, package.registry(), &identity);
+        let (status, answer) = http_apply(service, &id, "guard-change-apply").await;
+        answers.push((change, status, answer["code"].clone()));
+        expected.push((change, StatusCode::OK, Value::Null));
+        fixture.finish().await;
+    }
+    assert_eq!(answers, expected);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_worker_applies_a_carried_submission_under_its_frozen_guards() {
+    let source = registry_source(true);
+    let (change, frozen, active) = guard_changes()
+        .into_iter()
+        .find(|(change, ..)| *change == "changed")
+        .unwrap();
+    let candidate =
+        proposal_activation::stating(&with_guards(&source, active), "correct-name", "continue");
+    let (fixture, id, package, identity) =
+        carried_across(&with_guards(&source, frozen), &candidate).await;
+    assert_carried(&fixture, &id, &package, &identity, change).await;
+    let mutations = audited_mutations(
+        &fixture,
+        Arc::new(package.registry().clone()),
+        identity,
+        audit(),
+    );
+    while mutations
+        .run_automatic_proposal_once_for_test()
+        .await
+        .expect("the engine worker runs")
+    {}
+    assert_eq!(stored_state(&fixture, &id).await.0, "applied");
+    assert_eq!(block(&fixture, &id).await, (None, None));
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_carried_submission_whose_frozen_guard_fails_is_blocked_for_rebase() {
+    let source = registry_source(false);
+    let mut answers = Vec::new();
+    let mut expected = Vec::new();
+    for (change, frozen, active) in guard_changes().into_iter().skip(2) {
+        let candidate =
+            proposal_activation::stating(&with_guards(&source, active), "correct-name", "continue");
+        let (fixture, id, package, identity) =
+            carried_across(&with_guards(&source, frozen), &candidate).await;
+        assert_carried(&fixture, &id, &package, &identity, change).await;
+        // Change only the guarded value, so the revision guard still holds.
+        let entity = &package.registry().entities()["target"];
+        assert_eq!(
+            fixture
+                .database
+                .admin
+                .execute(
+                    &format!(
+                        "UPDATE registry_data.\"{}\" SET \"{}\"='Other'",
+                        entity.physical_table, entity.fields["note"].physical_name
+                    ),
+                    &[],
+                )
+                .await
+                .unwrap(),
+            1
+        );
+        let service = successor_service(&fixture, package.registry(), &identity);
+        let (status, answer) = http_apply(service, &id, "guard-change-refused").await;
+        answers.push((
+            change,
+            status,
+            answer["code"].clone(),
+            block(&fixture, &id).await.0,
+        ));
+        expected.push((
+            change,
+            StatusCode::PRECONDITION_FAILED,
+            json!("action.guard-failed"),
+            Some("application-rebase".to_owned()),
+        ));
+        fixture.finish().await;
+    }
+    assert_eq!(answers, expected);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_application_mode_change_blocks_every_open_submission() {
     let source = registry_source(false);
