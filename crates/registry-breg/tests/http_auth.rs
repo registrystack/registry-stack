@@ -2551,6 +2551,25 @@ async fn principal_reuse_refuses_incompatible_or_colliding_authority_mappings() 
             "string",
             AuthenticationConfigError::InvalidClaimMapping,
         ),
+        // A row claim refuses the protocol and issuer-owned lists.
+        (
+            "act",
+            "equals",
+            "string",
+            AuthenticationConfigError::InvalidClaimMapping,
+        ),
+        (
+            "identity",
+            "equals",
+            "string",
+            AuthenticationConfigError::InvalidClaimMapping,
+        ),
+        (
+            "registry_grant_extra",
+            "equals",
+            "string",
+            AuthenticationConfigError::InvalidClaimMapping,
+        ),
     ] {
         let mut source = PROJECT.replace(
             "field: tenant, claim: tenant, operator: equals",
