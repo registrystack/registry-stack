@@ -2,6 +2,9 @@
 use super::maintenance_audit_regressions::{clock_project, due_clock, expired_review};
 use super::*;
 
+#[path = "commit_fate.rs"]
+mod commit_fate;
+
 async fn claim(
     service: &CaseworkService,
     task: Uuid,

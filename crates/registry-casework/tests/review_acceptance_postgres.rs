@@ -208,8 +208,12 @@ impl Fixture {
     async fn new(value: Value) -> Self {
         let base = std::env::var("CASEWORK_REVIEW_TEST_DATABASE_URL")
             .expect("disposable review database required");
+        Self::at_database(value, &base).await
+    }
+
+    async fn at_database(value: Value, base: &str) -> Self {
         let schema = format!("acceptance_{}", Uuid::new_v4().simple());
-        let (admin, connection) = tokio_postgres::connect(&base, NoTls).await.unwrap();
+        let (admin, connection) = tokio_postgres::connect(base, NoTls).await.unwrap();
         tokio::spawn(async move { connection.await.unwrap() });
         admin
             .batch_execute(&format!("CREATE SCHEMA {schema}"))
