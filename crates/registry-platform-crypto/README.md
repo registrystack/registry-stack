@@ -224,10 +224,13 @@ in `priv`. The expanded private key form is not accepted. A private key whose
 `priv` member on any other key type. The thumbprint (`PublicJwk::jkt`) covers
 `alg`, `kty` and `pub`. Signatures are hedged, so signing the same input twice
 gives different signatures, and a signature of any other length than the
-parameter set's is refused before verification. The compact JWS signature
-segment bound fits an ML-DSA-87 signature (4,627 bytes) and no more. Every
-caller still passes its own allow-list, so a caller that allows ES256 alone
-refuses an ML-DSA token. `tests/ml_dsa.rs` checks the RFC 9964 examples and
+parameter set's is refused before verification. `jws::parse_compact_jws`
+bounds the signature segment for the classical algorithms (an RSA-8192
+signature, 1,366 characters). A caller that allows ML-DSA parses with
+`jws::parse_compact_jws_for` and its allow-list, which bounds the segment by
+the largest signature among the allowed algorithms. Every caller still passes
+its own allow-list to `CompactJws::verify`, so a caller that allows ES256
+alone refuses an ML-DSA token. `tests/ml_dsa.rs` checks the RFC 9964 examples and
 signatures exchanged both ways with OpenSSL for all three parameter sets. RSA keys must use a 2048-8192-bit
 modulus. Private RSA JWKs must include the full two-prime CRT fields `n`, `e`,
 `d`, `p`, `q`, `dp`, `dq`, and `qi` so the key can be imported into AWS-LC. Add

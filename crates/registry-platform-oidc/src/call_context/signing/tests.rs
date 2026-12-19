@@ -1630,13 +1630,20 @@ async fn header_algorithm_must_equal_the_algorithm_of_the_kid_key() {
     }
 
     // ML-DSA-44 and ML-DSA-87 tokens are refused even when signed by such a
-    // key and naming a pinned kid.
-    for alg in ["ML-DSA-44", "ML-DSA-87"] {
+    // key and naming a pinned kid. An ML-DSA-87 signature is longer than any
+    // allowed algorithm produces, so it is refused before decoding.
+    for (alg, expected) in [
+        (
+            "ML-DSA-44",
+            CallContextVerificationError::AlgorithmNotAllowed,
+        ),
+        ("ML-DSA-87", CallContextVerificationError::MalformedToken),
+    ] {
         let other = LocalJwkSigner::new(rfc9964_private_key(alg, "ctx-pq")).expect("other");
         let forged = resign_with_header(&genuine, &other, alg, "ctx-pq").await;
         assert_eq!(
             verifier.verify_token_at(&forged, PRODUCT_AUDIENCE, SYNTHETIC_BEARER, NOW),
-            Err(CallContextVerificationError::AlgorithmNotAllowed),
+            Err(expected),
             "{alg}"
         );
     }

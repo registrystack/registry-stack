@@ -263,9 +263,62 @@ fn bounds_sizes_before_decoding() {
         JwsError::TooLarge
     );
     // Longer than an ML-DSA-87 signature, the largest supported, encodes to.
-    let long_sig = format!("e30.e30.{}", "A".repeat(6176));
+    let long_sig = format!("e30.e30.{}", "A".repeat(2000));
     assert_eq!(
         parse_compact_jws(&long_sig, &limits()).unwrap_err(),
+        JwsError::TooLarge
+    );
+}
+
+/// The pre-decode signature bound follows the caller's allow-list. A caller
+/// allowing only classical algorithms keeps the RSA-8192 bound (1,366 chars)
+/// and its `TooLarge` class, and only a caller allowing ML-DSA gets the room
+/// its largest allowed signature needs.
+#[test]
+fn the_signature_bound_follows_the_allowed_algorithms() {
+    use registry_platform_crypto::jws::parse_compact_jws_for;
+    use registry_platform_crypto::SigningAlgorithm::{
+        EdDsa, Es256, MlDsa44, MlDsa65, MlDsa87, Rs256,
+    };
+
+    let token = |chars: usize| format!("e30.e30.{}", "A".repeat(chars));
+    for allowed in [&[Es256][..], &[EdDsa, Es256], &[Rs256], &[]] {
+        assert!(
+            parse_compact_jws_for(&token(1366), &limits(), allowed).is_ok(),
+            "{allowed:?}"
+        );
+        assert_eq!(
+            parse_compact_jws_for(&token(2001), &limits(), allowed).unwrap_err(),
+            JwsError::TooLarge,
+            "{allowed:?}"
+        );
+        assert_eq!(
+            parse_compact_jws_for(&token(1367), &limits(), allowed).unwrap_err(),
+            JwsError::TooLarge,
+            "{allowed:?}"
+        );
+    }
+    // ML-DSA-44: 2,420 bytes, 3,227 chars. ML-DSA-65: 3,309 bytes, 4,412
+    // chars. ML-DSA-87: 4,627 bytes, 6,170 chars.
+    for (allowed, fits) in [
+        (&[Es256, MlDsa44][..], 3227),
+        (&[MlDsa65], 4412),
+        (&[Es256, MlDsa65], 4412),
+        (&[MlDsa87, Es256], 6170),
+    ] {
+        assert!(
+            parse_compact_jws_for(&token(fits), &limits(), allowed).is_ok(),
+            "{allowed:?}"
+        );
+        assert_eq!(
+            parse_compact_jws_for(&token(fits + 1), &limits(), allowed).unwrap_err(),
+            JwsError::TooLarge,
+            "{allowed:?}"
+        );
+    }
+    // The plain parse keeps the classical bound.
+    assert_eq!(
+        parse_compact_jws(&token(1367), &limits()).unwrap_err(),
         JwsError::TooLarge
     );
 }

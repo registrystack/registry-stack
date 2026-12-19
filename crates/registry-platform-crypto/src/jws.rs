@@ -11,18 +11,40 @@
 //! Errors are a closed set of categories. They never contain the token, its
 //! segments, or key material.
 
-use crate::{
-    parse_json_strict, verify, PublicJwk, SigningAlgorithm, SigningProvider, MAX_SIGNATURE_BYTES,
-};
+use crate::{parse_json_strict, verify, PublicJwk, SigningAlgorithm, SigningProvider};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use serde_json::{Map, Value};
 use std::fmt;
 use thiserror::Error;
 
-/// Longest encoded signature accepted: an ML-DSA-87 signature (4,627 bytes,
-/// the largest any supported algorithm produces) in base64url.
-const MAX_SIGNATURE_SEGMENT_BYTES: usize = encoded_bound(MAX_SIGNATURE_BYTES);
+/// Longest signature a classical algorithm produces: 1,024 bytes (RSA-8192).
+/// EdDSA and ECDSA signatures are far shorter.
+const MAX_CLASSICAL_SIGNATURE_BYTES: usize = 1024;
+
+/// The longest signature `algorithm` produces, in bytes.
+const fn max_signature_bytes(algorithm: SigningAlgorithm) -> usize {
+    match algorithm.ml_dsa() {
+        Some(parameters) => parameters.signature_bytes,
+        None => MAX_CLASSICAL_SIGNATURE_BYTES,
+    }
+}
+
+/// Longest accepted signature segment: the largest signature among `allowed`
+/// in unpadded base64url, and never less than the classical bound (1,366
+/// characters), so a caller allowing only classical algorithms keeps that
+/// bound exactly.
+fn signature_segment_bound(allowed: &[SigningAlgorithm]) -> usize {
+    let largest = allowed
+        .iter()
+        .map(|algorithm| max_signature_bytes(*algorithm))
+        .fold(MAX_CLASSICAL_SIGNATURE_BYTES, usize::max);
+    unpadded_encoded_len(largest)
+}
+
+const fn unpadded_encoded_len(decoded: usize) -> usize {
+    (decoded * 4).div_ceil(3)
+}
 
 /// Size bounds applied while parsing a compact JWS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,7 +108,7 @@ impl fmt::Debug for CompactJws<'_> {
     }
 }
 
-const fn encoded_bound(decoded: usize) -> usize {
+fn encoded_bound(decoded: usize) -> usize {
     decoded.div_ceil(3) * 4
 }
 
@@ -98,11 +120,26 @@ fn decode_segment(segment: &str) -> Result<Vec<u8>, JwsError> {
 
 /// Split and bound a compact JWS, and parse its protected header.
 ///
+/// The signature segment is bounded for the classical algorithms (an RSA-8192
+/// signature). A caller that allows ML-DSA uses [`parse_compact_jws_for`].
+///
 /// Refuses headers carrying `crit` or `b64`. The `alg` header is checked by
 /// [`CompactJws::algorithm`] and [`CompactJws::verify`].
 pub fn parse_compact_jws<'a>(
     token: &'a str,
     limits: &JwsLimits,
+) -> Result<CompactJws<'a>, JwsError> {
+    parse_compact_jws_for(token, limits, &[])
+}
+
+/// [`parse_compact_jws`] with the signature segment bounded by the largest
+/// signature among `allowed`, the algorithms the caller will pass to
+/// [`CompactJws::verify`]. A caller allowing only classical algorithms gets
+/// exactly the [`parse_compact_jws`] bound.
+pub fn parse_compact_jws_for<'a>(
+    token: &'a str,
+    limits: &JwsLimits,
+    allowed: &[SigningAlgorithm],
 ) -> Result<CompactJws<'a>, JwsError> {
     if token.len() > limits.max_compact_bytes {
         return Err(JwsError::TooLarge);
@@ -118,7 +155,7 @@ pub fn parse_compact_jws<'a>(
     };
     if header_b64.len() > encoded_bound(limits.max_header_bytes)
         || payload_b64.len() > encoded_bound(limits.max_payload_bytes)
-        || signature_b64.len() > MAX_SIGNATURE_SEGMENT_BYTES
+        || signature_b64.len() > signature_segment_bound(allowed)
     {
         return Err(JwsError::TooLarge);
     }

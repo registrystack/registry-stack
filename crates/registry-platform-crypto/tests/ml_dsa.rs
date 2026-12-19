@@ -8,7 +8,9 @@
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
-use registry_platform_crypto::jws::{parse_compact_jws, sign_compact_jws, JwsError, JwsLimits};
+use registry_platform_crypto::jws::{
+    parse_compact_jws, parse_compact_jws_for, sign_compact_jws, JwsError, JwsLimits,
+};
 use registry_platform_crypto::{
     generate_private_jwk, sign, verify, CryptoError, GeneratedKeyAlgorithm, JwkError,
     LocalJwkSigner, PrivateJwk, PublicJwk, SigningAlgorithm, SigningProvider,
@@ -19,6 +21,13 @@ const ML_DSA: [(SigningAlgorithm, &str, usize, usize); 3] = [
     (SigningAlgorithm::MlDsa44, "ML-DSA-44", 1312, 2420),
     (SigningAlgorithm::MlDsa65, "ML-DSA-65", 1952, 3309),
     (SigningAlgorithm::MlDsa87, "ML-DSA-87", 2592, 4627),
+];
+
+/// Every ML-DSA parameter set, as a caller that allows them all states it.
+const ALL_ML_DSA: [SigningAlgorithm; 3] = [
+    SigningAlgorithm::MlDsa44,
+    SigningAlgorithm::MlDsa65,
+    SigningAlgorithm::MlDsa87,
 ];
 
 fn rfc_examples() -> Vec<Value> {
@@ -80,7 +89,7 @@ fn rfc9964_examples_parse_verify_and_give_the_rfc_thumbprints() {
         assert_eq!(parsed_public, public);
 
         let token = example["jws"].as_str().unwrap();
-        let parsed = parse_compact_jws(token, &JwsLimits::default()).expect(name);
+        let parsed = parse_compact_jws_for(token, &JwsLimits::default(), &ALL_ML_DSA).expect(name);
         assert_eq!(parsed.algorithm().unwrap(), algorithm);
         let payload = parsed.verify(&parsed_public, &[algorithm]).expect(name);
         assert_eq!(
@@ -104,7 +113,7 @@ async fn rfc9964_keys_sign_jws_that_verify_under_their_public_halves() {
         let token = sign_compact_jws(Map::new(), b"registry", &signer)
             .await
             .unwrap();
-        let parsed = parse_compact_jws(&token, &JwsLimits::default()).unwrap();
+        let parsed = parse_compact_jws_for(&token, &JwsLimits::default(), &ALL_ML_DSA).unwrap();
         assert_eq!(parsed.header()["alg"], algorithm.jwa_name());
         assert_eq!(
             parsed.verify(&signer.public_jwk(), &[algorithm]).unwrap(),
@@ -317,7 +326,7 @@ async fn jws_allow_lists_and_header_algorithm_stay_binding() {
             .unwrap();
     let public = signer.public_jwk();
     let token = sign_compact_jws(Map::new(), b"{}", &signer).await.unwrap();
-    let parsed = parse_compact_jws(&token, &JwsLimits::default()).unwrap();
+    let parsed = parse_compact_jws_for(&token, &JwsLimits::default(), &ALL_ML_DSA).unwrap();
 
     // An ES256-only (or any classical-only) caller refuses the ML-DSA token.
     for allowed in [
@@ -342,7 +351,7 @@ async fn jws_allow_lists_and_header_algorithm_stay_binding() {
         let header =
             B64.encode(serde_json::to_vec(&json!({"alg": alg, "kid": signer.key_id()})).unwrap());
         let forged = format!("{header}.{rest}");
-        let parsed = parse_compact_jws(&forged, &JwsLimits::default()).unwrap();
+        let parsed = parse_compact_jws_for(&forged, &JwsLimits::default(), &ALL_ML_DSA).unwrap();
         let every = [
             SigningAlgorithm::Es256,
             SigningAlgorithm::MlDsa44,
@@ -372,11 +381,22 @@ fn jws_signature_bound_fits_ml_dsa_87_and_no_more() {
     let token = examples[2]["jws"].as_str().unwrap();
     let (input, signature) = token.rsplit_once('.').unwrap();
     assert_eq!(signature.len(), 6170, "ML-DSA-87 signature in base64url");
-    parse_compact_jws(token, &JwsLimits::default()).expect("ML-DSA-87 fits");
-    // One base64url quantum more than the largest supported signature.
-    let oversized = format!("{input}.{signature}{}", "A".repeat(4));
+    parse_compact_jws_for(token, &JwsLimits::default(), &ALL_ML_DSA).expect("ML-DSA-87 fits");
+    // One character more than the largest supported signature.
+    let oversized = format!("{input}.{signature}A");
     assert_eq!(
-        parse_compact_jws(&oversized, &JwsLimits::default()).unwrap_err(),
+        parse_compact_jws_for(&oversized, &JwsLimits::default(), &ALL_ML_DSA).unwrap_err(),
+        JwsError::TooLarge
+    );
+    // A caller that allows no ML-DSA keeps the classical bound.
+    for allowed in [&[][..], &[SigningAlgorithm::Es256]] {
+        assert_eq!(
+            parse_compact_jws_for(token, &JwsLimits::default(), allowed).unwrap_err(),
+            JwsError::TooLarge
+        );
+    }
+    assert_eq!(
+        parse_compact_jws(token, &JwsLimits::default()).unwrap_err(),
         JwsError::TooLarge
     );
 }
