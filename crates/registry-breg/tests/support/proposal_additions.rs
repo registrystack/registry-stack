@@ -1204,7 +1204,7 @@ async fn adding_a_form_entry_preserves_the_submission_and_fences_replay_and_limi
 
 /// A source whose clerk writes one form it cannot read and reads another it
 /// cannot write, so each grant key is tested on its own.
-fn split_form_source() -> Value {
+pub(super) fn split_form_source() -> Value {
     let mut source = addition_source();
     source["actions"]["correct-name"]["execution"]["proposal"]["additionalForms"] = json!({
         "household-details":{

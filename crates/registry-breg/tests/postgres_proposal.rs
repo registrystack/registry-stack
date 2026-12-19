@@ -17,6 +17,9 @@ mod proposal_additions;
 #[path = "support/proposal_status.rs"]
 mod proposal_status;
 
+#[path = "support/proposal_walk.rs"]
+mod proposal_walk;
+
 #[path = "support/proposal_required_attachment.rs"]
 mod proposal_required_attachment;
 
@@ -5861,7 +5864,27 @@ async fn inject_review_decision(
     policy: Value,
     outcome: &str,
 ) {
-    let row=fixture.database.admin.query_one("SELECT create_request,expected_submission_digest FROM registry_internal.registry_proposal_review_submissions",&[]).await.unwrap();
+    let id = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT proposal_id FROM registry_internal.registry_proposal_review_submissions",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let accepted = accept_review(fixture, id, policy).await;
+    record_review_decision(fixture, review, &accepted, outcome).await;
+}
+
+/// Records that the review authority accepted the Proposal's one submission.
+async fn accept_review(
+    fixture: &client_http::ClientFixture,
+    id: uuid::Uuid,
+    policy: Value,
+) -> registry_review_client::ReviewRequestAccepted {
+    let row=fixture.database.admin.query_one("SELECT create_request,expected_submission_digest FROM registry_internal.registry_proposal_review_submissions WHERE proposal_id=$1",&[&id]).await.unwrap();
     let create: registry_review_client::ReviewCreateRequest =
         serde_json::from_value(row.get(0)).unwrap();
     let accepted = registry_review_client::ReviewRequestAccepted {
@@ -5870,9 +5893,18 @@ async fn inject_review_decision(
         policy: serde_json::from_value(policy).unwrap(),
         submission_digest: serde_json::from_value(json!(row.get::<_, String>(1))).unwrap(),
     };
-    fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_review_submissions SET state='accepted',accepted_binding=$1",
-        &[&serde_json::to_value(&accepted).unwrap()]).await.unwrap();
-    let mut result = review.result(&accepted);
+    fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_review_submissions SET state='accepted',accepted_binding=$1 WHERE proposal_id=$2",
+        &[&serde_json::to_value(&accepted).unwrap(), &id]).await.unwrap();
+    accepted
+}
+
+async fn record_review_decision(
+    fixture: &client_http::ClientFixture,
+    review: &LocalReview,
+    accepted: &registry_review_client::ReviewRequestAccepted,
+    outcome: &str,
+) {
+    let mut result = review.result(accepted);
     result.status = serde_json::from_value(json!(outcome)).unwrap();
     result.outcome = Some(outcome.to_owned());
     result.public_reason = Some("Public reason canary".to_owned());
@@ -5881,7 +5913,7 @@ async fn inject_review_decision(
     registry_breg::review_store::reconcile_result(
         &tx,
         "local-review",
-        &accepted,
+        accepted,
         &result,
         &fixture.mutations,
     )
