@@ -48,7 +48,8 @@ pub(crate) struct DraftRequest<'a> {
     pub baseline_package: &'a Path,
     pub runtime_config: &'a Path,
     pub output: &'a Path,
-    pub module: &'a str,
+    /// Names one of the project's modules. `None` for a project without any.
+    pub module: Option<&'a str>,
     pub id: &'a str,
 }
 
@@ -94,8 +95,8 @@ pub(crate) fn run(
     posture: registry_platform_config::DeclaredPosture,
     request: &DraftRequest<'_>,
 ) -> Result<Drafted, Refusal> {
-    let (module, id) = checked_identifiers(request)?;
-    let output = preflight_output(request.output, &module, &id)?;
+    let (named_module, id) = checked_identifiers(request)?;
+    check_output_path(request.output)?;
     let selected_project = canonicalize_project_path(request.project).map_err(|diagnostic| {
         crate::source_failure(
             COMMAND,
@@ -113,21 +114,13 @@ pub(crate) fn run(
         )
     })?;
     let compiled = compile_captured_project(&source, ProfileArg::Production, COMMAND)?;
-    if !source
+    let modules = source
         .modules
         .iter()
-        .any(|captured| captured.id.as_str() == module)
-    {
-        return Err(candidate_failure(
-            COMMAND,
-            "migration.draft.module-unknown",
-            "module",
-            &format!("the project has no module `{module}`; name one of its modules with --module"),
-            DiagnosticArtifact::CommandArguments,
-            SuggestedAction::CorrectCommandUsage,
-        )
-        .into());
-    }
+        .map(|captured| captured.id.as_str())
+        .collect::<Vec<_>>();
+    let module = migration_module(named_module, &modules, compiled.registry_id())?;
+    let output = preflight_output(request.output, &module, &id)?;
     let baseline = inspect_baseline_package(posture, request.baseline_package)
         .map_err(|error| baseline_package_failure(COMMAND, error))?;
     if baseline.package_id() != compiled.registry_id() {
@@ -224,11 +217,57 @@ pub(crate) fn run(
     })
 }
 
+/// The module directory the migration is written under. The layout always has
+/// one, so a project without modules uses its own id there.
+fn migration_module(
+    named: Option<String>,
+    modules: &[&str],
+    project_id: &str,
+) -> Result<String, FailureReport> {
+    let refusal = |code: &str, message: &str| {
+        candidate_failure(
+            COMMAND,
+            code,
+            "module",
+            message,
+            DiagnosticArtifact::CommandArguments,
+            SuggestedAction::CorrectCommandUsage,
+        )
+    };
+    match named {
+        None if modules.is_empty() => Ok(project_id.to_owned()),
+        None => Err(refusal(
+            "migration.draft.module-required",
+            &format!(
+                "the project has modules; name the one this migration belongs to with --module: {}",
+                modules
+                    .iter()
+                    .map(|module| format!("`{module}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )),
+        Some(module) if modules.contains(&module.as_str()) => Ok(module),
+        Some(module) if modules.is_empty() => Err(refusal(
+            "migration.draft.module-unknown",
+            &format!(
+                "the project has no modules, so it has no module `{module}`; leave out --module"
+            ),
+        )),
+        Some(module) => Err(refusal(
+            "migration.draft.module-unknown",
+            &format!("the project has no module `{module}`; name one of its modules with --module"),
+        )),
+    }
+}
+
 fn relative_directory(module: &str, id: &str) -> String {
     format!("modules/{module}/migrations/{id}")
 }
 
-fn checked_identifiers(request: &DraftRequest<'_>) -> Result<(String, String), FailureReport> {
+fn checked_identifiers(
+    request: &DraftRequest<'_>,
+) -> Result<(Option<String>, String), FailureReport> {
     let local_id = |value: &str, path: &str, flag: &str| {
         LocalId::new(value).map(LocalId::into_string).map_err(|_| {
             candidate_failure(
@@ -244,7 +283,10 @@ fn checked_identifiers(request: &DraftRequest<'_>) -> Result<(String, String), F
         })
     };
     Ok((
-        local_id(request.module, "module", "--module")?,
+        request
+            .module
+            .map(|module| local_id(module, "module", "--module"))
+            .transpose()?,
         local_id(request.id, "id", "--id")?,
     ))
 }
@@ -409,25 +451,31 @@ fn canonical_bytes(document: &impl serde::Serialize) -> Result<Vec<u8>, String> 
     canonicalize_json(&value).map_err(|_| "the drafted document does not canonicalize".to_owned())
 }
 
+fn invalid_output(detail: &str) -> FailureReport {
+    candidate_failure(
+        COMMAND,
+        "migration.draft.output-invalid",
+        "output",
+        &format!(
+            "--output must be an absolute directory path without parent traversal or symbolic links: {detail}"
+        ),
+        DiagnosticArtifact::SchemaTestOutput,
+        SuggestedAction::ChooseSafeOutputDirectory,
+    )
+}
+
+/// Refuse a relative or parent-traversing output before the project is read.
+fn check_output_path(output: &Path) -> Result<(), FailureReport> {
+    if !output.is_absolute() || has_parent_component(output) {
+        return Err(invalid_output("the path is relative or traverses a parent"));
+    }
+    Ok(())
+}
+
 /// The migration directory's path under `output`, checked before anything is
 /// measured: an unsafe or relative output, or an existing migration of the
 /// same id, is refused with nothing written.
 fn preflight_output(output: &Path, module: &str, id: &str) -> Result<PathBuf, FailureReport> {
-    let invalid = |detail: &str| {
-        candidate_failure(
-            COMMAND,
-            "migration.draft.output-invalid",
-            "output",
-            &format!(
-                "--output must be an absolute directory path without parent traversal or symbolic links: {detail}"
-            ),
-            DiagnosticArtifact::SchemaTestOutput,
-            SuggestedAction::ChooseSafeOutputDirectory,
-        )
-    };
-    if !output.is_absolute() || has_parent_component(output) {
-        return Err(invalid("the path is relative or traverses a parent"));
-    }
     let exists = candidate_failure(
         COMMAND,
         "migration.draft.output-exists",
@@ -444,19 +492,21 @@ fn preflight_output(output: &Path, module: &str, id: &str) -> Result<PathBuf, Fa
         // Nothing exists yet, so nothing can collide. Publication creates the
         // missing directories.
         Err(SafePathError::NotFound) => return Ok(output.to_path_buf()),
-        Err(_) => return Err(invalid("the path cannot be resolved safely")),
+        Err(_) => return Err(invalid_output("the path cannot be resolved safely")),
     };
     for name in ["modules", module, "migrations"] {
         match directory.open_directory(name.as_ref()) {
             Ok(next) => directory = next,
             Err(SafePathError::NotFound) => return Ok(output.to_path_buf()),
-            Err(_) => return Err(invalid("a component is not a plain directory")),
+            Err(_) => return Err(invalid_output("a component is not a plain directory")),
         }
     }
     match directory.entry_exists(id.as_ref()) {
         Ok(true) => Err(exists),
         Ok(false) => Ok(output.to_path_buf()),
-        Err(_) => Err(invalid("the migration directory cannot be inspected")),
+        Err(_) => Err(invalid_output(
+            "the migration directory cannot be inspected",
+        )),
     }
 }
 

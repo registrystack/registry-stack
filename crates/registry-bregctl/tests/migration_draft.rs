@@ -340,3 +340,124 @@ fn identifiers_and_paths_are_checked_before_the_project_is_read() {
     ]);
     assert_eq!(usage.status.code(), Some(2), "{usage:?}");
 }
+
+const SINGLE_FILE_PROJECT: &str =
+    include_str!("../../../products/breg/examples/minimal/registry.yaml");
+const SINGLE_FILE_JOURNEYS: &str =
+    include_str!("../../../products/breg/examples/minimal/tests/journeys.yaml");
+
+/// A package of a project that is one registry.yaml with no modules, and a
+/// successor of it that needs an `openWork` statement.
+fn single_file_successor(parent: &Path) -> (PathBuf, PathBuf) {
+    let prepared = prepare_package(PackageBuildRequest {
+        from_package_digest: None,
+        compiler_source_revision: "local-directory-0.1.0".to_owned(),
+        schema_fingerprint:
+            "sha256:2222222222222222222222222222222222222222222222222222222222222222".to_owned(),
+        project: PackageSourceFile {
+            path: "source/registry.yaml".to_owned(),
+            bytes: SINGLE_FILE_PROJECT.as_bytes().to_vec(),
+        },
+        modules: Vec::new(),
+        fixture_journeys: PackageSourceFile {
+            path: "tests/journeys.yaml".to_owned(),
+            bytes: SINGLE_FILE_JOURNEYS.as_bytes().to_vec(),
+        },
+        migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
+    })
+    .expect("package prepares");
+    let package = parent.join("baseline");
+    prepared
+        .publish_to_directory(&package)
+        .expect("package publishes");
+    let review = "          type: none\n";
+    assert_eq!(SINGLE_FILE_PROJECT.matches(review).count(), 1);
+    let project = parent.join("successor");
+    fs::create_dir(&project).expect("successor directory creates");
+    fs::write(
+        project.join("registry.yaml"),
+        SINGLE_FILE_PROJECT.replace(
+            review,
+            &format!("{review}        application:\n          mode: manual\n"),
+        ),
+    )
+    .expect("successor writes");
+    (package, project)
+}
+
+#[test]
+fn a_project_without_modules_drafts_under_its_own_id() {
+    let directory = TestDirectory::create();
+    let (package, project) = single_file_successor(&directory.path);
+    let output = directory.path.join("reviewed");
+    let arguments = [
+        path(&project),
+        "--baseline-package",
+        path(&package),
+        "--runtime-config",
+        UNREAD_RUNTIME_CONFIG,
+        "--output",
+        path(&output),
+        "--id",
+        "manual-apply",
+    ];
+    let code = refusal_code(&draft(&arguments));
+    assert!(
+        !code.starts_with("migration.draft."),
+        "only the absent runtime configuration stops the draft: {code}"
+    );
+
+    let existing = "modules/local-directory/migrations/manual-apply";
+    fs::create_dir_all(output.join(existing)).expect("the earlier migration creates");
+    let refused = draft(&arguments);
+    assert_eq!(refusal_code(&refused), "migration.draft.output-exists");
+    let message = json_stdout(&refused)["diagnostics"][0]["message"].to_string();
+    assert!(message.contains(existing), "{message}");
+}
+
+#[test]
+fn a_module_named_for_a_project_without_modules_is_refused() {
+    let directory = TestDirectory::create();
+    let (package, project) = single_file_successor(&directory.path);
+    let output = directory.path.join("reviewed");
+    let refused = draft(&[
+        path(&project),
+        "--baseline-package",
+        path(&package),
+        "--runtime-config",
+        UNREAD_RUNTIME_CONFIG,
+        "--output",
+        path(&output),
+        "--module",
+        "local-directory",
+        "--id",
+        "manual-apply",
+    ]);
+    assert_eq!(refusal_code(&refused), "migration.draft.module-unknown");
+    let message = json_stdout(&refused)["diagnostics"][0]["message"].to_string();
+    assert!(message.contains("leave out --module"), "{message}");
+    assert!(!output.exists(), "a refusal writes nothing");
+}
+
+#[test]
+fn a_project_with_modules_must_name_one() {
+    let directory = TestDirectory::create();
+    let baseline = publish_package(&directory.path, "baseline", "internal");
+    let widening = write_project(&directory.path, "widening", "public");
+    let output = directory.path.join("reviewed");
+    let refused = draft(&[
+        path(&widening),
+        "--baseline-package",
+        path(&baseline.package),
+        "--runtime-config",
+        UNREAD_RUNTIME_CONFIG,
+        "--output",
+        path(&output),
+        "--id",
+        "widen",
+    ]);
+    assert_eq!(refusal_code(&refused), "migration.draft.module-required");
+    let message = json_stdout(&refused)["diagnostics"][0]["message"].to_string();
+    assert!(message.contains("`core`"), "{message}");
+    assert!(!output.exists(), "a refusal writes nothing");
+}
