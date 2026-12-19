@@ -27,7 +27,7 @@ export type Mapping = {
   source: { dataset: string; definitionDigest: string; granularity: 'month' }
   recipient: { name: string; origin: string; version: string; dataSet: string; attributeOptionCombo: string }
   disclosure: { method: string; minimumCount: number; roundingBase: number }
-  grain: { orgUnit: string }
+  grain: { orgUnit: string; orgUnitLevel: number }
   orgUnits: Record<string, string>
   tables: MappedTable[]
   removal: { withdrawn: 'delete-owned-unchanged'; newlySuppressed: 'delete-owned-unchanged' }
@@ -160,7 +160,7 @@ export function checkMapping(raw: unknown): Mapping {
   const source = object(top.source, ['dataset', 'definitionDigest', 'granularity'], 'source')
   const recipient = object(top.recipient, ['name', 'origin', 'version', 'dataSet', 'attributeOptionCombo'], 'recipient')
   const disclosure = object(top.disclosure, ['method', 'minimumCount', 'roundingBase'], 'disclosure')
-  const grain = object(top.grain, ['orgUnit'], 'grain')
+  const grain = object(top.grain, ['orgUnit', 'orgUnitLevel'], 'grain')
   const removal = object(top.removal, ['withdrawn', 'newlySuppressed'], 'removal')
   const limits = object(top.limits, ['valuesPerPeriod'], 'limits')
   if (source.granularity !== 'month') refuse('mapping-invalid', 'source.granularity must be month.')
@@ -179,6 +179,10 @@ export function checkMapping(raw: unknown): Mapping {
   }
 
   const orgUnit = text(grain.orgUnit, code, 'grain.orgUnit')
+  const orgUnitLevel = grain.orgUnitLevel
+  if (typeof orgUnitLevel !== 'number' || !Number.isSafeInteger(orgUnitLevel) || orgUnitLevel < 1) {
+    refuse('mapping-invalid', 'grain.orgUnitLevel must be a positive integer.')
+  }
   if (orgUnit.startsWith('_')) refuse('mapping-invalid', 'grain.orgUnit cannot start with an underscore.')
 
   const orgUnits = uids(top.orgUnits, 'orgUnits')
@@ -249,7 +253,7 @@ export function checkMapping(raw: unknown): Mapping {
     recipient: {
       name: recipient.name as string,
       origin: approvedOrigin(recipient.origin),
-      version: text(recipient.version, /^2\.[0-9]{2}$/u, 'recipient.version'),
+      version: text(recipient.version, /^2\.[0-9]{2}(?:\.[0-9]+){0,2}$/u, 'recipient.version'),
       dataSet: text(recipient.dataSet, uid, 'recipient.dataSet'),
       attributeOptionCombo: text(recipient.attributeOptionCombo, uid, 'recipient.attributeOptionCombo'),
     },
@@ -258,7 +262,7 @@ export function checkMapping(raw: unknown): Mapping {
       minimumCount: disclosure.minimumCount as number,
       roundingBase: disclosure.roundingBase as number,
     },
-    grain: { orgUnit },
+    grain: { orgUnit, orgUnitLevel },
     orgUnits,
     tables,
     removal: { withdrawn: 'delete-owned-unchanged', newlySuppressed: 'delete-owned-unchanged' },

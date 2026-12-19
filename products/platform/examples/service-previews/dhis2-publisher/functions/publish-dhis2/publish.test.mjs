@@ -426,6 +426,28 @@ test('an import of unknown outcome stops the period before the next import is se
   assert.equal(dhis2.current(key('2026-03', 'south', 'female')), undefined)
 })
 
+test('a concurrent edit during the dry run or upsert prevents the next write', async () => {
+  for (const duringDryRun of [true, false]) {
+    const { breg, dhis2, run } = deployment()
+    breg.release.publish('2026-03', 1)
+    await run()
+    breg.release.publish('2026-03', 2, { cells: { 'north,female': 20, 'south,female': 'suppressed' } })
+    const edited = key('2026-03', duringDryRun ? 'north' : 'south', 'female')
+    const send = dhis2.fetch
+    dhis2.fetch = async (input, init) => {
+      const response = await send(input, init)
+      const query = new URL(input).searchParams
+      if (query.get('importStrategy') === 'CREATE_AND_UPDATE' && query.get('dryRun') === String(duringDryRun)) {
+        dhis2.edit(edited, '12')
+      }
+      return response
+    }
+    assert.deepEqual(outcomes((await run()).body), [['2026-03', 2, 'attention', 'ownership-uncertain']])
+    assert.equal(dhis2.current(edited), '12')
+    assert.equal(imports(dhis2).filter(([, dry]) => dry === 'false').length, duringDryRun ? 1 : 2)
+  }
+})
+
 test('a newly suppressed cell someone changed is left in place and reported', async () => {
   const { breg, dhis2, run } = deployment()
   breg.release.publish('2026-03', 1)

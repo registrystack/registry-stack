@@ -168,7 +168,7 @@ class Run {
     for (const key of keys) {
       const wanted = target.desired.get(key) ?? null
       const stored = before.get(key)
-      const ours = stored !== undefined && stored.storedBy === this.#user && owned(key, stored.value)
+      const ours = stored !== undefined && stored.value !== null && stored.storedBy === this.#user && owned(key, stored.value)
       // A value someone entered or changed, or one no receipt records, is never
       // claimed, overwritten or removed, even when it is the value wanted.
       if (stored !== undefined && !ours) throw new Attention('ownership-uncertain')
@@ -218,6 +218,14 @@ class Run {
     this.sends++
     for (const [changes, strategy] of [[upserts, 'CREATE_AND_UPDATE'], [deletes, 'DELETE']] as const) {
       if (changes.size === 0) continue
+      // Dry runs and earlier imports can overlap a manual edit. DHIS2 offers
+      // no conditional aggregate write, so recheck just before each send.
+      const current = await this.#client.values(this.#mapping, pe)
+      for (const key of changes.keys()) {
+        const prior = before.get(key)
+        const now = current.get(key)
+        if (now?.value !== prior?.value || now?.storedBy !== prior?.storedBy) throw new Attention('ownership-uncertain')
+      }
       const result = await this.#client.importValues(this.#mapping, changes, strategy, false)
       if (result.kind !== 'success' || (strategy === 'DELETE' && result.deleted !== changes.size)) {
         stopped = result

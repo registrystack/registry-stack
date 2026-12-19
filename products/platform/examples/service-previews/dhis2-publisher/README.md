@@ -33,7 +33,7 @@ DHIS2 logic lives only in this example.
 | `source` | The dataset and the pinned `definitionDigest`. Copy the digest from a reviewed release header. The committed all-zero digest refuses every release until you do. |
 | `recipient` | The DHIS2 origin (https only), the pinned DHIS2 version, the data set, and the attribute option combination. |
 | `disclosure` | The disclosure rule that each release must state. |
-| `grain` | The dimension that maps to the organisation unit. |
+| `grain` | The dimension that maps to the organisation unit and its level in the hierarchy (root is 1). |
 | `orgUnits`, `tables` | District code to organisation unit. Release table and measure to aggregate data element, with each remaining dimension tuple mapped to a category option combination. |
 | `removal` | Only the publisher's own values are deleted, and only while they are unchanged in DHIS2. |
 | `limits` | The most values one period can deliver in one import, up to 250. |
@@ -58,7 +58,8 @@ rstack function call publish-dhis2 --as dhis2-publisher
 Each call is one bounded run. The run:
 
 1. Holds a lease in the service store, so overlapping runs answer `409`.
-2. Checks the DHIS2 version, the account, and the data set. It confirms each
+2. Checks the DHIS2 version, the account's data read and write access, and
+   the level of each mapped organisation unit. It confirms each
    organisation unit and data element belongs to the data set, and that the
    effective category combination holds each mapped combination. Each mapped
    data element must store zero, sum values, and hold integers.
@@ -112,7 +113,10 @@ example `ownership-uncertain`, `import-refused` (with DHIS2 error codes),
   read shows them removed or replaced.
 - A value is the publisher's to change only while DHIS2 holds it as the
   token's account stored it and as a receipt records it. A value someone
-  entered or changed stops that period. The value is left in place.
+  entered or changed stops that period. The publisher reads again before
+  each write, including between an update and a removal. DHIS2 cannot make
+  this check atomic with an aggregate import. Reserve these keys for one
+  writer. A simultaneous edit after the last check could be overwritten.
 - A corrected final replaces owned values. A version older than the one
   delivered is never sent, so a withdrawal does not restore an earlier final.
 - Nothing is deleted because a value is absent, BReg answers 404, the
