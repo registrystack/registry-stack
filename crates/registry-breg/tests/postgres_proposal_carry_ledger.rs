@@ -2261,6 +2261,32 @@ async fn a_blocked_carried_submission_is_refused_by_apply_the_worker_and_the_row
     )
     .await;
     let (record, submitted) = submitted(&fixture.http, "correct-name", "gate").await;
+    // A release that only computes the revision differently blocks nothing,
+    // so no open Proposal asks for a person.
+    let archive = published.predecessor();
+    let (rebuilt, _published) = proposal_activation::publish_successor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        archive.migration_baseline(),
+        &source,
+    )
+    .await;
+    let request = apply_request(&fixture, &rebuilt, &archive);
+    let plan = registry_breg::migration::plan_verified_package(request)
+        .await
+        .unwrap();
+    let impacts: Vec<_> = plan
+        .open_proposals
+        .iter()
+        .map(|impact| (impact.action_id.as_str(), impact.carried, impact.blocked))
+        .collect();
+    assert_eq!(impacts, [("correct-name", 1, 0)]);
+    assert!(
+        registry_breg::unattended::unattended_reasons(&plan, &rebuilt, Some(&archive))
+            .iter()
+            .all(|reason| reason.code != "breg.unattended.frozen-proposals-affected")
+    );
     let (package, a2) = proposal_activation::activate_successor_over_verified_predecessor(
         &fixture,
         &fixture.registry,
