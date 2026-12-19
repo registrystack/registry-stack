@@ -11003,6 +11003,101 @@ fn apply_and_plan_take_the_expected_digest_only_as_a_sha256_label() {
 }
 
 #[test]
+fn plan_refuses_a_retired_activation_target() {
+    assert_activation_target_refusal("plan");
+}
+
+#[test]
+fn apply_refuses_a_retired_activation_target() {
+    assert_activation_target_refusal("apply");
+}
+
+fn assert_activation_target_refusal(command: &str) {
+    use registry_breg::package::{RETIRED_PACKAGE_API_VERSION, RETIRED_PACKAGE_PATH};
+
+    let scratch = TestProject::from_registry_source(asset_fixture());
+    let active = scratch.path().join("active");
+    let secrets = scratch.path().join("empty");
+    fs::create_dir(&active).unwrap();
+    fs::create_dir(&secrets).unwrap();
+    let runtime = edited_runtime_config(&scratch, |source| {
+        source
+            .replace("/var/lib/breg/package", path(&active))
+            .replace("/var/lib/breg/secrets", path(&secrets))
+            .replace("/var/log/breg", path(scratch.path()))
+    });
+
+    // Both headers must pass the shared envelope check before BReg reads the version.
+    for (name, version, action, message) in [
+        (
+            "unknown",
+            "registry.registrystack.org/package/v999",
+            "verify-package-integrity",
+            "the activation package was refused",
+        ),
+        (
+            "retired",
+            RETIRED_PACKAGE_API_VERSION,
+            "correct-package-build",
+            RETIRED_PACKAGE_PATH,
+        ),
+    ] {
+        let target = scratch.path().join(name);
+        fs::create_dir(&target).unwrap();
+        let header = json!({"apiVersion": version});
+        fs::write(
+            target.join("package.json"),
+            canonicalize_json(&header).unwrap(),
+        )
+        .unwrap();
+        write_sum_file(&target, None, &PackageLimits::default(), "test package").unwrap();
+        let run = |format| {
+            bregctl(&[
+                command,
+                "--posture",
+                "development",
+                "--runtime-config",
+                path(&runtime),
+                "--package",
+                path(&target),
+                "--format",
+                format,
+            ])
+        };
+        let output = run("json");
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty());
+        let report = json_stdout(&output);
+        assert_eq!(report["command"], command);
+        assert_eq!(report["ok"], false);
+        assert_eq!(report["diagnostics"].as_array().unwrap().len(), 1);
+        let diagnostic = &report["diagnostics"][0];
+        assert_tool_diagnostic(diagnostic, "verified-package", action);
+        assert_eq!(diagnostic["severity"], "error");
+        assert_eq!(diagnostic["code"], "apply.package.refused");
+        assert_eq!(diagnostic["path"], "package");
+        let human = run("human");
+        assert_eq!(human.status.code(), Some(1), "{human:?}");
+        assert!(human.stdout.is_empty());
+        let stderr = String::from_utf8(human.stderr).unwrap();
+        let text = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(diagnostic["message"], message);
+        assert!(text.contains(message), "{text}");
+        if version == RETIRED_PACKAGE_API_VERSION {
+            for step in [
+                "Keep its database for reconciliation",
+                "inspect the original package with the BReg release line that sealed it",
+                registry_breg::package::FRESH_DATABASE_PATH,
+            ] {
+                assert!(text.contains(step), "{text}");
+            }
+        } else {
+            assert!(!text.contains(RETIRED_PACKAGE_API_VERSION), "{text}");
+        }
+    }
+}
+
+#[test]
 fn apply_refuses_a_stale_shared_envelope_before_database_authority() {
     let fixture = RuntimePackageFixture::production("127.0.0.1:1".parse().unwrap());
     fs::write(fixture.package.join("SHA256SUMS"), b"stale\n").expect("shared sum file is replaced");
