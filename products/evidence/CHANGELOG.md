@@ -93,10 +93,13 @@
   contextual claims only under their fixed `registry_*` names
   (`registry_actor_kind`, `registry_purpose`, `registry_approver` and the six
   `registry_grant_*` claims), the names the Casework task-grant signer and the
-  generated exchange write. Before upgrading, delete the member from the
-  target, rebuild the package, and delete `offers.claims` from the OID4VCI
-  runtime file. A file that keeps either is refused with `config.removed-key`.
-  An issuer that writes other names must write these names instead. The
+  generated exchange write. Upgrade in this order: make the issuer write
+  these names, or stop issuing task grants during the change; then delete the
+  member from the target, rebuild the package, delete `offers.claims` from the
+  OID4VCI runtime file, and upgrade. Once they are gone, a token that carries
+  the grant under other names is not recognised as a grant: Evidence reads it
+  as an ordinary token and the OID4VCI offer check no longer refuses it. A
+  file that keeps either setting is refused with `config.removed-key`. The
   `evidence.generate-identity-facts.claim-name-unsupported` refusal of
   `evidencectl generate identity-facts` and the `offers.claims` refusal of
   `evidence-oid4vci generate identity-facts` are gone with the settings.

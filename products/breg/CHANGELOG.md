@@ -129,7 +129,9 @@
   and an issuer-owned claim (`identity`, `registry_approver`,
   `registry_posture`, `registry_assertion_issuer` or a `registry_grant_*`
   name), with the same refusal as before. `principal` may still be `sub`.
-  Before upgrading, rename the claim at the issuer and in the runtime file.
+  Before upgrading, rename the claim at the issuer and in the runtime file,
+  or, for a row claim, in the registry project, then rebuild and activate the
+  package.
 - Changed: A task-grant request takes its purpose from the verified grant's
   `registry_purpose`. `authentication.authorityClaims.purpose` now names only
   the purpose claim on direct tokens. A deployment whose purpose claim has
@@ -141,10 +143,12 @@
   `registry_purpose`, `registry_grant_id`, `registry_grant_source_issuer`,
   `registry_grant_client`, `registry_grant_resource`, `registry_grant_exp`,
   `registry_grant_bounds` and `registry_approver`), the names the Casework
-  task-grant signer and the generated exchange write. Before upgrading, delete
-  the block. A runtime file that keeps it is refused with
-  `config.removed-key`. An issuer that writes other names must write these
-  names instead. `bregctl generate identity-facts` no longer refuses a renamed
+  task-grant signer and the generated exchange write. Upgrade in this order:
+  make the issuer write these names, or stop issuing task grants during the
+  change, then delete the block and upgrade. Once the block is gone, a token
+  that carries the grant under other names is not recognised as a grant and is
+  read as an ordinary token. A runtime file that keeps the block is refused
+  with `config.removed-key`. `bregctl generate identity-facts` no longer refuses a renamed
   actor kind claim, because no setting can rename it.
 - When the issuer network policy refuses an issuer or a `jwksSource.uri`, BReg and `breg-mcp` startup now name the endpoint and the fix, never the address, instead of a generic OIDC refusal. A `jwksSource.uri` on a cloud metadata or link-local address now refuses startup instead of the first key fetch (#2138).
 

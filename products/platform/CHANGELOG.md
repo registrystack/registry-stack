@@ -156,10 +156,15 @@
   claims that never carry authority: `PROTOCOL_CLAIMS` and the issuer-owned
   claims (`ISSUER_OWNED_CLAIMS` and the `registry_grant_` prefix). An identity
   facts document, an `rstack dev` plan and a first-party exchange assertion
-  refuse both lists, with one exception: a first-party assertion carries the
-  person's `identity`. `may_act`, `nonce`, `scp`,
-  `sid` and `azp` are newly refused where they were not. Before upgrading,
-  rename the claim at the issuer. An identity facts refusal now names the
+  refuse both lists, with one exception: `identity`, which a first-party
+  assertion carries and an `rstack dev` plan may give a person. An identity facts document refuses no name it accepted before.
+  An `rstack dev` plan newly refuses `act`, `may_act`, `cnf`, `nonce`, `scp`,
+  `sid`, `at_hash`, `c_hash`, `sub_jwk`, `authorization_details` and
+  `registry_approver`. A first-party exchange assertion newly refuses
+  `client_id`, `azp`, `cnf`, `scp`, `may_act`, `nonce`, `sid`, `at_hash`,
+  `c_hash`, `sub_jwk`, `authorization_details`, `registry_assertion_issuer`,
+  `registry_posture` and `registry_approver`. Before upgrading, rename the
+  claim at the issuer. An identity facts refusal now names the
   list that refuses the claim. `identity_facts::RESERVED_CLAIM_NAMES` is
   gone: use
   `claims::PROTOCOL_CLAIMS` and `identity_facts::ISSUER_PROFILE_CLAIMS`.
@@ -219,12 +224,15 @@
   and ML-DSA-87 JWKs. Client assertions still refuse ML-DSA keys.
 - `registry-platform-oidc` gains `OidcError::policy_refusal`, the operator's
   text for an issuer network policy refusal (the endpoint and its remedy,
-  never the address). Every runtime that builds its issuer key sources at
-  startup now carries it into its startup refusal, as the 0.42.0 entry
-  promised. A `jwksSource.uri` is checked against the policy at startup, so
-  a cloud metadata or link-local key endpoint refuses startup instead of the
-  first key fetch; a name that does not resolve yet is still reported at the
-  key fetch (#2138).
+  never the address), including a host name that resolves to loopback. BReg,
+  `breg-mcp`, `registry-mcp`, Casework, Scheduling, Messaging, Document Store,
+  Coordinator, Adapter, Render and `evidence-oid4vp` now carry it into their
+  startup refusal, as the 0.42.0 entry promised, and check a declared
+  `jwksSource.uri` against the policy at startup, so a cloud metadata or
+  link-local key endpoint refuses startup instead of the first key fetch; a
+  name that does not resolve yet is still reported at the key fetch.
+  Evidence, the OID4VCI service and Session still report a refused declared
+  `jwksSource.uri` at the key fetch (#2138).
 
 ## 0.60.0
 
