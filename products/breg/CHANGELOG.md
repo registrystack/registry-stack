@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The review worker returns its database connection before fetching a token
+  or calling a review authority. Record reads can use the connection while
+  the worker waits. A late result cannot replace another worker's claim.
 - BREAKING: a project no longer compiles when a consent-gated and an ungated
   reading profile of one Record type admit the same client
   (`breg.consent.require-shared-client`), because that client chooses whether

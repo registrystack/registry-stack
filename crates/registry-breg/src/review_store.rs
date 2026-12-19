@@ -2,7 +2,7 @@
 
 //! Durable source-owned review submission, completion, and application state.
 //!
-//! Network calls are deliberately separated from every database transaction.
+//! The review worker returns its database connection before network calls.
 //! A claimed job is committed before I/O and every response is written through
 //! an exact proposal and submission-digest comparison.
 
@@ -858,8 +858,7 @@ impl ReviewAuthorityRegistry {
         for authority in self.authorities.values() {
             let key = format!("asks:{}", authority.authority);
             if self.feed_due(&key) {
-                let mut client = review_connection(pool).await?;
-                let outcome = asks::consume_feed(&mut client, authority, mutations).await;
+                let outcome = asks::consume_feed(pool, authority, mutations).await;
                 self.record_feed_outcome(&key, outcome.is_ok());
                 match outcome {
                     Ok(work) => changed |= work,
