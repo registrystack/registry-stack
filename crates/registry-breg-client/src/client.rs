@@ -3426,6 +3426,9 @@ fn valid_statistics_refusal_code(value: &str) -> bool {
             | "provisional-after-final"
             | "already-withdrawn"
             | "negative-value"
+            | "code-removed-from-list"
+            | "period-served-by-earlier-series"
+            | "code-outside-period-list"
     )
 }
 
@@ -3705,7 +3708,7 @@ fn breg_problem_path(path: &str) -> Option<BRegProblemPath> {
 }
 
 /// The fixed query parameters a `query.invalid` refusal may name.
-const BREG_QUERY_PARAMETERS: [&str; 27] = [
+const BREG_QUERY_PARAMETERS: [&str; 29] = [
     "$select",
     "$filter",
     "$orderby",
@@ -3731,8 +3734,10 @@ const BREG_QUERY_PARAMETERS: [&str; 27] = [
     "cursor",
     "inputDigest",
     "query",
+    "table",
     "measure",
     "dimension",
+    "definitionDigest",
 ];
 
 /// `dimension.{field}`, a statistics cell selection on one declared
@@ -3979,6 +3984,8 @@ mod query_field_paths {
             "status",
             "inputDigest",
             "$select",
+            "table",
+            "definitionDigest",
         ] {
             let category = breg_problem_path(path).unwrap_or_else(|| panic!("{path}"));
             assert!(

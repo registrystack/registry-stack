@@ -2459,6 +2459,9 @@ fn problem_detail(code: BRegProblemCode) -> &'static str {
         Code::StatisticalDatasetVersionWithdrawn => {
             "The statistical dataset version was withdrawn."
         }
+        Code::StatisticsTableNotPublished => {
+            "The statistical dataset does not publish this table."
+        }
         Code::UnsupportedMediaType => "The request media type is not supported.",
         Code::WriteOutsideBoundary => {
             "The write falls outside what the selected access profile may write: its row boundary or a disclosure condition."

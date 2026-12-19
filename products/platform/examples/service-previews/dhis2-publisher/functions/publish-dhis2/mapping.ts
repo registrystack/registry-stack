@@ -2,7 +2,8 @@
 // and the rules that turn one pinned final release into DHIS2 data values.
 // Every refusal carries a fixed code and never a statistical value.
 
-export const total = '_T'
+export const statisticsFormat = 'id.registrystack.org/formats/breg/statistics/v2'
+export const totalTable = '_total'
 export const unknown = '_U'
 // A period's receipt is one service store entry of at most 65,536 bytes of
 // JSON. One stored value costs at most 76 bytes there: a 54-character target
@@ -14,15 +15,21 @@ export const unknown = '_U'
 // period as `receipt-too-large`.
 export const maximumValuesPerPeriod = 250
 
-export type Measure = { dataElement: string; categoryOptionCombos: Record<string, string> }
+export type MappedTable = {
+  table: string
+  dimensions: string[]
+  measure: string
+  dataElement: string
+  categoryOptionCombos: Record<string, string>
+}
 export type Mapping = {
   revision: string
   source: { dataset: string; definitionDigest: string; granularity: 'month' }
   recipient: { name: string; origin: string; version: string; dataSet: string; attributeOptionCombo: string }
   disclosure: { method: string; minimumCount: number; roundingBase: number }
-  grain: { orgUnit: string; categories: string[]; totalOnly: string[] }
+  grain: { orgUnit: string }
   orgUnits: Record<string, string>
-  measures: Record<string, Measure>
+  tables: MappedTable[]
   removal: { withdrawn: 'delete-owned-unchanged'; newlySuppressed: 'delete-owned-unchanged' }
   limits: { valuesPerPeriod: number }
 }
@@ -45,13 +52,15 @@ export type ReleaseHeader = {
 }
 
 type Cell = { period: string; dimensions: Record<string, string>; measure: string; value: unknown; status: string }
+type StatisticsTable = { id: string; dimensions: string[]; cells: Cell[] }
 type StatisticsDocument = {
-  dataset: { id: string; granularity: string; definitionDigest: string; measures?: { id: string }[] }
+  format: string
+  dataset: { id: string; unitType: string; granularity: string; definitionDigest: string; measures?: { id: string }[] }
   periods: { code: string }[]
   dimensions: { field: string; codes: string[] }[]
-  cells: Cell[]
+  tables: StatisticsTable[]
   release?: { period: string; version: number; status: string; packageDigest: string }
-  disclosure?: { method?: unknown; minimumCount?: unknown; roundingBase?: unknown }
+  disclosure?: { method?: unknown; minimumCount?: unknown; roundingBase?: unknown; contributor?: unknown }
 }
 
 /** A refusal of the mapping or of a release, by a fixed value-free code. */
@@ -89,11 +98,6 @@ function text(value: unknown, pattern: RegExp, where: string): string {
   return value
 }
 
-function codes(value: unknown, where: string): string[] {
-  if (!Array.isArray(value)) refuse('mapping-invalid', where + ' must be a list.')
-  return value.map((entry, index) => text(entry, code, where + '[' + index + ']'))
-}
-
 function uids(value: unknown, where: string): Record<string, string> {
   const record = object(value, Object.keys((value ?? {}) as object), where)
   const entries = Object.entries(record).map(([key, entry]) => [key, text(entry, uid, where + '.' + key)] as const)
@@ -119,22 +123,44 @@ export function approvedOrigin(value: unknown): string {
   return url.origin
 }
 
-// Two distinct tuples count the same detail cell when, at every position, their
-// codes are equal or one of them is `_T`. Delivering both makes DHIS2 add that
-// cell twice.
-function overlaps(one: string[], other: string[]): boolean {
-  return one.join(',') !== other.join(',') && one.every((part, index) =>
-    part === other[index] || part === total || other[index] === total)
+function validCode(value: string): boolean {
+  return code.test(value) && (!value.startsWith('_') || value === unknown)
+}
+
+function parseTableDimensions(value: unknown, where: string): { table: string; dimensions: string[] } {
+  if (typeof value !== 'string' || !value) refuse('mapping-invalid', where + ' must name a table.')
+  if (value === totalTable) return { table: totalTable, dimensions: [] }
+  const dimensions = value.split('.')
+  if (dimensions.some(part => !code.test(part) || part.startsWith('_')) || new Set(dimensions).size !== dimensions.length) {
+    refuse('mapping-invalid', where + ' is not a valid table identifier.')
+  }
+  return { table: value, dimensions }
+}
+
+function isCoarser(one: readonly string[], other: readonly string[]): boolean {
+  const otherSet = new Set(other)
+  return one.length < other.length && one.every(field => otherSet.has(field))
+}
+
+function validContributor(value: unknown): boolean {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const contributor = value as Record<string, unknown>
+  const keys = Object.keys(contributor)
+  if (contributor.type === 'each-record') return keys.length === 1
+  if (contributor.type === 'field') {
+    return keys.length === 2 && typeof contributor.field === 'string' && contributor.field.trim().length > 0
+  }
+  return false
 }
 
 /** Checks the owner's mapping file whole and returns it typed. */
 export function checkMapping(raw: unknown): Mapping {
-  const top = object(raw, ['revision', 'source', 'recipient', 'disclosure', 'grain', 'orgUnits', 'measures', 'removal', 'limits'], 'mapping')
+  const top = object(raw, ['revision', 'source', 'recipient', 'disclosure', 'grain', 'orgUnits', 'tables', 'removal', 'limits'], 'mapping')
   const revision = text(top.revision, /^[A-Za-z0-9._-]{1,64}$/u, 'revision')
   const source = object(top.source, ['dataset', 'definitionDigest', 'granularity'], 'source')
   const recipient = object(top.recipient, ['name', 'origin', 'version', 'dataSet', 'attributeOptionCombo'], 'recipient')
   const disclosure = object(top.disclosure, ['method', 'minimumCount', 'roundingBase'], 'disclosure')
-  const grain = object(top.grain, ['orgUnit', 'categories', 'totalOnly'], 'grain')
+  const grain = object(top.grain, ['orgUnit'], 'grain')
   const removal = object(top.removal, ['withdrawn', 'newlySuppressed'], 'removal')
   const limits = object(top.limits, ['valuesPerPeriod'], 'limits')
   if (source.granularity !== 'month') refuse('mapping-invalid', 'source.granularity must be month.')
@@ -153,38 +179,65 @@ export function checkMapping(raw: unknown): Mapping {
   }
 
   const orgUnit = text(grain.orgUnit, code, 'grain.orgUnit')
-  const categories = codes(grain.categories, 'grain.categories')
-  const totalOnly = codes(grain.totalOnly, 'grain.totalOnly')
-  const fields = [orgUnit, ...categories, ...totalOnly]
-  if (new Set(fields).size !== fields.length) refuse('mapping-invalid', 'grain names a dimension twice.')
+  if (orgUnit.startsWith('_')) refuse('mapping-invalid', 'grain.orgUnit cannot start with an underscore.')
 
   const orgUnits = uids(top.orgUnits, 'orgUnits')
-  // DHIS2 adds child organisation units into their parents, so a district total
-  // delivered beside its districts would count twice.
-  if (Object.hasOwn(orgUnits, total)) refuse('double-counting', 'orgUnits cannot map the district total.')
   if (Object.keys(orgUnits).length === 0) refuse('mapping-invalid', 'orgUnits maps no district.')
+  if (Object.keys(orgUnits).some(entry => !validCode(entry))) {
+    refuse('mapping-invalid', 'orgUnits keys must be valid vocabulary codes.')
+  }
 
-  const measureEntries = Object.entries(object(top.measures, Object.keys((top.measures ?? {}) as object), 'measures'))
-  if (measureEntries.length === 0) refuse('mapping-invalid', 'measures maps no measure.')
-  const measures: Record<string, Measure> = {}
-  for (const [id, entry] of measureEntries) {
-    text(id, /^[a-z][a-z0-9_-]{0,63}$/u, 'measures key')
-    const measure = object(entry, ['dataElement', 'categoryOptionCombos'], 'measures.' + id)
-    const combos = uids(measure.categoryOptionCombos, 'measures.' + id + '.categoryOptionCombos')
-    const tuples = Object.keys(combos).map(key => categories.length === 0 ? [] : key.split(','))
-    if (tuples.length === 0) refuse('mapping-invalid', 'measures.' + id + ' maps no category option combination.')
-    for (const tuple of tuples) {
-      if (tuple.length !== categories.length || tuple.some(part => !code.test(part))) {
-        refuse('mapping-invalid', 'measures.' + id + ' keys list one code per category, separated by commas.')
+  if (!Array.isArray(top.tables) || top.tables.length === 0) refuse('mapping-invalid', 'tables maps no table.')
+  const tables: MappedTable[] = []
+  for (let index = 0; index < top.tables.length; index++) {
+    const where = 'tables[' + index + ']'
+    const entry = object(top.tables[index], ['table', 'measure', 'dataElement', 'categoryOptionCombos'], where)
+    const { table, dimensions } = parseTableDimensions(entry.table, where + '.table')
+    // DHIS2 adds child organisation units into their parents, so a table that
+    // omits the organisation-unit dimension (such as `_total` or `sex`) cannot
+    // be delivered.
+    if (!dimensions.includes(orgUnit)) {
+      refuse('double-counting', where + '.table omits the organisation-unit dimension.')
+    }
+    const categories = dimensions.filter(field => field !== orgUnit)
+    const measure = text(entry.measure, /^[a-z][a-z0-9_-]{0,63}$/u, where + '.measure')
+    const dataElement = text(entry.dataElement, uid, where + '.dataElement')
+    const combos = uids(entry.categoryOptionCombos, where + '.categoryOptionCombos')
+    const comboKeys = Object.keys(combos)
+    if (comboKeys.length === 0) refuse('mapping-invalid', where + ' maps no category option combination.')
+    for (const comboKey of comboKeys) {
+      if (categories.length === 0) {
+        if (comboKey !== '') refuse('mapping-invalid', where + ' maps a table with no category dimensions and must use the empty key.')
+      } else {
+        const tuple = comboKey.split(',')
+        if (tuple.length !== categories.length || tuple.some(part => !validCode(part))) {
+          refuse('mapping-invalid', where + ' keys list one code per category, separated by commas.')
+        }
       }
     }
-    if (tuples.some(one => tuples.some(other => overlaps(one, other)))) {
-      refuse('double-counting', 'measures.' + id + ' maps two combinations that count the same detail.')
-    }
-    measures[id] = { dataElement: text(measure.dataElement, uid, 'measures.' + id + '.dataElement'), categoryOptionCombos: combos }
+    tables.push({ table, dimensions, measure, dataElement, categoryOptionCombos: combos })
   }
-  const elements = Object.values(measures).map(measure => measure.dataElement)
-  if (new Set(elements).size !== elements.length) refuse('colliding-key', 'Two measures map to one data element.')
+
+  // One data element maps to one table of the release. Sending a table beside
+  // a coarser table (or another table) of the same measure to one data element
+  // makes DHIS2 add the same records twice.
+  for (let i = 0; i < tables.length; i++) {
+    for (let j = i + 1; j < tables.length; j++) {
+      const one = tables[i]
+      const other = tables[j]
+      if (one.dataElement !== other.dataElement) continue
+      if (one.measure !== other.measure) {
+        refuse('colliding-key', 'Two measures map to one data element.')
+      }
+      if (one.table === other.table) {
+        refuse('colliding-key', 'The same table and measure map twice to one data element.')
+      }
+      if (isCoarser(one.dimensions, other.dimensions) || isCoarser(other.dimensions, one.dimensions)) {
+        refuse('double-counting', 'A data element cannot receive both a table and a coarser table of the same measure.')
+      }
+      refuse('double-counting', 'A data element can receive only one table of a measure.')
+    }
+  }
 
   return {
     revision,
@@ -205,9 +258,9 @@ export function checkMapping(raw: unknown): Mapping {
       minimumCount: disclosure.minimumCount as number,
       roundingBase: disclosure.roundingBase as number,
     },
-    grain: { orgUnit, categories, totalOnly },
+    grain: { orgUnit },
     orgUnits,
-    measures,
+    tables,
     removal: { withdrawn: 'delete-owned-unchanged', newlySuppressed: 'delete-owned-unchanged' },
     limits: { valuesPerPeriod: valuesPerPeriod as number },
   }
@@ -251,12 +304,15 @@ async function contentDigest(document: unknown): Promise<string> {
 }
 
 /**
- * Checks that a pinned document is the release its header names: source,
- * definition, period, version, final status, package, the content digest of
- * the document itself, and the disclosure rule the owner approved.
+ * Checks that a pinned document is the release its header names: format,
+ * source, definition, period, version, final status, package, the content
+ * digest of the document itself, and the disclosure rule the owner approved.
  */
 export async function checkRelease(mapping: Mapping, header: ReleaseHeader, data: unknown): Promise<StatisticsDocument> {
   const document = data as StatisticsDocument
+  if (document?.format !== statisticsFormat) {
+    refuse('content-mismatch', 'The release document format is not the v2 statistics format.')
+  }
   if (header.dataset !== mapping.source.dataset || document?.dataset?.id !== mapping.source.dataset) {
     refuse('source-mismatch', 'The release is not from the mapped dataset.')
   }
@@ -265,6 +321,12 @@ export async function checkRelease(mapping: Mapping, header: ReleaseHeader, data
     refuse('definition-drift', 'The release definition is not the one the mapping pins.')
   }
   if (document.dataset.granularity !== 'month') refuse('source-mismatch', 'The release is not monthly.')
+  if (typeof document.dataset.unitType !== 'string' || !document.dataset.unitType) {
+    refuse('content-mismatch', 'The release does not state a unitType.')
+  }
+  if (!Array.isArray(document.tables) || document.tables.length === 0) {
+    refuse('content-mismatch', 'The release carries no tables.')
+  }
   const release = document.release
   if (header.status !== 'final' || !release || release.status !== 'final' || release.period !== header.period
     || release.version !== header.version || release.packageDigest !== header.packageDigest) {
@@ -281,6 +343,9 @@ export async function checkRelease(mapping: Mapping, header: ReleaseHeader, data
     || disclosure.minimumCount !== mapping.disclosure.minimumCount || disclosure.roundingBase !== mapping.disclosure.roundingBase) {
     refuse('disclosure-mismatch', 'The release disclosure rule is not the one the mapping approves.')
   }
+  if (disclosure.method === 'minimum-count-and-rounding' && !validContributor(disclosure.contributor)) {
+    refuse('disclosure-mismatch', 'The release disclosure rule does not state a valid contributor.')
+  }
   return document
 }
 
@@ -296,73 +361,87 @@ export function desiredValues(mapping: Mapping, document: StatisticsDocument): D
   const pe = dhis2Period(period)
   const aoc = mapping.recipient.attributeOptionCombo
   const declared = new Map(document.dimensions.map(dimension => [dimension.field, dimension.codes]))
-  const fields = [grain.orgUnit, ...grain.categories, ...grain.totalOnly]
-  if (declared.size !== fields.length || fields.some(field => !declared.has(field))) {
-    refuse('unmapped-key', 'The release dimensions are not the ones the mapping grains.')
+  if (!declared.has(grain.orgUnit)) {
+    refuse('unmapped-key', 'The release does not carry the mapped organisation-unit dimension.')
   }
-  // BReg lists the total `_T` in every dimension's codes; the district total is
-  // never mapped. An unknown `_U` is left to the per-cell rule below.
+  // Every non-unknown district declared by the release must be mapped. An
+  // unknown `_U` is left to the per-cell rule below.
   for (const district of declared.get(grain.orgUnit) ?? []) {
-    if (district === total || district === unknown) continue
+    if (district === unknown) continue
     if (!Object.hasOwn(mapping.orgUnits, district)) refuse('unmapped-key', 'A release district has no organisation unit.')
   }
   const released = new Set(document.dataset.measures?.map(measure => measure.id) ?? [])
-  for (const id of Object.keys(mapping.measures)) {
-    if (!released.has(id)) refuse('unmapped-key', 'A mapped measure is not in the release.')
+  for (const entry of mapping.tables) {
+    if (!released.has(entry.measure)) refuse('unmapped-key', 'A mapped measure is not in the release.')
+  }
+
+  const tablesById = new Map<string, StatisticsTable>()
+  for (const table of document.tables) {
+    if (typeof table?.id !== 'string' || !Array.isArray(table.dimensions) || !Array.isArray(table.cells) || tablesById.has(table.id)) {
+      refuse('content-mismatch', 'The release tables are malformed.')
+    }
+    const expectedId = table.dimensions.length === 0 ? totalTable : table.dimensions.join('.')
+    if (table.id !== expectedId) {
+      refuse('content-mismatch', 'A release table identifier does not match its dimensions.')
+    }
+    tablesById.set(table.id, table)
   }
 
   const desired: Desired = new Map()
   const seen = new Set<string>()
-  for (const cell of document.cells) {
-    const measure = Object.hasOwn(mapping.measures, cell.measure) ? mapping.measures[cell.measure] : undefined
-    if (!measure) continue
-    if (cell.period !== period) refuse('content-mismatch', 'A cell lies outside the release period.')
-    const dimensions = cell.dimensions ?? {}
-    if (Object.keys(dimensions).length !== fields.length || fields.some(field => typeof dimensions[field] !== 'string')) {
-      refuse('content-mismatch', 'A cell does not carry the release dimensions.')
-    }
-    const district = dimensions[grain.orgUnit]
-    if (district === total || grain.totalOnly.some(field => dimensions[field] !== total)) continue
-    const tuple = grain.categories.map(field => dimensions[field])
-    const tupleKey = tuple.join(',')
-    const orgUnit = Object.hasOwn(mapping.orgUnits, district) ? mapping.orgUnits[district] : undefined
-    const combo = Object.hasOwn(measure.categoryOptionCombos, tupleKey) ? measure.categoryOptionCombos[tupleKey] : undefined
-    const withheld = cell.status === 'suppressed' || cell.status === 'not-applicable'
-    const stated = cell.status === 'exact' || cell.status === 'rounded'
-    if ((withheld && cell.value !== null) || (stated && (!Number.isSafeInteger(cell.value) || (cell.value as number) < 0))
-      || (!withheld && !stated)) {
-      refuse('invalid-cell', 'A cell has a value its status does not allow.')
-    }
-    if (orgUnit === undefined || combo === undefined) {
-      const isUnknown = district === unknown || tuple.includes(unknown)
-      // An unknown holding records would vanish from every DHIS2 total; only an
-      // exact zero can be left out without changing what DHIS2 shows.
-      if (isUnknown && !(cell.status === 'exact' && cell.value === 0)) {
-        refuse('ambiguous-unknown', 'Records of unknown district or category have no mapped destination.')
-      }
-      if (isUnknown || tuple.includes(total)) continue
-      // Detail the mapping delivers as its total is left for that total.
-      const totalled = Object.keys(measure.categoryOptionCombos).some(mapped =>
-        overlaps(grain.categories.length ? mapped.split(',') : [], tuple))
-      if (orgUnit !== undefined && totalled) continue
-      refuse('unmapped-key', 'A release cell has no category option combination.')
-    }
-    const key = keyText([measure.dataElement, pe, orgUnit, combo, aoc])
-    if (seen.has(key)) refuse('colliding-key', 'Two release cells map to one DHIS2 value.')
-    seen.add(key)
-    desired.set(key, stated ? String(cell.value) : null)
-  }
+  const present = (field: string, value: string) => (declared.get(field) ?? []).includes(value)
 
-  // Every mapped district and combination the release declares needs its cell:
-  // a missing cell is never read as zero.
-  const present = (field: string, value: string) => value === total || (declared.get(field) ?? []).includes(value)
-  for (const measure of Object.values(mapping.measures)) {
+  for (const entry of mapping.tables) {
+    const table = tablesById.get(entry.table)
+    if (!table) refuse('unmapped-key', 'A mapped table is not in the release.')
+    if (table.dimensions.length !== entry.dimensions.length
+      || table.dimensions.some((field, index) => field !== entry.dimensions[index] || !declared.has(field))) {
+      refuse('unmapped-key', 'The release table dimensions are not the ones the mapping names.')
+    }
+    const categories = entry.dimensions.filter(field => field !== grain.orgUnit)
+    for (const cell of table.cells) {
+      if (cell.measure !== entry.measure) continue
+      if (cell.period !== period) refuse('content-mismatch', 'A cell lies outside the release period.')
+      const dimensions = cell.dimensions ?? {}
+      if (Object.keys(dimensions).length !== entry.dimensions.length
+        || entry.dimensions.some(field => typeof dimensions[field] !== 'string')) {
+        refuse('content-mismatch', 'A cell does not carry the table dimensions.')
+      }
+      const district = dimensions[grain.orgUnit]
+      const tuple = categories.map(field => dimensions[field])
+      const tupleKey = tuple.join(',')
+      const orgUnit = Object.hasOwn(mapping.orgUnits, district) ? mapping.orgUnits[district] : undefined
+      const combo = Object.hasOwn(entry.categoryOptionCombos, tupleKey) ? entry.categoryOptionCombos[tupleKey] : undefined
+      const withheld = cell.status === 'suppressed' || cell.status === 'not-applicable'
+      const stated = cell.status === 'exact' || cell.status === 'rounded'
+      if ((withheld && cell.value !== null) || (stated && (!Number.isSafeInteger(cell.value) || (cell.value as number) < 0))
+        || (!withheld && !stated)) {
+        refuse('invalid-cell', 'A cell has a value its status does not allow.')
+      }
+      if (orgUnit === undefined || combo === undefined) {
+        const isUnknown = district === unknown || tuple.includes(unknown)
+        // An unknown holding records would vanish from every DHIS2 total; only an
+        // exact zero can be left out without changing what DHIS2 shows.
+        if (isUnknown && !(cell.status === 'exact' && cell.value === 0)) {
+          refuse('ambiguous-unknown', 'Records of unknown district or category have no mapped destination.')
+        }
+        if (isUnknown) continue
+        refuse('unmapped-key', 'A release cell has no category option combination.')
+      }
+      const key = keyText([entry.dataElement, pe, orgUnit, combo, aoc])
+      if (seen.has(key)) refuse('colliding-key', 'Two release cells map to one DHIS2 value.')
+      seen.add(key)
+      desired.set(key, stated ? String(cell.value) : null)
+    }
+
+    // Every mapped district and combination the release declares needs its cell:
+    // a missing cell is never read as zero.
     for (const [district, orgUnit] of Object.entries(mapping.orgUnits)) {
       if (!present(grain.orgUnit, district)) continue
-      for (const [tupleKey, combo] of Object.entries(measure.categoryOptionCombos)) {
-        const tuple = grain.categories.length ? tupleKey.split(',') : []
-        if (tuple.some((value, index) => !present(grain.categories[index], value))) continue
-        if (!desired.has(keyText([measure.dataElement, pe, orgUnit, combo, aoc]))) {
+      for (const [tupleKey, combo] of Object.entries(entry.categoryOptionCombos)) {
+        const tuple = categories.length ? tupleKey.split(',') : []
+        if (tuple.some((value, index) => !present(categories[index], value))) continue
+        if (!desired.has(keyText([entry.dataElement, pe, orgUnit, combo, aoc]))) {
           refuse('missing-cell', 'The release lacks a mapped cell.')
         }
       }

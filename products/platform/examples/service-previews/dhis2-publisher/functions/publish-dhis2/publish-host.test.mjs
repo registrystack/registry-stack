@@ -39,9 +39,9 @@ function statisticsContract() {
         properties: { withdrawnAt: { type: 'string' }, reason: { type: 'string' } } },
     },
   }
-  const document = { type: 'object', required: ['dataset', 'periods', 'dimensions', 'cells'], properties: {
-    dataset: { type: 'object' }, periods: { type: 'array', items: { type: 'object' } },
-    dimensions: { type: 'array', items: { type: 'object' } }, cells: { type: 'array', items: { type: 'object' } },
+  const document = { type: 'object', required: ['format', 'dataset', 'periods', 'dimensions', 'tables'], properties: {
+    format: { type: 'string' }, dataset: { type: 'object' }, periods: { type: 'array', items: { type: 'object' } },
+    dimensions: { type: 'array', items: { type: 'object' } }, tables: { type: 'array', items: { type: 'object' } },
     release: { type: 'object' }, disclosure: { type: 'object' },
   } }
   const accessProfile = { in: 'query', name: 'accessProfile', required: false, schema: { type: 'string', maxLength: 128 } }

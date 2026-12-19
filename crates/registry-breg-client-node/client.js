@@ -294,7 +294,7 @@ function wrapAsync(name, jsonIndexes = [], requiredIndexes = []) {
 
 for (const [method, jsonIndexes, requiredIndexes] of [
   ['health'], ['ready'], ['openapi'], ['registryMetadata'], ['registryContract'], ['recordSchema'],
-  ['statisticsLive'], ['statisticsExact'], ['statisticsReleases'], ['statisticsLatestRelease'],
+  ['statisticsLive'], ['statisticsExact'], ['statisticsReleases'], ['statisticsReleaseDefinitions'], ['statisticsLatestRelease'],
   ['statisticsReleaseVersion'], ['statisticsReleaseSeries'], ['statisticsRead', [0], [0]], ['statisticsBatchRead', [0], [0]],
   ['statisticsPublish'], ['statisticsReleaseDryRun'],
   ['statisticsWithdraw'],
@@ -489,4 +489,5 @@ module.exports = {
   BRegIngestionChunk: native.BRegIngestionChunk,
   BRegIngestionPrefixDigest: native.BRegIngestionPrefixDigest,
   encodeIngestionChunk,
+  STATISTICS_TOTAL_TABLE: '_total',
 };

@@ -14,6 +14,8 @@ use crate::{
 
 pub const STATISTICS_JSON_MEDIA_TYPE: &str = "application/json";
 pub const STATISTICS_CSV_MEDIA_TYPE: &str = "text/csv";
+/// The reserved table id carrying the dataset's grand total (no dimensions).
+pub const STATISTICS_TOTAL_TABLE: &str = "_total";
 const MAX_PERIOD_CODE_BYTES: usize = 10;
 // CursorCodec emits base64url without padding over one version byte, a 24-byte
 // nonce, at most 8 KiB of plaintext, and a 16-byte authentication tag.
@@ -81,10 +83,13 @@ pub enum BRegReleaseStatusFilter {
     Final,
 }
 
-/// One statistics document read with an optional cell selection. It is the
-/// item of a batch read as the wire carries it, and is sent alone as the GET
-/// its operation names. `measure` and `dimension` keep only the matching
-/// cells; each list names 1 to 32 entries.
+/// One statistics document read with an optional table and cell selection. It
+/// is the item of a batch read as the wire carries it, and is sent alone as
+/// the GET its operation names. `table` names one published table (use
+/// [`Self::total_table`] for the grand total `_total`), required for CSV reads
+/// and for any `dimension` selection. `measure` and `dimension` keep only the
+/// matching cells; each list names 1 to 32 entries. `definition_digest` reads
+/// releases stored under an earlier definition on release operations only.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BRegStatisticsRead {
@@ -92,6 +97,8 @@ pub struct BRegStatisticsRead {
     pub operation: BRegStatisticsOperation,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,6 +109,8 @@ pub struct BRegStatisticsRead {
     pub period: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub measure: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -117,32 +126,57 @@ impl BRegStatisticsRead {
             dataset: dataset.into(),
             operation,
             access_profile: None,
+            definition_digest: None,
             from: None,
             to: None,
             status: None,
             period: None,
             version: None,
+            table: None,
             measure: Vec::new(),
             dimension: BTreeMap::new(),
         }
+    }
+
+    /// Select one published table by id.
+    #[must_use]
+    pub fn table(mut self, table: impl Into<String>) -> Self {
+        self.table = Some(table.into());
+        self
+    }
+
+    /// Select the dataset's grand-total table (`_total`).
+    #[must_use]
+    pub fn total_table(self) -> Self {
+        self.table(STATISTICS_TOTAL_TABLE)
+    }
+
+    /// Read releases stored under `digest` (`sha256:` and 64 lowercase hex
+    /// digits) instead of the active definition.
+    #[must_use]
+    pub fn definition_digest(mut self, digest: impl Into<String>) -> Self {
+        self.definition_digest = Some(digest.into());
+        self
     }
 
     /// Check every member the operation takes, and refuse one it does not.
     fn validate(&self) -> Result<(), BaseRegistryClientError> {
         use BRegStatisticsOperation as Operation;
         validate_dataset(&self.dataset)?;
-        let (range, status, period, version, range_required) = match self.operation {
-            Operation::ReadLive => (true, false, false, false, false),
-            Operation::ReadExact => (true, false, false, false, true),
-            Operation::ReadReleasedSeries => (true, true, false, false, true),
-            Operation::ReadLatestRelease => (false, true, true, false, false),
-            Operation::ReadReleaseVersion => (false, false, true, true, false),
-        };
+        let (range, status, period, version, range_required, allows_definition_digest) =
+            match self.operation {
+                Operation::ReadLive => (true, false, false, false, false, false),
+                Operation::ReadExact => (true, false, false, false, true, false),
+                Operation::ReadReleasedSeries => (true, true, false, false, true, true),
+                Operation::ReadLatestRelease => (false, true, true, false, false, true),
+                Operation::ReadReleaseVersion => (false, false, true, true, false, true),
+            };
         let shape = (range || (self.from.is_none() && self.to.is_none()))
             && (!range_required || (self.from.is_some() && self.to.is_some()))
             && (status || self.status.is_none())
             && (period == self.period.is_some())
-            && (version == self.version.is_some());
+            && (version == self.version.is_some())
+            && (allows_definition_digest || self.definition_digest.is_none());
         if !shape {
             return Err(invalid(
                 "the statistics read names members its operation does not take",
@@ -155,14 +189,30 @@ impl BRegStatisticsRead {
         if let Some(version) = self.version {
             validate_version(version)?;
         }
+        if let Some(digest) = self.definition_digest.as_deref() {
+            validate_definition_digest(digest)?;
+        }
+        if let Some(table) = self.table.as_deref() {
+            validate_table(table)?;
+        }
         access_profile_query(self.access_profile.as_deref())?;
         validate_selected(&self.measure, true)?;
-        for (field, codes) in &self.dimension {
-            validate_breg_identifier(field, "the statistics dimension identifier is invalid")?;
-            if codes.is_empty() {
-                return Err(invalid("the statistics cell selection is invalid"));
+        if !self.dimension.is_empty() {
+            let Some(table) = self.table.as_deref() else {
+                return Err(invalid("a statistics dimension selection requires a table"));
+            };
+            for (field, codes) in &self.dimension {
+                validate_breg_identifier(field, "the statistics dimension identifier is invalid")?;
+                if !table_contains_dimension(table, field) {
+                    return Err(invalid(
+                        "the statistics dimension does not belong to the selected table",
+                    ));
+                }
+                if codes.is_empty() {
+                    return Err(invalid("the statistics cell selection is invalid"));
+                }
+                validate_selected(codes, false)?;
             }
-            validate_selected(codes, false)?;
         }
         Ok(())
     }
@@ -196,6 +246,12 @@ impl BRegStatisticsRead {
         if self.status == Some(BRegReleaseStatusFilter::Final) {
             pairs.push(("status".to_owned(), "final".to_owned()));
         }
+        if let Some(digest) = &self.definition_digest {
+            pairs.push(("definitionDigest".to_owned(), digest.clone()));
+        }
+        if let Some(table) = &self.table {
+            pairs.push(("table".to_owned(), table.clone()));
+        }
         if !self.measure.is_empty() {
             pairs.push(("measure".to_owned(), self.measure.join(",")));
         }
@@ -223,7 +279,8 @@ struct WithdrawalBody {
 }
 
 impl BaseRegistryClient {
-    /// Read one bounded live statistical document as JSON or CSV.
+    /// Read one bounded live statistical document as JSON. CSV requires a
+    /// table; use [`Self::statistics_read`] with `table` set.
     pub async fn statistics_live(
         &self,
         dataset: &str,
@@ -232,6 +289,7 @@ impl BaseRegistryClient {
         access_profile: Option<&str>,
         format: BRegStatisticsFormat,
     ) -> Result<BRegComplete<BRegRawDocument>, BaseRegistryClientError> {
+        refuse_shorthand_csv(format)?;
         validate_dataset(dataset)?;
         let mut pairs = range_query(from, to)?;
         pairs.extend(access_profile_query(access_profile)?);
@@ -245,7 +303,8 @@ impl BaseRegistryClient {
     }
 
     /// Read one bounded exact statistical document, over a required period
-    /// range, as JSON or CSV.
+    /// range, as JSON. CSV requires a table; use [`Self::statistics_read`]
+    /// with `table` set.
     pub async fn statistics_exact(
         &self,
         dataset: &str,
@@ -254,6 +313,7 @@ impl BaseRegistryClient {
         access_profile: Option<&str>,
         format: BRegStatisticsFormat,
     ) -> Result<BRegComplete<BRegRawDocument>, BaseRegistryClientError> {
+        refuse_shorthand_csv(format)?;
         validate_dataset(dataset)?;
         let mut pairs = range_query(Some(from), Some(to))?;
         pairs.extend(access_profile_query(access_profile)?);
@@ -266,13 +326,17 @@ impl BaseRegistryClient {
         .await
     }
 
-    /// List one caller-chosen page of release version headers.
+    /// List one caller-chosen page of release version headers, optionally
+    /// scoped to an earlier `definition_digest`. Pass the same
+    /// `definition_digest` across continuation pages because the cursor is
+    /// bound to it.
     pub async fn statistics_releases(
         &self,
         dataset: &str,
         limit: Option<u16>,
         cursor: Option<&str>,
         access_profile: Option<&str>,
+        definition_digest: Option<&str>,
     ) -> Result<BRegComplete<BRegRawDocument>, BaseRegistryClientError> {
         validate_dataset(dataset)?;
         let mut pairs = Vec::new();
@@ -286,6 +350,10 @@ impl BaseRegistryClient {
             validate_release_cursor(token)?;
             pairs.push(("cursor".to_owned(), token.to_owned()));
         }
+        if let Some(digest) = definition_digest {
+            validate_definition_digest(digest)?;
+            pairs.push(("definitionDigest".to_owned(), digest.to_owned()));
+        }
         pairs.extend(access_profile_query(access_profile)?);
         self.statistics_get_raw(
             &["v1", "statistics", dataset, "releases"],
@@ -296,7 +364,25 @@ impl BaseRegistryClient {
         .await
     }
 
-    /// Read the latest release, or latest final release, for one period.
+    /// List up to 100 dataset definitions that have stored releases.
+    pub async fn statistics_release_definitions(
+        &self,
+        dataset: &str,
+        access_profile: Option<&str>,
+    ) -> Result<BRegComplete<BRegRawDocument>, BaseRegistryClientError> {
+        validate_dataset(dataset)?;
+        let pairs = access_profile_query(access_profile)?;
+        self.statistics_get_raw(
+            &["v1", "statistics", dataset, "releases:definitions"],
+            &pairs,
+            STATISTICS_JSON_MEDIA_TYPE,
+            false,
+        )
+        .await
+    }
+
+    /// Read the latest release, or latest final release, for one period. CSV
+    /// requires a table; use [`Self::statistics_read`] with `table` set.
     pub async fn statistics_latest_release(
         &self,
         dataset: &str,
@@ -305,6 +391,7 @@ impl BaseRegistryClient {
         access_profile: Option<&str>,
         format: BRegStatisticsFormat,
     ) -> Result<BRegComplete<BRegRawDocument>, BaseRegistryClientError> {
+        refuse_shorthand_csv(format)?;
         validate_dataset(dataset)?;
         validate_period(period)?;
         let mut pairs = Vec::new();
@@ -321,7 +408,8 @@ impl BaseRegistryClient {
         .await
     }
 
-    /// Read one exact immutable release version.
+    /// Read one exact immutable release version. CSV requires a table; use
+    /// [`Self::statistics_read`] with `table` set.
     pub async fn statistics_release_version(
         &self,
         dataset: &str,
@@ -330,6 +418,7 @@ impl BaseRegistryClient {
         access_profile: Option<&str>,
         format: BRegStatisticsFormat,
     ) -> Result<BRegComplete<BRegRawDocument>, BaseRegistryClientError> {
+        refuse_shorthand_csv(format)?;
         validate_dataset(dataset)?;
         validate_period(period)?;
         if version == 0 || version > i64::MAX as u64 {
@@ -354,6 +443,7 @@ impl BaseRegistryClient {
     }
 
     /// Read the latest selected release for each period in a bounded range.
+    /// CSV requires a table; use [`Self::statistics_read`] with `table` set.
     pub async fn statistics_release_series(
         &self,
         dataset: &str,
@@ -363,6 +453,7 @@ impl BaseRegistryClient {
         access_profile: Option<&str>,
         format: BRegStatisticsFormat,
     ) -> Result<BRegComplete<BRegRawDocument>, BaseRegistryClientError> {
+        refuse_shorthand_csv(format)?;
         validate_dataset(dataset)?;
         let mut pairs = range_query(Some(from), Some(to))?;
         if selection == BRegReleaseSelection::Final {
@@ -378,15 +469,18 @@ impl BaseRegistryClient {
         .await
     }
 
-    /// Read one statistics document, keeping only the cells `read` selects,
-    /// as the GET its operation names. The document echoes the normalised
-    /// selection as `selection`.
+    /// Read one statistics document, keeping only the table and cells `read`
+    /// selects, as the GET its operation names. CSV requires `read.table`. The
+    /// document echoes the normalised selection as `selection`.
     pub async fn statistics_read(
         &self,
         read: &BRegStatisticsRead,
         format: BRegStatisticsFormat,
     ) -> Result<BRegComplete<BRegRawDocument>, BaseRegistryClientError> {
         read.validate()?;
+        if format == BRegStatisticsFormat::Csv && read.table.is_none() {
+            return Err(invalid("a CSV statistics read requires a table"));
+        }
         let pairs = read.query()?;
         let segments = read.segments();
         let segments = segments.iter().map(String::as_str).collect::<Vec<_>>();
@@ -534,10 +628,53 @@ fn validate_version(version: u64) -> Result<(), BaseRegistryClientError> {
     Ok(())
 }
 
+fn refuse_shorthand_csv(format: BRegStatisticsFormat) -> Result<(), BaseRegistryClientError> {
+    if format == BRegStatisticsFormat::Csv {
+        return Err(invalid(
+            "CSV statistics reads require a table; use statistics_read with a table",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_definition_digest(digest: &str) -> Result<(), BaseRegistryClientError> {
+    let valid = digest.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    });
+    if !valid {
+        return Err(invalid("the statistics definition digest is invalid"));
+    }
+    Ok(())
+}
+
+fn validate_table(table: &str) -> Result<(), BaseRegistryClientError> {
+    if table == STATISTICS_TOTAL_TABLE {
+        return Ok(());
+    }
+    let parts: Vec<&str> = table.split('.').collect();
+    let distinct: std::collections::BTreeSet<&str> = parts.iter().copied().collect();
+    let valid = !parts.is_empty()
+        && distinct.len() == parts.len()
+        && parts
+            .iter()
+            .all(|part| crate::client::valid_breg_identifier(part));
+    if !valid {
+        return Err(invalid("the statistics table identifier is invalid"));
+    }
+    Ok(())
+}
+
+fn table_contains_dimension(table: &str, field: &str) -> bool {
+    table != STATISTICS_TOTAL_TABLE && table.split('.').any(|segment| segment == field)
+}
+
 /// A `measure` list names identifiers; a `dimension.{field}` list names codes,
 /// which the server checks against the declared domain. Neither may repeat an
 /// entry or carry the comma the query uses to join them; an empty `measure`
-/// list selects no measure.
+/// list selects no measure. `_T` is not a selectable code.
 fn validate_selected(entries: &[String], identifiers: bool) -> Result<(), BaseRegistryClientError> {
     let distinct = entries.iter().collect::<std::collections::BTreeSet<_>>();
     let valid = entries.len() <= MAX_STATISTICS_SELECTED_CODES
@@ -547,6 +684,7 @@ fn validate_selected(entries: &[String], identifiers: bool) -> Result<(), BaseRe
                 crate::client::valid_breg_identifier(entry)
             } else {
                 !entry.is_empty()
+                    && entry != "_T"
                     && entry.len() <= MAX_SELECTED_CODE_BYTES
                     && !entry.contains(',')
                     && !entry.chars().any(char::is_control)

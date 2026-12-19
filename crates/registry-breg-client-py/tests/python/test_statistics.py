@@ -11,10 +11,15 @@ from bootstrap import ensure_built
 
 ensure_built()
 
-from registry_breg_client import BaseRegistryClient, BaseRegistryClientError  # noqa: E402
+from registry_breg_client import (  # noqa: E402
+    STATISTICS_TOTAL_TABLE,
+    BaseRegistryClient,
+    BaseRegistryClientError,
+)
 
 TRACEPARENT = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
 TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736"
+DEFINITION_DIGEST = "sha256:" + "b" * 64
 
 
 def problem(code: str, status: int, detail: str, **extension: str) -> bytes:
@@ -66,6 +71,10 @@ class StatisticsTests(unittest.TestCase):
                     ("/statistics/missing:live", 404, "resource.not-found", "The requested resource was not found.", {}),
                     ("/statistics/missing:exact", 404, "resource.not-found", "The requested resource was not found.", {}),
                     ("/statistics/release-refused/", 422, "statistical-dataset.release-refused", "The statistical dataset release operation is not eligible.", {"refusalCode": "period-not-ended"}),
+                    ("/statistics/code-removed-from-list/", 422, "statistical-dataset.release-refused", "The statistical dataset release operation is not eligible.", {"refusalCode": "code-removed-from-list"}),
+                    ("/statistics/period-served-by-earlier-series/", 422, "statistical-dataset.release-refused", "The statistical dataset release operation is not eligible.", {"refusalCode": "period-served-by-earlier-series"}),
+                    ("/statistics/code-outside-period-list/", 422, "statistical-dataset.release-refused", "The statistical dataset release operation is not eligible.", {"refusalCode": "code-outside-period-list"}),
+                    ("/statistics/table-not-published", 404, "statistics.table-not-published", "The statistical dataset does not publish this table.", {}),
                     ("/statistics/version-conflict/", 409, "statistical-dataset.version-conflict", "The statistical dataset computation was superseded or its package changed.", {}),
                     ("/statistics/version-withdrawn/", 410, "statistical-dataset.version-withdrawn", "The statistical dataset version was withdrawn.", {"reasonCode": "source-data-error"}),
                     ("/statistics/dataset-disclosure-canary:live", 500, "statistical-dataset.domain-violation", "A statistical dataset contains a code outside its declared domain.", {"fieldPath": "statisticalDatasets[id=dataset-disclosure-canary].dimensions[id=category]"}),
@@ -82,11 +91,31 @@ class StatisticsTests(unittest.TestCase):
                     self.end_headers()
                     self.wfile.write(body)
                     return
-                body = (
-                    b"period,periodStart,periodEnd,measure,value,status\r\n"
-                    if self.headers.get("accept") == "text/csv"
-                    else b'{"ok":true}'
-                )
+                if self.headers.get("accept") == "text/csv":
+                    body = b"period,periodStart,periodEnd,measure,value,status\r\n"
+                elif "/releases:definitions" in self.path:
+                    body = json.dumps({
+                        "definitions": [{
+                            "definitionDigest": DEFINITION_DIGEST,
+                            "active": True,
+                            "firstPeriod": "2025-01",
+                            "lastPeriod": "2025-02",
+                            "releases": 2,
+                            "withdrawn": 0,
+                        }]
+                    }).encode()
+                elif "table=_total" in self.path:
+                    body = json.dumps({
+                        "format": "id.registrystack.org/formats/breg/statistics/v2",
+                        "tables": [{"id": "_total", "dimensions": [], "cells": []}],
+                    }).encode()
+                elif "table=region" in self.path:
+                    body = json.dumps({
+                        "format": "id.registrystack.org/formats/breg/statistics/v2",
+                        "tables": [{"id": "region", "dimensions": ["region"], "cells": []}],
+                    }).encode()
+                else:
+                    body = b'{"ok":true}'
                 self.send_response(201 if publish else 200)
                 self.send_header(
                     "content-type",
@@ -101,8 +130,13 @@ class StatisticsTests(unittest.TestCase):
                 if "/vary-missing" not in self.path:
                     vary = "accept" if "/vary-wrong" in self.path else "authorization, accept"
                     self.send_header("vary", vary)
+                is_list_or_defs = (
+                    "/releases?" in self.path
+                    or self.path.endswith("/releases")
+                    or "/releases:definitions" in self.path
+                )
                 if "/digest-missing/" not in self.path and (
-                    self.command == "POST" or "/releases?" not in self.path
+                    self.command == "POST" or not is_list_or_defs
                 ):
                     represented_body = b'{"wrong":true}' if "/digest-mismatch/" in self.path else body
                     digest = base64.b64encode(hashlib.sha256(represented_body).digest()).decode()
@@ -130,18 +164,22 @@ class StatisticsTests(unittest.TestCase):
     def test_statistical_dataset_metadata(self) -> None:
         self.assertIsNone(self.client.registry_contract("reader").statistical_datasets)
         datasets = [{
-            "id": "company-counts", "unit": "company", "periodKind": "flow",
+            "id": "company-counts", "unitType": "company", "periodKind": "flow",
             "granularity": "month", "firstPeriod": "2025-01",
             "dimensions": [{
                 "field": "category", "vocabulary": "company-category",
-                "codes": ["Registered", "_U", "_T"],
+                "codes": ["Registered", "_U"],
             }],
+            "disclosure": {
+                "method": "minimum-count-and-rounding",
+                "contributor": {"type": "each-record"},
+            },
             "display": {"description": "Registered companies"},
             "measures": [{"id": "companies", "type": "count", "display": {"label": "Companies"}}],
             "definitionDigest": self.metadata_document["revision"],
             "operations": [
-                "list-releases", "read-latest-release", "read-release-version",
-                "read-released-series",
+                "list-releases", "list-release-definitions", "read-latest-release",
+                "read-release-version", "read-released-series",
             ],
         }]
         self.metadata_document["statisticalDatasets"] = datasets
@@ -188,22 +226,34 @@ class StatisticsTests(unittest.TestCase):
     def test_all_statistics_methods(self) -> None:
         live = self.client.statistics_live(
             "enrolments", from_period="2025-01", to_period="2025-02",
-            access_profile="analyst", format="csv"
+            access_profile="analyst", format="json"
         )
-        self.assertEqual(live["media_type"], "text/csv; charset=utf-8")
+        self.assertEqual(live["media_type"], "application/json")
         self.assertTrue(live["repr_digest"].startswith("sha-256=:"))
         self.client.statistics_live("enrolments", from_period="2025-01")
         self.client.statistics_live("enrolments", to_period="2025-02")
         exact = self.client.statistics_exact(
-            "enrolments", "2025-01", "2025-02", access_profile="analyst", format="csv"
+            "enrolments", "2025-01", "2025-02", access_profile="analyst", format="json"
         )
-        self.assertEqual(exact["media_type"], "text/csv; charset=utf-8")
+        self.assertEqual(exact["media_type"], "application/json")
         self.assertTrue(exact["repr_digest"].startswith("sha-256=:"))
         self.client.statistics_exact("enrolments", "2025-01", "2025-02")
         tenant = BaseRegistryClient(f"http://127.0.0.1:{self.server.server_port}/tenant")
-        tenant.statistics_releases("enrolments", limit=10, cursor="opaque +/=", access_profile="reader")
+        tenant.statistics_releases(
+            "enrolments",
+            limit=10,
+            cursor="opaque +/=",
+            access_profile="reader",
+            definition_digest=DEFINITION_DIGEST,
+        )
+        definitions = tenant.statistics_release_definitions("enrolments", access_profile="reader")
+        self.assertIsNone(definitions["repr_digest"])
+        self.assertEqual(
+            json.loads(definitions["body"])["definitions"][0]["definitionDigest"],
+            DEFINITION_DIGEST,
+        )
         self.client.statistics_latest_release("enrolments", "2025-01", "final", access_profile="reader")
-        self.client.statistics_release_version("enrolments", "2025-01", 7, access_profile="reader", format="csv")
+        self.client.statistics_release_version("enrolments", "2025-01", 7, access_profile="reader", format="json")
         self.client.statistics_release_series("enrolments", "2025-01", "2025-02", "any", access_profile="reader")
         publish = self.client.statistics_publish(
             "enrolments", "2025-01", "final", "publisher", "caller-owned-key"
@@ -217,24 +267,32 @@ class StatisticsTests(unittest.TestCase):
         self.assertEqual(self.requests[1][1], "/v1/statistics/enrolments:live?from=2025-01")
         self.assertEqual(self.requests[2][1], "/v1/statistics/enrolments:live?to=2025-02")
         self.assertEqual(self.requests[3][1], "/v1/statistics/enrolments:exact?from=2025-01&to=2025-02&accessProfile=analyst")
-        self.assertEqual(self.requests[3][2], "text/csv")
+        self.assertEqual(self.requests[3][2], "application/json")
         self.assertEqual(self.requests[4][1], "/v1/statistics/enrolments:exact?from=2025-01&to=2025-02")
         self.assertEqual(self.requests[4][2], "application/json")
-        self.assertEqual(self.requests[5][1], "/tenant/v1/statistics/enrolments/releases?limit=10&cursor=opaque%20%2B%2F%3D&accessProfile=reader")
-        self.assertEqual(json.loads(self.requests[9][4]), {"status": "final"})
-        self.assertEqual(self.requests[9][3], "caller-owned-key")
-        self.assertEqual(json.loads(self.requests[10][4]), {"reason": "disclosure-risk"})
+        encoded_digest = DEFINITION_DIGEST.replace(":", "%3A")
+        self.assertEqual(
+            self.requests[5][1],
+            f"/tenant/v1/statistics/enrolments/releases?limit=10&cursor=opaque%20%2B%2F%3D&definitionDigest={encoded_digest}&accessProfile=reader",
+        )
+        self.assertEqual(
+            self.requests[6][1],
+            "/tenant/v1/statistics/enrolments/releases:definitions?accessProfile=reader",
+        )
+        self.assertEqual(json.loads(self.requests[10][4]), {"status": "final"})
+        self.assertEqual(self.requests[10][3], "caller-owned-key")
+        self.assertEqual(json.loads(self.requests[11][4]), {"reason": "disclosure-risk"})
         dry_run = self.client.statistics_release_dry_run(
             "enrolments", "2025-01", "provisional", "publisher"
         )
         self.assertEqual(dry_run["media_type"], "application/json")
-        self.assertEqual(self.requests[11][0], "POST")
+        self.assertEqual(self.requests[12][0], "POST")
         self.assertEqual(
-            self.requests[11][1],
+            self.requests[12][1],
             "/v1/statistics/enrolments/releases/2025-01/versions:dry-run?accessProfile=publisher",
         )
-        self.assertEqual(json.loads(self.requests[11][4]), {"status": "provisional"})
-        self.assertIsNone(self.requests[11][3])
+        self.assertEqual(json.loads(self.requests[12][4]), {"status": "provisional"})
+        self.assertIsNone(self.requests[12][3])
         count = len(self.requests)
         with self.assertRaises(BaseRegistryClientError):
             self.client.statistics_release_version("enrolments", "2025-01", 0)
@@ -245,6 +303,18 @@ class StatisticsTests(unittest.TestCase):
         ):
             with self.assertRaises(BaseRegistryClientError):
                 self.client.statistics_exact(*bad)
+        for shorthand_csv in (
+            lambda: self.client.statistics_live("enrolments", format="csv"),
+            lambda: self.client.statistics_exact("enrolments", "2025-01", "2025-02", format="csv"),
+            lambda: self.client.statistics_latest_release("enrolments", "2025-01", "any", format="csv"),
+            lambda: self.client.statistics_release_version("enrolments", "2025-01", 1, format="csv"),
+            lambda: self.client.statistics_release_series("enrolments", "2025-01", "2025-02", "any", format="csv"),
+            lambda: self.client.statistics_releases("enrolments", definition_digest="sha256:bad"),
+            lambda: self.client.statistics_release_definitions("Bad Dataset"),
+        ):
+            with self.assertRaises(BaseRegistryClientError) as invalid_call:
+                shorthand_csv()
+            self.assertEqual(invalid_call.exception.kind, "invalid-request")
         with self.assertRaises(TypeError):
             self.client.statistics_exact("enrolments", "2025-01")
         self.assertEqual(len(self.requests), count)
@@ -283,9 +353,13 @@ class StatisticsTests(unittest.TestCase):
 
         for invalid_cache_read in (
             lambda: self.client.statistics_live("cache-control-missing"),
-            lambda: self.client.statistics_live("vary-wrong", format="csv"),
+            lambda: self.client.statistics_read(
+                {"dataset": "vary-wrong", "operation": "read-live", "table": STATISTICS_TOTAL_TABLE},
+                format="csv",
+            ),
             lambda: self.client.statistics_releases("vary-missing", limit=10),
             lambda: self.client.statistics_releases("cache-control-wrong", limit=10),
+            lambda: self.client.statistics_release_definitions("cache-control-missing"),
         ):
             with self.assertRaises(BaseRegistryClientError) as cache_error:
                 invalid_cache_read()
@@ -360,6 +434,28 @@ class StatisticsTests(unittest.TestCase):
         )
         self.assertEqual(dry_run_refused.exception.refusal_code, "period-not-ended")
 
+        for code in (
+            "code-removed-from-list",
+            "period-served-by-earlier-series",
+            "code-outside-period-list",
+        ):
+            with self.assertRaises(BaseRegistryClientError) as extra_refused:
+                self.client.statistics_publish(code, "2025-01", "final", "publisher", f"key-{code}")
+            self.assertEqual(extra_refused.exception.code, "statistical-dataset.release-refused")
+            self.assertEqual(extra_refused.exception.refusal_code, code)
+            with self.assertRaises(BaseRegistryClientError) as extra_dry_run:
+                self.client.statistics_release_dry_run(code, "2025-01", "final", "publisher")
+            self.assertEqual(extra_dry_run.exception.code, "statistical-dataset.release-refused")
+            self.assertEqual(extra_dry_run.exception.refusal_code, code)
+
+        with self.assertRaises(BaseRegistryClientError) as not_published:
+            self.client.statistics_read(
+                {"dataset": "table-not-published", "operation": "read-live", "table": "missing-dim"}
+            )
+        self.assertEqual(not_published.exception.kind, "problem")
+        self.assertEqual(not_published.exception.status, 404)
+        self.assertEqual(not_published.exception.code, "statistics.table-not-published")
+
         with self.assertRaises(BaseRegistryClientError) as conflict:
             self.client.statistics_publish("version-conflict", "2025-01", "final", "publisher", "conflict-key")
         self.assertEqual(conflict.exception.code, "statistical-dataset.version-conflict")
@@ -384,38 +480,65 @@ class StatisticsTests(unittest.TestCase):
         raw = self.client.statistics_read(
             {
                 "dataset": "enrolments", "operation": "read-live", "from": "2025-01",
-                "accessProfile": "analyst", "measure": ["count"],
-                "dimension": {"region": ["north", "_T"]},
+                "accessProfile": "analyst", "table": "region", "measure": ["count"],
+                "dimension": {"region": ["north", "_U"]},
             },
             format="csv",
         )
         self.assertTrue(raw["repr_digest"].startswith("sha-256=:"))
         self.assertEqual(
             self.requests[0][1],
-            "/v1/statistics/enrolments:live?from=2025-01&measure=count&dimension.region=north%2C_T&accessProfile=analyst",
+            "/v1/statistics/enrolments:live?from=2025-01&table=region&measure=count&dimension.region=north%2C_U&accessProfile=analyst",
         )
         self.assertEqual(self.requests[0][2], "text/csv")
         self.client.statistics_batch_read([
-            {"dataset": "enrolments", "operation": "read-release-version", "period": "2025-01", "version": 2},
-            {"dataset": "arrivals", "operation": "read-live"},
+            {
+                "dataset": "enrolments", "operation": "read-release-version",
+                "definitionDigest": DEFINITION_DIGEST, "period": "2025-01", "version": 2,
+                "table": "region",
+            },
+            {"dataset": "arrivals", "operation": "read-live", "table": STATISTICS_TOTAL_TABLE},
         ])
         method, path, _, key, body = self.requests[1]
         self.assertEqual((method, path, key), ("POST", "/v1/statistics:batch-read", None))
         self.assertEqual(json.loads(body), {"reads": [
-            {"dataset": "enrolments", "operation": "read-release-version", "period": "2025-01", "version": 2},
-            {"dataset": "arrivals", "operation": "read-live"},
+            {
+                "dataset": "enrolments", "operation": "read-release-version",
+                "definitionDigest": DEFINITION_DIGEST, "period": "2025-01", "version": 2,
+                "table": "region",
+            },
+            {"dataset": "arrivals", "operation": "read-live", "table": "_total"},
         ]})
         count = len(self.requests)
         for bad in (
             lambda: self.client.statistics_read({"dataset": "enrolments", "operation": "read-live", "period": "2025-01"}),
             lambda: self.client.statistics_read({"dataset": "enrolments", "operation": "read-everything"}),
-            lambda: self.client.statistics_read({"dataset": "enrolments", "operation": "read-live", "dimension": {"region": ["a,b"]}}),
+            lambda: self.client.statistics_read({"dataset": "enrolments", "operation": "read-live", "table": "region", "dimension": {"region": ["a,b"]}}),
+            lambda: self.client.statistics_read({"dataset": "enrolments", "operation": "read-live", "dimension": {"region": ["north"]}}),
+            lambda: self.client.statistics_read({"dataset": "enrolments", "operation": "read-live", "table": STATISTICS_TOTAL_TABLE, "dimension": {"region": ["north"]}}),
+            lambda: self.client.statistics_read({"dataset": "enrolments", "operation": "read-live", "table": "region", "dimension": {"region": ["_T"]}}),
+            lambda: self.client.statistics_read({"dataset": "enrolments", "operation": "read-live"}, format="csv"),
+            lambda: self.client.statistics_read({"dataset": "enrolments", "operation": "read-live", "definitionDigest": DEFINITION_DIGEST}),
             lambda: self.client.statistics_batch_read([]),
             lambda: self.client.statistics_batch_read([{"dataset": "enrolments", "operation": "read-live"}] * 11),
         ):
             with self.assertRaises(BaseRegistryClientError):
                 bad()
         self.assertEqual(len(self.requests), count)
+
+    def test_statistics_read_one_table_and_total_table(self) -> None:
+        by_region = self.client.statistics_read(
+            {"dataset": "enrolments", "operation": "read-latest-release", "period": "2025-01", "table": "region"}
+        )
+        grand_total = self.client.statistics_read(
+            {"dataset": "enrolments", "operation": "read-latest-release", "period": "2025-01", "table": STATISTICS_TOTAL_TABLE},
+            format="csv",
+        )
+        self.assertEqual(self.requests[0][1], "/v1/statistics/enrolments/releases/2025-01?table=region")
+        self.assertEqual(json.loads(by_region["body"])["tables"][0]["id"], "region")
+        self.assertEqual(self.requests[1][1], "/v1/statistics/enrolments/releases/2025-01?table=_total")
+        self.assertEqual(self.requests[1][2], "text/csv")
+        self.assertEqual(grand_total["media_type"], "text/csv; charset=utf-8")
 
 
 if __name__ == "__main__":

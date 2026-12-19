@@ -12,7 +12,7 @@ use registry_breg_client::{
     BRegIdempotencyKey, BRegProblemCode, BRegProblemFieldPath, BRegProtocolFailure,
     BRegReleaseSelection, BRegReleaseStatus, BRegReleaseStatusFilter, BRegStatisticsFormat,
     BRegStatisticsOperation, BRegStatisticsRead, BRegWithdrawalReason, BaseRegistryClient,
-    BaseRegistryClientConfig, BaseRegistryClientError, StaticToken,
+    BaseRegistryClientConfig, BaseRegistryClientError, StaticToken, STATISTICS_TOTAL_TABLE,
 };
 use registry_platform_httputil::client::{BearerToken, TokenError, TokenProvider};
 use serde_json::json;
@@ -22,10 +22,13 @@ use url::Url;
 
 const TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 const TRACE_ID: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
+const DEFINITION_DIGEST: &str =
+    "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 // The client returns statistical documents as the server's exact bytes. These
-// fixtures carry the served shape: a `measures` list on the dataset and a
-// `measure` member on every cell, and a `measure` column in CSV.
-const STATISTICS_JSON: &[u8] = br#"{"dataset":{"id":"enrolments","unit":"person","measures":[{"id":"count","type":"count"},{"id":"headcount","type":"count"}],"periodKind":"stock","granularity":"month","population":"People enrolled.","definitionDigest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"},"cells":[{"period":"2025-01","dimensions":{},"measure":"count","value":5,"status":"rounded"},{"period":"2025-01","dimensions":{},"measure":"headcount","value":null,"status":"suppressed"}]}"#;
+// fixtures carry the served v2 shape: `format`, `unitType`, `tables`, a
+// `measures` list on the dataset, a `measure` member on every cell, and a
+// `measure` column in single-table CSV.
+const STATISTICS_JSON: &[u8] = br#"{"format":"id.registrystack.org/formats/breg/statistics/v2","dataset":{"id":"enrolments","unitType":"person","measures":[{"id":"count","type":"count"},{"id":"headcount","type":"count"}],"periodKind":"stock","granularity":"month","population":"People enrolled.","definitionDigest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"},"periods":[{"code":"2025-01","start":"2025-01-01","end":"2025-02-01","referenceDate":"2025-01-31","ended":true}],"dimensions":[],"tables":[{"id":"_total","dimensions":[],"cells":[{"period":"2025-01","dimensions":{},"measure":"count","value":5,"status":"rounded"},{"period":"2025-01","dimensions":{},"measure":"headcount","value":null,"status":"suppressed"}]}],"disclosure":{"method":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,"roundingRule":"nearest-multiple-halves-up","totals":"rounded-independently","contributor":{"type":"each-record"}}}"#;
 const STATISTICS_CSV: &[u8] = b"period,periodStart,periodEnd,measure,value,status\r\n2025-01,2025-01-01,2025-02-01,count,5,rounded\r\n2025-01,2025-01-01,2025-02-01,headcount,,suppressed\r\n";
 const MAX_SERVER_ISSUED_CURSOR_BYTES: usize = ((1_usize + 24 + 8 * 1024 + 16) * 4).div_ceil(3);
 
@@ -79,6 +82,23 @@ async fn handler(
                 BRegProblemCode::StatisticalDatasetReleaseRefused,
                 Some(("refusalCode", "negative-value")),
             ))
+        } else if uri.contains("/statistics/code-removed-from-list/") {
+            Some((
+                BRegProblemCode::StatisticalDatasetReleaseRefused,
+                Some(("refusalCode", "code-removed-from-list")),
+            ))
+        } else if uri.contains("/statistics/period-served-by-earlier-series/") {
+            Some((
+                BRegProblemCode::StatisticalDatasetReleaseRefused,
+                Some(("refusalCode", "period-served-by-earlier-series")),
+            ))
+        } else if uri.contains("/statistics/code-outside-period-list/") {
+            Some((
+                BRegProblemCode::StatisticalDatasetReleaseRefused,
+                Some(("refusalCode", "code-outside-period-list")),
+            ))
+        } else if uri.contains("/statistics/table-not-published") {
+            Some((BRegProblemCode::StatisticsTableNotPublished, None))
         } else if uri.contains("/statistics/invalid-refusal/") {
             Some((
                 BRegProblemCode::StatisticalDatasetReleaseRefused,
@@ -148,6 +168,8 @@ async fn handler(
     let publish = method == "POST" && uri.ends_with("/versions?accessProfile=publisher");
     let release_list =
         method == "GET" && (uri.ends_with("/releases") || uri.contains("/releases?"));
+    let release_definitions = method == "GET"
+        && (uri.ends_with("/releases:definitions") || uri.contains("/releases:definitions?"));
     let response_body = if release_list {
         serde_json::to_vec(&json!({
             "items": [],
@@ -156,6 +178,18 @@ async fn handler(
                 "nextCursor": (!uri.contains("cursor="))
                     .then(|| "A".repeat(MAX_SERVER_ISSUED_CURSOR_BYTES)),
             }
+        }))
+        .unwrap()
+    } else if release_definitions {
+        serde_json::to_vec(&json!({
+            "definitions": [{
+                "definitionDigest": DEFINITION_DIGEST,
+                "active": true,
+                "firstPeriod": "2025-01",
+                "lastPeriod": "2025-03",
+                "releases": 3,
+                "withdrawn": 0
+            }]
         }))
         .unwrap()
     } else if accept == "text/csv" {
@@ -200,7 +234,7 @@ async fn handler(
             },
         );
     }
-    if !release_list && !uri.contains("missing-digest") {
+    if !release_list && !release_definitions && !uri.contains("missing-digest") {
         let digest_body = if uri.contains("bad-digest") {
             b"different bytes".as_slice()
         } else {
@@ -232,7 +266,7 @@ async fn statistics_releases_accepts_the_complete_server_cursor_envelope() {
     let dataset = "d".repeat(64);
     let profile = "p".repeat(64);
     let page = client
-        .statistics_releases(&dataset, Some(1), None, Some(&profile))
+        .statistics_releases(&dataset, Some(1), None, Some(&profile), None)
         .await
         .unwrap();
     let document: serde_json::Value = serde_json::from_slice(page.value.as_bytes()).unwrap();
@@ -240,7 +274,7 @@ async fn statistics_releases_accepts_the_complete_server_cursor_envelope() {
     assert_eq!(cursor.len(), MAX_SERVER_ISSUED_CURSOR_BYTES);
 
     client
-        .statistics_releases(&dataset, Some(1), Some(cursor), Some(&profile))
+        .statistics_releases(&dataset, Some(1), Some(cursor), Some(&profile), None)
         .await
         .unwrap();
     let requests_before_refusal = captured.lock().unwrap().len();
@@ -250,6 +284,7 @@ async fn statistics_releases_accepts_the_complete_server_cursor_envelope() {
             Some(1),
             Some(&"A".repeat(MAX_SERVER_ISSUED_CURSOR_BYTES + 1)),
             Some(&profile),
+            None,
         )
         .await
         .is_err());
@@ -302,7 +337,7 @@ async fn statistics_reads_map_every_route_query_and_media_type() {
             Some("2025-01"),
             Some("2025-03"),
             Some("analyst"),
-            BRegStatisticsFormat::Csv,
+            BRegStatisticsFormat::Json,
         )
         .await
         .unwrap();
@@ -312,7 +347,12 @@ async fn statistics_reads_map_every_route_query_and_media_type() {
             Some(25),
             Some("opaque cursor"),
             Some("reader"),
+            Some(DEFINITION_DIGEST),
         )
+        .await
+        .unwrap();
+    let definitions = client
+        .statistics_release_definitions("enrolments", Some("reader"))
         .await
         .unwrap();
     client
@@ -331,7 +371,7 @@ async fn statistics_reads_map_every_route_query_and_media_type() {
             "2025-01",
             i64::MAX as u64,
             Some("reader"),
-            BRegStatisticsFormat::Csv,
+            BRegStatisticsFormat::Json,
         )
         .await
         .unwrap();
@@ -353,25 +393,40 @@ async fn statistics_reads_map_every_route_query_and_media_type() {
         requests[0].uri,
         "/tenant/v1/statistics/enrolments:live?from=2025-01&to=2025-03&accessProfile=analyst"
     );
-    assert_eq!(requests[0].accept, "text/csv");
-    assert_eq!(live.value.media_type(), "text/csv; charset=utf-8");
+    assert_eq!(requests[0].accept, "application/json");
+    assert_eq!(live.value.media_type(), "application/json");
     assert!(live.value.representation_digest().is_some());
-    assert_eq!(requests[1].uri, "/tenant/v1/statistics/enrolments/releases?limit=25&cursor=opaque%20cursor&accessProfile=reader");
+    assert_eq!(
+        requests[1].uri,
+        format!(
+            "/tenant/v1/statistics/enrolments/releases?limit=25&cursor=opaque%20cursor&definitionDigest={}&accessProfile=reader",
+            DEFINITION_DIGEST.replace(':', "%3A")
+        )
+    );
     assert_eq!(
         requests[2].uri,
+        "/tenant/v1/statistics/enrolments/releases:definitions?accessProfile=reader"
+    );
+    assert_eq!(definitions.value.media_type(), "application/json");
+    assert!(definitions.value.representation_digest().is_none());
+    assert_eq!(
+        requests[3].uri,
         "/tenant/v1/statistics/enrolments/releases/2025-01?status=final&accessProfile=reader"
     );
     assert_eq!(
-        requests[3].uri,
+        requests[4].uri,
         format!(
             "/tenant/v1/statistics/enrolments/releases/2025-01/versions/{}?accessProfile=reader",
             i64::MAX
         )
     );
-    assert_eq!(requests[3].accept, "text/csv");
-    assert_eq!(version.value.media_type(), "text/csv; charset=utf-8");
+    assert_eq!(requests[4].accept, "application/json");
+    assert_eq!(version.value.media_type(), "application/json");
     assert!(version.value.representation_digest().is_some());
-    assert_eq!(requests[4].uri, "/tenant/v1/statistics/enrolments/releases:series?from=2025-01&to=2025-03&accessProfile=reader");
+    assert_eq!(
+        requests[5].uri,
+        "/tenant/v1/statistics/enrolments/releases:series?from=2025-01&to=2025-03&accessProfile=reader"
+    );
 }
 
 #[tokio::test]
@@ -383,13 +438,24 @@ async fn statistics_documents_are_returned_as_the_exact_served_bytes() {
         .unwrap();
     assert_eq!(json.value.as_bytes(), STATISTICS_JSON);
     let document: serde_json::Value = serde_json::from_slice(json.value.as_bytes()).unwrap();
+    assert_eq!(
+        document["format"],
+        "id.registrystack.org/formats/breg/statistics/v2"
+    );
+    assert_eq!(document["dataset"]["unitType"], "person");
+    assert!(document["dataset"].get("unit").is_none());
     assert!(document["dataset"].get("measure").is_none());
     assert_eq!(document["dataset"]["measures"].as_array().unwrap().len(), 2);
-    let cells = document["cells"].as_array().unwrap();
+    let tables = document["tables"].as_array().unwrap();
+    assert_eq!(tables[0]["id"], "_total");
+    let cells = tables[0]["cells"].as_array().unwrap();
     assert_eq!(cells[0]["measure"], "count");
     assert_eq!(cells[1]["measure"], "headcount");
     let csv = client
-        .statistics_live("enrolments", None, None, None, BRegStatisticsFormat::Csv)
+        .statistics_read(
+            &BRegStatisticsRead::new("enrolments", BRegStatisticsOperation::ReadLive).total_table(),
+            BRegStatisticsFormat::Csv,
+        )
         .await
         .unwrap();
     assert_eq!(csv.value.as_bytes(), STATISTICS_CSV);
@@ -409,14 +475,13 @@ async fn statistics_exact_maps_route_both_periods_profile_and_media_type() {
         .await
         .unwrap();
     assert_eq!(json.value.as_bytes(), STATISTICS_JSON);
+    let mut exact_csv =
+        BRegStatisticsRead::new("enrolments", BRegStatisticsOperation::ReadExact).total_table();
+    exact_csv.from = Some("2025-01".to_owned());
+    exact_csv.to = Some("2025-03".to_owned());
+    exact_csv.access_profile = Some("analyst".to_owned());
     let csv = client
-        .statistics_exact(
-            "enrolments",
-            "2025-01",
-            "2025-03",
-            Some("analyst"),
-            BRegStatisticsFormat::Csv,
-        )
+        .statistics_read(&exact_csv, BRegStatisticsFormat::Csv)
         .await
         .unwrap();
     assert_eq!(csv.value.as_bytes(), STATISTICS_CSV);
@@ -430,7 +495,7 @@ async fn statistics_exact_maps_route_both_periods_profile_and_media_type() {
     assert_eq!(requests[0].accept, "application/json");
     assert_eq!(
         requests[1].uri,
-        "/tenant/v1/statistics/enrolments:exact?from=2025-01&to=2025-03&accessProfile=analyst"
+        "/tenant/v1/statistics/enrolments:exact?from=2025-01&to=2025-03&table=_total&accessProfile=analyst"
     );
     assert_eq!(requests[1].accept, "text/csv");
 }
@@ -707,7 +772,10 @@ async fn statistics_refuses_missing_repeated_or_mismatched_representation_digest
     // The ordinary fixture proves the accepted digest and exact CSV media type.
     let (client, _) = client().await;
     let accepted = client
-        .statistics_live("enrolments", None, None, None, BRegStatisticsFormat::Csv)
+        .statistics_read(
+            &BRegStatisticsRead::new("enrolments", BRegStatisticsOperation::ReadLive).total_table(),
+            BRegStatisticsFormat::Csv,
+        )
         .await
         .unwrap();
     assert_eq!(accepted.value.media_type(), "text/csv; charset=utf-8");
@@ -749,15 +817,23 @@ async fn statistics_reads_require_the_exact_private_cache_policy() {
             .await
             .unwrap_err(),
         client
-            .statistics_live("vary-wrong", None, None, None, BRegStatisticsFormat::Csv)
+            .statistics_read(
+                &BRegStatisticsRead::new("vary-wrong", BRegStatisticsOperation::ReadLive)
+                    .total_table(),
+                BRegStatisticsFormat::Csv,
+            )
             .await
             .unwrap_err(),
         client
-            .statistics_releases("vary-missing", Some(10), None, None)
+            .statistics_releases("vary-missing", Some(10), None, None, None)
             .await
             .unwrap_err(),
         client
-            .statistics_releases("cache-control-wrong", Some(10), None, None)
+            .statistics_releases("cache-control-wrong", Some(10), None, None, None)
+            .await
+            .unwrap_err(),
+        client
+            .statistics_release_definitions("cache-control-missing", None)
             .await
             .unwrap_err(),
     ] {
@@ -1176,9 +1252,66 @@ async fn invalid_statistics_arguments_fail_before_token_or_io() {
         .await
         .is_err());
     assert!(client
-        .statistics_releases("enrolments", Some(101), None, None)
+        .statistics_releases("enrolments", Some(101), None, None, None)
         .await
         .is_err());
+    assert!(client
+        .statistics_releases("enrolments", None, None, None, Some("sha256:bad"))
+        .await
+        .is_err());
+    assert!(client
+        .statistics_release_definitions("Bad Dataset", None)
+        .await
+        .is_err());
+    assert!(client
+        .statistics_release_definitions("enrolments", Some("bad profile"))
+        .await
+        .is_err());
+    // Shorthand reads cannot name a table, so CSV is refused locally before token or I/O.
+    for shorthand_csv in [
+        client
+            .statistics_live("enrolments", None, None, None, BRegStatisticsFormat::Csv)
+            .await,
+        client
+            .statistics_exact(
+                "enrolments",
+                "2025-01",
+                "2025-02",
+                None,
+                BRegStatisticsFormat::Csv,
+            )
+            .await,
+        client
+            .statistics_latest_release(
+                "enrolments",
+                "2025-01",
+                BRegReleaseSelection::Any,
+                None,
+                BRegStatisticsFormat::Csv,
+            )
+            .await,
+        client
+            .statistics_release_version("enrolments", "2025-01", 1, None, BRegStatisticsFormat::Csv)
+            .await,
+        client
+            .statistics_release_series(
+                "enrolments",
+                "2025-01",
+                "2025-02",
+                BRegReleaseSelection::Any,
+                None,
+                BRegStatisticsFormat::Csv,
+            )
+            .await,
+    ] {
+        let error = shorthand_csv.unwrap_err();
+        assert_eq!(error.kind(), "invalid-request");
+        let message = error.to_string();
+        assert!(
+            message.contains("statistics_read") && message.contains("table"),
+            "{message}"
+        );
+    }
     assert_eq!(token.0.load(Ordering::SeqCst), 0);
     assert!(captured.lock().unwrap().is_empty());
 }
@@ -1186,12 +1319,13 @@ async fn invalid_statistics_arguments_fail_before_token_or_io() {
 #[tokio::test]
 async fn statistics_read_sends_the_selection_as_query_parameters_of_its_get() {
     let (client, captured) = client().await;
-    let mut live = BRegStatisticsRead::new("enrolments", BRegStatisticsOperation::ReadLive);
+    let mut live = BRegStatisticsRead::new("enrolments", BRegStatisticsOperation::ReadLive)
+        .table("region.active");
     live.from = Some("2025-01".to_owned());
     live.measure = vec!["count".to_owned()];
     live.dimension.insert(
         "region".to_owned(),
-        vec!["north".to_owned(), "_T".to_owned()],
+        vec!["north".to_owned(), "_U".to_owned()],
     );
     live.dimension
         .insert("active".to_owned(), vec!["true".to_owned()]);
@@ -1201,7 +1335,9 @@ async fn statistics_read_sends_the_selection_as_query_parameters_of_its_get() {
         .await
         .unwrap();
     let mut version =
-        BRegStatisticsRead::new("enrolments", BRegStatisticsOperation::ReadReleaseVersion);
+        BRegStatisticsRead::new("enrolments", BRegStatisticsOperation::ReadReleaseVersion)
+            .total_table()
+            .definition_digest(DEFINITION_DIGEST);
     version.period = Some("2025-01".to_owned());
     version.version = Some(3);
     client
@@ -1209,7 +1345,9 @@ async fn statistics_read_sends_the_selection_as_query_parameters_of_its_get() {
         .await
         .unwrap();
     let mut series =
-        BRegStatisticsRead::new("enrolments", BRegStatisticsOperation::ReadReleasedSeries);
+        BRegStatisticsRead::new("enrolments", BRegStatisticsOperation::ReadReleasedSeries)
+            .table("region")
+            .definition_digest(DEFINITION_DIGEST);
     series.from = Some("2025-01".to_owned());
     series.to = Some("2025-02".to_owned());
     series.status = Some(BRegReleaseStatusFilter::Final);
@@ -1221,16 +1359,22 @@ async fn statistics_read_sends_the_selection_as_query_parameters_of_its_get() {
     let requests = captured.lock().unwrap();
     assert_eq!(
         requests[0].uri,
-        "/tenant/v1/statistics/enrolments:live?from=2025-01&measure=count&dimension.active=true&dimension.region=north%2C_T&accessProfile=analyst"
+        "/tenant/v1/statistics/enrolments:live?from=2025-01&table=region.active&measure=count&dimension.active=true&dimension.region=north%2C_U&accessProfile=analyst"
     );
     assert_eq!(requests[0].accept, "text/csv");
     assert_eq!(
         requests[1].uri,
-        "/tenant/v1/statistics/enrolments/releases/2025-01/versions/3"
+        format!(
+            "/tenant/v1/statistics/enrolments/releases/2025-01/versions/3?definitionDigest={}&table={STATISTICS_TOTAL_TABLE}",
+            DEFINITION_DIGEST.replace(':', "%3A")
+        )
     );
     assert_eq!(
         requests[2].uri,
-        "/tenant/v1/statistics/enrolments/releases:series?from=2025-01&to=2025-02&status=final"
+        format!(
+            "/tenant/v1/statistics/enrolments/releases:series?from=2025-01&to=2025-02&status=final&definitionDigest={}&table=region",
+            DEFINITION_DIGEST.replace(':', "%3A")
+        )
     );
 }
 
@@ -1238,12 +1382,15 @@ async fn statistics_read_sends_the_selection_as_query_parameters_of_its_get() {
 async fn statistics_batch_read_posts_the_reads_once_as_json() {
     let (client, captured) = client().await;
     let mut first =
-        BRegStatisticsRead::new("enrolments", BRegStatisticsOperation::ReadLatestRelease);
+        BRegStatisticsRead::new("enrolments", BRegStatisticsOperation::ReadLatestRelease)
+            .table("region")
+            .definition_digest(DEFINITION_DIGEST);
     first.period = Some("2025-01".to_owned());
     first
         .dimension
         .insert("region".to_owned(), vec!["north".to_owned()]);
-    let second = BRegStatisticsRead::new("arrivals", BRegStatisticsOperation::ReadLive);
+    let second =
+        BRegStatisticsRead::new("arrivals", BRegStatisticsOperation::ReadLive).total_table();
     client
         .statistics_batch_read(&[first, second])
         .await
@@ -1256,9 +1403,9 @@ async fn statistics_batch_read_posts_the_reads_once_as_json() {
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&requests[0].body).unwrap(),
         json!({"reads":[
-            {"dataset":"enrolments","operation":"read-latest-release","period":"2025-01",
-                "dimension":{"region":["north"]}},
-            {"dataset":"arrivals","operation":"read-live"}
+            {"dataset":"enrolments","operation":"read-latest-release","definitionDigest":DEFINITION_DIGEST,"period":"2025-01",
+                "table":"region","dimension":{"region":["north"]}},
+            {"dataset":"arrivals","operation":"read-live","table":"_total"}
         ]})
     );
 }
@@ -1271,18 +1418,52 @@ async fn statistics_reads_refuse_a_malformed_selection_before_any_request() {
     let mut read = base();
     read.measure = vec!["Count".to_owned()];
     cases.push(read);
-    let mut read = base();
+    let mut read = base().table("region");
     read.dimension
         .insert("region".to_owned(), vec!["a,b".to_owned()]);
     cases.push(read);
-    let mut read = base();
+    let mut read = base().table("region");
     read.dimension.insert("region".to_owned(), Vec::new());
     cases.push(read);
-    let mut read = base();
+    let mut read = base().table("region");
     read.dimension
         .insert("region".to_owned(), vec!["a".to_owned(), "a".to_owned()]);
     cases.push(read);
+    let mut read = base().table("region");
+    read.dimension
+        .insert("region".to_owned(), vec!["_T".to_owned()]);
+    cases.push(read);
+    // Dimension selection requires a table and a dimension belonging to that table.
     let mut read = base();
+    read.dimension
+        .insert("region".to_owned(), vec!["north".to_owned()]);
+    cases.push(read);
+    let mut read = base().total_table();
+    read.dimension
+        .insert("region".to_owned(), vec!["north".to_owned()]);
+    cases.push(read);
+    let mut read = base().table("sex");
+    read.dimension
+        .insert("region".to_owned(), vec!["north".to_owned()]);
+    cases.push(read);
+    // Malformed table ids.
+    for bad_table in ["", "_T", "Region", "a..b", "region.region", "a b"] {
+        cases.push(base().table(bad_table));
+    }
+    // definitionDigest is refused on live and exact reads, and when malformed.
+    cases.push(base().definition_digest(DEFINITION_DIGEST));
+    let mut exact_with_digest =
+        BRegStatisticsRead::new("enrolments", BRegStatisticsOperation::ReadExact)
+            .definition_digest(DEFINITION_DIGEST);
+    exact_with_digest.from = Some("2025-01".to_owned());
+    exact_with_digest.to = Some("2025-02".to_owned());
+    cases.push(exact_with_digest);
+    let mut bad_digest =
+        BRegStatisticsRead::new("enrolments", BRegStatisticsOperation::ReadLatestRelease)
+            .definition_digest("sha256:not-64-hex");
+    bad_digest.period = Some("2025-01".to_owned());
+    cases.push(bad_digest);
+    let mut read = base().table("region");
     read.dimension.insert(
         "region".to_owned(),
         (0..33).map(|code| format!("c{code}")).collect(),
@@ -1311,10 +1492,67 @@ async fn statistics_reads_refuse_a_malformed_selection_before_any_request() {
             .await
             .is_err());
     }
+    // CSV without a table is refused before any request is sent.
+    assert!(client
+        .statistics_read(&base(), BRegStatisticsFormat::Csv)
+        .await
+        .is_err());
     assert!(client.statistics_batch_read(&[]).await.is_err());
     assert!(client
         .statistics_batch_read(&vec![base(); 11])
         .await
         .is_err());
     assert!(captured.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn statistics_problems_register_table_not_published_and_new_release_refusals() {
+    let (client, _) = client().await;
+    let key = BRegIdempotencyKey::parse("v2-problem-key").unwrap();
+
+    let not_published = client
+        .statistics_read(
+            &BRegStatisticsRead::new("table-not-published", BRegStatisticsOperation::ReadLive)
+                .table("missing-dim"),
+            BRegStatisticsFormat::Json,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(not_published.kind(), "problem");
+    assert_eq!(not_published.status(), Some(404));
+    assert_eq!(
+        not_published.problem_code(),
+        Some(BRegProblemCode::StatisticsTableNotPublished)
+    );
+
+    for refusal in [
+        "code-removed-from-list",
+        "period-served-by-earlier-series",
+        "code-outside-period-list",
+    ] {
+        let published = client
+            .statistics_publish(
+                refusal,
+                "2025-01",
+                BRegReleaseStatus::Final,
+                "publisher",
+                &key,
+            )
+            .await
+            .unwrap_err();
+        let dry_run = client
+            .statistics_release_dry_run(refusal, "2025-01", BRegReleaseStatus::Final, "publisher")
+            .await
+            .unwrap_err();
+        for error in [published, dry_run] {
+            assert_eq!(
+                error.problem_code(),
+                Some(BRegProblemCode::StatisticalDatasetReleaseRefused)
+            );
+            assert_eq!(
+                error.refusal_code().map(|code| code.as_str()),
+                Some(refusal)
+            );
+        }
+    }
 }

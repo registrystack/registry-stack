@@ -199,12 +199,13 @@ pub enum BRegProblemCode {
     StatisticalDatasetReleaseRefused,
     StatisticalDatasetVersionConflict,
     StatisticalDatasetVersionWithdrawn,
+    StatisticsTableNotPublished,
     UnsupportedMediaType,
     WriteOutsideBoundary,
 }
 
 impl BRegProblemCode {
-    pub const ALL: [Self; 63] = [
+    pub const ALL: [Self; 64] = [
         Self::AccessProfileAmbiguous,
         Self::ActingForNotHeld,
         Self::ActingForTargetOutsideParty,
@@ -266,6 +267,7 @@ impl BRegProblemCode {
         Self::StatisticalDatasetReleaseRefused,
         Self::StatisticalDatasetVersionConflict,
         Self::StatisticalDatasetVersionWithdrawn,
+        Self::StatisticsTableNotPublished,
         Self::UnsupportedMediaType,
         Self::WriteOutsideBoundary,
     ];
@@ -336,6 +338,7 @@ impl BRegProblemCode {
             Self::StatisticalDatasetReleaseRefused => "statistical-dataset.release-refused",
             Self::StatisticalDatasetVersionConflict => "statistical-dataset.version-conflict",
             Self::StatisticalDatasetVersionWithdrawn => "statistical-dataset.version-withdrawn",
+            Self::StatisticsTableNotPublished => "statistics.table-not-published",
             Self::UnsupportedMediaType => "unsupported.media-type",
             Self::WriteOutsideBoundary => "write.outside-boundary",
         }
@@ -359,7 +362,10 @@ impl BRegProblemCode {
             Self::ActionEvidenceFailed => 503,
             Self::ActionHandlerFailed => 500,
             Self::AuthenticationRefused | Self::DevelopmentTaskAssertion => 401,
-            Self::LookupUnresolved | Self::ResourceNotFound | Self::ProposalFormUndeclared => 404,
+            Self::LookupUnresolved
+            | Self::ResourceNotFound
+            | Self::ProposalFormUndeclared
+            | Self::StatisticsTableNotPublished => 404,
             Self::ActingForNotHeld
             | Self::IngestionProfileMismatch
             | Self::ProfileNotAuthorized
@@ -572,6 +578,9 @@ impl BRegProblemCode {
             }
             Self::StatisticalDatasetVersionWithdrawn => {
                 "The statistical dataset version was withdrawn."
+            }
+            Self::StatisticsTableNotPublished => {
+                "The statistical dataset does not publish this table."
             }
             Self::UnsupportedMediaType => "The request media type is not supported.",
             Self::WriteOutsideBoundary => {
