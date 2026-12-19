@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/journeys/journeys.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: statistics-source
+    steps:
+      - id: officer-lists-births
+        actor: statistics-officer
+        recordType: birth
+        accessProfile: statistics-officer
+        claims:
+          principal: 00000000-0000-4000-8000-000000000301
+          scopes: [registry:births:statistics:publish]
+          actorKind: human
+          requesterClient: statistics-officer
+        request:
+          type: list
+        expect:
+          outcome: success
+          status: 200
+          count: 0

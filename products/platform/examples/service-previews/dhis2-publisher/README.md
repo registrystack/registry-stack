@@ -112,8 +112,12 @@ The copy subscribes to publication and withdrawal on `births`. Bind BReg's
 [`births-observer` destination](https://docs.registrystack.org/configure/breg-statistics/#notify-a-subscriber-when-a-release-changes)
 to the service's HTTPS origin and `/api/webhooks/functions/publish-dhis2`.
 Give BReg's signing reference and Session's `webhook-births-notice` file the
-same dedicated 32 to 64 raw key bytes. For a preview, Session reads
-`fixture/births-notice` (mode 600). The function never sees that key.
+same dedicated 32 to 64 raw key bytes. The function never sees that key.
+For a preview, Session reads `fixture/births-notice` (mode 600). BReg's
+default development receiver only collects events. To test delivery, bind
+`externalBreg.hooks.births-observer` in `dev.yaml` to a loopback relay
+using `keyRef: secret:file/births-notice`. Forward the signed headers
+and unchanged body to the preview's webhook path.
 
 Session verifies Standard Webhooks before calling the function. Every
 admitted copy starts a fresh scan. No event field directs a change. The
@@ -122,6 +126,38 @@ runs answer 503 and a transport failure can also cause a retry. The event
 may reach BReg's retry limit. Cron retains its own cursor and catches up
 even after missed events. Keep this inline example small enough to finish
 in four pages and within the sender's timeout.
+
+## Send an approved exact batch
+
+Run `node configure.mjs exact ../births-restricted` after installation.
+Install the same client archive in the copy. This creates a separate
+service and store. Its only machine role, `dhis2-exact`, holds only
+`read-exact`. It has no webhook. Keep the release service unchanged.
+Review the copy's `project/registry.yaml` with the registry owner. BReg
+computes under `statistics-officer`, the publisher's visibility. The
+response names the consumer. It cannot prove which visibility profile
+the operator activated. Review that binding on every deployment.
+
+In the copy's `functions/publish-dhis2/`, review both files before running:
+
+- `mapping.json` pins the definition and a separate restricted recipient,
+  data set and data element. Use a dedicated account. Provide
+  `exact-base-url` and `exact-token` as owner-only secrets in `fixture/`.
+- `approval.json` requires the data-sharing agreement ID, the approving
+  authority's ID and `smallCells: owner-approved`. This authorises counts
+  of one. Use one ended month, batch 1, and today's UTC evaluation date
+  (`evaluatedAt`, YYYY-MM-DD). Set `retainUntil` to an exclusive UTC date
+  within 365 days. The function refuses the last five minutes.
+
+Run `rstack function call publish-dhis2 --as dhis2-exact` in that service.
+Retry the same batch only for the same computation. A reread can change.
+For a correction, review again and increment the batch by one. Keep the
+mapping, agreement, approver, scope and retention deadline fixed.
+To revoke, set `action` to `revoke` on the current batch and call again.
+This stops delivery, removes only unchanged owned values and forgets the
+counts and digests. A revocation marker blocks replay. Resolve any conflict
+before expiry. Store expiry alone cannot remove DHIS2 values. Include
+analytics, audit, exports and backups in the owner's retention agreement.
 
 ## Recovery rules
 
@@ -175,6 +211,7 @@ After `npm ci`, run `node --test functions/publish-dhis2/*.test.mjs`. The
 tests use a DHIS2 double and a BReg double. `publish-host.test.mjs` builds the
 function with the client package's preview build and runs it through a call
 pass, so it reads releases with `ctx.asService` as `rstack dev` does.
+The signed test uses the client verifier to stand in for Session.
 
 With the same installation, Node 24 and Docker, run the real target check
 on a trusted workstation or isolated runner:
@@ -184,14 +221,10 @@ node --test live/publish.mjs
 ```
 
 It starts digest-pinned DHIS2 2.42.7.1 on a random loopback port and a
-private PostGIS 18 database. It creates a synthetic hierarchy, data set,
-publisher and clerk. The built function uses the test call pass, in-memory
-store and BReg double. A local observer interrupts an import response and
+private PostGIS 18 database. It creates a synthetic hierarchy, two data sets,
+separate publishers and a clerk. The built function uses the test call pass,
+in-memory store and BReg double. A local observer interrupts an import response and
 the following read to test recovery. It also changes access after a dry
 run and lets the clerk edit a cell during a correction. The clerk checks
 the results independently. The test removes its containers and database
 on exit. It needs no deployment secrets.
-
-## Not in this example
-
-- The restricted `read-exact` configuration for ended periods.

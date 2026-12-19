@@ -26,7 +26,7 @@ export type Mapping = {
   revision: string
   source: { dataset: string; definitionDigest: string; granularity: 'month' }
   recipient: { name: string; origin: string; version: string; dataSet: string; attributeOptionCombo: string }
-  disclosure: { method: string; minimumCount: number; roundingBase: number }
+  disclosure: { method: string; minimumCount?: number; roundingBase?: number }
   grain: { orgUnit: string; orgUnitLevel: number }
   orgUnits: Record<string, string>
   tables: MappedTable[]
@@ -53,7 +53,7 @@ export type ReleaseHeader = {
 
 type Cell = { period: string; dimensions: Record<string, string>; measure: string; value: unknown; status: string }
 type StatisticsTable = { id: string; dimensions: string[]; cells: Cell[] }
-type StatisticsDocument = {
+export type StatisticsDocument = {
   format: string
   dataset: { id: string; unitType: string; granularity: string; definitionDigest: string; measures?: { id: string }[] }
   periods: { code: string }[]
@@ -81,7 +81,7 @@ function refuse(code: string, message: string): never {
   throw new PublishRefusal(code, message)
 }
 
-function object(value: unknown, keys: readonly string[], where: string): Record<string, unknown> {
+export function object(value: unknown, keys: readonly string[], where: string): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) refuse('mapping-invalid', where + ' must be an object.')
   const record = value as Record<string, unknown>
   for (const key of Object.keys(record)) {
@@ -154,12 +154,12 @@ function validContributor(value: unknown): boolean {
 }
 
 /** Checks the owner's mapping file whole and returns it typed. */
-export function checkMapping(raw: unknown): Mapping {
+export function checkMapping(raw: unknown, mode: 'release' | 'exact' = 'release'): Mapping {
   const top = object(raw, ['revision', 'source', 'recipient', 'disclosure', 'grain', 'orgUnits', 'tables', 'removal', 'limits'], 'mapping')
   const revision = text(top.revision, /^[A-Za-z0-9._-]{1,64}$/u, 'revision')
   const source = object(top.source, ['dataset', 'definitionDigest', 'granularity'], 'source')
   const recipient = object(top.recipient, ['name', 'origin', 'version', 'dataSet', 'attributeOptionCombo'], 'recipient')
-  const disclosure = object(top.disclosure, ['method', 'minimumCount', 'roundingBase'], 'disclosure')
+  const disclosure = object(top.disclosure, mode === 'exact' ? ['method'] : ['method', 'minimumCount', 'roundingBase'], 'disclosure')
   const grain = object(top.grain, ['orgUnit', 'orgUnitLevel'], 'grain')
   const removal = object(top.removal, ['withdrawn', 'newlySuppressed'], 'removal')
   const limits = object(top.limits, ['valuesPerPeriod'], 'limits')
@@ -171,7 +171,10 @@ export function checkMapping(raw: unknown): Mapping {
   if (!Number.isSafeInteger(valuesPerPeriod) || (valuesPerPeriod as number) < 1 || (valuesPerPeriod as number) > maximumValuesPerPeriod) {
     refuse('mapping-invalid', 'limits.valuesPerPeriod must be an integer from 1 to ' + maximumValuesPerPeriod + '.')
   }
-  for (const key of ['minimumCount', 'roundingBase'] as const) {
+  if (mode === 'exact' ? disclosure.method !== 'restricted-exact' : disclosure.method !== 'minimum-count-and-rounding') {
+    refuse('mapping-invalid', 'The disclosure method does not match this deployment.')
+  }
+  if (mode === 'release') for (const key of ['minimumCount', 'roundingBase'] as const) {
     if (!Number.isSafeInteger(disclosure[key])) refuse('mapping-invalid', 'disclosure.' + key + ' must be an integer.')
   }
   if (typeof recipient.name !== 'string' || !recipient.name.trim() || recipient.name.length > 160) {
@@ -257,7 +260,7 @@ export function checkMapping(raw: unknown): Mapping {
       dataSet: text(recipient.dataSet, uid, 'recipient.dataSet'),
       attributeOptionCombo: text(recipient.attributeOptionCombo, uid, 'recipient.attributeOptionCombo'),
     },
-    disclosure: {
+    disclosure: mode === 'exact' ? { method: 'restricted-exact' } : {
       method: text(disclosure.method, /^[a-z-]{1,64}$/u, 'disclosure.method'),
       minimumCount: disclosure.minimumCount as number,
       roundingBase: disclosure.roundingBase as number,
@@ -302,7 +305,7 @@ export function canonicalJson(value: unknown): string {
   return JSON.stringify(value)
 }
 
-async function contentDigest(document: unknown): Promise<string> {
+export async function contentDigest(document: unknown): Promise<string> {
   const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalJson(document))))
   return 'sha256:' + Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
 }

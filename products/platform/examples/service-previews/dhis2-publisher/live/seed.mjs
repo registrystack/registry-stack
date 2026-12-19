@@ -55,33 +55,41 @@ export async function seed(origin) {
     return { auth, id }
   }
   const publisher = await account(user)
+  const restricted = await account('restricted-importer')
   const clerk = await account('data-clerk')
   const share = (...accounts) => ({
     public: 'r-------', users: Object.fromEntries(accounts.map(({ id }) => [id, { id, access: 'r-rw----' }])),
   })
   const sharing = share(publisher, clerk)
-  const categoryOptions = options.map(({ id }) => ({ ...named(id, id), sharing }))
+  const categoryOptions = options.map(({ id }) => ({ ...named(id, id), sharing: share(publisher, clerk, restricted) }))
   await api('metadata', {
     categoryOptions,
     categories: [{ ...named(sex.id, 'Sex'), dataDimensionType: 'DISAGGREGATION', categoryOptions: options }],
     categoryCombos: [{ ...named(combo.id, 'Births by sex'), dataDimensionType: 'DISAGGREGATION', categories: [sex] }],
     categoryOptionCombos: [ids.female, ids.male].map((id, i) => ({ id, categoryCombo: combo, categoryOptions: [options[i]] })),
-    dataElements: [ids.element, other].map(id => ({
+    dataElements: [ids.element, other, 'ExactBirth1'].map(id => ({
       ...named(id, id), domainType: 'AGGREGATE', valueType: 'INTEGER_ZERO_OR_POSITIVE',
       aggregationType: 'SUM', zeroIsSignificant: true, categoryCombo: combo,
     })),
   })
   dataSet.sharing = sharing
   await api('dataSets', dataSet)
-  const { response } = await api('apiTokens', { expire: Date.now() + 3600000 }, publisher.auth)
-  if (!response?.key) throw new Error('No fixture token')
+  await api('dataSets', {
+    ...dataSet, ...named('ExactMonth1', 'Restricted counts'), sharing: share(restricted, clerk),
+    dataSetElements: [{ dataElement: ref('ExactBirth1') }],
+  })
+  async function tokenFor(account) {
+    const { response } = await api('apiTokens', { expire: Date.now() + 3600000 }, account.auth)
+    if (!response?.key) throw new Error('No fixture token')
+    return response.key
+  }
   const mapping = testMapping(mapping => mapping, origin)
   mapping.recipient.attributeOptionCombo = base.categoryOptionCombos[0].id
   return {
-    token: response.key, mapping, other,
+    token: await tokenFor(publisher), exactToken: await tokenFor(restricted), mapping, other,
     lock: () => api('dataSets/' + ids.dataSet, { ...dataSet, expiryDays: 1 }, admin, 'PUT'),
-    restrict: restricted => api('categoryOptions/' + options[0].id,
-      { ...categoryOptions[0], sharing: restricted ? share(clerk) : sharing }, admin, 'PUT'),
+    restrict: limited => api('categoryOptions/' + options[0].id,
+      { ...categoryOptions[0], sharing: limited ? share(clerk, restricted) : categoryOptions[0].sharing }, admin, 'PUT'),
     async edit(period, dataElement, orgUnit, categoryOptionCombo, value) {
       const result = await api('dataValueSets?importStrategy=CREATE_AND_UPDATE&async=false', {
         dataSet: ids.dataSet, dataValues: [{ period, dataElement, orgUnit, categoryOptionCombo,
@@ -89,8 +97,8 @@ export async function seed(origin) {
       }, clerk.auth)
       if (result.response?.status !== 'SUCCESS') throw new Error('Clerk write failed')
     },
-    async read(period) {
-      const query = new URLSearchParams({ dataSet: ids.dataSet, period, includeDeleted: 'true' })
+    async read(period, dataSet = ids.dataSet) {
+      const query = new URLSearchParams({ dataSet, period, includeDeleted: 'true' })
       for (const { id } of units) query.append('orgUnit', id)
       const result = await api('dataValueSets?' + query, undefined, clerk.auth)
       return result.dataValues

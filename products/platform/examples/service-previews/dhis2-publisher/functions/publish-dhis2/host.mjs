@@ -24,7 +24,7 @@ export const credential = 'Bearer service.' + role
 
 // The statistics reads BReg publishes for the births dataset, trimmed to the
 // members the publisher reads.
-function statisticsContract() {
+function statisticsContract(exact) {
   const sha = { type: 'string', pattern: '^sha256:[0-9a-f]{64}$' }
   const problem = { description: 'Problem', content: { 'application/problem+json': { schema: { type: 'object' } } } }
   const refusals = { 400: problem, 401: problem, 403: problem, 404: problem, 410: problem, 503: problem }
@@ -42,7 +42,7 @@ function statisticsContract() {
   const document = { type: 'object', required: ['format', 'dataset', 'periods', 'dimensions', 'tables'], properties: {
     format: { type: 'string' }, dataset: { type: 'object' }, periods: { type: 'array', items: { type: 'object' } },
     dimensions: { type: 'array', items: { type: 'object' } }, tables: { type: 'array', items: { type: 'object' } },
-    release: { type: 'object' }, disclosure: { type: 'object' },
+    release: { type: 'object' }, disclosure: { type: 'object' }, exact: { type: 'object' },
   } }
   const accessProfile = { in: 'query', name: 'accessProfile', required: false, schema: { type: 'string', maxLength: 128 } }
   const operation = (name, parameters, responses) => ({ get: {
@@ -52,6 +52,9 @@ function statisticsContract() {
   return {
     openapi: '3.1.0', info: { title: 'birth-register', version: '0.1.0' }, components: { schemas: {}, parameters: {} },
     paths: {
+      ...(exact && { '/v1/statistics/births:exact': operation('read-exact', ['from', 'to'].map(name =>
+        ({ in: 'query', name, required: true, schema: { type: 'string' } })),
+      { 200: { description: 'Exact counts', content: { 'application/json': { schema: document } } }, ...refusals }) }),
       '/v1/statistics/births/releases': operation('list-releases', [
         { in: 'query', name: 'limit', required: false, schema: { type: 'integer', minimum: 1, maximum: 100, default: 50 } },
         { in: 'query', name: 'cursor', required: false, schema: { type: 'string' } },
@@ -83,14 +86,15 @@ cp "$STATISTICS_FIXTURE_OPENAPI" "$5/generated/openapi.json"
 
 // A copy of the example, built as rstack dev compiles its service.yaml for the
 // preview build. `mapping` replaces the bundled mapping file in the copy.
-export async function buildBundle(root, mapping, mode) {
+export async function buildBundle(root, mapping, mode, approval) {
   const project = join(root, 'service')
   if (mode) await configure(mode, project)
   else await cp(example, project, { recursive: true, filter: source => !/(?:^|\/)(?:node_modules|dist|fixture|registry-preview-client\.tgz)$/u.test(source) })
   if (mapping) await writeFile(join(project, 'functions', 'publish-dhis2', 'mapping.json'), JSON.stringify(mapping))
+  if (approval) await writeFile(join(project, 'functions', 'publish-dhis2', 'approval.json'), JSON.stringify(approval))
   const service = await readFile(join(project, 'service.yaml'))
   const openapi = join(root, 'statistics.openapi.json')
-  await writeFile(openapi, JSON.stringify(statisticsContract()))
+  await writeFile(openapi, JSON.stringify(statisticsContract(mode === 'exact')))
   const compiler = join(root, 'bregctl')
   await writeFile(compiler, bregctl)
   await chmod(compiler, 0o700)
@@ -101,8 +105,19 @@ export async function buildBundle(root, mapping, mode) {
   const { buildPreview } = await import(pathToFileURL(join(clientPackage, 'preview', 'build.mjs')).href)
   const built = join(root, 'built')
   const name = 'publish-dhis2'
-  const declaration = parse(service.toString()).functions[name]
+  const config = parse(service.toString())
+  const declaration = config.functions[name]
   const webhook = declaration.callers.webhook
+  if (mode === 'exact') {
+    assert.deepEqual(declaration.callers, { machine: { roles: ['dhis2-exact'] } })
+    assert.deepEqual(declaration.asService, { role: 'dhis2-exact', products: ['births'] })
+    assert.deepEqual(config.roles['dhis2-exact'].accessProfiles.breg, ['births-exact-reader'])
+    const registry = parse(await readFile(join(project, 'project/registry.yaml'), 'utf8'))
+    assert.equal(registry.statisticalDatasets.births.hooks, undefined)
+    assert.deepEqual(registry.statisticalDatasets.births.exactReads, { accessProfile: 'statistics-officer' })
+    assert.deepEqual(registry.accessProfiles['births-exact-reader'].permissions,
+      { datasets: [{ dataset: 'births', operations: ['read-exact'] }] })
+  }
   if (mode === 'signed') {
     assert.deepEqual(webhook, { scheme: 'standard-webhooks', secret: 'births-notice', delivery: 'inline' })
     assert.ok(!declaration.secrets.includes(webhook.secret))
@@ -120,12 +135,12 @@ export async function buildBundle(root, mapping, mode) {
       functions: { [name]: join(project, 'functions', name, 'index.ts') },
       preview: { page: '/', breg: {}, functions: [], coordinatorFunctions: [name], ...(webhook && { webhookFunctions: [name] }) },
       functionProducts: { [name]: [] },
-      functionServiceProducts: { [name]: { role, products: ['births'] } },
+      functionServiceProducts: { [name]: declaration.asService },
       machineFunctions: [name],
-      serviceId: 'births-dhis2',
+      serviceId: config.service.publicService,
       store: { collections: ['receipts', 'runs'] },
       manifestFunctions: [{
-        id: name, entry: `functions/${name}.mjs`, secrets: ['dhis2-base-url', 'dhis2-token'], store: ['receipts', 'runs'],
+        id: name, entry: `functions/${name}.mjs`, secrets: declaration.secrets, store: ['receipts', 'runs'],
         timeoutSeconds: 300, bodyBytes: declaration.limits.bodyBytes ?? 1024 * 1024, concurrency: { perCaller: 1, total: 1 },
       }],
     }, built)
@@ -196,6 +211,8 @@ export async function statisticsBreg() {
 }
 
 export async function publisherHost(t, breg, dhis2Origin, token, { built, manifest }) {
+  const serviceRole = manifest.functionServiceProducts['publish-dhis2'].role
+  const exact = serviceRole === 'dhis2-exact'
   const wire = await import(pathToFileURL(join(clientPackage, 'preview', 'call-pass.mjs')).href)
   const passes = wire.createCallPasses({ limit: 8 })
   const door = await wire.startCallListener({ passes, log: () => {} })
@@ -205,8 +222,8 @@ export async function publisherHost(t, breg, dhis2Origin, token, { built, manife
   const forward = async (_request, response, product, path, rawQuery) => {
     assert.equal(product, 'births')
     const url = new URL(path + (rawQuery ? '?' + rawQuery : ''), breg.origin)
-    url.searchParams.set('accessProfile', profile)
-    const upstream = await fetch(url, { headers: { authorization: credential }, redirect: 'error' })
+    url.searchParams.set('accessProfile', exact ? 'births-exact-reader' : profile)
+    const upstream = await fetch(url, { headers: { authorization: 'Bearer service.' + serviceRole }, redirect: 'error' })
     response.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') ?? 'application/json' })
     response.end(Buffer.from(await upstream.arrayBuffer()))
   }
@@ -214,7 +231,7 @@ export async function publisherHost(t, breg, dhis2Origin, token, { built, manife
   const store = memoryStore()
   const logs = []
   const module = { handle: (await import(pathToFileURL(join(built, 'functions', 'publish-dhis2.mjs')).href)).default.handle }
-  const call = async webhook => {
+  const call = async (webhook, machineRole = serviceRole) => {
     const callId = wire.newCallId()
     const timeout = 300_000
     const pass = passes.mint({
@@ -222,7 +239,7 @@ export async function publisherHost(t, breg, dhis2Origin, token, { built, manife
       declarationDigest: manifest.declarationDigest, deadline: performance.now() + timeout, forward,
     })
     const caller = webhook ? { kind: 'service', via: 'webhook', role: null, clientId: 'webhook' }
-      : { kind: 'service', via: 'machine', role, clientId: 'publish-scheduler' }
+      : { kind: 'service', via: 'machine', role: machineRole, clientId: 'publish-scheduler' }
     const request = new Request('http://127.0.0.1/api/functions/publish-dhis2', {
       method: 'POST', body: webhook?.body,
       headers: {
@@ -237,7 +254,8 @@ export async function publisherHost(t, breg, dhis2Origin, token, { built, manife
     })
     const response = await module.handle(request, Object.freeze({
       productsUrl: new URL(door.origin).host, store,
-      secrets: Object.freeze({ 'dhis2-base-url': dhis2Origin, 'dhis2-token': token }),
+      secrets: Object.freeze(exact ? { 'exact-base-url': dhis2Origin, 'exact-token': token }
+        : { 'dhis2-base-url': dhis2Origin, 'dhis2-token': token }),
       bundleDigest: 'sha256:' + '0'.repeat(64), declarationDigest: manifest.declarationDigest, serviceId: manifest.serviceId,
       limits: Object.freeze({ timeoutSeconds: 300, bodyBytes: 1024 * 1024 }), log: line => logs.push(String(line)),
       dev: Object.freeze({ showErrors: true }),
