@@ -189,6 +189,14 @@ bregctl apply --runtime-config /etc/breg/runtime.yaml --package /srv/registry/bu
   --expected-digest <plan-digest> --operator-reference change-2026-014
 ```
 
+Run `plan` in a quiet window: it holds the registry's exclusive lock while it checks and rehearses,
+even when the package is already active, and a request that waits longer than
+`operationalTimeouts.recordLockMilliseconds` (5 seconds by default) answers `503`.
+
+{/* Evidence: crates/registry-breg/src/migration.rs, acquire_for_verified_package and rehearse_begin;
+    crates/registry-breg/src/postgres/context.rs, ACQUIRE_REGISTRY_LOCK;
+    crates/registry-breg/src/runtime_config.rs, DEFAULT_RECORD_LOCK_MILLISECONDS. */}
+
 Then update `package.root` in `runtime.yaml`, run `bregctl verify`, and restart `breg` (running
 servers return `503` on `/ready` and reads once the database moves forward).
 
