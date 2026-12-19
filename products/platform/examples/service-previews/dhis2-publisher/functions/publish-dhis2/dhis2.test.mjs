@@ -32,6 +32,11 @@ test('an import succeeds only with status SUCCESS, no conflict and nothing ignor
 test('the target check validates version, period type, membership, combinations, value type, zero storage and aggregation', () => {
   const mapping = checkMapping(testMapping())
   const fresh = () => structuredClone(dhis2Double().metadata)
+  assert.doesNotThrow(() => checkTarget(mapping, '2.42.7.1', fresh()))
+  for (const other of ['2.42.7.0', '2.42.7.1-SNAPSHOT', '2.42.7.1.1']) {
+    assert.throws(() => checkTarget(mapping, other, fresh()), { code: 'target-version' })
+  }
+  mapping.recipient.version = '2.41'
   assert.doesNotThrow(() => checkTarget(mapping, '2.41.2', fresh()))
   assert.doesNotThrow(() => checkTarget(mapping, '2.41-SNAPSHOT', fresh()))
   const element = metadata => metadata.dataSetElements[0].dataElement
@@ -39,7 +44,11 @@ test('the target check validates version, period type, membership, combinations,
     ['2.40.5', metadata => metadata, 'target-version'],
     ['2.410', metadata => metadata, 'target-version'],
     ['2.41.2', metadata => { metadata.periodType = 'Weekly' }, 'target-period-type'],
+    ['2.41.2', metadata => { metadata.access = { data: { read: true, write: false } } }, 'target-authority'],
+    ['2.41.2', metadata => { delete metadata.access }, 'target-authority'],
     ['2.41.2', metadata => { metadata.organisationUnits.pop() }, 'target-org-unit'],
+    ['2.41.2', metadata => { metadata.organisationUnits[0].level = 1 }, 'target-org-unit-level'],
+    ['2.41.2', metadata => { delete metadata.organisationUnits[0].level }, 'target-org-unit-level'],
     ['2.41.2', metadata => { metadata.categoryCombo.categoryOptionCombos = [] }, 'target-attribute-option-combo'],
     ['2.41.2', metadata => { metadata.dataSetElements = [] }, 'target-data-element'],
     ['2.41.2', metadata => { element(metadata).valueType = 'INTEGER_POSITIVE' }, 'target-value-type'],
@@ -81,6 +90,17 @@ test('imports are synchronous, explicit and never forced, and reads stay inside 
   const failing = new Dhis2Client(origin, 'synthetic-token', async () => { throw new TypeError('fetch failed') }, new AbortController().signal)
   assert.deepEqual(await failing.importValues(mapping, values, 'CREATE_AND_UPDATE', false), { kind: 'unknown' })
   assert.throws(() => new Dhis2Client(origin, '', dhis2.fetch, new AbortController().signal), error => error.code === 'destination-credential')
+})
+
+test('only an explicitly requested soft deletion may have a null value', async () => {
+  const mapping = checkMapping(testMapping())
+  const row = { dataElement: ids.element, period: '202603', orgUnit: ids.north, categoryOptionCombo: ids.female,
+    attributeOptionCombo: ids.aoc, value: null, deleted: true }
+  const client = new Dhis2Client(origin, 'synthetic-token', async () => Response.json({ dataValues: [row] }), new AbortController().signal)
+  await assert.rejects(client.values(mapping, '202603'), { code: 'target-unavailable' })
+  assert.equal((await client.values(mapping, '202603', true)).get(key('2026-03', 'north', 'female')).deleted, true)
+  row.deleted = false
+  await assert.rejects(client.values(mapping, '202603', true), { code: 'target-unavailable' })
 })
 
 test('an answer without a length is read only up to 4 MiB of bytes', async () => {

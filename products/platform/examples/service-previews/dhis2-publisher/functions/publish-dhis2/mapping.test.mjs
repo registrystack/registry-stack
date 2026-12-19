@@ -17,6 +17,8 @@ test('the committed mapping file is valid and pins one https recipient', () => {
 test('the mapping refuses unknown members, plain http, colliding identifiers and unsafe tables', () => {
   const cases = [
     [mapping => { mapping.extra = true }, 'mapping-invalid'],
+    [mapping => { delete mapping.grain.orgUnitLevel }, 'mapping-invalid'],
+    [mapping => { mapping.grain.orgUnitLevel = 0 }, 'mapping-invalid'],
     [mapping => { mapping.recipient.origin = 'http://dhis2.example.org' }, 'destination-not-approved'],
     [mapping => { mapping.recipient.origin = 'https://dhis2.example.org/dhis' }, 'destination-not-approved'],
     [mapping => { mapping.orgUnits.south = ids.north }, 'colliding-key'],
@@ -47,7 +49,9 @@ test('the mapping refuses unknown members, plain http, colliding identifiers and
     [mapping => { mapping.tables = [] }, 'mapping-invalid'],
   ]
   for (const [change, code] of cases) {
-    assert.throws(() => checkMapping(testMapping(mapping => (change(mapping), mapping))), refusedWith(code), code)
+    const mapping = testMapping()
+    change(mapping)
+    assert.throws(() => checkMapping(mapping), refusedWith(code), code)
   }
   // A coarser table alone, with no finer table beside it, is safe.
   const totalsOnly = checkMapping(testMapping(mapping => {
@@ -201,7 +205,7 @@ const bregReleaseBytes = '{"dataset":{"definitionDigest":"definition-sha256","gr
 
 test('a release document as BReg writes it maps from its published table', () => {
   const mapping = checkMapping(testMapping(change => {
-    change.grain = { orgUnit: 'region' }
+    change.grain.orgUnit = 'region'
     change.orgUnits = { north: ids.north }
     change.tables = [{ table: 'region', measure: 'count', dataElement: ids.element, categoryOptionCombos: { '': ids.female } }]
     return change

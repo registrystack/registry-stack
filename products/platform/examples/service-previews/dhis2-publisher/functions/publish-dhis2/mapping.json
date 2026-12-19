@@ -8,7 +8,7 @@
   "recipient": {
     "name": "Synthetic health information system",
     "origin": "https://dhis2.example.org",
-    "version": "2.41",
+    "version": "2.42.7.1",
     "dataSet": "BrthMnthly1",
     "attributeOptionCombo": "HllvX50cXC0"
   },
@@ -18,7 +18,8 @@
     "roundingBase": 5
   },
   "grain": {
-    "orgUnit": "district"
+    "orgUnit": "district",
+    "orgUnitLevel": 2
   },
   "orgUnits": {
     "north": "OuNorth0001",

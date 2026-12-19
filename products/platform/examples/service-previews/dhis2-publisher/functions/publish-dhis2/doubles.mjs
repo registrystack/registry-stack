@@ -232,9 +232,9 @@ export function bregDouble() {
 /**
  * DHIS2's aggregate data value API in memory: a monthly data set, value
  * imports with dry runs, conflicts for locked periods or chosen keys, soft
- * deletion, scoped reads and the import summary DHIS2 2.41 sends.
+ * deletion, scoped reads and the import summary DHIS2 2.42 sends.
  */
-export function dhis2Double({ version = '2.41.2', zeroIsSignificant = true, at = origin } = {}) {
+export function dhis2Double({ version = '2.42.7.1', zeroIsSignificant = true, at = origin } = {}) {
   const values = new Map()
   const requests = []
   const locked = new Set()
@@ -243,8 +243,9 @@ export function dhis2Double({ version = '2.41.2', zeroIsSignificant = true, at =
   const combos = new Set([ids.female, ids.male, ids.total])
   const units = new Set([ids.north, ids.south, ids.central])
   const metadata = {
+    access: { data: { read: true, write: true } },
     periodType: 'Monthly',
-    organisationUnits: [...units].map(id => ({ id })),
+    organisationUnits: [...units].map(id => ({ id, level: 2 })),
     categoryCombo: { categoryOptionCombos: [{ id: ids.aoc }] },
     dataSetElements: [{
       dataElement: {
@@ -275,7 +276,7 @@ export function dhis2Double({ version = '2.41.2', zeroIsSignificant = true, at =
       else if (strategy === 'DELETE') {
         if (values.get(k) && !values.get(k).deleted) {
           count.deleted++
-          apply.push(() => { values.get(k).deleted = true })
+          apply.push(() => values.set(k, { value: null, storedBy: user, deleted: true }))
         } else count.ignored++
       } else if (value.value === '0' && !zeroIsSignificant) count.ignored++
       else {
@@ -286,6 +287,7 @@ export function dhis2Double({ version = '2.41.2', zeroIsSignificant = true, at =
       }
     })
     if (!dryRun) for (const change of apply) change()
+    count.ignored += conflicts.length
     const failed = conflicts.length > 0
     const summary = {
       responseType: 'ImportSummary', status: failed ? 'WARNING' : 'SUCCESS', importOptions: { dryRun, importStrategy: strategy },

@@ -8,7 +8,7 @@ export type ImportResult =
   | { kind: 'success'; imported: number; updated: number; deleted: number; ignored: 0; conflicts: 0 }
   | { kind: 'refused'; imported: number; updated: number; deleted: number; ignored: number; conflicts: number; codes: string[] }
   | { kind: 'unknown' }
-export type StoredValue = { value: string; storedBy: string; deleted: boolean }
+export type StoredValue = { value: string | null; storedBy: string; deleted: boolean }
 
 const requestTimeoutMs = 30_000
 const maximumAnswerBytes = 4 * 1024 * 1024
@@ -57,8 +57,9 @@ export function parseImportSummary(status: number, body: unknown): ImportResult 
 }
 
 type DataSetMetadata = {
+  access?: { data?: { read?: boolean; write?: boolean } }
   periodType?: unknown
-  organisationUnits?: { id?: unknown }[]
+  organisationUnits?: { id?: unknown; level?: unknown }[]
   categoryCombo?: { categoryOptionCombos?: { id?: unknown }[] }
   dataSetElements?: {
     dataElement?: {
@@ -81,14 +82,21 @@ const integerTypes = new Set(['INTEGER_ZERO_OR_POSITIVE', 'INTEGER', 'NUMBER'])
  */
 export function checkTarget(mapping: Mapping, version: unknown, metadata: unknown): void {
   const pinned = mapping.recipient.version
-  if (typeof version !== 'string' || (version !== pinned && !version.startsWith(pinned + '.') && !version.startsWith(pinned + '-'))) {
+  const series = /^2\.[0-9]{2}$/u.test(pinned)
+  if (typeof version !== 'string' || (version !== pinned && !(series && (version.startsWith(pinned + '.') || version.startsWith(pinned + '-'))))) {
     throw new PublishRefusal('target-version', 'The DHIS2 version is not the one the mapping pins.')
   }
   const dataSet = metadata as DataSetMetadata
   if (dataSet?.periodType !== 'Monthly') throw new PublishRefusal('target-period-type', 'The DHIS2 data set is not monthly.')
-  const units = ids(dataSet.organisationUnits)
-  if (Object.values(mapping.orgUnits).some(unit => !units.has(unit))) {
-    throw new PublishRefusal('target-org-unit', 'A mapped organisation unit is not assigned to the data set.')
+  if (dataSet.access?.data?.read !== true || dataSet.access.data.write !== true) {
+    throw new PublishRefusal('target-authority', 'The account needs read and write access to the data set values.')
+  }
+  const units = new Map(dataSet.organisationUnits?.map(unit => [unit.id, unit.level]))
+  for (const unit of Object.values(mapping.orgUnits)) {
+    if (!units.has(unit)) throw new PublishRefusal('target-org-unit', 'A mapped organisation unit is not assigned to the data set.')
+    if (units.get(unit) !== mapping.grain.orgUnitLevel) {
+      throw new PublishRefusal('target-org-unit-level', 'A mapped organisation unit is not at the approved level.')
+    }
   }
   if (!ids(dataSet.categoryCombo?.categoryOptionCombos).has(mapping.recipient.attributeOptionCombo)) {
     throw new PublishRefusal('target-attribute-option-combo', 'The attribute option combination is not the data set\'s.')
@@ -202,7 +210,7 @@ export class Dhis2Client {
   async dataSet(uid: string): Promise<unknown> {
     const combos = 'categoryCombo[categoryOptionCombos[id]]'
     return this.#read('/api/dataSets/' + uid, new URLSearchParams({
-      fields: 'periodType,organisationUnits[id],' + combos + ',dataSetElements[' + combos +
+      fields: 'access[data[read,write]],periodType,organisationUnits[id,level],' + combos + ',dataSetElements[' + combos +
         ',dataElement[id,valueType,zeroIsSignificant,aggregationType,' + combos + ']]',
     }))
   }
@@ -221,14 +229,17 @@ export class Dhis2Client {
     const stored = new Map<string, StoredValue>()
     for (const row of rows as Record<string, unknown>[]) {
       const parts = [row.dataElement, row.period, row.orgUnit, row.categoryOptionCombo, row.attributeOptionCombo]
-      if (parts.some(part => typeof part !== 'string') || typeof row.value !== 'string') {
+      // DHIS2 2.42 clears the value on a soft deletion.
+      const deleted = row.deleted === true
+      if (parts.some(part => typeof part !== 'string') || (deleted && !includeDeleted)
+        || (typeof row.value !== 'string' && !(deleted && row.value === null))) {
         throw new PublishRefusal('target-unavailable', 'DHIS2 sent an unreadable data value.')
       }
       // Values of other data elements in the data set are not the publisher's.
       if (!elements.has(row.dataElement as string) || row.period !== period
         || row.attributeOptionCombo !== mapping.recipient.attributeOptionCombo) continue
       stored.set(keyText(parts as unknown as [string, string, string, string, string]), {
-        value: row.value, storedBy: typeof row.storedBy === 'string' ? row.storedBy : '', deleted: row.deleted === true,
+        value: row.value, storedBy: typeof row.storedBy === 'string' ? row.storedBy : '', deleted,
       })
     }
     return stored
