@@ -30,6 +30,12 @@
   above it, because an activation that times out stays in maintenance until
   the apply is retried. Fixes #3423.
 - Added: `bregctl check` reports an advisory finding (`breg.statistical-dataset.dimension-mutable-stored-field`) when a released statistical dataset uses a stored dimension field that can be overwritten on a mutable Record type, warning that a late publication or correction uses today's value instead of the value on the reference date.
+- Changed: `breg.statistical-dataset.cells-exceeded` now states the cell-count
+  arithmetic (measures, up to the five largest dimensions with their code, `_U`,
+  and absent-table counts, the product, and the 10,000-cell limit), explains
+  that the bound protects both stored document size and small cells, and lists
+  the remedies available today. Refs #3359.
+
 - BREAKING (`registry-breg-client`): `BRegStatisticalDatasetDescriptor` renames
   `unit` to `unit_type`, adds `disclosure`, drops `_T` validation, and adds the
   `list-release-definitions` operation. `BRegStatisticsRead` adds `table`,
