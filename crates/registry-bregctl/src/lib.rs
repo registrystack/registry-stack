@@ -22,6 +22,7 @@ use registry_breg::migration_plan::open_work::{
     classify_open_work, review_authority_absent_warning, OpenWorkDecision,
 };
 use registry_breg::migration_plan::{ReviewedMigrationError, ReviewedMigrationRecovery};
+use registry_breg::open_work_report::OpenProposalImpact;
 use registry_breg::package::{
     inspect_package_integrity_with_verified_envelope, load_predecessor_rehearsal_baseline,
     verify_shared_package, CompiledRegistryChangeClass, MigrationInspectionPlanKind,
@@ -2779,6 +2780,7 @@ struct ApplySuccessReport {
     package_digest: String,
     schema_fingerprint: String,
     activation_id: String,
+    open_proposals: Vec<OpenProposalImpact>,
 }
 
 #[derive(Serialize)]
@@ -2811,6 +2813,7 @@ struct PlanSuccessReport {
     migration: MigrationInspectionSummary,
     timer_previews: Vec<TimerActivationPreview>,
     statistical_release_impacts: Vec<registry_breg::migration::StatisticalReleaseImpact>,
+    open_proposals: Vec<OpenProposalImpact>,
 }
 
 /// The activation `bregctl apply` would report, or `none` when the package is
@@ -7687,8 +7690,10 @@ fn apply(posture: DeclaredPosture, args: &ApplyArgs) -> Result<ApplySuccessRepor
         },
     )
     .map_err(|error| lifecycle_refusal("apply", error))?;
+    let mut diagnostics = runtime_posture_findings(outcome.diagnostics);
+    diagnostics.extend(evidence_revision_findings(&outcome.open_proposals));
     Ok(ApplySuccessReport {
-        diagnostics: runtime_posture_findings(outcome.diagnostics),
+        diagnostics,
         ok: true,
         command: "apply",
         activation: match outcome.activation {
@@ -7699,6 +7704,7 @@ fn apply(posture: DeclaredPosture, args: &ApplyArgs) -> Result<ApplySuccessRepor
         package_digest: outcome.package_digest,
         schema_fingerprint: outcome.schema_fingerprint,
         activation_id: outcome.activation_id,
+        open_proposals: outcome.open_proposals,
     })
 }
 
@@ -7733,8 +7739,10 @@ fn plan(posture: DeclaredPosture, args: &PlanArgs) -> Result<PlanSuccessReport, 
         },
     )
     .map_err(|error| lifecycle_refusal("plan", error))?;
+    let mut diagnostics = runtime_posture_findings(outcome.diagnostics);
+    diagnostics.extend(evidence_revision_findings(&outcome.plan.open_proposals));
     Ok(PlanSuccessReport {
-        diagnostics: runtime_posture_findings(outcome.diagnostics),
+        diagnostics,
         ok: true,
         command: "plan",
         pending: outcome.plan.activation.is_pending(),
@@ -7759,7 +7767,54 @@ fn plan(posture: DeclaredPosture, args: &PlanArgs) -> Result<PlanSuccessReport, 
         migration: outcome.migration,
         timer_previews: outcome.plan.timer_previews,
         statistical_release_impacts: outcome.plan.statistical_release_impacts,
+        open_proposals: outcome.plan.open_proposals,
     })
+}
+
+/// One finding per Action whose carried submissions froze an Evidence rule
+/// under another configuration revision than the candidate's. It refuses
+/// nothing: the submissions stay open, and their Apply cannot succeed.
+fn evidence_revision_findings(impacts: &[OpenProposalImpact]) -> Vec<ToolDiagnostic> {
+    impacts
+        .iter()
+        .filter(|impact| impact.evidence_revision_changed > 0)
+        .map(|impact| ToolDiagnostic {
+            severity: DiagnosticSeverity::Finding,
+            code: "apply.proposals.evidence-revision-changed".to_owned(),
+            artifact: DiagnosticArtifact::PackageActivation,
+            path: format!("/actions/{}", impact.action_id),
+            message: format!(
+                "{} carried submission(s) of the Action `{}` froze an Evidence rule under another configuration revision than this package names, so they cannot continue under this change. `openWork: resubmit` in the reviewed migration tells their applicants now",
+                impact.evidence_revision_changed, impact.action_id
+            ),
+            suggested_action: SuggestedAction::ReviewCompiledDiff,
+            source: None,
+            related: Vec::new(),
+        })
+        .collect()
+}
+
+/// The open submitted Proposals of each changed Action, one line per Action.
+fn push_open_proposals(impacts: &[OpenProposalImpact], lines: &mut report::Lines) {
+    if impacts.is_empty() {
+        return;
+    }
+    lines.heading("Open submitted Proposals of changed Actions:");
+    for impact in impacts {
+        let mut line = format!(
+            "{}: {} carried, {} blocked",
+            impact.action_id, impact.carried, impact.blocked
+        );
+        if !impact.blocked_by_detail.is_empty() {
+            let details = impact
+                .blocked_by_detail
+                .iter()
+                .map(|(detail, count)| format!("{detail} {count}"))
+                .collect::<Vec<_>>();
+            line.push_str(&format!(" ({})", details.join(", ")));
+        }
+        lines.bullet(&line);
+    }
 }
 
 fn status(posture: DeclaredPosture, args: &StatusArgs) -> Result<StatusReport, FailureReport> {
@@ -15929,6 +15984,7 @@ fn write_apply_success(
             ("schema fingerprint", report.schema_fingerprint.clone()),
             ("activation id", report.activation_id.clone()),
         ]);
+        push_open_proposals(&report.open_proposals, &mut lines);
         lines.findings(&report_findings(&report.diagnostics));
         stdout.write_all(lines.finish().as_bytes())
     };
@@ -16024,6 +16080,7 @@ fn write_plan_success(
                 );
             }
         }
+        push_open_proposals(&report.open_proposals, &mut lines);
         if !report.required_backups.is_empty() {
             lines.blank();
             lines.item("apply requires --backup for");
@@ -24744,4 +24801,60 @@ fn lookup_note_render_failure_precedes_output_and_is_distinct_from_write_failure
         ExitCode::from(OPERATIONAL_FAILURE_EXIT)
     );
     assert_eq!(stderr, b"bregctl: output could not be written\n");
+}
+
+#[test]
+fn open_proposals_are_reported_by_action_with_one_evidence_finding() {
+    let impacts = [
+        OpenProposalImpact {
+            action_id: "correct-name".to_owned(),
+            carried: 3,
+            blocked: 3,
+            blocked_by_detail: [
+                ("outside-ceiling".to_owned(), 1),
+                ("shape-changed".to_owned(), 2),
+            ]
+            .into(),
+            evidence_revision_changed: 2,
+        },
+        OpenProposalImpact {
+            action_id: "register-contact".to_owned(),
+            carried: 1,
+            blocked: 0,
+            blocked_by_detail: Default::default(),
+            evidence_revision_changed: 0,
+        },
+    ];
+    let mut lines = report::Lines::new();
+    push_open_proposals(&impacts, &mut lines);
+    let text = lines.finish();
+    assert!(
+        text.contains("correct-name: 3 carried, 3 blocked (outside-ceiling 1, shape-changed 2)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("register-contact: 1 carried, 0 blocked\n"),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::to_value(&impacts[0]).unwrap(),
+        json!({
+            "actionId": "correct-name",
+            "carried": 3,
+            "blocked": 3,
+            "blockedByDetail": {"outside-ceiling": 1, "shape-changed": 2},
+            "evidenceRevisionChanged": 2,
+        })
+    );
+
+    let findings = evidence_revision_findings(&impacts);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(
+        findings[0].code,
+        "apply.proposals.evidence-revision-changed"
+    );
+    assert_eq!(findings[0].severity, DiagnosticSeverity::Finding);
+    assert_eq!(findings[0].path, "/actions/correct-name");
+    assert!(findings[0].message.contains("2 carried submission(s)"));
+    assert!(findings[0].message.contains("`openWork: resubmit`"));
 }

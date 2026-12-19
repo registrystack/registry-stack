@@ -20,7 +20,9 @@
 //! label.
 //!
 //! The worker and queue gauges carry one fixed label each, from
-//! [`ProgressWorker`] and [`PendingQueue`]. A worker's age is read from the
+//! [`ProgressWorker`] and [`PendingQueue`]. The gauges of Proposals frozen
+//! under another Action revision carry the Action id, authored configuration
+//! bounded by the active package. A worker's age is read from the
 //! handle its loop notes successes on. Queue ages and Record-timer state are
 //! read independently on each scrape, through at most one pool connection at
 //! a time and separate read-only transactions. They share one five-second
@@ -69,6 +71,7 @@ pub(crate) const UNMATCHED_ROUTE: &str = "unmatched";
 pub(crate) struct QueueSample {
     ages: Vec<(PendingQueue, f64)>,
     blocked_application_jobs: Option<i64>,
+    prior_revision_proposals: Option<Vec<PriorRevisionProposals>>,
     timer: Option<TimerSample>,
     hook_deliveries: Option<[i64; HOOK_DELIVERY_STATES.len()]>,
     ingestion_runs: Option<[i64; INGESTION_RUN_STATES.len()]>,
@@ -81,11 +84,21 @@ impl QueueSample {
         Self {
             ages: Vec::new(),
             blocked_application_jobs: None,
+            prior_revision_proposals: None,
             timer: None,
             hook_deliveries: None,
             ingestion_runs: None,
         }
     }
+}
+
+/// The open submitted Proposals of one Proposal Action frozen under another
+/// Action revision than the one this process serves. Both values are zero
+/// once none is left.
+struct PriorRevisionProposals {
+    action_id: String,
+    open: i64,
+    oldest_age_seconds: f64,
 }
 
 /// The delivery states of `registry_webhook_delivery_state`, in the order
@@ -179,6 +192,10 @@ pub struct Metrics {
     /// The digest of the package this process verified at startup, published
     /// as `breg_active_package_info`.
     active_package_digest: Option<String>,
+    /// The id and definition revision of each Proposal Action this process
+    /// serves. The ids are authored configuration, so the `action` label is
+    /// bounded by the package.
+    proposal_actions: Vec<(String, String)>,
     /// Failed samples since this process started, indexed by [`SampleKind`].
     sample_failures: [AtomicU64; SampleKind::ALL.len()],
 }
@@ -209,6 +226,7 @@ impl Default for Metrics {
             workers: Vec::new(),
             queue_sample: tokio::sync::Mutex::new(()),
             active_package_digest: None,
+            proposal_actions: Vec::new(),
             sample_failures: Default::default(),
         }
     }
@@ -379,6 +397,20 @@ impl Metrics {
         self
     }
 
+    /// Report how many open submitted Proposals of each Proposal Action of
+    /// `registry` are frozen under another Action revision.
+    #[must_use]
+    pub fn with_proposal_actions(mut self, registry: &crate::model::CompiledRegistry) -> Self {
+        self.proposal_actions = registry
+            .actions()
+            .actions
+            .iter()
+            .filter(|action| action.execution.is_proposal())
+            .map(|action| (action.id.clone(), action.definition_revision.clone()))
+            .collect();
+        self
+    }
+
     /// Record one served request. `route` must come from
     /// [`route_template`] so the label set stays closed.
     pub(crate) fn record_http(
@@ -519,6 +551,37 @@ impl Metrics {
                 "breg_proposal_application_blocked_jobs",
                 &[],
                 blocked,
+            );
+        }
+        let prior_revision = queue_sample
+            .and_then(|sample| sample.prior_revision_proposals.as_deref())
+            .unwrap_or_default();
+        declare(
+            &mut out,
+            "breg_proposal_prior_revision_open",
+            "Open submitted Proposals frozen under another Action revision than the active one, by Action; zero once drained, sampled at scrape.",
+            MetricKind::Gauge,
+        );
+        for proposals in prior_revision {
+            sample(
+                &mut out,
+                "breg_proposal_prior_revision_open",
+                &[("action", &proposals.action_id)],
+                proposals.open,
+            );
+        }
+        declare(
+            &mut out,
+            "breg_proposal_prior_revision_oldest_age_seconds",
+            "Seconds since the oldest Proposal counted in breg_proposal_prior_revision_open was submitted, by Action; zero once drained.",
+            MetricKind::Gauge,
+        );
+        for proposals in prior_revision {
+            sample(
+                &mut out,
+                "breg_proposal_prior_revision_oldest_age_seconds",
+                &[("action", &proposals.action_id)],
+                proposals.oldest_age_seconds,
             );
         }
         for (name, help) in [
@@ -720,7 +783,7 @@ impl Metrics {
                 SampleKind::Queue,
                 OperationalEvent::MetricsQueueSampleFailed,
                 deadline,
-                read_queues(pool, deadline),
+                read_queues(pool, deadline, &self.proposal_actions),
             )
             .await
             .unwrap_or_else(QueueSample::unsampled);
@@ -812,14 +875,19 @@ async fn begin_sample(
     Ok(transaction)
 }
 
-/// Read every queue age in one bounded, read-only statement. The due
+/// Read every queue age, and the Proposals frozen under another Action
+/// revision, in one bounded, read-only transaction. The due
 /// predicates follow each worker's claim, so work scheduled for a later
 /// retry does not count as waiting. A hook lease that expired is claimable
 /// again, so it has waited since its lease expired. A review submission claim
 /// extends its lease without advancing `next_attempt_at`, so a claimable
 /// submission has waited since the later of the two; `GREATEST` ignores a
 /// NULL lease.
-async fn read_queues(pool: &RuntimePool, deadline: ScrapeDeadline) -> Result<QueueSample, String> {
+async fn read_queues(
+    pool: &RuntimePool,
+    deadline: ScrapeDeadline,
+    proposal_actions: &[(String, String)],
+) -> Result<QueueSample, String> {
     let mut client = pool.get().await.map_err(|_| CLASS_POOL.to_owned())?;
     let transaction = begin_sample(&mut client, deadline).await?;
     let row = transaction
@@ -871,6 +939,38 @@ async fn read_queues(pool: &RuntimePool, deadline: ScrapeDeadline) -> Result<Que
         row.try_get::<_, i64>(3)
             .map_err(|error| database_error_class(&error))?,
     );
+    let (ids, revisions): (Vec<&str>, Vec<&str>) = proposal_actions
+        .iter()
+        .map(|(id, revision)| (id.as_str(), revision.as_str()))
+        .unzip();
+    let prior_revision_proposals = transaction
+        .query(
+            "SELECT active.id,count(s.proposal_id)::bigint,
+                    COALESCE(EXTRACT(EPOCH FROM transaction_timestamp()
+                                     - MIN(p.created_at)),0)::float8
+               FROM unnest($1::text[],$2::text[]) AS active(id,revision)
+               LEFT JOIN registry_internal.registry_proposal_state s
+                 ON s.action_id=active.id AND s.state='submitted'
+                AND s.action_revision<>active.revision
+               LEFT JOIN registry_internal.registry_proposal_submissions p
+                 ON p.action_id=s.action_id AND p.proposal_id=s.proposal_id
+                AND p.submission_version=s.submission_version
+              GROUP BY active.id ORDER BY active.id",
+            &[&ids, &revisions],
+        )
+        .await
+        .and_then(|rows| {
+            rows.into_iter()
+                .map(|row| {
+                    Ok(PriorRevisionProposals {
+                        action_id: row.try_get(0)?,
+                        open: row.try_get(1)?,
+                        oldest_age_seconds: row.try_get(2)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, tokio_postgres::Error>>()
+        })
+        .map_err(|error| database_error_class(&error))?;
     transaction
         .commit()
         .await
@@ -878,6 +978,7 @@ async fn read_queues(pool: &RuntimePool, deadline: ScrapeDeadline) -> Result<Que
     Ok(QueueSample {
         ages,
         blocked_application_jobs,
+        prior_revision_proposals: Some(prior_revision_proposals),
         timer: None,
         hook_deliveries: None,
         ingestion_runs: None,
@@ -1482,6 +1583,7 @@ mod tests {
                 (PendingQueue::ReviewApplication, 0.0),
             ],
             blocked_application_jobs: Some(2),
+            prior_revision_proposals: None,
             timer: None,
             hook_deliveries: None,
             ingestion_runs: None,
@@ -1511,6 +1613,7 @@ mod tests {
         let sampled = metrics.render(Some(&QueueSample {
             ages: Vec::new(),
             blocked_application_jobs: Some(0),
+            prior_revision_proposals: None,
             timer: None,
             hook_deliveries: Some([1, 2, 3, 4, 5]),
             ingestion_runs: Some([6, 7, 8, 9]),
@@ -1554,6 +1657,7 @@ mod tests {
         let rendered = metrics.render(Some(&QueueSample {
             ages: Vec::new(),
             blocked_application_jobs: Some(0),
+            prior_revision_proposals: None,
             timer: Some(TimerSample {
                 observed_live_lease_owners: 2,
                 oldest_due_lag_seconds: Some(12.5),
@@ -1681,6 +1785,18 @@ mod tests {
                 (PendingQueue::ReviewApplication, 12.25),
             ],
             blocked_application_jobs: Some(2),
+            prior_revision_proposals: Some(vec![
+                PriorRevisionProposals {
+                    action_id: "correct-name".to_owned(),
+                    open: 3,
+                    oldest_age_seconds: 86_400.5,
+                },
+                PriorRevisionProposals {
+                    action_id: "register-contact".to_owned(),
+                    open: 0,
+                    oldest_age_seconds: 0.0,
+                },
+            ]),
             timer: Some(TimerSample {
                 observed_live_lease_owners: 2,
                 oldest_due_lag_seconds: Some(12.5),

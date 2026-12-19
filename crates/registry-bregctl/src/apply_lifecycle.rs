@@ -5,13 +5,14 @@ use std::path::{Path, PathBuf};
 
 use registry_breg::audit::RegistryAudit;
 use registry_breg::migration::{
-    apply_verified_package, bind_active_package, operator_reference_is_well_formed,
+    apply_verified_package_with_report, bind_active_package, operator_reference_is_well_formed,
     plan_verified_package, read_activation_status, read_recorded_registry_state,
     successor_plan_is_empty_with_predecessor, ActivationDeployment, ActivationPlan,
-    ActivationStatus, AppliedFieldEncryptionKeySource, ApplyPrecondition, ApplyRoles,
-    ApplyTimeouts, ApplyVerifiedPackageRequest, DestructiveBackupEvidence, MigrationError,
-    RecordedRegistryState,
+    ActivationStatus, AppliedActivation, AppliedFieldEncryptionKeySource, ApplyPrecondition,
+    ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest, DestructiveBackupEvidence,
+    MigrationError, RecordedRegistryState,
 };
+use registry_breg::open_work_report::OpenProposalImpact;
 use registry_breg::package::{
     MigrationInspectionSummary, PackageError, VerifiedPredecessorPackage,
 };
@@ -81,6 +82,9 @@ pub(crate) struct ApplyLifecycleOutcome {
     pub schema_fingerprint: String,
     pub activation_id: String,
     pub activation: ApplyLifecycleActivation,
+    /// The open submitted Proposals of each changed Action, as the
+    /// activation guard counted them.
+    pub open_proposals: Vec<OpenProposalImpact>,
 }
 
 /// What `bregctl plan` reports: the activation `bregctl apply` would make,
@@ -509,8 +513,11 @@ fn execute(
             unattended_reasons,
         })));
     }
-    let activated = runtime
-        .block_on(apply_verified_package(apply))
+    let AppliedActivation {
+        identity: activated,
+        open_proposals,
+    } = runtime
+        .block_on(apply_verified_package_with_report(apply))
         .map_err(ApplyLifecycleError::Apply)?;
     Ok(Executed::Applied(ApplyLifecycleOutcome {
         diagnostics,
@@ -524,6 +531,7 @@ fn execute(
         } else {
             ApplyLifecycleActivation::Successor
         },
+        open_proposals,
     }))
 }
 

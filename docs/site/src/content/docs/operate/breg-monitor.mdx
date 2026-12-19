@@ -104,7 +104,8 @@ Key series:
 - `breg_active_package_info{package_digest}`: digest verified at startup (spot replicas that have
   not restarted after `apply`).
 - `breg_worker_last_success_age_seconds{worker}`, `breg_queue_oldest_pending_age_seconds{queue}`,
-  `breg_proposal_application_blocked_jobs`, `breg_hook_deliveries{state}`,
+  `breg_proposal_application_blocked_jobs`, `breg_proposal_prior_revision_open{action}`,
+  `breg_proposal_prior_revision_oldest_age_seconds{action}`, `breg_hook_deliveries{state}`,
   `breg_ingestion_runs{state}`, and `breg_metrics_sample_failures_total{sample}` (covered below).
 
 {/* Evidence: crates/registry-breg/src/metrics.rs; crates/registry-breg/src/runtime_config.rs;
@@ -141,6 +142,10 @@ Alert signals:
 - `breg_proposal_application_blocked_jobs > 0` counts application jobs blocked or closed by
   `package-changed` even when queue age is zero (see
   [Recover a blocked Proposal](../breg-changes/#recover-a-blocked-proposal)).
+- `breg_proposal_prior_revision_open{action}` counts open submitted Proposals frozen under another
+  revision of the Action than the active one, blocked ones included, and
+  `breg_proposal_prior_revision_oldest_age_seconds{action}` gives the seconds since the oldest was
+  submitted. Both read zero once an Action has drained.
 - `breg_hook_deliveries{state="dead-lettered"} > 0` (clear via `bregctl hook list|replay|discard`,
   see [Webhook operations](../breg-webhooks/)) and `breg_ingestion_runs{state="blocked"} > 0` (open
   runs stranded by a package change).
@@ -341,6 +346,7 @@ Find the code printed by a command, log, or HTTP problem (`*` matches any prefix
 | `apply.proposals.recovery-required` | The activation would block open Proposals on an Action no access profile can both Get and Cancel, or it removes an Action, or takes it out of Proposal mode, while Proposals are open on it | Grant one profile Get and Cancel on the Action. To remove an Action, first remove its Start grants so no new Proposal starts, let requesters apply or cancel the open ones, and apply the removal when none is open |
 | `apply.proposals.event-destination-required` | The activation would block open Proposals on an Action whose `url` hook receives `blocked`, and the runtime configuration binds no destination for it (registry stays ready, no target pinned) | Supply the hook's destination under `destinations.hooks` in the runtime configuration and re-plan |
 | `review-recovery.proposal.ineligible`, `review-recovery.proposal.not-found`, `review-recovery.request.invalid` | `cancel-proposal` found a Proposal that is not blocked, still a draft or already ended, found none, or got a malformed `--operator-reference`; nothing changed | Let the requester act on an unblocked Proposal, check the Action and Proposal IDs, or correct the reference |
+| `apply.proposals.evidence-revision-changed` | Warning, nothing refused: carried Proposals were submitted under another Evidence configuration revision than the package names, so they cannot continue | State `openWork: resubmit` for the Action to tell their applicants now, or let them end (see [open Proposals in a plan](../breg-changes/#read-what-a-plan-does-to-open-proposals)) |
 | `apply.backup-evidence.refused` | Destructive migration backup binding missing, stale, or for another DB | Take a fresh backup and pass `--backup` |
 | `apply.history.coverage-incomplete` | Erasure left history uncovered | Run [`history rebaseline`](../breg-retention/#restore-snapshot-coverage-after-an-erasure) |
 | `apply.hooks.local-retained` | Retained local hooks require the active package (registry stays ready, no target pinned) | [Settle local hooks](../breg-webhooks/#settle-local-hooks-before-go-live) and re-plan |

@@ -354,3 +354,166 @@ async fn the_open_work_count_names_each_block_by_detail() {
     );
     fixture.finish().await;
 }
+
+/// The report `plan` and `apply` print counts every open submission of a
+/// changed Action as carried or blocked, and leaves out an Action with
+/// nothing to say and a Proposal an earlier activation already blocked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_open_proposal_report_counts_carried_and_blocked_submissions() {
+    use registry_breg::open_work_report::{open_proposal_impacts, OpenProposalImpact};
+    let source = registry_source(false);
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    submitted(&fixture.http, "correct-name", "reported").await;
+    submitted(&fixture.http, "correct-name", "reported-too").await;
+    let (_, earlier) = submitted(&fixture.http, "correct-name", "reported-earlier").await;
+    submitted(&fixture.http, "correct-note", "reported-note").await;
+    fixture
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_state
+                SET blocked_reason='package-changed',blocked_detail='shape-changed'
+              WHERE proposal_id=$1",
+            &[&uuid::Uuid::parse_str(earlier.id()).unwrap()],
+        )
+        .await
+        .unwrap();
+    let predecessor = published.predecessor();
+    let report = |candidate: CompiledRegistry, statements: OpenWorkStatements| {
+        let (fixture, predecessor) = (&fixture, &predecessor);
+        async move {
+            open_proposal_impacts(
+                &fixture.database.admin,
+                &candidate,
+                Some(predecessor.migration_baseline()),
+                &fixture.identity,
+                &statements,
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let impact = |carried: u64, blocked: &[(&str, u64)]| OpenProposalImpact {
+        action_id: "correct-name".to_owned(),
+        carried,
+        blocked: blocked.iter().map(|(_, count)| count).sum(),
+        blocked_by_detail: blocked
+            .iter()
+            .map(|(detail, count)| ((*detail).to_owned(), *count))
+            .collect(),
+        evidence_revision_changed: 0,
+    };
+    let state = |mode| BTreeMap::from([("correct-name".to_owned(), stated(mode, None))]);
+    assert_eq!(
+        report(compile(&guarded(&source)), state(OpenWorkMode::Continue)).await,
+        [impact(2, &[])]
+    );
+    assert_eq!(
+        report(compile(&guarded(&source)), state(OpenWorkMode::Resubmit)).await,
+        [impact(0, &[("statement-resubmit", 2)])]
+    );
+    assert_eq!(
+        report(compile(&guarded(&source)), OpenWorkStatements::new()).await,
+        [impact(0, &[("statement-missing", 2)])]
+    );
+    assert_eq!(
+        report(compile(&source), OpenWorkStatements::new()).await,
+        [],
+        "an unchanged Action is not reported"
+    );
+    fixture.finish().await;
+}
+
+/// The gauges count what is still frozen under another Action revision,
+/// blocked or not, and read zero once the last of it ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_prior_revision_gauges_read_zero_once_drained() {
+    use tower::ServiceExt;
+    let source = registry_source(false);
+    let fixture = client_http::ClientFixture::start(compile(&source), claims()).await;
+    let (_, first) = submitted(&fixture.http, "correct-name", "draining").await;
+    submitted(&fixture.http, "correct-name", "draining-too").await;
+    let admin = &fixture.database.admin;
+    admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_submissions
+                SET created_at=created_at - interval '1 day' WHERE proposal_id=$1",
+            &[&uuid::Uuid::parse_str(first.id()).unwrap()],
+        )
+        .await
+        .unwrap();
+    admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_state
+                SET blocked_reason='package-changed',blocked_detail='statement-missing'
+              WHERE proposal_id=$1",
+            &[&uuid::Uuid::parse_str(first.id()).unwrap()],
+        )
+        .await
+        .unwrap();
+    let scrape = |registry: CompiledRegistry| {
+        let pool = fixture.pool.clone();
+        async move {
+            let response = registry_breg::metrics::metrics_app(
+                std::sync::Arc::new(
+                    registry_breg::metrics::Metrics::with_pool_for_test(pool)
+                        .with_proposal_actions(&registry),
+                ),
+                registry_platform_config::Posture::Production,
+            )
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/metrics")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+            let body = axum::body::to_bytes(response.into_body(), 128 * 1024)
+                .await
+                .unwrap();
+            String::from_utf8(body.to_vec()).unwrap()
+        }
+    };
+    let value = |text: &str, family: &str, action: &str| -> f64 {
+        let series = format!("{family}{{action=\"{action}\"}} ");
+        text.lines()
+            .find_map(|line| line.strip_prefix(series.as_str()))
+            .unwrap_or_else(|| panic!("{series} is missing: {text}"))
+            .parse()
+            .unwrap()
+    };
+    const OPEN: &str = "breg_proposal_prior_revision_open";
+    const AGE: &str = "breg_proposal_prior_revision_oldest_age_seconds";
+
+    let current = scrape(compile(&source)).await;
+    assert_eq!(value(&current, OPEN, "correct-name"), 0.0);
+    assert_eq!(value(&current, AGE, "correct-name"), 0.0);
+
+    let changed = compile(&guarded(&source));
+    let behind = scrape(changed.clone()).await;
+    assert_eq!(value(&behind, OPEN, "correct-name"), 2.0);
+    let age = value(&behind, AGE, "correct-name");
+    assert!((86_400.0..90_000.0).contains(&age), "{age}");
+    assert_eq!(value(&behind, OPEN, "correct-note"), 0.0);
+    assert!(!behind.contains(first.id()), "no label names a Proposal");
+
+    admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_state
+                SET state='cancelled',blocked_reason=NULL,blocked_detail=NULL",
+            &[],
+        )
+        .await
+        .unwrap();
+    let drained = scrape(changed).await;
+    assert_eq!(value(&drained, OPEN, "correct-name"), 0.0);
+    assert_eq!(value(&drained, AGE, "correct-name"), 0.0);
+    fixture.finish().await;
+}

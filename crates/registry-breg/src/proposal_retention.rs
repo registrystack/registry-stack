@@ -7,8 +7,6 @@ mod activation;
 #[path = "proposal_retention/carry.rs"]
 mod carry;
 pub(crate) use activation::{submission_admission, SubmissionAdmission};
-#[cfg(feature = "tooling")]
-pub(crate) use carry::carries_any_frozen_work;
 pub(crate) use carry::{open_work_statements, ActivationCarry};
 pub use carry::{BlockDetail, OpenWorkStatements};
 
@@ -184,6 +182,10 @@ pub struct ProposalRetentionListItem {
     /// on Proposals that are not blocked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked_reason: Option<String>,
+    /// Why an activation blocked the current submission, such as
+    /// `shape-changed`. Present only beside a `package-changed` block.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked_detail: Option<String>,
     /// The Action revision the current submission answers to when the active
     /// activation carried it under another revision than its
     /// `contractFingerprint`. Absent otherwise.
@@ -580,7 +582,8 @@ impl ProposalRetentionOperatorService {
                             AND c.frozen_action_revision = p.contract_fingerprint
                             AND c.effect_digest = p.effect_digest
                             AND c.candidate_package_digest = active.active_package_digest
-                            AND c.activation_id = active.active_activation_id)
+                            AND c.activation_id = active.active_activation_id),
+                        s.blocked_detail
                    FROM registry_internal.registry_proposal_state s
                    LEFT JOIN registry_internal.registry_proposal_submissions p
                      ON p.action_id = s.action_id
@@ -655,6 +658,7 @@ impl ProposalRetentionOperatorService {
                 contract_fingerprint: row.get(6),
                 effect_digest: row.get(7),
                 blocked_reason: row.get::<_, Option<String>>(9).filter(|_| current),
+                blocked_detail: row.get::<_, Option<String>>(11).filter(|_| current),
                 carried_action_revision: row.get::<_, Option<String>>(10).filter(|_| current),
             });
         }

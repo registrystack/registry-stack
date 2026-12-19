@@ -126,6 +126,7 @@ fn plan(activation: PlannedActivation) -> ActivationPlan {
         required_backups: Vec::new(),
         timer_previews: Vec::new(),
         statistical_release_impacts: Vec::new(),
+        open_proposals: Vec::new(),
         active_catalog_finding: None,
         checks: &[],
     }
@@ -170,10 +171,9 @@ fn an_optional_field_no_proposal_action_writes_applies_unattended() {
 }
 
 #[test]
-fn an_optional_field_a_proposal_action_writes_needs_a_person() {
-    // `register-contact` creates a contact, so its revision hashes the
-    // contact fields, and the contact shape changes: Apply would block its
-    // submitted Proposals.
+fn a_successor_that_blocks_open_proposals_needs_a_person() {
+    // `register-contact` creates a contact, so an added field changes the
+    // shape its submitted Proposals froze. Only the live count decides.
     let parent = tempfile::tempdir().unwrap();
     let (active, candidate) = active_and_candidate(
         parent.path(),
@@ -185,30 +185,28 @@ fn an_optional_field_a_proposal_action_writes_needs_a_person() {
         candidate.manifest().migration_plan.changes[0].code,
         CompiledRegistryChangeCode::FieldAddedOptional
     );
-    let reasons = unattended_reasons(
-        &plan(PlannedActivation::Successor),
-        &candidate,
-        Some(&active),
+    let reasons = |carried, blocked| {
+        let mut plan = plan(PlannedActivation::Successor);
+        plan.open_proposals = vec![OpenProposalImpact {
+            action_id: "register-contact".to_owned(),
+            carried,
+            blocked,
+            blocked_by_detail: [("shape-changed".to_owned(), blocked)].into(),
+            evidence_revision_changed: 0,
+        }];
+        unattended_reasons(&plan, &candidate, Some(&active))
+    };
+    assert_eq!(reasons(0, 0), Vec::new(), "nothing is open");
+    assert_eq!(reasons(3, 0), Vec::new(), "every open submission carries");
+    let blocked = reasons(3, 2);
+    assert_eq!(codes(&blocked), [FROZEN_PROPOSALS_AFFECTED], "{blocked:?}");
+    assert_eq!(blocked[0].path, "openProposals");
+    assert!(
+        blocked[0]
+            .message
+            .contains("2 open submitted Proposal(s) of the Action `register-contact`"),
+        "{blocked:?}"
     );
-    assert_eq!(codes(&reasons), [FROZEN_PROPOSALS_AFFECTED], "{reasons:?}");
-    assert!(reasons[0].message.contains("`register-contact`"));
-}
-
-#[test]
-fn a_proposal_revision_computed_differently_applies_unattended() {
-    // A release that computes the revision another way stored a different
-    // string for the same Action model. Activation measures the Action against
-    // the archived model, finds it unchanged and blocks nothing.
-    let parent = tempfile::tempdir().unwrap();
-    let (active, candidate) = active_and_candidate(parent.path(), MINIMAL, FINGERPRINT, None);
-    let mut earlier = active.migration_baseline().clone();
-    for action in &mut earlier.actions.actions {
-        action.definition_revision =
-            "sha256:0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e".to_owned();
-    }
-    let mut reasons = Vec::new();
-    proposal_revision_reasons(&earlier, candidate.registry(), &mut reasons);
-    assert_eq!(reasons, Vec::new());
 }
 
 /// The minimal example with `field` appended to the contact record type.

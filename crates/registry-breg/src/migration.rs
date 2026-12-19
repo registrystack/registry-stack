@@ -24,6 +24,7 @@ use crate::migration_plan::{
     read_backup_binding_document, ExternalBackupBinding, ReviewedMigrationStepDescriptor,
     ValidatedReviewedMigrationPlan,
 };
+use crate::open_work_report::{open_proposal_impacts, OpenProposalImpact};
 use crate::package::{
     CompiledRegistryChangeClass, CompiledRegistryChangeCode, CompiledRegistryMigrationBaseline,
     PackageFileRole, VerifiedPackage, VerifiedPredecessorPackage,
@@ -1210,7 +1211,18 @@ pub async fn apply_verified_package(
     request: ApplyVerifiedPackageRequest<'_>,
 ) -> Result<ExpectedRegistryIdentity> {
     match activate(request, ApplyMode::Activate).await? {
-        Activated::Applied(identity) => Ok(identity),
+        Activated::Applied(applied) => Ok(applied.identity),
+        Activated::Planned(_) => Err(MigrationError::ApplyFailed),
+    }
+}
+
+/// As [`apply_verified_package`], with what the activation did to the open
+/// submitted Proposals of the changed Actions.
+pub async fn apply_verified_package_with_report(
+    request: ApplyVerifiedPackageRequest<'_>,
+) -> Result<AppliedActivation> {
+    match activate(request, ApplyMode::Activate).await? {
+        Activated::Applied(applied) => Ok(applied),
         Activated::Planned(_) => Err(MigrationError::ApplyFailed),
     }
 }
@@ -1258,6 +1270,7 @@ fn already_active_plan(
         required_backups: Vec::new(),
         timer_previews: Vec::new(),
         statistical_release_impacts: Vec::new(),
+        open_proposals: Vec::new(),
         active_catalog_finding,
         checks: PlannedActivation::AlreadyActive.checks(),
     }
@@ -1270,8 +1283,18 @@ enum ApplyMode {
 }
 
 enum Activated {
-    Applied(ExpectedRegistryIdentity),
+    Applied(AppliedActivation),
     Planned(ActivationPlan),
+}
+
+/// One applied activation, as [`apply_verified_package_with_report`] reports
+/// it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AppliedActivation {
+    pub identity: ExpectedRegistryIdentity,
+    /// The open submitted Proposals of each changed Proposal Action, counted
+    /// by the activation guard before the activation's first write.
+    pub open_proposals: Vec<OpenProposalImpact>,
 }
 
 /// The activation a package would make, as [`plan_verified_package`]
@@ -1293,6 +1316,9 @@ pub struct ActivationPlan {
     pub timer_previews: Vec<TimerActivationPreview>,
     /// Retained release series whose definition digest changes on activation.
     pub statistical_release_impacts: Vec<StatisticalReleaseImpact>,
+    /// The open submitted Proposals of each changed Proposal Action, counted
+    /// with the predicate activation applies.
+    pub open_proposals: Vec<OpenProposalImpact>,
     /// With nothing pending, the managed-catalog invariant the live database
     /// breaks for this release's engine, which startup would refuse: for
     /// example an engine-owned index this release adds and the database
@@ -1922,7 +1948,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
             successor_catalog_check(),
         )
         .await;
-        rehearsed?;
+        let open_proposals = rehearsed?;
         let timer_previews = if let Some(predecessor) = request
             .package
             .manifest()
@@ -1974,6 +2000,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
             required_backups,
             timer_previews,
             statistical_release_impacts,
+            open_proposals,
             active_catalog_finding: None,
             checks: activation.checks(),
         }));
@@ -1997,27 +2024,21 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
             return Err(error);
         }
     };
-    if current.is_some() {
-        // A role change keeps the compiled model, so no Proposal
-        // needs a rebase.
-        let proposals_guarded = if role_change {
-            Ok(())
-        } else {
-            crate::proposal_retention::guard_successor_activation(
-                connection.client_for_activation_inspection(),
-                request.package.registry(),
-                request.verified_predecessor_baseline(),
-                request.event_destinations,
-                &crate::proposal_retention::open_work_statements(
-                    request.package.reviewed_migration_plan(),
-                    request.package.registry(),
-                ),
-            )
-            .await
-        };
-        if let Err(error) = proposals_guarded {
-            let refused = guard_refusal(error);
-            return refuse_and_release(connection, attempt, &target, refused).await;
+    let mut open_proposals = Vec::new();
+    // A role change keeps the compiled model, so no Proposal needs a rebase.
+    if let Some(current) = current.filter(|_| !role_change) {
+        match guard_open_proposals(
+            connection.client_for_activation_inspection(),
+            &request,
+            current,
+        )
+        .await
+        {
+            Ok(impacts) => open_proposals = impacts,
+            Err(error) => {
+                let refused = guard_refusal(error);
+                return refuse_and_release(connection, attempt, &target, refused).await;
+            }
         }
     }
     let began = if let Some(current) = current {
@@ -2120,7 +2141,12 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
         };
         return finish_activation(connection, audit, attempt, superseded, target)
             .await
-            .map(Activated::Applied);
+            .map(|identity| {
+                Activated::Applied(AppliedActivation {
+                    identity,
+                    open_proposals,
+                })
+            });
     }
 
     let registry = request.package.registry();
@@ -2276,11 +2302,17 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
     };
     finish_activation(connection, audit, attempt, superseded, target)
         .await
-        .map(Activated::Applied)
+        .map(|identity| {
+            Activated::Applied(AppliedActivation {
+                identity,
+                open_proposals,
+            })
+        })
 }
 
 /// Run the checks apply's successor or initial begin makes, in the order
-/// apply makes them, in transactions that roll back.
+/// apply makes them, in transactions that roll back, and answer what the
+/// activation would do to open submitted Proposals.
 async fn rehearse_begin(
     connection: &mut VerifiedPackageApplyConnection,
     request: &ApplyVerifiedPackageRequest<'_>,
@@ -2288,29 +2320,27 @@ async fn rehearse_begin(
     target: &ExpectedRegistryIdentity,
     ledger: &MigrationLedgerEntry,
     catalog_check: Option<SuccessorCatalogCheck<'_>>,
-) -> Result<()> {
+) -> Result<Vec<OpenProposalImpact>> {
     let role_change = matches!(request.precondition, ApplyPrecondition::RoleChange { .. });
     let Some(current) = current else {
         return connection
             .rehearse_initial_package(target, ledger, request.roles.runtime)
             .await
+            .map(|()| Vec::new())
             .map_err(|error| named_refusal(error).unwrap_or(MigrationError::ApplyFailed));
     };
     // The guard reads current Proposal state before successor maintenance.
-    if !role_change {
-        crate::proposal_retention::guard_successor_activation(
+    let open_proposals = if role_change {
+        Vec::new()
+    } else {
+        guard_open_proposals(
             connection.client_for_activation_inspection(),
-            request.package.registry(),
-            request.verified_predecessor_baseline(),
-            request.event_destinations,
-            &crate::proposal_retention::open_work_statements(
-                request.package.reviewed_migration_plan(),
-                request.package.registry(),
-            ),
+            request,
+            current,
         )
         .await
-        .map_err(guard_refusal)?;
-    }
+        .map_err(guard_refusal)?
+    };
     connection
         .rehearse_successor_package(
             current,
@@ -2320,7 +2350,32 @@ async fn rehearse_begin(
             catalog_check,
         )
         .await
-        .map_err(activation_begin_refusal)
+        .map_err(activation_begin_refusal)?;
+    Ok(open_proposals)
+}
+
+/// Run the Proposal activation guard, then count what the activation does to
+/// the open submitted Proposals it lets through.
+async fn guard_open_proposals(
+    client: &tokio_postgres::Client,
+    request: &ApplyVerifiedPackageRequest<'_>,
+    current: &ExpectedRegistryIdentity,
+) -> crate::proposal_retention::Result<Vec<OpenProposalImpact>> {
+    let candidate = request.package.registry();
+    let predecessor = request.verified_predecessor_baseline();
+    let statements = crate::proposal_retention::open_work_statements(
+        request.package.reviewed_migration_plan(),
+        candidate,
+    );
+    crate::proposal_retention::guard_successor_activation(
+        client,
+        candidate,
+        predecessor,
+        request.event_destinations,
+        &statements,
+    )
+    .await?;
+    open_proposal_impacts(client, candidate, predecessor, current, &statements).await
 }
 
 /// The named refusal of the Proposal activation guard.

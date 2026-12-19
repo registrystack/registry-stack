@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use crate::generated_ddl::{DdlStatement, DdlStatementKind};
 use crate::migration::{ActivationPlan, PlannedActivation};
+use crate::open_work_report::OpenProposalImpact;
 use crate::package::{
     CompiledRegistryChange, CompiledRegistryChangeClass, CompiledRegistryChangeCode,
     VerifiedPackage, VerifiedPredecessorPackage,
@@ -148,7 +149,6 @@ fn successor_reasons(
     match active {
         Some(active) => {
             registry_setting_reasons(active.governed_model(), candidate.governed_model(), reasons);
-            proposal_revision_reasons(active.migration_baseline(), candidate.registry(), reasons);
             // Within one compiler release the engine's own tables are the
             // same, so a different fingerprint comes from the listed changes,
             // each decided above. With no listed change, or across compiler
@@ -172,6 +172,7 @@ fn successor_reasons(
             "the active package could not be compared with the candidate",
         )),
     }
+    blocked_proposal_reasons(&plan.open_proposals, reasons);
     if !plan.timer_previews.is_empty() {
         reasons.push(UnattendedReason::new(
             TIMER_CHANGE,
@@ -239,42 +240,20 @@ fn registry_setting_reasons(
     }
 }
 
-/// A submitted Proposal is frozen under its Action's definition revision.
-/// Apply carries it across a changed Action only when the carry
-/// classification does; otherwise it blocks it and withdraws its Review, so
-/// a person checks first. Whether a Proposal is in flight is not read from
-/// the database, because one can be started between plan and apply, so an
-/// Action counts when the two models alone cannot show that every
-/// submission the predecessor could have frozen carries.
-fn proposal_revision_reasons(
-    active: &crate::package::CompiledRegistryMigrationBaseline,
-    candidate: &crate::CompiledRegistry,
-    reasons: &mut Vec<UnattendedReason>,
-) {
-    let carries = crate::proposal_retention::ActivationCarry::new(candidate, Some(active));
-    for action in &active.actions.actions {
-        let Some(after) = candidate
-            .actions()
-            .actions
-            .iter()
-            .find(|after| after.id == action.id)
-        else {
-            continue;
-        };
-        if !action.execution.is_proposal() && !after.execution.is_proposal() {
-            continue;
-        }
-        let carry = carries.classify(after, None);
-        if !crate::proposal_retention::carries_any_frozen_work(&carry, action, active) {
-            reasons.push(UnattendedReason::new(
-                FROZEN_PROPOSALS_AFFECTED,
-                "actionInventory",
-                format!(
-                    "the package changes the Proposal Action `{}`, so apply blocks its submitted Proposals and withdraws their Reviews; a person checks them first",
-                    action.id
-                ),
-            ));
-        }
+/// Apply blocks the submitted Proposals the plan counts as blocked and
+/// withdraws their Reviews, so a person checks first. The counts are the
+/// plan's live ones: a Proposal submitted after the plan is not in them, and
+/// neither is one activation blocks because its target record moved.
+fn blocked_proposal_reasons(impacts: &[OpenProposalImpact], reasons: &mut Vec<UnattendedReason>) {
+    for impact in impacts.iter().filter(|impact| impact.blocked > 0) {
+        reasons.push(UnattendedReason::new(
+            FROZEN_PROPOSALS_AFFECTED,
+            "openProposals",
+            format!(
+                "apply would block {} open submitted Proposal(s) of the Action `{}` and withdraw their Reviews; a person checks them first",
+                impact.blocked, impact.action_id
+            ),
+        ));
     }
 }
 

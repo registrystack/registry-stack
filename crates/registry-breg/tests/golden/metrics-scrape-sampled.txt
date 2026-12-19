@@ -83,6 +83,14 @@ breg_queue_oldest_pending_age_seconds{queue="review-application"} 12.25
 # HELP breg_proposal_application_blocked_jobs Application jobs closed or held by a package change on the current submitted proposal, sampled at scrape.
 # TYPE breg_proposal_application_blocked_jobs gauge
 breg_proposal_application_blocked_jobs 2
+# HELP breg_proposal_prior_revision_open Open submitted Proposals frozen under another Action revision than the active one, by Action; zero once drained, sampled at scrape.
+# TYPE breg_proposal_prior_revision_open gauge
+breg_proposal_prior_revision_open{action="correct-name"} 3
+breg_proposal_prior_revision_open{action="register-contact"} 0
+# HELP breg_proposal_prior_revision_oldest_age_seconds Seconds since the oldest Proposal counted in breg_proposal_prior_revision_open was submitted, by Action; zero once drained.
+# TYPE breg_proposal_prior_revision_oldest_age_seconds gauge
+breg_proposal_prior_revision_oldest_age_seconds{action="correct-name"} 86400.5
+breg_proposal_prior_revision_oldest_age_seconds{action="register-contact"} 0
 # HELP breg_record_timer_observed_live_lease_owners Distinct observed current live lease owners, not a census of running replicas.
 # TYPE breg_record_timer_observed_live_lease_owners gauge
 # HELP breg_record_timer_oldest_due_lag_seconds Seconds since the oldest sampled current due timer became due according to PostgreSQL; absent when none is due.

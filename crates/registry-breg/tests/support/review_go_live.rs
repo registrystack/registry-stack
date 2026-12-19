@@ -1420,6 +1420,13 @@ async fn retention_list_names_the_block_of_a_current_version_only() {
                     item.blocked_reason.as_deref(),
                     "the JSON names exactly the stored block"
                 );
+                assert_eq!(
+                    item.blocked_detail.as_deref(),
+                    item.blocked_reason
+                        .as_ref()
+                        .map(|_| "predecessor-unverified"),
+                    "the list names why the activation blocked it"
+                );
                 (item.proposal_id.clone(), item.blocked_reason)
             })
             .collect::<std::collections::BTreeMap<_, _>>()

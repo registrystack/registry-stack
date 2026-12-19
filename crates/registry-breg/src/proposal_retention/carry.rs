@@ -682,99 +682,6 @@ impl ActionCarry {
     }
 }
 
-/// Whether this classification carries every open submission the
-/// predecessor's Action could have frozen, decided from the two models
-/// alone: no Action-level block and no named resubmission, no change of
-/// shape on a type the predecessor's Action writes, a ceiling at least as
-/// wide, and the predecessor's review authority still declared. `plan` and
-/// the unattended check use it, because whether a Proposal is in flight is
-/// not read from the database there.
-#[cfg(feature = "tooling")]
-pub(crate) fn carries_any_frozen_work(
-    carry: &ActionCarry,
-    before: &CompiledAction,
-    predecessor: &CompiledRegistryMigrationBaseline,
-) -> bool {
-    let ActionCarry::Carry(checks) = carry else {
-        return false;
-    };
-    if checks.resubmit_revisions.is_some() {
-        return false;
-    }
-    // A snapshot frozen before Submit recorded the Evidence timestamp inputs
-    // may be open, and the per-submission checks block it.
-    if crate::model::CompiledCommitEvidence::requirement_inputs(&before.commit_evidence)
-        .iter()
-        .any(|input| checks.changed_inputs.iter().any(|changed| changed == input))
-    {
-        return false;
-    }
-    let written = before
-        .effects
-        .iter()
-        .map(|effect| effect.target.entity_id.as_str())
-        .chain(
-            before
-                .handler
-                .iter()
-                .flat_map(|function| &function.writes)
-                .map(|write| write.ceiling.target_entity_id.as_str()),
-        )
-        .collect::<BTreeSet<_>>();
-    if checks
-        .changed_shapes
-        .iter()
-        .any(|entity| written.contains(entity.as_str()))
-    {
-        return false;
-    }
-    if let CompiledActionExecution::Proposal { proposal } = &before.execution {
-        if let crate::model::CompiledProposalReview::Required { authority, .. } = &proposal.review {
-            if !checks.authorities.contains(authority) {
-                return false;
-            }
-        }
-    }
-    within(&ceiling(before, &predecessor.entities), &checks.ceiling)
-}
-
-/// Whether the ceiling `inner` lies inside `outer`.
-#[cfg(any(feature = "tooling", test))]
-fn within(inner: &Value, outer: &Value) -> bool {
-    let fields = |value: &Value| -> BTreeSet<String> {
-        value
-            .as_array()
-            .map(|fields| {
-                fields
-                    .iter()
-                    .filter_map(|field| field.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let empty = Map::new();
-    let writes = inner["write"].as_object().unwrap_or(&empty);
-    for (entity, operations) in writes {
-        for (operation, inner_fields) in operations.as_object().unwrap_or(&empty) {
-            if !fields(inner_fields).is_subset(&fields(&outer["write"][entity][operation])) {
-                return false;
-            }
-        }
-    }
-    for (entity, inner_read) in inner["read"].as_object().unwrap_or(&empty) {
-        match &outer["read"][entity] {
-            Value::Bool(true) => {}
-            Value::Array(_) if !inner_read.is_boolean() => {
-                if !fields(inner_read).is_subset(&fields(&outer["read"][entity])) {
-                    return false;
-                }
-            }
-            _ => return false,
-        }
-    }
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -799,13 +706,5 @@ mod tests {
         assert!(changes_record_shape(
             CompiledRegistryChangeCode::FieldAddedOptional
         ));
-    }
-
-    #[test]
-    fn a_narrower_ceiling_is_not_within() {
-        let wide = json!({"write":{"t":{"patch":["a","b"]}},"read":{"t":true}});
-        let narrow = json!({"write":{"t":{"patch":["a"]}},"read":{"t":["a"]}});
-        assert!(within(&narrow, &wide));
-        assert!(!within(&wide, &narrow));
     }
 }
