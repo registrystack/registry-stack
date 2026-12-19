@@ -7799,17 +7799,19 @@ sourceConnections:
         set_tree_mode(directory.path(), 0o755, 0o644);
         assert_eq!(
             observation_retention_floor(&bundle).as_secs(),
-            620,
+            4_220,
             "no requirement declares status"
         );
         bundle.config.requirements[0].credential_status =
             Some(serde_json::from_value(serde_json::json!({})).expect("the declaration parses"));
-        assert_eq!(observation_retention_floor(&bundle).as_secs(), 86_400 + 620);
+        assert_eq!(
+            observation_retention_floor(&bundle).as_secs(),
+            86_400 + 4_220
+        );
 
-        let runtime = |retention: &str| {
-            RuntimeConfig::parse_yaml(
-                format!(
-                    "{OPERATOR_RUNTIME_DOCUMENT}sourceExtracts:
+        let document = |retention: &str| {
+            format!(
+                "{OPERATOR_RUNTIME_DOCUMENT}sourceExtracts:
   {EXTRACT_PROFILE}: {{path: /var/lib/registry-evidence/extract.sqlite}}
 credentialStatus:
   database:
@@ -7820,10 +7822,11 @@ credentialStatus:
   holderDigestKeys:
     current: {{version: 1, keyRef: secret:file/status-holder-digest-key}}
 {retention}"
-                )
-                .as_bytes(),
             )
-            .expect("the runtime document parses")
+        };
+        let runtime = |retention: &str| {
+            RuntimeConfig::parse_yaml(document(retention).as_bytes())
+                .expect("the runtime document parses")
         };
         let refusals = |runtime: &RuntimeConfig| {
             runtime_binding_findings(&bundle, runtime)
@@ -7844,8 +7847,39 @@ credentialStatus:
         );
         let message = refused.error.to_string();
         assert!(
-            message.contains("the observation retention of 86400 s is below its floor of 87020 s"),
+            message.contains("the observation retention of 86400 s is below its floor of 90620 s"),
             "{message}"
+        );
+
+        // The offline check reports the refusal with its code, its key and
+        // the refusal's own message.
+        let runtime_path = directory.path().join("runtime.yaml");
+        fs::write(&runtime_path, document("  observationRetentionDays: 1\n"))
+            .expect("write the runtime document");
+        let check = crate::check::check_runtime_bindings_file(
+            &runtime_path,
+            &bundle,
+            registry_platform_config::DeclaredPosture {
+                posture: registry_platform_config::Posture::Production,
+                source: registry_platform_config::PostureSource::Default,
+            },
+        )
+        .report();
+        let diagnostics = check
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.path == "/credentialStatus/observationRetentionDays")
+            .collect::<Vec<_>>();
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("one retention diagnostic: {diagnostics:?}");
+        };
+        assert_eq!(
+            diagnostic.code,
+            "evidence.runtime.observation-retention-below-floor"
+        );
+        assert_eq!(
+            diagnostic.message,
+            "the observation retention of 86400 s is below its floor of 90620 s"
         );
     }
 

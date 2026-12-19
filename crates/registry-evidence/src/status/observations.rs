@@ -25,13 +25,14 @@ use std::time::Duration;
 use chrono::{DateTime, TimeDelta, Utc};
 use tokio_postgres::IsolationLevel;
 
-use super::apply::{entry_status_column, status_column};
+use super::apply::{begin, entry_status_column, status_column};
 use super::error::StatusError;
 use super::issuance::validate_requirement_id;
 use super::ledger::{version_column, StatusEntry, StatusLedger, StatusListId};
 use super::pools::ReservedPool;
 use super::provenance::{MappingVersion, SourceRevision};
 use super::pseudonym::{StatusPseudonym, StatusSubject};
+use super::retention::purge_bounds;
 use super::transition::EntryStatus;
 
 /// Advisory lock class that serializes observations and allocation commits
@@ -285,18 +286,74 @@ impl StatusLedger {
     }
 
     /// Delete observations captured longer ago than `retention`, which the
-    /// deployment checks against its floor at startup, `batch` rows a
-    /// transaction. An observation whose subject has a live entry stays: its
-    /// source revision is how a late or repeated delivery is recognised as
-    /// old. Returns how many were deleted.
+    /// deployment checks against its floor at startup. A pass walks the
+    /// observations once in primary key order, `batch` past the retention a
+    /// transaction, and locks only the rows it deletes. An observation whose
+    /// subject has a live entry stays: its source revision is how a late or
+    /// repeated delivery is recognised as old. After a pseudonym key rotation
+    /// an entry under an older key cannot be matched to observations under
+    /// the current one, so every observation of a requirement stays while it
+    /// has a live entry under another key version. Returns how many were
+    /// deleted.
+    ///
+    /// The live key versions are read once, when the pass starts. A pair
+    /// that appears later belongs to an allocation under the current key
+    /// committed after that read. Its evaluation read the source at most the
+    /// largest extract age and the signing deadline before it committed, and
+    /// its stored read hour is at most an hour earlier still; the retention
+    /// floor covers both and the clock skew. Every observation the pass
+    /// deletes was captured more than the retention before the pass started,
+    /// so a late delivery older than one of them is older than the entry's
+    /// read hour less the skew, and is refused as stale by its source time
+    /// without the observation.
     pub async fn purge_observations(
         &self,
         pool: &ReservedPool,
         retention: Duration,
         batch: u32,
     ) -> Result<u64, StatusError> {
-        self.purge_in_batches(pool, &self.statements.purge_observations, retention, batch)
+        let (retention, batch) = purge_bounds(retention, batch)?;
+        let (requirements, key_versions): (Vec<String>, Vec<i32>) = pool
+            .client()
+            .await?
+            .query(&self.statements.live_key_versions, &[])
             .await
+            .map_err(|error| StatusError::database(&error))?
+            .iter()
+            .map(|row| (row.get::<_, String>(0), row.get::<_, i32>(1)))
+            .unzip();
+        // Every requirement identifier is at least one byte long, so the
+        // empty key sorts before every observation.
+        let mut cursor: (String, Vec<u8>) = (String::new(), Vec::new());
+        let mut purged = 0;
+        loop {
+            let mut client = pool.client().await?;
+            let transaction = begin(&mut client).await?;
+            let row = transaction
+                .query_one(
+                    &self.statements.purge_observations,
+                    &[
+                        &retention,
+                        &batch,
+                        &requirements,
+                        &key_versions,
+                        &cursor.0,
+                        &cursor.1,
+                    ],
+                )
+                .await
+                .map_err(|error| StatusError::database(&error))?;
+            transaction
+                .commit()
+                .await
+                .map_err(|error| StatusError::database(&error))?;
+            let scanned: i64 = row.get(0);
+            purged += row.get::<_, i64>(1).unsigned_abs();
+            if scanned < batch {
+                return Ok(purged);
+            }
+            cursor = (row.get(2), row.get(3));
+        }
     }
 
     /// Set the staleness clock of the reconciliation extract that serves
