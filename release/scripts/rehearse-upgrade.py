@@ -1466,6 +1466,10 @@ def rehearse_messaging(work: Path, keys: Keys, postgres: Postgres, old: Side, ne
 
 
 BREG_EXAMPLE = ROOT / "products/breg/examples/minimal"
+# The compiler's row-boundary indexes of the example, which a release-only
+# successor from before v0.61.0 adds.
+BREG_ROW_BOUNDARY_INDEX_FIRST_RELEASE = (0, 61, 0)
+BREG_EXAMPLE_ROW_BOUNDARY_INDEXES = (("contact", "row-boundary:jurisdiction"),)
 BREG_KID = "upgrade-rehearsal-breg-issuer"
 BREG_HOOK_RETENTION_FIRST_RELEASE = (0, 60, 0)
 BREG_RUNTIME_ROLE = "breg_runtime"
@@ -1651,21 +1655,55 @@ def prepare_breg_successor(project: Path, previous_tool: str, candidate_tool: st
     return False
 
 
+def breg_change_name(change: dict[str, Any]) -> str:
+    target = change.get("target", {})
+    return " ".join(str(part) for part in (change.get("code"), target.get("recordTypeId"), target.get("memberId"))
+                    if part)
+
+
 def check_breg_release_only_plan(previous_tool: str, candidate_tool: str,
-                                 model_changes: int, migration_statements: int) -> None:
-    if model_changes:
-        raise RehearsalError("BReg release-only successor changed the registry model")
+                                 changes: list[dict[str, Any]], migration_statements: int) -> None:
+    # From v0.61.0 the compiler indexes the row-boundary fields of each Record
+    # type a profile lists, and the next activation adds those indexes to a
+    # registry a predecessor built without them. Nothing else may change.
+    adds_row_boundary_indexes = (
+        tool_version(previous_tool) < BREG_ROW_BOUNDARY_INDEX_FIRST_RELEASE
+        <= tool_version(candidate_tool)
+    )
+
+    def row_boundary_index(change: dict[str, Any]) -> bool:
+        target = change.get("target", {})
+        return (change.get("code") == "index-added" and target.get("kind") == "index"
+                and str(target.get("memberId", "")).startswith("row-boundary:"))
+    unexpected = [change for change in changes
+                  if not (adds_row_boundary_indexes and row_boundary_index(change))]
+    if unexpected:
+        raise RehearsalError("BReg release-only successor changed the registry model: "
+                             + "; ".join(breg_change_name(change) for change in unexpected))
+    if adds_row_boundary_indexes:
+        added = {(change["target"].get("recordTypeId"), change["target"]["memberId"]) for change in changes}
+        missing = sorted(set(BREG_EXAMPLE_ROW_BOUNDARY_INDEXES) - added)
+        extra = sorted(added - set(BREG_EXAMPLE_ROW_BOUNDARY_INDEXES))
+        if missing or extra:
+            raise RehearsalError(
+                "BReg release-only successor added other row-boundary indexes than the example's: "
+                + "; ".join([f"missing {record_type} {index}" for record_type, index in missing]
+                            + [f"unexpected {record_type} {index}" for record_type, index in extra]))
     if (previous_tool, candidate_tool.removesuffix("-dev")) == ("bregctl 0.54.0", "bregctl 0.55.0"):
         if migration_statements:
             raise RehearsalError("BReg v0.54.0 to v0.55.0 release-only successor emitted migration statements")
 
 
+def tool_version(tool: str) -> tuple[int, int, int]:
+    parts = tool.split()
+    if len(parts) < 2:
+        raise RehearsalError(f"bregctl version output {tool!r} is missing a version")
+    return parse_version(parts[-1].removesuffix("-dev"))
+
+
 def breg_requires_hook_retention_privileges(candidate_tool: str) -> bool:
     """Whether a candidate release must narrow BReg runtime hook DELETE to the bounded function."""
-    parts = candidate_tool.split()
-    if len(parts) < 2:
-        raise RehearsalError("candidate bregctl version output is missing a version")
-    return parse_version(parts[-1].removesuffix("-dev")) >= BREG_HOOK_RETENTION_FIRST_RELEASE
+    return tool_version(candidate_tool) >= BREG_HOOK_RETENTION_FIRST_RELEASE
 
 
 def breg_hook_privilege_query() -> str:
@@ -1866,12 +1904,13 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     release_only = prepare_breg_successor(successor_project, previous_tool, candidate_tool)
     successor, digest = build(new, "successor", successor_project, baseline)
     migration = json.loads((successor / "package.json").read_text(encoding="utf-8"))["manifest"]["migrationPlan"]
-    model_changes = len(migration.get("changes", []))
+    changes = migration.get("changes", [])
+    model_changes = len(changes)
     migration_statements = len(migration["statements"])
     if migration.get("fromPackageDigest") != old_digest:
         raise RehearsalError("BReg migration plan did not bind the predecessor package")
     if release_only:
-        check_breg_release_only_plan(previous_tool, candidate_tool, model_changes, migration_statements)
+        check_breg_release_only_plan(previous_tool, candidate_tool, changes, migration_statements)
     new_runtime = ["--runtime-config",
                    str(runtime_config("runtime-to", "breg_rehearsal", successor, digest))]
     new.run("bregctl", "verify", *new_runtime)
