@@ -183,14 +183,14 @@
   Proposal the message link has recovery `receipt-only`, like every other
   link, instead of `revise`. Both were wrong in v0.60.0 too.
 - Fixed: `bregctl apply` reads the target Records of open Proposals before it
-  changes anything. A Proposal whose target was
-  edited after Submit now gives `apply.proposals.event-destination-required`
-  or `apply.proposals.recovery-required` up front, where activation failed
-  after the migrations ran or blocked it without a recovery grant, and
+  changes anything. A Proposal whose target was edited after Submit now gives
+  `apply.proposals.event-destination-required` or
+  `apply.proposals.recovery-required` up front, where activation failed after
+  the migrations ran or blocked it without a recovery grant, and
   `openProposals` counts it as `target-changed`. `bregctl plan` does not read
   target Records and still counts it as carried. A role change, which
-  activates the same package again, now blocks no open Proposal: a carried
-  one whose target was edited stays open, and its Apply is refused as
+  activates the same package again, now blocks no open Proposal: a carried one
+  whose target was edited stays open, and its Apply is refused as
   `application-rebase`.
 - Fixed: the `apply.proposals.recovery-required` message says what the check
   accepts, a profile with Get and a profile with Cancel plus Get or List, and
@@ -232,101 +232,6 @@
   `breg_proposal_prior_revision_oldest_age_seconds` give, for each Proposal
   Action, the open submitted Proposals frozen under another Action revision
   and the age of the oldest. Zero means drained.
-- Added: a statistical dataset can declare `hooks` that notify a url
-  destination when one of its releases is published or withdrawn. The event
-  is captured in the release transaction, so a refused, rolled-back or
-  replayed request captures none, and it carries identifiers only: dataset,
-  period, version, status, transition and definition digest, never cells,
-  the content digest, the withdrawal reason or the requester. Its envelope
-  `id` is fixed per hook, release, version and transition, so receivers
-  deduplicate retries and replays on it. A release hook is an observer: an
-  answer carrying a proposal is dead-lettered. A receiver that verifies the
-  envelope with a Registry Stack client needs the v0.61.0 client, the first
-  that accepts the release subject. Fixes #3362.
-- Fixed: an Evidence retention or Proposal detail erasure whose COMMIT
-  returned an error is recorded with the outcome the database holds. The
-  read-back waits, under the lock timeout, for a commit still in flight, and
-  answers `erased` only when the erasure's own transaction committed and its
-  effect is present, `failed` when it aborted, and `unfinished` otherwise. A
-  commit still landing was recorded `failed`, and a re-erase or a concurrent
-  operator's erasure could be recorded as this one's. Refs #1604.
-- Fixed: `bregctl status` reports `instanceClaim.matches`, and its text output
-  leads with `bregctl instance-claim adopt` when the instance claim names
-  another database. A logically restored copy reported `ready` with no sign
-  that it refuses to serve until adopted. The answer and the exit code are
-  unchanged, so a restore can still be compared with its backup before the
-  adopt. Fixes #2764.
-- BREAKING: a statistical dataset under `minimum-count-and-rounding` needs a
-  `minimumCount` of 3 or more. At 2, a suppressed cell always holds exactly 1.
-  A project that declares 2 sets 3 or more and rebuilds its package, which
-  gives the dataset a new definition digest and a new release series. A package
-  sealed with 2 still reads as the predecessor for that upgrade and stored
-  releases still verify, but the runtime does not serve it. Releases published
-  under 2 are listed and can be withdrawn, and are not served. Withdraw each
-  one, then publish again each period you still serve. A `roundingBase` above twice `minimumCount` is
-  reported as the finding
-  `breg.statistical-dataset.disclosure-rounding-hides-counts`. Fixes #1901.
-- BREAKING: BReg no longer reads a package sealed by v0.58.x directly, unless
-  this release rebuilds its sources to the same bytes. From a v0.58.x or
-  v0.59.x seal that does not, activate a v0.60.0 successor first, then upgrade
-  to this release. The predecessor refusal and `bregctl check` name v0.60.0 as
-  the next release for a v0.58.x seal. Refs #3172.
-- Fixed: a package sealed by a later release whose compiler identity carries a
-  member this release does not know is refused as sealed by that later
-  release, not as malformed JSON.
-- Changed: runtime startup and the package refusal give the same guidance for
-  a package in the retired apiVersion: keep its database for reconciliation,
-  inspect the original package with the release line that sealed it, and
-  deploy this release on a fresh database. `bregctl check` also says to keep
-  the database. The `config.retired-api-version` code is unchanged.
-- Fixed: every refusal record BReg writes for a verified delegated token,
-  including read, revision read, and pre-I/O Action and Proposal refusals,
-  names the actor by its keyed `authorization.actorPseudonym` with outcome
-  `denied`. Attempt records still carry no `authorization`. Fixes #1537.
-- Added: statistics document reads take `measure=` and `dimension.<field>=`
-  and answer only the matching cells, echoed as `selection`. Values and
-  statuses are those of the full read, so a suppressed cell stays suppressed.
-  `POST /v1/statistics:batch-read` runs 1 to 10 reads, each admitted,
-  bounded, audited, and answered as its own GET, and refuses a batch whose
-  reads together predict more than 10,000 cells before any read runs. The
-  Rust and Python clients add `statistics_read` and `statistics_batch_read`,
-  and the Node client `statisticsRead` and `statisticsBatchRead`. Both
-  request and response shapes sit on the experimental statistics surface.
-  Fixes #3050. Fixes #3049.
-- Added: `bregctl data status-extract` writes the status reconciliation
-  extract Evidence checks its credential status ledger against. It reads
-  every live Record of one type from one snapshot, under one export-enabled
-  service profile, and writes each Record's `--field` key fields, its
-  `--status-field` field, and its revision, keyed by compiled field id as a
-  Record hook carries them. It refuses encrypted fields, a profile that could
-  leave a Record out, and a local package that differs from the one BReg
-  serves, and a refused or interrupted run leaves no file. Refs #3380.
-- Fixed: a Record mutation, Batch, or immediate Action whose caller is canceled
-  after its COMMIT was sent, as when a deadline passes during a deferred
-  trigger, no longer answers its audit attempt `unfinished` when the change
-  committed. A task outside the caller reads the transaction's status back and
-  appends the committed terminal entry once that status is committed and the
-  change's stored idempotency result is present. A change that rolled back, or
-  whose outcome cannot be read back within 30 seconds, still answers
-  `unfinished`. Fixes #1611.
-- Fixed: history erasure now scrubs cached immediate-action idempotency
-  responses whose applied effects wrote an erased record revision, refusing
-  replay with `409 idempotency.key-reused` while keeping actions that targeted
-  later revisions or other records intact.
-- BReg pins `TimeZone=UTC` and `lock_timeout` together in one typed
-  transaction-local statement on every activation-fenced transaction (safe
-  behind connection poolers that strip startup options), opens every
-  activation-fenced transaction with `BEGIN ISOLATION LEVEL READ COMMITTED`
-  (plus `READ ONLY` on already-read-only paths, preventing stale post-lock
-  `registry_state` reads when a database or role defaults to
-  `REPEATABLE READ`), and merges the post-lock `registry_state` and
-  timer-protocol identity check into one typed query.
-- Database-backed attachment uploads skip re-sending and re-comparing blob
-  bytes when `INSERT ... ON CONFLICT DO NOTHING` inserts a new row.
-- External-view queries split single-root and collection root predicates (so
-  single-root lookups bind an exact equality predicate instead of
-  `$p::uuid IS NULL OR ...`) and add JSONB `@>` containment predicates for
-  non-Decimal, non-null exact filters.
 - Changed: an automatic Apply refused for a moved target or a failed guard
   (`application-rebase`), a unique conflict or an Evidence answer that does
   not satisfy its rule (`application-refused`), frozen Evidence guards under
@@ -338,18 +243,19 @@
   `bregctl review-recovery retry-application` now refuses them as
   `application-refused` instead of naming the job state. An outage or an
   expired lease stays retryable.
-- Changed: activation also blocks a carried submission when a field its
-  frozen effects write was removed or changed contract (`field-changed`),
-  when it holds a file in a Proposal slot whose promotions into Record file
-  slots changed (`promotion-changed`), when a record a frozen Patch targets moved past its frozen base revision
-  once the reviewed migrations ran (`target-changed`, not checked for a
-  Proposal an application refusal already blocks), or when it was frozen
-  before Submit recorded which Evidence inputs are timestamps and an input
-  its Evidence requirement reads changed type or was removed
-  (`evidence-input-changed`). Retyping an input a commit guard or commit
-  evidence rule reads is a guard change that needs an `openWork`
+- Changed: activation also blocks a carried submission when a field its frozen
+  effects write was removed or changed contract (`field-changed`), when it
+  holds a file in a Proposal slot whose promotions into Record file slots
+  changed (`promotion-changed`), when a record a frozen Patch targets moved
+  past its frozen base revision once the reviewed migrations ran
+  (`target-changed`, not checked for a Proposal an application refusal already
+  blocks), or when it was frozen before Submit recorded which Evidence inputs
+  are timestamps and an input its Evidence requirement reads changed type or
+  was removed (`evidence-input-changed`). Retyping an input a commit guard or
+  commit evidence rule reads is a guard change that needs an `openWork`
   statement. Apply verifies a carried submission against its frozen commit
-  guards and commit Evidence rules and the timestamp inputs Submit now freezes with them.
+  guards and commit Evidence rules and the timestamp inputs Submit now freezes
+  with them.
 - Fixed: the field encryption checks that look for frozen Proposal
   snapshots still holding a field's plaintext now read the effect target
   key the snapshot stores, so they see a frozen Create or Patch that sets
@@ -542,6 +448,101 @@
   `apply.proposals.event-destination-required` when activation would block
   a Proposal whose Action has a `url` hook receiving `blocked` and the
   runtime configuration binds no destination for it.
+- Added: a statistical dataset can declare `hooks` that notify a url
+  destination when one of its releases is published or withdrawn. The event
+  is captured in the release transaction, so a refused, rolled-back or
+  replayed request captures none, and it carries identifiers only: dataset,
+  period, version, status, transition and definition digest, never cells,
+  the content digest, the withdrawal reason or the requester. Its envelope
+  `id` is fixed per hook, release, version and transition, so receivers
+  deduplicate retries and replays on it. A release hook is an observer: an
+  answer carrying a proposal is dead-lettered. A receiver that verifies the
+  envelope with a Registry Stack client needs the v0.61.0 client, the first
+  that accepts the release subject. Fixes #3362.
+- Fixed: an Evidence retention or Proposal detail erasure whose COMMIT
+  returned an error is recorded with the outcome the database holds. The
+  read-back waits, under the lock timeout, for a commit still in flight, and
+  answers `erased` only when the erasure's own transaction committed and its
+  effect is present, `failed` when it aborted, and `unfinished` otherwise. A
+  commit still landing was recorded `failed`, and a re-erase or a concurrent
+  operator's erasure could be recorded as this one's. Refs #1604.
+- Fixed: `bregctl status` reports `instanceClaim.matches`, and its text output
+  leads with `bregctl instance-claim adopt` when the instance claim names
+  another database. A logically restored copy reported `ready` with no sign
+  that it refuses to serve until adopted. The answer and the exit code are
+  unchanged, so a restore can still be compared with its backup before the
+  adopt. Fixes #2764.
+- BREAKING: a statistical dataset under `minimum-count-and-rounding` needs a
+  `minimumCount` of 3 or more. At 2, a suppressed cell always holds exactly 1.
+  A project that declares 2 sets 3 or more and rebuilds its package, which
+  gives the dataset a new definition digest and a new release series. A package
+  sealed with 2 still reads as the predecessor for that upgrade and stored
+  releases still verify, but the runtime does not serve it. Releases published
+  under 2 are listed and can be withdrawn, and are not served. Withdraw each
+  one, then publish again each period you still serve. A `roundingBase` above twice `minimumCount` is
+  reported as the finding
+  `breg.statistical-dataset.disclosure-rounding-hides-counts`. Fixes #1901.
+- BREAKING: BReg no longer reads a package sealed by v0.58.x directly, unless
+  this release rebuilds its sources to the same bytes. From a v0.58.x or
+  v0.59.x seal that does not, activate a v0.60.0 successor first, then upgrade
+  to this release. The predecessor refusal and `bregctl check` name v0.60.0 as
+  the next release for a v0.58.x seal. Refs #3172.
+- Fixed: a package sealed by a later release whose compiler identity carries a
+  member this release does not know is refused as sealed by that later
+  release, not as malformed JSON.
+- Changed: runtime startup and the package refusal give the same guidance for
+  a package in the retired apiVersion: keep its database for reconciliation,
+  inspect the original package with the release line that sealed it, and
+  deploy this release on a fresh database. `bregctl check` also says to keep
+  the database. The `config.retired-api-version` code is unchanged.
+- Fixed: every refusal record BReg writes for a verified delegated token,
+  including read, revision read, and pre-I/O Action and Proposal refusals,
+  names the actor by its keyed `authorization.actorPseudonym` with outcome
+  `denied`. Attempt records still carry no `authorization`. Fixes #1537.
+- Added: statistics document reads take `measure=` and `dimension.<field>=`
+  and answer only the matching cells, echoed as `selection`. Values and
+  statuses are those of the full read, so a suppressed cell stays suppressed.
+  `POST /v1/statistics:batch-read` runs 1 to 10 reads, each admitted,
+  bounded, audited, and answered as its own GET, and refuses a batch whose
+  reads together predict more than 10,000 cells before any read runs. The
+  Rust and Python clients add `statistics_read` and `statistics_batch_read`,
+  and the Node client `statisticsRead` and `statisticsBatchRead`. Both
+  request and response shapes sit on the experimental statistics surface.
+  Fixes #3050. Fixes #3049.
+- Added: `bregctl data status-extract` writes the status reconciliation
+  extract Evidence checks its credential status ledger against. It reads
+  every live Record of one type from one snapshot, under one export-enabled
+  service profile, and writes each Record's `--field` key fields, its
+  `--status-field` field, and its revision, keyed by compiled field id as a
+  Record hook carries them. It refuses encrypted fields, a profile that could
+  leave a Record out, and a local package that differs from the one BReg
+  serves, and a refused or interrupted run leaves no file. Refs #3380.
+- Fixed: a Record mutation, Batch, or immediate Action whose caller is canceled
+  after its COMMIT was sent, as when a deadline passes during a deferred
+  trigger, no longer answers its audit attempt `unfinished` when the change
+  committed. A task outside the caller reads the transaction's status back and
+  appends the committed terminal entry once that status is committed and the
+  change's stored idempotency result is present. A change that rolled back, or
+  whose outcome cannot be read back within 30 seconds, still answers
+  `unfinished`. Fixes #1611.
+- Fixed: history erasure now scrubs cached immediate-action idempotency
+  responses whose applied effects wrote an erased record revision, refusing
+  replay with `409 idempotency.key-reused` while keeping actions that targeted
+  later revisions or other records intact.
+- BReg pins `TimeZone=UTC` and `lock_timeout` together in one typed
+  transaction-local statement on every activation-fenced transaction (safe
+  behind connection poolers that strip startup options), opens every
+  activation-fenced transaction with `BEGIN ISOLATION LEVEL READ COMMITTED`
+  (plus `READ ONLY` on already-read-only paths, preventing stale post-lock
+  `registry_state` reads when a database or role defaults to
+  `REPEATABLE READ`), and merges the post-lock `registry_state` and
+  timer-protocol identity check into one typed query.
+- Database-backed attachment uploads skip re-sending and re-comparing blob
+  bytes when `INSERT ... ON CONFLICT DO NOTHING` inserts a new row.
+- External-view queries split single-root and collection root predicates (so
+  single-root lookups bind an exact equality predicate instead of
+  `$p::uuid IS NULL OR ...`) and add JSONB `@>` containment predicates for
+  non-Decimal, non-null exact filters.
 - BREAKING: `authentication.authorityClaims` and access-profile row claims
   refuse a protocol claim (such as `act`, `scope`, `nonce`, `scp` or `sid`)
   and an issuer-owned claim (`identity`, `registry_approver`,
