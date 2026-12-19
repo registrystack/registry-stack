@@ -371,6 +371,7 @@
     },
     "CaseworkActsAs": {
       "enum": [
+        "operator",
         "staff",
         "supervisor",
         "administrator",

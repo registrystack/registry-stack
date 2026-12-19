@@ -1,5 +1,6 @@
 import ast
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 
 
@@ -11,13 +12,25 @@ STUB = (
 )
 
 
+def typed_fields(module: ast.Module) -> Callable[[str], dict[str, str]]:
+    classes = {node.name: node for node in module.body if isinstance(node, ast.ClassDef)}
+
+    def fields(name: str) -> dict[str, str]:
+        return {
+            node.target.id: ast.unparse(node.annotation)
+            for node in classes[name].body
+            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
+        }
+
+    return fields
+
+
 class TypingContractTests(unittest.TestCase):
     def test_ask_timing_and_resubmission_types_match_the_wire(self) -> None:
         module = ast.parse(STUB.read_text(encoding="utf-8"))
-        classes = {node.name: node for node in module.body if isinstance(node, ast.ClassDef)}
+        fields = typed_fields(module)
         aliases = {node.target.id: ast.unparse(node.value) for node in module.body if isinstance(node, ast.AnnAssign) and node.value is not None}
         self.assertEqual(aliases["ReviewTaskMarker"], "Literal['waiting', 'answered', 'expired']")
-        fields = lambda name: {node.target.id: ast.unparse(node.annotation) for node in classes[name].body if isinstance(node, ast.AnnAssign)}
         self.assertEqual(fields("ReviewClockOccurrence")["state"], "Literal['running', 'paused', 'completed', 'cancelled', 'source-facts-missing']")
         self.assertEqual(fields("ReviewStagePolicy")["asks"], "NotRequired[ReviewStageAsksPolicy]")
         self.assertEqual(fields("ReviewStageAsksPolicy"), {
@@ -574,6 +587,32 @@ class TypingContractTests(unittest.TestCase):
             self.assertNotIn(name, classes)
         request = classes["ReviewTaskDecisionRequest"]
         self.assertEqual({n.target.id:ast.unparse(n.annotation) for n in request.body if isinstance(n,ast.AnnAssign)}, {"decision":"DecisionKind"})
+
+    def test_operator_methods_return_minimal_views_without_source_credentials(self) -> None:
+        module = ast.parse(STUB.read_text(encoding="utf-8"))
+        fields = typed_fields(module)
+        self.assertEqual(fields("OperatorReviewRequest"), {
+            "requestId": "Uuid", "state": "OperatorReviewState", "createdAt": "str",
+        })
+        self.assertEqual(fields("CompletionDelivery"), {
+            "eventId": "Uuid", "requestId": "Uuid", "state": "CompletionDeliveryState",
+            "attempts": "SafeInteger", "lastFailureClass": "NotRequired[CompletionFailureClass]",
+            "completedAt": "str", "updatedAt": "str",
+        })
+        client = next(
+            node for node in module.body
+            if isinstance(node, ast.ClassDef) and node.name == "CaseworkClient"
+        )
+        methods = {node.name: node for node in client.body if isinstance(node, ast.FunctionDef)}
+        for method, argument, result in (
+            ("operator_review_requests", "query", "OperatorReviewRequestPage"),
+            ("operator_review_request", "request_id", "OperatorReviewRequest"),
+            ("completion_deliveries", "query", "CompletionDeliveryPage"),
+            ("completion_delivery", "event_id", "CompletionDelivery"),
+        ):
+            signature = methods[method]
+            self.assertEqual([arg.arg for arg in signature.args.args], ["self", "token", "profile", argument])
+            self.assertEqual(ast.unparse(signature.returns), f"Complete[{result}]")
 
 
 if __name__ == "__main__":

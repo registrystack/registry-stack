@@ -170,7 +170,7 @@ async fn fixture_for_role_with_templates(
     let (profile_id, scope, membership_kind) = match role {
         CaseworkActsAs::Staff => ("staff", "casework:staff", "staff"),
         CaseworkActsAs::Supervisor => ("supervisor", "casework:supervisor", "supervisor"),
-        CaseworkActsAs::Administrator | CaseworkActsAs::Requester => {
+        CaseworkActsAs::Administrator | CaseworkActsAs::Requester | CaseworkActsAs::Operator => {
             panic!("task approval requires a staff or supervisor role")
         }
     };

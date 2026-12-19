@@ -606,7 +606,9 @@ impl PostgresStore {
         let membership_kind = match actor.role {
             CaseworkActsAs::Staff => "staff",
             CaseworkActsAs::Supervisor => "supervisor",
-            CaseworkActsAs::Administrator | CaseworkActsAs::Requester => {
+            CaseworkActsAs::Administrator
+            | CaseworkActsAs::Requester
+            | CaseworkActsAs::Operator => {
                 return Err(StoreError::Forbidden(FailedCheck::Operation));
             }
         };

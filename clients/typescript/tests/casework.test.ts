@@ -5,6 +5,36 @@ import { Client, type Operations } from '../generated/casework.ts'
 
 const id = '00000000-0000-4000-8000-000000000001'
 const request = { requestId: id }
+test('operator reads send filters and the selected access profile to the operator routes', async () => {
+  const paths: string[] = []
+  const c = new Client(new Transport({
+    baseUrl: 'https://casework.example.test',
+    fetch: async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input))
+      assert.equal(init?.method ?? 'GET', 'GET')
+      paths.push(url.pathname)
+      assert.equal(url.searchParams.get('accessProfile'), 'observer')
+      if (url.pathname.endsWith('deliveries')) assert.equal(url.searchParams.get('requestId'), id)
+      if (url.pathname.endsWith('requests')) assert.equal(url.searchParams.get('minAgeSeconds'), '120')
+      const at = '2026-01-01T00:00:00Z'
+      const data = url.pathname.endsWith('/review-requests/' + id)
+        ? { requestId: id, createdAt: at, state: 'closed' }
+        : url.pathname.endsWith('/completion-deliveries/' + id)
+          ? { eventId: id, requestId: id, state: 'dead-lettered', attempts: 2, completedAt: at, updatedAt: at }
+          : { items: [] }
+      return Response.json(data, { headers: { traceparent } })
+    },
+  }))
+  const query = { accessProfile: 'observer' }
+  await c.call('listOperatorReviewRequests', { query: { ...query, state: 'closed', minAgeSeconds: 120 } })
+  await c.call('getOperatorReviewRequest', { query, path: request })
+  await c.call('listCompletionDeliveries', { query: { ...query, state: 'dead-lettered', requestId: id } })
+  await c.call('getCompletionDelivery', { query, path: { eventId: id } })
+  assert.deepEqual(paths, [
+    '/v1/operator/review-requests', '/v1/operator/review-requests/' + id,
+    '/v1/operator/completion-deliveries', '/v1/operator/completion-deliveries/' + id,
+  ])
+})
 const ask = { ...request, askId: id }
 const traceId = '0123456789abcdef0123456789abcdef'
 const traceparent = '00-' + traceId + '-0123456789abcdef-01'

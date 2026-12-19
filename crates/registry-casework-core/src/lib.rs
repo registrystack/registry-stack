@@ -13,6 +13,7 @@ mod fixture;
 mod http;
 mod lifecycle;
 mod model;
+mod operator;
 mod policy;
 mod review;
 mod review_answer;
@@ -34,6 +35,7 @@ pub use fixture::*;
 pub use http::*;
 pub use lifecycle::*;
 pub use model::*;
+pub use operator::*;
 pub use policy::*;
 // Casework's clocks are working-day deadlines, so it re-exports that
 // evaluator and nothing else. The weekly opening-pattern evaluator in the

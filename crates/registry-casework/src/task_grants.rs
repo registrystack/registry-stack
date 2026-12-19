@@ -21,7 +21,9 @@ fn membership_kind(role: CaseworkActsAs) -> Option<&'static str> {
     match role {
         CaseworkActsAs::Staff => Some("staff"),
         CaseworkActsAs::Supervisor => Some("supervisor"),
-        CaseworkActsAs::Administrator | CaseworkActsAs::Requester => None,
+        CaseworkActsAs::Administrator | CaseworkActsAs::Requester | CaseworkActsAs::Operator => {
+            None
+        }
     }
 }
 

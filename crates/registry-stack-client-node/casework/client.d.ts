@@ -291,6 +291,31 @@ export type ReviewStaffingQuery = ReviewStaffingPageQuery & (
   | { subjectSource?: never; subjectType?: never; subjectId?: never; subjectVersion?: never; subjectDigest?: never }
   | { subjectSource: string; subjectType: string; subjectId: string; subjectVersion: string; subjectDigest: ContentDigest }
 )
+export type OperatorReviewState = 'reviewing' | 'closed'
+export interface OperatorReviewRequestQuery extends ReviewPageQuery {
+  state?: OperatorReviewState
+  minAgeSeconds?: SafeInteger
+}
+export interface OperatorReviewRequest { requestId: Uuid; state: OperatorReviewState; createdAt: string }
+export interface OperatorReviewRequestPage { items: ReadonlyArray<OperatorReviewRequest>; nextCursor?: Uuid }
+export type CompletionDeliveryState = 'pending' | 'retrying' | 'leased' | 'unknown' | 'dead-lettered' | 'expired' | 'delivered' | 'cancelled'
+export type CompletionFailureClass = 'delivery_failed' | 'destination_unconfigured' | 'delivery_unreadable'
+  | 'attempts_exhausted' | 'policy_refused' | 'recovery_failed' | 'expiry_failed' | 'other'
+export interface CompletionDeliveryQuery extends ReviewPageQuery {
+  requestId?: Uuid
+  state?: CompletionDeliveryState
+  minAgeSeconds?: SafeInteger
+}
+export interface CompletionDelivery {
+  eventId: Uuid
+  requestId: Uuid
+  state: CompletionDeliveryState
+  attempts: SafeInteger
+  lastFailureClass?: CompletionFailureClass
+  completedAt: string
+  updatedAt: string
+}
+export interface CompletionDeliveryPage { items: ReadonlyArray<CompletionDelivery>; nextCursor?: Uuid }
 export interface SupervisoryReviewTaskQuery extends ReviewPageQuery { queue?: string; requestId?: Uuid; state?: SupervisoryReviewTaskState }
 export interface OwnReviewDecisionQuery extends ReviewPageQuery { queue?: string }
 export type ReviewTaskState = 'open' | { held: { holder: IssuerPrincipal } } | 'decided'
@@ -480,6 +505,10 @@ export class CaseworkClient {
   reviewResult(token: string, profile: string | null | undefined, accepted: ReviewRequestAccepted): Promise<ReviewResultOutcome>
   reviewResults(token: string, profile?: string | null, query?: ReviewPageQuery | null): Promise<CaseworkOutcome<ReviewResultFeedPage>>
   cancelReviewRequest(token: string, profile: string | null | undefined, accepted: ReviewRequestAccepted, idempotencyKey: string, request: ReviewCancelRequest): Promise<CaseworkOutcome<ReviewCancelResponse>>
+  operatorReviewRequests(token: string, profile?: string | null, query?: OperatorReviewRequestQuery | null): Promise<CaseworkOutcome<OperatorReviewRequestPage>>
+  operatorReviewRequest(token: string, profile: string | null | undefined, requestId: Uuid): Promise<CaseworkOutcome<OperatorReviewRequest>>
+  completionDeliveries(token: string, profile?: string | null, query?: CompletionDeliveryQuery | null): Promise<CaseworkOutcome<CompletionDeliveryPage>>
+  completionDelivery(token: string, profile: string | null | undefined, eventId: Uuid): Promise<CaseworkOutcome<CompletionDelivery>>
   reviewPolicies(token: string, profile?: string | null): Promise<CaseworkOutcome<ReadonlyArray<ReviewPolicyClosure>>>
   reviewPolicy(token: string, profile: string | null | undefined, policyId: string): Promise<CaseworkOutcome<ReviewPolicyClosure>>
   nextReviewTask(token: string, profile?: string | null, query?: ReviewStaffingQuery | null, sourceProfile?: string | null, sourceCredential?: HumanSourceCredential | null): Promise<CaseworkOutcome<ReviewTask | null>>

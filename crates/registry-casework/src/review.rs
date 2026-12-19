@@ -2,6 +2,7 @@ mod ask_clocks;
 mod asks;
 mod inbox;
 mod maintenance;
+pub(crate) mod operator;
 mod source_answers;
 mod staffing;
 use asks::close_open_asks;
@@ -542,6 +543,9 @@ impl CaseworkService {
         actor: &ActorContext,
     ) -> Result<Vec<ReviewPolicyClosure>, ReviewRuntimeError> {
         let allowed = match actor.role {
+            CaseworkActsAs::Operator => {
+                return Err(ReviewRuntimeError::Forbidden(FailedCheck::Operation))
+            }
             CaseworkActsAs::Requester => self.producer_for_actor(actor)?.producer.review_policies,
             CaseworkActsAs::Staff | CaseworkActsAs::Supervisor => self
                 .project
@@ -2106,7 +2110,9 @@ impl PostgresStore {
         let membership = match actor.role {
             CaseworkActsAs::Staff => "staff",
             CaseworkActsAs::Supervisor => "supervisor",
-            CaseworkActsAs::Administrator | CaseworkActsAs::Requester => {
+            CaseworkActsAs::Administrator
+            | CaseworkActsAs::Requester
+            | CaseworkActsAs::Operator => {
                 return Err(ReviewRuntimeError::Forbidden(FailedCheck::Operation));
             }
         };
@@ -2202,7 +2208,9 @@ impl PostgresStore {
         let membership = match actor.role {
             CaseworkActsAs::Staff => "staff",
             CaseworkActsAs::Supervisor => "supervisor",
-            CaseworkActsAs::Administrator | CaseworkActsAs::Requester => {
+            CaseworkActsAs::Administrator
+            | CaseworkActsAs::Requester
+            | CaseworkActsAs::Operator => {
                 return Err(ReviewRuntimeError::Forbidden(FailedCheck::Operation));
             }
         };
@@ -2478,7 +2486,9 @@ impl PostgresStore {
         let membership = match actor.role {
             CaseworkActsAs::Staff => "staff",
             CaseworkActsAs::Supervisor => "supervisor",
-            CaseworkActsAs::Administrator | CaseworkActsAs::Requester => {
+            CaseworkActsAs::Administrator
+            | CaseworkActsAs::Requester
+            | CaseworkActsAs::Operator => {
                 return Err(ReviewRuntimeError::Forbidden(FailedCheck::Operation));
             }
         };
@@ -2820,7 +2830,9 @@ impl PostgresStore {
             .filter_map(|profile| match profile.acts_as {
                 CaseworkActsAs::Staff => Some("staff".to_owned()),
                 CaseworkActsAs::Supervisor => Some("supervisor".to_owned()),
-                CaseworkActsAs::Administrator | CaseworkActsAs::Requester => None,
+                CaseworkActsAs::Administrator
+                | CaseworkActsAs::Requester
+                | CaseworkActsAs::Operator => None,
             })
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
@@ -6535,7 +6547,7 @@ async fn ensure_actor_serves_review_queue(
     let membership_kind = match actor.role {
         CaseworkActsAs::Staff => "staff",
         CaseworkActsAs::Supervisor => "supervisor",
-        CaseworkActsAs::Administrator | CaseworkActsAs::Requester => {
+        CaseworkActsAs::Administrator | CaseworkActsAs::Requester | CaseworkActsAs::Operator => {
             return Err(ReviewRuntimeError::Forbidden(FailedCheck::Operation));
         }
     };
@@ -6962,7 +6974,7 @@ async fn ensure_review_stage_queue_access(
     let membership = match actor.role {
         CaseworkActsAs::Staff => "staff",
         CaseworkActsAs::Supervisor => "supervisor",
-        CaseworkActsAs::Administrator | CaseworkActsAs::Requester => {
+        CaseworkActsAs::Administrator | CaseworkActsAs::Requester | CaseworkActsAs::Operator => {
             return Err(ReviewRuntimeError::Forbidden(FailedCheck::Operation));
         }
     };
@@ -7462,7 +7474,11 @@ mod tests {
     fn only_staff_and_supervisors_pass_the_human_reviewer_check() {
         assert!(require_human_reviewer(&actor(CaseworkActsAs::Staff)).is_ok());
         assert!(require_human_reviewer(&actor(CaseworkActsAs::Supervisor)).is_ok());
-        for role in [CaseworkActsAs::Administrator, CaseworkActsAs::Requester] {
+        for role in [
+            CaseworkActsAs::Administrator,
+            CaseworkActsAs::Requester,
+            CaseworkActsAs::Operator,
+        ] {
             assert_eq!(
                 refused_check(require_human_reviewer(&actor(role)).unwrap_err()),
                 FailedCheck::Operation

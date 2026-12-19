@@ -901,3 +901,54 @@ function fixtureStringify(document) {
   }
   return JSON.stringify(document);
 }
+
+test('operator reads use Casework alone and preserve delivery filters', async (context) => {
+  const requestId = '00000000-0000-4000-8000-000000000001';
+  const eventId = '00000000-0000-4000-8000-000000000002';
+  const createdAt = '2026-11-01T00:00:00Z';
+  const review = { requestId, state: 'closed', createdAt };
+  const delivery = {
+    requestId, eventId, state: 'dead-lettered', attempts: 2,
+    lastFailureClass: 'delivery_failed', completedAt: createdAt, updatedAt: createdAt,
+  };
+  const rows = new Map([
+    ['/v1/operator/review-requests', { items: [review], nextCursor: requestId }],
+    [`/v1/operator/review-requests/${requestId}`, review],
+    ['/v1/operator/completion-deliveries', { items: [delivery] }],
+    [`/v1/operator/completion-deliveries/${eventId}`, delivery],
+  ]);
+  const calls = [];
+  const server = http.createServer((request, response) => {
+    const url = new URL(request.url, 'http://fixture');
+    calls.push({ url, headers: request.headers, method: request.method });
+    response.writeHead(200, {
+      'content-type': 'application/json',
+      traceparent: '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01',
+    });
+    response.end(JSON.stringify(rows.get(url.pathname)));
+  });
+  await listen(server);
+  context.after(() => new Promise((resolve) => server.close(resolve)));
+  const { CaseworkClient } = require('../client');
+  const client = new CaseworkClient({ baseUrl: `http://127.0.0.1:${server.address().port}/` });
+  const auth = ['fixture', 'operator'];
+  const reviews = await client.operatorReviewRequests(...auth, { state: 'closed', limit: 1 });
+  assert.deepEqual(reviews.value, { items: [review], nextCursor: requestId });
+  assert.deepEqual((await client.operatorReviewRequest(...auth, requestId)).value, review);
+  const query = { requestId, minAgeSeconds: 300, state: 'dead-lettered' };
+  assert.deepEqual((await client.completionDeliveries(...auth, query)).value, { items: [delivery] });
+  assert.deepEqual((await client.completionDelivery(...auth, eventId)).value, delivery);
+  for (const bad of [{ minAgeSeconds: -1 }, { state: 'closed' }, { limit: 101 }, { requestId: 'bad' }]) {
+    await assert.rejects(client.completionDeliveries(...auth, bad), { kind: 'invalid-request' });
+  }
+  assert.equal(calls.length, 4);
+  assert.deepEqual(Object.fromEntries(calls[2].url.searchParams), {
+    ...query, minAgeSeconds: '300', accessProfile: 'operator',
+  });
+  for (const { url, headers, method } of calls) {
+    assert.equal(method, 'GET');
+    assert.equal(url.searchParams.get('accessProfile'), 'operator');
+    assert.equal(headers['registry-source-profile'], undefined);
+    assert.equal(headers['registry-source-authorization'], undefined);
+  }
+});

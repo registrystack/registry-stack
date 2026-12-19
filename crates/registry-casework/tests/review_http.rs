@@ -12524,3 +12524,6 @@ async fn the_ambiguity_answer_is_the_same_for_a_persisted_existing_and_a_missing
     );
     idp.stop().await;
 }
+
+#[path = "support/operator_http.rs"]
+mod operator_http;

@@ -80,6 +80,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     output!(
         ReviewRequestAccepted,
         ReviewRequestView,
+        OperatorReviewRequest,
+        OperatorReviewRequestPage,
+        CompletionDelivery,
+        CompletionDeliveryPage,
         ReviewResult,
         ReviewResultFeedPage,
         ReviewAskFeedPage,

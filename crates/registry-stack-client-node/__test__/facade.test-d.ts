@@ -96,6 +96,16 @@ void caseworkClient.description('header.payload.signature', 'staff')
 declare const producerReview: casework.ReviewCreateRequest
 const canonicalDigest: casework.ContentDigest = casework.submissionDigest('requester', producerReview.subject.source, producerReview)
 void canonicalDigest
+const operatorQuery: casework.OperatorReviewRequestQuery = { state: 'closed', minAgeSeconds: 300 }
+void caseworkClient.operatorReviewRequests('fixture', 'operator', operatorQuery).then(async ({ value }) => {
+  const { requestId } = value.items[0]
+  await caseworkClient.operatorReviewRequest('fixture', 'operator', requestId)
+  const deliveries = await caseworkClient.completionDeliveries('fixture', 'operator', { requestId })
+  const { eventId } = deliveries.value.items[0]
+  const event = await caseworkClient.completionDelivery('fixture', 'operator', eventId)
+  const failure: casework.CompletionFailureClass | undefined = event.value.lastFailureClass
+  void failure
+})
 const supervisoryLookup: casework.SupervisoryReviewTaskQuery = {
   requestId: '00000000-0000-0000-0000-000000000009', queue: 'review', limit: 25,
 }

@@ -46,9 +46,10 @@ use uuid::Uuid;
 
 use crate::{
     wire::ClientResponse, CaseworkAuth, CaseworkClientConfig, CaseworkClientError,
-    CaseworkComplete, CaseworkProblemCode, CaseworkProtocolFailure, DelegatedStaffReadAuth,
-    ReviewPageQuery, ReviewResultResponse, ReviewTaskAskRequest, ReviewTaskAsked,
-    ReviewTaskDecisionRequest, SupervisoryReviewTaskQuery,
+    CaseworkComplete, CaseworkProblemCode, CaseworkProtocolFailure, CompletionDelivery,
+    CompletionDeliveryPage, CompletionDeliveryQuery, DelegatedStaffReadAuth, OperatorReviewRequest,
+    OperatorReviewRequestPage, OperatorReviewRequestQuery, ReviewPageQuery, ReviewResultResponse,
+    ReviewTaskAskRequest, ReviewTaskAsked, ReviewTaskDecisionRequest, SupervisoryReviewTaskQuery,
 };
 
 const JSON_MEDIA_TYPE: &str = "application/json";
@@ -266,6 +267,129 @@ impl CaseworkClient {
             .await
             .map(CaseworkComplete::from)
             .map_err(CaseworkClientError::from_review)
+    }
+
+    /// Read one operator page without retrieving any request contents.
+    pub async fn operator_review_requests(
+        &self,
+        auth: CaseworkAuth<'_>,
+        query: &OperatorReviewRequestQuery,
+    ) -> Result<CaseworkComplete<OperatorReviewRequestPage>, CaseworkClientError> {
+        reject_source_profile(&auth)?;
+        validate_review_page(query.cursor, query.limit)?;
+        let request = self.authorized(
+            self.http
+                .get(self.url(&["v1", "operator", "review-requests"])?)
+                .query(query),
+            &auth,
+        )?;
+        let complete: CaseworkComplete<OperatorReviewRequestPage> =
+            self.send_json(request, StatusCode::OK).await?;
+        let rows = &complete.value.items;
+        if !valid_operator_page(
+            rows.iter().map(|row| row.request_id),
+            query.cursor,
+            query.limit,
+            complete.value.next_cursor,
+        ) || rows
+            .iter()
+            .any(|row| query.state.is_some_and(|state| row.state != state))
+        {
+            return Err(protocol(
+                StatusCode::OK,
+                CaseworkProtocolFailure::Body,
+                Some(complete.trace_id),
+            ));
+        }
+        Ok(complete)
+    }
+
+    /// Read one request's operator metadata under a Casework profile.
+    pub async fn operator_review_request(
+        &self,
+        auth: CaseworkAuth<'_>,
+        request_id: Uuid,
+    ) -> Result<CaseworkComplete<OperatorReviewRequest>, CaseworkClientError> {
+        reject_source_profile(&auth)?;
+        let complete: CaseworkComplete<OperatorReviewRequest> = self
+            .get_json(
+                &auth,
+                &["v1", "operator", "review-requests", &request_id.to_string()],
+                &[],
+            )
+            .await?;
+        if complete.value.request_id != request_id {
+            return Err(protocol(
+                StatusCode::OK,
+                CaseworkProtocolFailure::Body,
+                Some(complete.trace_id),
+            ));
+        }
+        Ok(complete)
+    }
+
+    /// Read one operator page of completion deliveries.
+    pub async fn completion_deliveries(
+        &self,
+        auth: CaseworkAuth<'_>,
+        query: &CompletionDeliveryQuery,
+    ) -> Result<CaseworkComplete<CompletionDeliveryPage>, CaseworkClientError> {
+        reject_source_profile(&auth)?;
+        validate_review_page(query.cursor, query.limit)?;
+        let request = self.authorized(
+            self.http
+                .get(self.url(&["v1", "operator", "completion-deliveries"])?)
+                .query(query),
+            &auth,
+        )?;
+        let complete: CaseworkComplete<CompletionDeliveryPage> =
+            self.send_json(request, StatusCode::OK).await?;
+        let rows = &complete.value.items;
+        if !valid_operator_page(
+            rows.iter().map(|row| row.event_id),
+            query.cursor,
+            query.limit,
+            complete.value.next_cursor,
+        ) || rows.iter().any(|row| {
+            query.state.is_some_and(|state| row.state != state)
+                || query.request_id.is_some_and(|id| row.request_id != id)
+        }) {
+            return Err(protocol(
+                StatusCode::OK,
+                CaseworkProtocolFailure::Body,
+                Some(complete.trace_id),
+            ));
+        }
+        Ok(complete)
+    }
+
+    /// Read one completion delivery by event identifier.
+    pub async fn completion_delivery(
+        &self,
+        auth: CaseworkAuth<'_>,
+        event_id: Uuid,
+    ) -> Result<CaseworkComplete<CompletionDelivery>, CaseworkClientError> {
+        reject_source_profile(&auth)?;
+        let complete: CaseworkComplete<CompletionDelivery> = self
+            .get_json(
+                &auth,
+                &[
+                    "v1",
+                    "operator",
+                    "completion-deliveries",
+                    &event_id.to_string(),
+                ],
+                &[],
+            )
+            .await?;
+        if complete.value.event_id != event_id {
+            return Err(protocol(
+                StatusCode::OK,
+                CaseworkProtocolFailure::Body,
+                Some(complete.trace_id),
+            ));
+        }
+        Ok(complete)
     }
 
     pub async fn review_policies(
@@ -2163,6 +2287,25 @@ fn valid_staffing_tasks(tasks: impl Iterator<Item = (Uuid, i64)>) -> bool {
     true
 }
 
+fn valid_operator_page(
+    ids: impl ExactSizeIterator<Item = Uuid>,
+    cursor: Option<Uuid>,
+    limit: Option<usize>,
+    next: Option<Uuid>,
+) -> bool {
+    if page_exceeds_limit(ids.len(), limit) || (ids.len() == 0 && next.is_some()) {
+        return false;
+    }
+    let mut previous = cursor.unwrap_or_default();
+    for id in ids {
+        if id <= previous {
+            return false;
+        }
+        previous = id;
+    }
+    next.is_none_or(|id| id == previous)
+}
+
 fn page_exceeds_limit(item_count: usize, requested_limit: Option<usize>) -> bool {
     item_count > requested_limit.unwrap_or(MAXIMUM_PAGE_SIZE)
 }
@@ -2471,6 +2614,23 @@ fn validate_page_with_max(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn operator_page_ids_advance_from_the_cursor_and_end_at_the_next_cursor() {
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        let c = Uuid::from_u128(3);
+        let valid =
+            |ids: &[Uuid], next| valid_operator_page(ids.iter().copied(), Some(a), Some(2), next);
+        assert!(valid(&[], None));
+        assert!(valid(&[b, c], Some(c)));
+        assert!(!valid(&[], Some(a)));
+        assert!(!valid(&[a], None));
+        assert!(!valid(&[b, b], None));
+        assert!(!valid(&[c, b], None));
+        assert!(!valid(&[b, c], Some(b)));
+        assert!(!valid(&[b, c, Uuid::from_u128(4)], None));
+    }
 
     #[test]
     fn auth_debug_redacts_token_and_profile() {
