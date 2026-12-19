@@ -494,8 +494,10 @@ impl PostgresStore {
     }
 
     /// Just before the next read-back, run `statement` on another session in
-    /// a transaction that commits after `hold`: a change the read-back must
-    /// see, or a lock it must wait on. Test-only.
+    /// its own transaction. With a zero `hold` the transaction commits before
+    /// the read-back starts: a change the read-back must see. Otherwise it
+    /// commits after `hold`, while the read-back runs: a lock the read-back
+    /// must wait on. Test-only.
     #[cfg(feature = "postgres-test")]
     pub fn interleave_before_next_read_back(&self, statement: &str, hold: Duration) {
         *self
@@ -524,6 +526,13 @@ impl PostgresStore {
             .batch_execute(&format!("BEGIN; {statement}"))
             .await
             .expect("the interleaved statement runs");
+        if hold.is_zero() {
+            client
+                .batch_execute("COMMIT")
+                .await
+                .expect("the interleaved session commits");
+            return;
+        }
         tokio::spawn(async move {
             tokio::time::sleep(hold).await;
             client
