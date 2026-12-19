@@ -624,6 +624,110 @@ async fn a_dropped_grant_target_is_counted_and_not_refused() {
     fixture.finish().await;
 }
 
+/// Each party of a profile recovers through its own entry, so one entry that
+/// still names the Record type does not cover for another that lost it.
+#[cfg(feature = "tooling")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_entry_that_loses_recovery_is_counted() {
+    let fixture = client_http::ClientFixture::start(compile(&registry_source()), claims()).await;
+    let _draft = start_proposal(&fixture).await;
+    let mut source = moved_reference_source(&registry_source(), &["site", "target"]);
+    source["actions"]["correct-name"]["execution"]["proposal"]["subject"] =
+        json!({"input":"target","field":"name"});
+    // The field that names the subject is not the clerk's to write.
+    let site = &mut source["accessProfiles"]["clerk"]["permissions"]["records"][1];
+    site["operations"] = json!(["get", "list"]);
+    site.as_object_mut().unwrap().remove("writableFields");
+    let entries = |source: &mut Value, change: &dyn Fn(&mut Vec<Value>)| {
+        change(
+            source["accessProfiles"]["clerk"]["permissions"]["proposals"]
+                .as_array_mut()
+                .unwrap(),
+        );
+    };
+    entries(&mut source, &|entries| {
+        let mut owner = entries[0].clone();
+        owner["party"] = json!("owner");
+        let mut subject = owner.clone();
+        subject["party"] = json!("subject");
+        subject["operations"] = json!(["get", "cancel"]);
+        *entries = vec![owner, subject];
+    });
+    let before = compile(&source);
+    let baseline = registry_breg::package::CompiledRegistryMigrationBaseline::from_compiled(
+        "sha256:prior",
+        &before,
+    );
+    let without = |entry: &mut Value, operation: &str| {
+        entry["operations"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|held| held != operation);
+    };
+    let only_site = |entry: &mut Value| {
+        entry["targets"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|target| target["recordType"] == "site");
+    };
+    type Change<'a> = Box<dyn Fn(&mut Vec<Value>) + 'a>;
+    let cases: [(&str, Change<'_>, u64); 6] = [
+        ("nothing changes", Box::new(|_| {}), 0),
+        (
+            "the subject entry drops the stored Record type",
+            Box::new(|entries| only_site(&mut entries[1])),
+            1,
+        ),
+        (
+            "the owner entry drops the stored Record type",
+            Box::new(|entries| only_site(&mut entries[0])),
+            1,
+        ),
+        (
+            "the subject entry keeps Get and loses Cancel",
+            Box::new(|entries| without(&mut entries[1], "cancel")),
+            1,
+        ),
+        (
+            "the profile loses every Proposal entry on the Action",
+            Box::new(Vec::clear),
+            1,
+        ),
+        (
+            "one entry for every caller replaces both",
+            Box::new(|entries| {
+                entries.truncate(1);
+                entries[0].as_object_mut().unwrap().remove("party");
+            }),
+            0,
+        ),
+    ];
+    for (why, change, open) in cases {
+        let mut candidate = source.clone();
+        entries(&mut candidate, &*change);
+        let dropped = registry_breg::proposal_retention::count_dropped_recovery_targets(
+            &fixture.database.admin,
+            &compile(&candidate),
+            &baseline,
+        )
+        .await
+        .unwrap();
+        let expected = (open > 0)
+            .then(
+                || registry_breg::proposal_retention::DroppedRecoveryTarget {
+                    action_id: "correct-name".into(),
+                    profile_id: "clerk".into(),
+                    record_type: "target".into(),
+                    open,
+                },
+            )
+            .into_iter()
+            .collect::<Vec<_>>();
+        assert_eq!(dropped, expected, "{why}");
+    }
+    fixture.finish().await;
+}
+
 #[cfg(feature = "tooling")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_requester_cancels_across_a_moved_reference_the_grant_still_names() {
