@@ -5029,6 +5029,7 @@ impl MutationTransaction {
                 workflow
                     .as_ref()
                     .and_then(|workflow| workflow.current_proposal()),
+                status,
                 &mut value,
             )
             .await?;
@@ -5424,11 +5425,13 @@ impl MutationTransaction {
                 value["attachments"] = Value::Object(slots);
             }
             self.append_forms(
-                tx, registry, action, document, current, claims, permission, read, &mut value,
+                tx, registry, action, document, current, claims, permission, read, status,
+                &mut value,
             )
             .await?;
             self.append_additions(
-                tx, registry, action, document, current, claims, permission, read, &mut value,
+                tx, registry, action, document, current, claims, permission, read, status,
+                &mut value,
             )
             .await?;
         }
@@ -5820,8 +5823,7 @@ fn context_schema_current(
 
 impl ProposalReviewProgress {
     /// The Apply availability a review that has not approved this
-    /// submission gives. `None` for an approval or no review, which the
-    /// closed ask, form and file links name `ApplicationPending`.
+    /// submission gives. `None` for an approval or no review.
     fn apply_refusal(self) -> Option<LinkRefusal> {
         match self {
             Self::NotRequired | Self::Approved => None,
@@ -5834,6 +5836,16 @@ impl ProposalReviewProgress {
                 Some(LinkRefusal::ReviewEnded)
             }
         }
+    }
+
+    /// Why a decided review closes the ask, form and file links. The worker
+    /// can block an application without storing a reason on the Proposal, so
+    /// only the status tells that the party must revise.
+    fn addition_refusal(self, status: ProposalStatus) -> LinkRefusal {
+        self.apply_refusal().unwrap_or(match status {
+            ProposalStatus::AwaitingParty => LinkRefusal::ReviseInput,
+            _ => LinkRefusal::ApplicationPending,
+        })
     }
 }
 

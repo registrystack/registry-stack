@@ -198,6 +198,7 @@ impl MutationTransaction {
         claims: &crate::api::VerifiedRequestClaims,
         permission: &crate::model::CompiledProposalPermission,
         read: Option<&ProposalAuthority>,
+        status: ProposalStatus,
         value: &mut Value,
     ) -> Result<(), MutationError> {
         let CompiledActionExecution::Proposal { proposal } = &action.execution else {
@@ -242,11 +243,7 @@ impl MutationTransaction {
             match workflow.current_proposal() {
                 Some(frozen) => match review_progress(tx, document, frozen).await? {
                     ProposalReviewProgress::Pending | ProposalReviewProgress::Retrying => None,
-                    progress => Some(
-                        progress
-                            .apply_refusal()
-                            .unwrap_or(LinkRefusal::ApplicationPending),
-                    ),
+                    progress => Some(progress.addition_refusal(status)),
                 },
                 None => Some(LinkRefusal::WrongState),
             }

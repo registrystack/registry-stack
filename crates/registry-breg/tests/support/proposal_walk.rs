@@ -55,6 +55,10 @@ enum Setup {
     Expired,
     /// Approved, then blocked by an Apply with this stored reason.
     Refused(&'static str),
+    /// Approved under the Action the engine applies, whose job stopped with
+    /// this error. A refusal Retry cannot cure also blocks the Proposal,
+    /// with the stored reason; any other error leaves it unblocked.
+    AutomaticStopped(&'static str, Option<&'static str>),
     /// Pending across an activation whose `openWork` states this mode.
     #[cfg_attr(not(feature = "tooling"), allow(dead_code))]
     Activated(&'static str),
@@ -63,7 +67,7 @@ enum Setup {
 }
 
 #[rustfmt::skip]
-const TABLE: [(&str, Setup, &str, [Cell; 11]); 22] = [
+const TABLE: [(&str, Setup, &str, [Cell; 11]); 26] = [
     // row, setup, served status
     //   edit     submit   revise   rebase   cancel   apply    retry    answer   form     message  file
     ("draft", Setup::Draft, "draft",
@@ -100,6 +104,14 @@ const TABLE: [(&str, Setup, &str, [Cell; 11]); 22] = [
         [STATE,   STATE,   PARTY,   Open,    Open,    PARTY,   PARTY,   PARTY,   PARTY,   Open,    PARTY]),
     ("blocked, transfer refused", Setup::Refused("transfer-refused"), "awaiting-party",
         [STATE,   STATE,   TRANSFER,Open,    Open,    TRANSFER,TRANSFER,TRANSFER,TRANSFER,Open,    TRANSFER]),
+    ("automatic, target changed", Setup::AutomaticStopped("application-rebase", Some("application-rebase")), "awaiting-party",
+        [STATE,   STATE,   Open,    Open,    Open,    TARGET,  TARGET,  TARGET,  TARGET,  Open,    TARGET]),
+    ("automatic, input refused", Setup::AutomaticStopped("application-refused", Some("application-refused")), "awaiting-party",
+        [STATE,   STATE,   Open,    Open,    Open,    INPUT,   INPUT,   INPUT,   INPUT,   Open,    INPUT]),
+    ("automatic, stopped unblocked", Setup::AutomaticStopped("application-refused", None), "awaiting-party",
+        [STATE,   STATE,   Open,    Open,    Open,    Open,    NO_WORK, INPUT,   INPUT,   Open,    INPUT]),
+    ("automatic, source down", Setup::AutomaticStopped("dependency-outage", None), "approved",
+        [STATE,   STATE,   WAITS,   WAITS,   Open,    Open,    Open,    WAITS,   WAITS,   Open,    WAITS]),
     ("blocked, package changed", Setup::Activated("resubmit"), "awaiting-party",
         [STATE,   STATE,   PACKAGE, Open,    Open,    PACKAGE, PACKAGE, PACKAGE, PACKAGE, Open,    PACKAGE]),
     ("carried", Setup::Activated("continue"), "awaiting-party",
@@ -113,21 +125,28 @@ const TABLE: [(&str, Setup, &str, [Cell; 11]); 22] = [
 ];
 
 /// The reviewed Action with a form, a file slot and a thread, and beside it
+/// `change-automatically`, the same Action applied by the engine, and
 /// `change-freely`, the same Action without a review, form or file slot.
 fn source() -> Value {
     let mut source = proposal_additions::split_form_source();
     let reviewed = &mut source["actions"]["correct-name"];
     reviewed["execution"]["proposal"]["messages"] = json!({"maximumCount":4});
+    let mut automatic = reviewed.clone();
+    automatic["execution"]["proposal"]["application"] =
+        json!({"mode":"automatic","maximumAttempts":3});
     let mut free = reviewed.clone();
     let proposal = free["execution"]["proposal"].as_object_mut().unwrap();
     proposal.insert("review".into(), json!({"type":"none"}));
     proposal.remove("additions");
     proposal.remove("additionalForms");
+    source["actions"]["change-automatically"] = automatic;
     source["actions"]["change-freely"] = free;
     let permissions = &mut source["accessProfiles"]["clerk"]["permissions"];
-    let mut start = permissions["actions"][0].clone();
-    start["action"] = json!("change-freely");
-    permissions["actions"].as_array_mut().unwrap().push(start);
+    for action in ["change-automatically", "change-freely"] {
+        let mut start = permissions["actions"][0].clone();
+        start["action"] = json!(action);
+        permissions["actions"].as_array_mut().unwrap().push(start);
+    }
     permissions["proposals"][0]["operations"]
         .as_array_mut()
         .unwrap()
@@ -148,6 +167,12 @@ fn source() -> Value {
         .as_array_mut()
         .unwrap()
         .push(json!("answer"));
+    let mut automatic = permissions["proposals"][0].clone();
+    automatic["action"] = json!("change-automatically");
+    permissions["proposals"]
+        .as_array_mut()
+        .unwrap()
+        .push(automatic);
     permissions["proposals"].as_array_mut().unwrap().push(grant);
     source
 }
@@ -230,10 +255,10 @@ async fn reach(
     label: &str,
 ) -> uuid::Uuid {
     let client = &fixture.http.client;
-    let action = if setup == Setup::Unreviewed {
-        "change-freely"
-    } else {
-        "correct-name"
+    let action = match setup {
+        Setup::Unreviewed => "change-freely",
+        Setup::AutomaticStopped(..) => "change-automatically",
+        _ => "correct-name",
     };
     let draft = start_action(fixture, action, "After", &format!("{label}-start")).await;
     let id = uuid::Uuid::parse_str(draft.id()).unwrap();
@@ -254,7 +279,10 @@ async fn reach(
     let review = local_review(&accepted);
     if matches!(
         setup,
-        Setup::Decided("approved") | Setup::Refused(_) | Setup::Applied
+        Setup::Decided("approved")
+            | Setup::Refused(_)
+            | Setup::AutomaticStopped(..)
+            | Setup::Applied
     ) {
         authority
             .approved
@@ -282,6 +310,13 @@ async fn reach(
             record_review_decision(fixture, &review, &accepted, "approved").await;
             set(fixture, &format!("UPDATE registry_internal.registry_proposal_state SET blocked_reason='{reason}' WHERE proposal_id=$1"), id).await;
         }
+        Setup::AutomaticStopped(error, stored) => {
+            record_review_decision(fixture, &review, &accepted, "approved").await;
+            set(fixture, &format!("UPDATE registry_internal.registry_proposal_application_jobs SET state='blocked',attempt_count=1,last_error_code='{error}' WHERE proposal_id=$1"), id).await;
+            if let Some(reason) = stored {
+                set(fixture, &format!("UPDATE registry_internal.registry_proposal_state SET blocked_reason='{reason}' WHERE proposal_id=$1"), id).await;
+            }
+        }
         Setup::Applied => {
             record_review_decision(fixture, &review, &accepted, "approved").await;
             let approved = client.read_proposal(&submitted).await.unwrap().value;
@@ -302,7 +337,7 @@ async fn reach(
             "INSERT INTO registry_internal.registry_proposal_review_asks
                 (authority,review_request_id,ask_id,action_id,proposal_id,submission_version,
                  text,wants,asked_at,asked_at_wire,state)
-             VALUES ('local-review',$1,$2,'correct-name',$3,1,
+             VALUES ('local-review',$1,$2,$6,$3,1,
                  'Synthetic question','[{\"kind\":\"answer\"}]',$4,$5,'open')",
             &[
                 &accepted.request_id,
@@ -310,6 +345,7 @@ async fn reach(
                 &id,
                 &asked,
                 &asked.to_rfc3339(),
+                &action,
             ],
         )
         .await
