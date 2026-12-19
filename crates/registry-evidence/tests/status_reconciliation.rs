@@ -24,9 +24,9 @@ use registry_evidence::status_source_changes::RequirementMapping;
 use registry_platform_audit::operator_reason::OperatorReference;
 use serde_json::{json, Value};
 use status_support::{
-    allocate_issued_at, allocate_under, dump_schema, http_read, inspector, ledger, mapping_version,
-    now, reason, revision, rows, selector_profile, subject, text, DumpedRow, TestLedger,
-    SELECTOR_PROFILE_ID,
+    allocate_issued_at, allocate_under, dump_schema, extract_read, http_read, inspector, ledger,
+    mapping_version, now, reason, revision, rows, selector_profile, subject, text, DumpedRow,
+    TestLedger, SELECTOR_PROFILE_ID,
 };
 use uuid::Uuid;
 
@@ -177,6 +177,28 @@ impl Harness {
             &subject(person),
             issued_at,
             http_read(issued_at),
+            CredentialMembers::Unbound { count: 1 },
+        )
+        .await
+        .remove(0)
+        .entry()
+        .clone()
+    }
+
+    /// Allocate one unbound entry for `person`, evaluated from an extract
+    /// published at `published_at` and issued at `issued_at`.
+    async fn allocate_from_extract(
+        &self,
+        person: &str,
+        published_at: DateTime<Utc>,
+        issued_at: DateTime<Utc>,
+    ) -> StatusEntry {
+        allocate_issued_at(
+            &self.ledger,
+            REQUIREMENT,
+            &subject(person),
+            issued_at,
+            extract_read(published_at, issued_at),
             CredentialMembers::Unbound { count: 1 },
         )
         .await
@@ -639,7 +661,7 @@ async fn an_extract_older_than_an_issuance_does_not_suspend_it_as_absent() {
     let report = test.run(&mapping(100), &extract, None).await;
 
     assert_eq!(report.outcome, RunOutcome::Applied);
-    assert_eq!(report.issued_after_extract, vec![named(&entry)]);
+    assert_eq!(report.issued_after_extract, 1);
     assert_eq!(report.absent, 0);
     assert_eq!(report.stale_or_equal, 0);
     assert_eq!(report.suspended, 0);
@@ -665,7 +687,7 @@ async fn an_entry_issued_after_the_extract_is_absent_only_from_a_newer_one() {
     assert_eq!(report.outcome, RunOutcome::Applied);
     assert_eq!(
         serde_json::to_value(&report).unwrap()["issuedAfterExtract"],
-        json!([named(&entry)])
+        1
     );
     assert_eq!(report.guard.live_entries, 1);
     assert_eq!(report.guard.would_suspend, 0);
@@ -677,16 +699,35 @@ async fn an_entry_issued_after_the_extract_is_absent_only_from_a_newer_one() {
     let report = test.run(&mapping(100), &newer, None).await;
 
     assert_eq!(report.outcome, RunOutcome::Applied);
-    assert_eq!(
-        serde_json::to_value(&report).unwrap()["issuedAfterExtract"],
-        json!([])
-    );
+    assert_eq!(report.issued_after_extract, 0);
     assert_eq!((report.absent, report.suspended), (1, 1));
     assert_eq!(test.status_of(&entry).await, EntryStatus::Suspended);
     assert_eq!(
         test.run_rows(&report.digest.unwrap()).await,
         vec![("source-absent".to_owned(), 2, None)]
     );
+}
+
+#[tokio::test]
+async fn an_entry_issued_late_from_older_source_data_is_absent() {
+    let test = Harness::new().await;
+    // The credential was evaluated from an extract published at 08:00 and
+    // issued at 10:45, after a reconciliation extract published at 10:30
+    // that no longer holds the person. Its data is older than that extract.
+    let eight = (now() - TimeDelta::hours(5))
+        .duration_trunc(TimeDelta::hours(1))
+        .unwrap();
+    let entry = test
+        .allocate_from_extract("person-late", eight, eight + TimeDelta::minutes(165))
+        .await;
+    let extract =
+        Extract::published_at(eight + TimeDelta::minutes(150), vec![]).write(test.directory.path());
+
+    let report = test.run(&mapping(100), &extract, None).await;
+
+    assert_eq!(test.status_of(&entry).await, EntryStatus::Suspended);
+    assert_eq!(report.issued_after_extract, 0);
+    assert_eq!((report.absent, report.suspended), (1, 1));
 }
 
 #[tokio::test]
@@ -705,10 +746,7 @@ async fn an_issuance_within_the_clock_skew_of_the_extract_is_not_absent() {
 
     assert_eq!(test.status_of(&within).await, EntryStatus::Valid);
     assert_eq!(test.status_of(&before).await, EntryStatus::Suspended);
-    assert_eq!(
-        serde_json::to_value(&report).unwrap()["issuedAfterExtract"],
-        json!([named(&within)])
-    );
+    assert_eq!(report.issued_after_extract, 1);
     assert_eq!((report.absent, report.suspended), (1, 1));
 }
 

@@ -127,6 +127,9 @@ impl fmt::Debug for StatusListId {
 
 /// One entry of one list. The index is a signed credential claim; it stays
 /// out of logs and diagnostics, which carry list identifiers and counts only.
+/// One report names entries: a reconciliation run lists, as
+/// `<list-id>/<index>`, the entries a person must revoke one by one, because
+/// no run decision reaches them. That report reaches the job's log.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct StatusEntry {
     list_id: StatusListId,
@@ -578,7 +581,8 @@ impl Statements {
             // no suspension row; its applied revision decides. No observed
             // revision the entry already reflects is newer.
             requirement_live_entries: format!(
-                "SELECT list_id, idx, selector_pseudonym, pseudonym_key_version, status, issued_at \
+                "SELECT list_id, idx, selector_pseudonym, pseudonym_key_version, status, issued_at, \
+                        source_read_hour \
                  FROM {s}.allocations \
                  WHERE requirement_id = $1 AND status <> 1 \
                    AND not_after > statement_timestamp() \

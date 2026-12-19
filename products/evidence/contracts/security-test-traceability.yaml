@@ -1046,6 +1046,7 @@ entries:
       - {file: crates/registry-evidence/tests/status_reconciliation.rs, name: an_extract_older_than_an_issuance_does_not_suspend_it_as_absent}
       - {file: crates/registry-evidence/tests/status_reconciliation.rs, name: an_entry_issued_after_the_extract_is_absent_only_from_a_newer_one}
       - {file: crates/registry-evidence/tests/status_reconciliation.rs, name: an_issuance_within_the_clock_skew_of_the_extract_is_not_absent}
+      - {file: crates/registry-evidence/tests/status_reconciliation.rs, name: an_entry_issued_late_from_older_source_data_is_absent}
   - id: sec-status-extract-duplicate-entry-refused
     tests:
       - {file: crates/registry-evidence/tests/status_reconciliation.rs, name: sec_status_extract_duplicate_entry_refused}
