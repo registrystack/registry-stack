@@ -77,10 +77,18 @@ test('the v0.61 upgrade binds the rebuilt Evidence package before checking and s
     'package.root',
     'DIR/runtime.yaml',
     'package.expectedDigest',
+    'read-only mounts',
+    'clear all write bits',
+    'runtime file',
+    'every directory and file in the bundle',
+    'authority store and audit destination separate and writable',
+    'package or the authority revision changed',
     'evidence authority activate --runtime-config FILE --document DIR/compiled-authority.yaml',
     'evidencectl --format json status --runtime-config FILE',
     'activeBindsPackage',
     'true',
+    'If both are unchanged',
+    'evidence authority history --runtime-config FILE',
     'evidence check --runtime-config FILE --require-runtime-dependencies',
     'evidence serve --runtime-config FILE',
   ]) {
@@ -88,5 +96,4 @@ test('the v0.61 upgrade binds the rebuilt Evidence package before checking and s
     assert.ok(index >= 0, `missing or out of order: ${step}`);
     offset = index + step.length;
   }
-  assert.ok(section.includes('evidence authority history --runtime-config FILE'));
 });

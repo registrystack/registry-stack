@@ -28,6 +28,7 @@ for (const runner of ['waltid-status.sh', 'inji-status.sh']) {
     const rstack = stub('rstack', `
 [[ $1 == --install-root && $2 == "$HOME"/waltid-status.*/install ]]
 [[ -d $2 && -z $(ls -A "$2") ]]
+[[ $RSTACK_DEV_STATE_DIR == "$(dirname "$2")/state" ]]
 echo "$2" >>"$HOME/roots"
 exec "$LAUNCHER" "$@"`);
     const evidence = stub('evidence', 'exit 0');
@@ -64,6 +65,7 @@ esac`);
     const env = {
       HOME: home, TMPDIR: home, PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`,
       EVIDENCE_BIN: evidence, EVIDENCECTL_BIN: ctl, RSTACK_BIN: rstack, LAUNCHER: launcher,
+      RSTACK_DEV_STATE_DIR: join(home, 'inherited-state'),
       RSTACK_BREGCTL_BIN: '/bin/false', RSTACK_CASEWORKCTL_BIN: '/bin/false',
       EVIDENCE_STATUS_DATABASE_URL: 'fixture', EVIDENCE_WALLET_COMPAT: '1',
       JQ: spawnSync('which', ['jq'], { encoding: 'utf8' }).stdout.trim(),
