@@ -30,6 +30,7 @@
 - A Casework commit whose acknowledgment was lost is now answered committed only when its transaction reads back committed and a domain event row it wrote is present, since a server promoted after a failover can report another transaction under the same identifier. An operation that writes no domain event is answered unfinished after a lost acknowledgment even when it took effect: an idempotent replay, a holiday or clock change, an accountability read record, a retention erasure, and a package activation (#1604).
 - When the issuer network policy refuses an issuer or a `jwksSource.uri`, the startup refusal now names the endpoint and the fix instead of only saying the OIDC issuer could not be initialized. A `jwksSource.uri` on a cloud metadata or link-local address now refuses startup instead of the first key fetch (#2138).
 - `caseworkctl doctor` lists each development-only setting in the runtime configuration as a warning, such as `platform.posture.insecure-issuer-http` for `allowInsecureHttp`, as `bregctl doctor` does (#2138).
+- A caseload move preview no longer holds one database connection while it waits for another. Before, as many previews at once as `database.pool.maximumConnections` could block each other until the 5-second pool wait refused some of them.
 
 ## 0.60.0
 

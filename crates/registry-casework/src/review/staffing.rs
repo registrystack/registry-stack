@@ -415,6 +415,10 @@ impl CaseworkService {
         }
         let client = self.store.client().await?;
         let rows=client.query("SELECT task_id FROM casework_review_tasks WHERE state='claimed' AND holder_issuer=$1 AND holder_subject=$2 AND ($3::text IS NULL OR queue_id=$3) ORDER BY task_id LIMIT 101",&[&request.from.issuer,&request.from.subject,&request.queue]).await?;
+        // Give the connection back before the reads below take their own. The
+        // list is only a candidate set: the transaction that stores the preview
+        // checks each task, the actor's queues, and the target again.
+        drop(client);
         if rows.len() > 100 {
             return Err(ReviewRuntimeError::QueryTooBroad);
         }

@@ -5,7 +5,9 @@ use chrono::{TimeDelta, Utc};
 use registry_casework::*;
 use registry_casework_core::*;
 use registry_platform_authcommon::FailedCheck;
-use registry_platform_config::{DatabaseTransport, Gated, SecretProvider, SecretResolver};
+use registry_platform_config::{
+    DatabasePoolConfig, DatabaseTransport, Gated, SecretProvider, SecretResolver,
+};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1014,6 +1016,34 @@ async fn caseload_preview_apply_is_atomic_revision_fenced_and_recoverable() {
             .unwrap(),
         result
     );
+}
+/// Every preview takes its first connection before any of them gets further,
+/// so a preview that kept it while asking for another would leave none free.
+#[tokio::test]
+async fn as_many_caseload_previews_as_pool_connections_all_finish() {
+    let f = Fixture::new(project_value(false, false)).await;
+    let accepted = f.create("one").await;
+    let task = f.task(accepted.request_id).await;
+    f.claim(task, "a").await;
+    let supervisor = actor("supervisor", CaseworkActsAs::Supervisor);
+    let movement = ReviewCaseloadMoveRequest {
+        from: actor("a", CaseworkActsAs::Staff).principal,
+        to: actor("b", CaseworkActsAs::Staff).principal,
+        queue: None,
+        reason: "Balance today's caseload".into(),
+    };
+    let connections = DatabasePoolConfig::effective_maximum_connections(None);
+    let previews = futures::future::join_all((0..connections).map(|_| {
+        f.service
+            .preview_review_caseload(&supervisor, None, "", movement.clone())
+    }))
+    .await;
+    assert_eq!(previews.len(), connections);
+    for preview in previews {
+        let preview = preview.expect("a preview never waits for a second connection");
+        assert_eq!(preview.tasks.len(), 1);
+        assert_eq!(preview.tasks[0].task_id, task);
+    }
 }
 /// Seconds between a staffing preview's `applied_at` and its `expires_at`.
 async fn applied_retention_seconds(f: &Fixture, preview_id: Uuid) -> f64 {
