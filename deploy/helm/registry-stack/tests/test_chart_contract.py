@@ -2880,6 +2880,24 @@ class OneHostTest(ChartTest):
         for result in ('postgresTls', 'wrongIdentityRefused', 'tcpTls'):
             self.assertIn(result + ': true', browser)
 
+    def test_cluster_run_waits_for_coredns_and_reports_why_pods_did_not_start(self):
+        script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
+        created, rest = script.split("phase 'create the cluster on the issuer and database networks'", 1)[1].split(
+            "phase 'generate the Helm service bundle'", 1
+        )
+        # The CoreDNS pod appears only after k3s deploys it; kubectl wait with a selector fails at once before then.
+        self.assertIn("get pods -l k8s-app=kube-dns -o name", created)
+        self.assertLess(created.index("-o name"), created.index("wait --for=condition=Ready pod -l k8s-app=kube-dns"))
+        self.assertIn("refuse 'The cluster did not start CoreDNS.'", created)
+        cleanup = script.split("cleanup() {", 1)[1].split("\n}", 1)[0]
+        failure = cleanup.split("if ((status != 0))", 1)[1].split("fi\n", 1)[0]
+        failure = "\n".join(line for line in failure.splitlines() if not line.lstrip().startswith("#"))
+        self.assertIn("get events --all-namespaces", failure)
+        self.assertIn(".state.waiting.reason", failure)
+        # No logs, termination messages or Secret content, and waiting reasons without their messages.
+        for leak in ("logs", "terminated", ".message", "secret"):
+            self.assertNotIn(leak, failure)
+
     def test_cluster_run_provisions_journal_before_install(self):
         script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
         setup, install = script.split("phase 'install with the operator'", 1)

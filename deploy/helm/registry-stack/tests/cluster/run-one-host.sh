@@ -97,6 +97,13 @@ cleanup() {
   if ((status != 0)) && [[ -s "$KUBECONFIG" ]]; then
     # Keep logs from the connection journey and Pod termination messages out of failure output.
     kubectl -n "$namespace" get pods -o wide || true
+    # Events and waiting reasons say why a pod did not start, without its output.
+    kubectl get events --all-namespaces --sort-by=.lastTimestamp || true
+    kubectl get pods --all-namespaces -o json | jq -r '.items[] | select(.status.phase != "Succeeded")
+      | [(.status.initContainerStatuses // [])[], (.status.containerStatuses // [])[]
+        | select(.state.waiting) | .name + "=" + .state.waiting.reason] as $waiting
+      | select($waiting | length > 0)
+      | .metadata.namespace + "/" + .metadata.name + " " + ($waiting | join(" "))' || true
   fi
   phase 'tear down cluster, registry and Compose project'
   if [[ -x "$k3d" ]]; then
@@ -395,6 +402,15 @@ phase 'create the cluster on the issuer and database networks'
   --registry-use "k3d-$registry:$registry_port" --k3s-arg '--disable=traefik@server:0' --wait --timeout 180s \
   --kubeconfig-update-default=false --kubeconfig-switch-context=false
 "$k3d" kubeconfig get "$cluster" >"$KUBECONFIG"
+# A pod starts only once the node has the pause image and pod networking; the CoreDNS pod
+# proves both. It exists only after k3s deploys it, and kubectl wait fails at once before then.
+deadline=$((SECONDS + 60))
+until [[ -n "$(kubectl -n kube-system get pods -l k8s-app=kube-dns -o name 2>/dev/null)" ]]; do
+  ((SECONDS < deadline)) || refuse 'The cluster did not start CoreDNS.'
+  sleep 1
+done
+kubectl -n kube-system wait --for=condition=Ready pod -l k8s-app=kube-dns --timeout=180s ||
+  refuse 'The cluster did not start CoreDNS.'
 node_container="k3d-$cluster-server-0"
 docker network connect "${project}_database" "$node_container"
 container_ip() {
