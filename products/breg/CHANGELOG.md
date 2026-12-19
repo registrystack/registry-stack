@@ -583,6 +583,9 @@
   unreadable older revision no longer fails a snapshot read that does not need
   it. An unreadable selected revision still refuses the read with
   `503 source.unavailable`.
+- Changed: submitting a Proposal runs its Action handler on a blocking thread,
+  as invoking an immediate Action does, so a slow handler no longer holds up
+  other requests on the same server thread.
 
 ## 0.60.0
 

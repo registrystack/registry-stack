@@ -1170,32 +1170,19 @@ accessProfiles:
     fixture.finish().await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn absent_optional_copy_has_the_same_safe_failure_at_invoke_and_submit() {
-    use registry_breg_client::{BRegActionInvocationRequest, BRegIdempotencyKey, BRegProblemCode};
-    let _guard = HANDLER_TEST_LOCK.lock().await;
-    let logs = captured_handler_logs();
-    let mut source = registry_platform_yaml::Reader::new("registry.yaml")
+fn action_plan_branches_source() -> Value {
+    registry_platform_yaml::Reader::new("registry.yaml")
         .scan(include_bytes!(
             "../../../products/breg/fixtures/action-plan-branches/registry.yaml"
         ))
         .expect("the Action fixture uses the supported YAML subset")
         .expect("the Action fixture is nonempty")
-        .to_json_value();
-    source["actions"]["invalid-copy"]["inputs"].as_array_mut().unwrap().push(
-        json!({"id":"private-data","type":"string","maximumLength":64,"classification":"internal"}),
-    );
-    source["actions"]["invalid-copy"]["plan"]["inputs"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("private-data"));
-    let mut proposal = source["actions"]["invalid-copy"].clone();
-    proposal["execution"] = json!({"mode":"proposal","proposal":{"review":{"type":"none"},"application":{"mode":"manual"},"retention":{"mode":"operator-erase"}}});
-    source["actions"]["invalid-proposal"] = proposal;
-    source["accessProfiles"]["author"]["permissions"]["actions"].as_array_mut().unwrap().push(json!({"action":"invalid-proposal","operations":["start"],"targets":[{"recordType":"entry","rowBoundaries":"unrestricted"}]}));
-    source["accessProfiles"]["author"]["permissions"]["proposals"] = json!([{"action":"invalid-proposal","operations":["get","edit","submit","cancel"],"party":"owner","readableInputs":["note","private-data"],"writableInputs":["note","private-data"],"targets":[{"recordType":"entry","rowBoundaries":"unrestricted"}]}]);
+        .to_json_value()
+}
+
+fn compile_action_plan_branches(source: &Value) -> registry_breg::CompiledRegistry {
     let project =
-        registry_breg::contract::parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+        registry_breg::contract::parse_project_json(&serde_json::to_vec(source).unwrap()).unwrap();
     let assets = [
         ModuleAssetSource {
             module: None,
@@ -1222,9 +1209,11 @@ async fn absent_optional_copy_has_the_same_safe_failure_at_invoke_and_submit() {
             .to_vec(),
         },
     ];
-    let registry =
-        compile_project_with_assets(&project, &[], &assets, CompileProfile::Authoring).unwrap();
-    let claims = VerifiedRequestClaims::authenticated_with_actor_kind(
+    compile_project_with_assets(&project, &[], &assets, CompileProfile::Authoring).unwrap()
+}
+
+fn entry_author_claims() -> VerifiedRequestClaims {
+    VerifiedRequestClaims::authenticated_with_actor_kind(
         "sub",
         "author",
         BTreeSet::from(["entries:write".to_owned()]),
@@ -1232,7 +1221,229 @@ async fn absent_optional_copy_has_the_same_safe_failure_at_invoke_and_submit() {
         BTreeMap::new(),
         registry_platform_oidc::ActorKind::Human,
     )
+    .unwrap()
+}
+
+/// The scripted create as a Proposal that Submit evaluates, with a list of the
+/// Records it writes as an ordinary read beside it.
+fn proposed_entry_registry() -> registry_breg::CompiledRegistry {
+    let mut source = action_plan_branches_source();
+    let mut proposal = source["actions"]["create-entry"].clone();
+    proposal["execution"] = json!({"mode":"proposal","proposal":{"review":{"type":"none"},"application":{"mode":"manual"},"retention":{"mode":"operator-erase"}}});
+    source["actions"]["propose-entry"] = proposal;
+    let targets = json!([{"recordType":"entry","rowBoundaries":"unrestricted"}]);
+    let permissions = &mut source["accessProfiles"]["author"]["permissions"];
+    permissions["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"action":"propose-entry","operations":["start"],"targets":targets}));
+    permissions["proposals"] = json!([{"action":"propose-entry","operations":["get","edit","submit","cancel"],"party":"owner","readableInputs":["label"],"writableInputs":["label"],"targets":targets}]);
+    permissions["records"] = json!([{"recordType":"entry","operations":["list"],"readableFields":["label"],"rowBoundaries":"unrestricted"}]);
+    compile_action_plan_branches(&source)
+}
+
+async fn start_entry_proposal(
+    fixture: &client_http::ClientFixture,
+    label: &str,
+) -> registry_breg_client::BRegProposal {
+    let client = &fixture.http.client;
+    let metadata = client
+        .registry_contract(Some("author"))
+        .await
+        .unwrap()
+        .value;
+    let action = metadata.select_action("propose-entry", "author").unwrap();
+    let request = registry_breg_client::BRegActionInvocationRequest::new(
+        &action,
+        json!({"label": label}).as_object().unwrap().clone(),
+        None,
+    )
     .unwrap();
+    client
+        .start_proposal(
+            &action,
+            &request,
+            &registry_breg_client::BRegIdempotencyKey::parse("entry-start").unwrap(),
+        )
+        .await
+        .unwrap()
+        .value
+}
+
+/// One Submit attempt. The SDK client retries an unavailable service, which
+/// would hide the answer of a single attempt.
+async fn submit_request(
+    fixture: &client_http::ClientFixture,
+    draft: &registry_breg_client::BRegProposal,
+    key: &str,
+) -> Request<Body> {
+    let path = format!("/v1/proposals/{}", draft.id());
+    let document: Value = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}{path}?accessProfile=author",
+            fixture.http.base_url
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mut request = Request::post(format!("{path}/submit?accessProfile=author"))
+        .header("content-type", "application/json")
+        .header("idempotency-key", key)
+        .header(
+            "if-match",
+            document["links"]["submit"]["ifMatch"].as_str().unwrap(),
+        )
+        .body(Body::from("{}"))
+        .unwrap();
+    request.extensions_mut().insert(entry_author_claims());
+    request
+}
+
+async fn handler_started(action_id: &str) {
+    while registry_breg::action_handler::test_action_handler_invocation_count(action_id) == 0 {
+        tokio::task::yield_now().await;
+    }
+}
+
+async fn submission_count(fixture: &client_http::ClientFixture) -> i64 {
+    fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT count(*) FROM registry_internal.registry_proposal_submissions",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_submit_leaves_the_async_thread_free_while_its_handler_computes() {
+    use registry_breg_client::{BRegIdempotencyKey, BRegProposalState};
+    let _guard = HANDLER_TEST_LOCK.lock().await;
+    let timeout = Duration::from_secs(3);
+    let fixture = client_http::ClientFixture::start_with_mutations(
+        proposed_entry_registry(),
+        entry_author_claims(),
+        |mutations| mutations.with_action_timeout_for_test(timeout),
+    )
+    .await;
+    let client = &fixture.http.client;
+    let draft = start_entry_proposal(&fixture, "Computed").await;
+    let submit = client
+        .prepare_proposal(
+            &draft,
+            "submit",
+            json!({}),
+            &BRegIdempotencyKey::parse("entry-submit").unwrap(),
+        )
+        .unwrap();
+
+    registry_breg::action_handler::reset_test_action_handler_invocation_count("propose-entry");
+    registry_breg::action_handler::expire_next_test_action_handler_during_evaluation(
+        "propose-entry",
+    );
+    let request = submit_request(&fixture, &draft, "entry-submit").await;
+    let mut app = router(fixture.service());
+    let started = tokio::time::Instant::now();
+    let read = async {
+        handler_started("propose-entry").await;
+        let listed = registry_platform_httputil::reqwest_client()
+            .get(format!("{}/v1/records/entries", fixture.http.base_url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(listed.status().as_u16(), 200);
+        started.elapsed()
+    };
+    let (expired, read_after) = tokio::join!(app.call(request), read);
+    assert!(
+        read_after < timeout,
+        "a Record read answers while a Submit on the same thread still computes: {read_after:?}"
+    );
+    let expired = expired.unwrap();
+    assert_eq!(expired.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let expired = to_bytes(expired.into_body(), 128 * 1024).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&expired).unwrap()["code"],
+        "service.unavailable",
+        "a handler that reaches the request deadline keeps its answer"
+    );
+    let current = client.read_proposal(&draft).await.unwrap().value;
+    assert_eq!(current.state(), BRegProposalState::Draft);
+    assert_eq!(submission_count(&fixture).await, 0);
+
+    let submitted = client.execute_proposal(&submit).await.unwrap().value;
+    assert_eq!(submitted.state(), BRegProposalState::Submitted);
+    assert_eq!(submission_count(&fixture).await, 1);
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_submit_whose_caller_left_during_the_computation_settles_nothing() {
+    use registry_breg_client::{BRegIdempotencyKey, BRegProposalState};
+    let _guard = HANDLER_TEST_LOCK.lock().await;
+    let fixture =
+        client_http::ClientFixture::start(proposed_entry_registry(), entry_author_claims()).await;
+    let client = &fixture.http.client;
+    let draft = start_entry_proposal(&fixture, "Abandoned").await;
+    let request = submit_request(&fixture, &draft, "entry-submit").await;
+    // In process, so leaving is dropping the request future at a known point.
+    let mut app = router(fixture.service());
+    registry_breg::action_handler::reset_test_action_handler_invocation_count("propose-entry");
+    tokio::select! {
+        answered = app.call(request) => panic!("the Submit answered first: {answered:?}"),
+        () = handler_started("propose-entry") => {}
+    }
+
+    let submit = client
+        .prepare_proposal(
+            &draft,
+            "submit",
+            json!({}),
+            &BRegIdempotencyKey::parse("entry-submit").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        client.read_proposal(&draft).await.unwrap().value.state(),
+        BRegProposalState::Draft
+    );
+    assert_eq!(submission_count(&fixture).await, 0);
+    let submitted = client.execute_proposal(&submit).await.unwrap().value;
+    assert_eq!(submitted.state(), BRegProposalState::Submitted);
+    assert_eq!(
+        registry_breg::action_handler::test_action_handler_invocation_count("propose-entry"),
+        2,
+        "the same key computes again instead of replaying the abandoned Submit"
+    );
+    assert_eq!(submission_count(&fixture).await, 1);
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn absent_optional_copy_has_the_same_safe_failure_at_invoke_and_submit() {
+    use registry_breg_client::{BRegActionInvocationRequest, BRegIdempotencyKey, BRegProblemCode};
+    let _guard = HANDLER_TEST_LOCK.lock().await;
+    let logs = captured_handler_logs();
+    let mut source = action_plan_branches_source();
+    source["actions"]["invalid-copy"]["inputs"].as_array_mut().unwrap().push(
+        json!({"id":"private-data","type":"string","maximumLength":64,"classification":"internal"}),
+    );
+    source["actions"]["invalid-copy"]["plan"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("private-data"));
+    let mut proposal = source["actions"]["invalid-copy"].clone();
+    proposal["execution"] = json!({"mode":"proposal","proposal":{"review":{"type":"none"},"application":{"mode":"manual"},"retention":{"mode":"operator-erase"}}});
+    source["actions"]["invalid-proposal"] = proposal;
+    source["accessProfiles"]["author"]["permissions"]["actions"].as_array_mut().unwrap().push(json!({"action":"invalid-proposal","operations":["start"],"targets":[{"recordType":"entry","rowBoundaries":"unrestricted"}]}));
+    source["accessProfiles"]["author"]["permissions"]["proposals"] = json!([{"action":"invalid-proposal","operations":["get","edit","submit","cancel"],"party":"owner","readableInputs":["note","private-data"],"writableInputs":["note","private-data"],"targets":[{"recordType":"entry","rowBoundaries":"unrestricted"}]}]);
+    let registry = compile_action_plan_branches(&source);
+    let claims = entry_author_claims();
     let fixture = client_http::ClientFixture::start(registry, claims).await;
     let client = &fixture.http.client;
     let metadata = client
