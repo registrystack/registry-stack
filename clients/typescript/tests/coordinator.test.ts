@@ -99,6 +99,39 @@ function clientFor(document: unknown) {
   return { client, requests: () => requests }
 }
 
+for (const result of ['pending', 'terminal', 'dropped', 'unavailable']) {
+  test(`Coordinator collection checkout makes one unkeyed read: ${result}`, async () => {
+    const body = { billId: '00000000-0000-4000-8000-000000000002', billVersion: 1 }
+    const answer = { ...body, collectionId: '00000000-0000-4000-8000-000000000003' }
+    const destination = 'http://127.0.0.1:8099/pay/00000000-0000-4000-8000-000000000004'
+    const calls: unknown[] = []
+    const client = new Coordinator(new Transport({
+      baseUrl: 'https://coordinator.example',
+      token: () => 'fixture',
+      fetch: async (input, init, operation) => {
+        calls.push({
+          url: String(input), method: init?.method, mutating: operation?.mutating,
+          key: new Headers(init?.headers).get('idempotency-key'),
+          body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
+        })
+        if (result === 'dropped') throw new TypeError('connection closed')
+        if (result === 'unavailable') return new Response(null, { status: 503 })
+        return Response.json(result === 'pending' ? { ...answer, destination } : answer)
+      },
+    }))
+    const request = client.call('collectionCheckout', { path: { runId }, body })
+    if (result === 'dropped' || result === 'unavailable') {
+      await assert.rejects(request, { name: 'RegistryError', kind: 'unreachable', outcomeUnknown: false })
+    } else {
+      assert.deepEqual((await request).data, result === 'pending' ? { ...answer, destination } : answer)
+    }
+    assert.deepEqual(calls, [{
+      url: `https://coordinator.example/v1/runs/${runId}/collection-checkout`,
+      method: 'POST', mutating: false, key: null, body,
+    }])
+  })
+}
+
 test('Coordinator run responses require terminal evidence consistently without replay', async () => {
   const valid = [
     status(),

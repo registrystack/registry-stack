@@ -758,11 +758,14 @@ export function generate(source: string, settings: Settings = {}): string {
         value.in === 'header' && value.name.toLowerCase() === 'idempotency-key')
       const batchGet = breg && method === 'post' && bregBatchGet.test(path) && operation['x-registry-operation'] === 'get_many'
       const mandateCheck = breg && method === 'post' && path === '/v1/mandate-checks'
+      const collectionCheckout = title === 'Registry Coordinator' && method === 'post'
+        && path === '/v1/runs/{runId}/collection-checkout'
       const receiptLookup = listedReceipts.has(method + ' ' + path)
       if (receiptLookup) {
         if (headerKey?.value.required !== true) fail(pointer, 'listed receipt lookup does not require Idempotency-Key')
         seenReceipts.add(method + ' ' + path)
-      } else if (headerKey && (adapterReadOnly === true || batchGet || mandateCheck || looksLikeRead(id, path, operation))) {
+      } else if (headerKey && (adapterReadOnly === true || batchGet || mandateCheck || collectionCheckout
+          || looksLikeRead(id, path, operation))) {
         fail(pointer, 'keyed read is not a listed receipt lookup')
       }
       definition.keyed = Boolean(headerKey)
@@ -788,7 +791,7 @@ export function generate(source: string, settings: Settings = {}): string {
       }
       const govstackCapability = operation['x-govstack-digital-registries']?.capability
       const safePost = /^(target-conditions|availability)$/u.test(operation['x-registry-routeKind'] ?? '')
-        || batchGet || mandateCheck || breg && operation['x-registry-operation'] === 'lookup'
+        || batchGet || mandateCheck || collectionCheckout || breg && operation['x-registry-operation'] === 'lookup'
         || govstackCapability === 'lookup' || govstackCapability === 'search'
         || adapterReadOnly === true
         || /^(checkDocument|createEvidence|createEvidenceRequestBatch|getTaskAssertion|preview\w+)$/u.test(id)
