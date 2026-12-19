@@ -191,11 +191,13 @@ The product then refuses tokens signed with it, even while the issuer still publ
 - **Rich authorization requests.** `authorization_details` is a reserved name and no product reads it.
 - **Token introspection.** Products verify signed tokens locally and never call an introspection endpoint.
 - **Pushed authorization requests.** No product sends them.
-- **`acr`, `amr` and `auth_time`.** They are reserved, so a deployment cannot project its own attribute under them. No product reads them, so none checks how or when the person signed in.
+- **`acr`, `amr` and `auth_time`.** They are reserved, so a deployment cannot project its own attribute under them. No product checks them by itself, so none requires a sign-in method or a recent sign-in. A deployment may name one as a BReg or Evidence authority claim.
 
 {/* Evidence: crates/registry-platform-oidc/src/issuer_set.rs, refuse_sender_constrained, CONFIRMATION_CLAIM;
     crates/registry-platform-config/src/claims.rs, PROTOCOL_CLAIMS;
     crates/registry-platform-config/src/identity_facts.rs, ISSUER_PROFILE_CLAIMS.
-    No reader of acr, amr or auth_time: a search result over crates/, not a symbol.
+    No product code reads acr, amr or auth_time by name: a search result over crates/, not a symbol.
+    Mappable as authority: crates/registry-breg/tests/runtime_config.rs and crates/registry-evidence/src/config.rs,
+    "an assurance claim may carry authority".
     Introspection and pushed authorization requests: no client code under crates/ sends either; the only
     mention is crates/registry-evidence-oid4vci/src/metadata.rs, which lists the metadata members it omits. */}

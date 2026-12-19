@@ -1,12 +1,15 @@
-//! The access-token claim names no product reads authority from.
+//! The access-token claim names that BReg, Evidence, identity facts,
+//! `rstack dev` and the first-party exchange assertion refuse as authority.
 //!
 //! Two lists hold every rule the products share. [`PROTOCOL_CLAIMS`] are the
 //! claims JWT, token exchange, JWT access tokens and OpenID Connect give a
 //! meaning of their own. [`ISSUER_OWNED_CLAIMS`] and
 //! [`ISSUER_OWNED_CLAIM_PREFIX`] name the claims a Registry Stack issuer
 //! writes for itself: the task-grant members, the assertion issuer, the
-//! posture mark and the frozen grant identity. A product that maps a
-//! principal, purpose, row boundary or other authority claim refuses both.
+//! posture mark and the frozen grant identity. BReg and Evidence refuse both
+//! where they map a principal, purpose, row boundary or other authority claim.
+//! Identity facts, `rstack dev` and the first-party exchange assertion refuse
+//! them as attribute names.
 //!
 //! `sub` is a protocol claim, and a product may still read its principal
 //! from it, because `sub` already names the principal. Assurance claims

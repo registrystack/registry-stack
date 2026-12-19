@@ -42,7 +42,7 @@
 - `coordinatorctl apply` accepts `--operator-reference <REFERENCE>`, the change or ticket identifier of the person who activates the packages, as `bregctl apply` does. The activation ledger and the `activation.apply` audit request record it only as a keyed hash scoped to that activation. An apply without it records no reference. The Helm `apply` and `apply-initial` Jobs pass `coordinator.operation.operatorReference` when set. A reviewed service-bundle `install` that activates Coordinator needs `--operator-reference` again, as in 0.60.0, and passes it to the initial Job, so a bundle generated with an earlier chart must be generated again.
 - The operator refusals for a failed initial apply Job, a Coordinator served outside a reviewed bundle, and a bundle generated without `--coordinator-runtime` now name the remedy (#3220).
 - `coordinatorctl plan` no longer says apply would register a state key version the database already registers with other key bytes or under another database identity. It says apply would refuse and names the custody to restore (#3303).
-- When the issuer network policy refuses an issuer or a `jwksSource.uri`, the startup refusal now names the endpoint and the fix under `access.configuration` instead of the generic access configuration message (#2138).
+- When the issuer network policy refuses an issuer or a `jwksSource.uri`, the startup refusal now names the endpoint and the fix under `access.configuration` instead of the generic access configuration message. A `jwksSource.uri` on a cloud metadata or link-local address now stops startup instead of failing the first key fetch (#2138).
 
 ## 0.60.0
 
