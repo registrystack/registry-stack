@@ -29,6 +29,7 @@ async fn storage_installs_the_ask_mirror_answers_and_feed_checkpoint() {
 
 #[derive(Default)]
 pub(super) struct FeedState {
+    pause_feed: bool,
     feed_unavailable: bool,
     gone_once: bool,
     pause_answer: bool,
@@ -57,6 +58,10 @@ pub(super) async fn feed(
         Some("producer")
     );
     let cursor = query.get("cursor").map(|id| Uuid::parse_str(id).unwrap());
+    let pause = std::mem::take(&mut state.asks.lock().unwrap().pause_feed);
+    if pause {
+        state.gates[0].pause().await;
+    }
     let mut asks = state.asks.lock().unwrap();
     asks.feed_cursors.push(cursor);
     if asks.feed_unavailable {
@@ -656,6 +661,54 @@ async fn worker(
     authority: &Authority,
 ) -> Result<bool, MutationError> {
     run_review_authority_once_for_test(&fixture.pool, &authority.registry, &fixture.mutations).await
+}
+
+#[tokio::test]
+async fn ask_feed_allows_record_reads_while_fetching_a_page() {
+    let authority = Authority::start(false, true).await;
+    let fixture = single_connection_fixture(&authority).await;
+    authority.state.asks.lock().unwrap().pause_feed = true;
+    let worker = run_worker(&fixture, &authority);
+    read_during_call(&fixture, &authority.state.gates[0]).await;
+    assert!(!worker.await.unwrap().unwrap());
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn ask_feed_reads_all_bindings_before_fetching_the_questions() {
+    let authority = Authority::start(false, true).await;
+    let fixture = single_connection_fixture(&authority).await;
+    let id = submitted(&fixture, "ask-page").await;
+    let binding = retained_binding(&fixture, id).await;
+    accept(&fixture, id, &binding).await;
+    let (first, _) = announce(&authority, &binding);
+    let (second, last) = announce(&authority, &binding);
+    authority.state.asks.lock().unwrap().pause_read = true;
+    let worker = run_worker(&fixture, &authority);
+    let gate = &authority.state.gates[1];
+    gate.reached().await;
+    read_raw(&fixture, "/v1/records/targets?accessProfile=clerk").await;
+    // The second question needs no checkout between the two authority calls.
+    let held = fixture.pool.get_for_test().await.unwrap();
+    authority.state.asks.lock().unwrap().pause_read = true;
+    gate.release.notify_one();
+    gate.reached().await;
+    drop(held);
+    gate.release.notify_one();
+    assert!(worker.await.unwrap().unwrap());
+    assert_eq!(authority.state.asks.lock().unwrap().reads, [first, second]);
+    let row = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT cursor FROM registry_internal.registry_proposal_review_ask_feed_checkpoints
+         WHERE authority=$1",
+            &[&AUTHORITY],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, Uuid>(0), last);
+    fixture.finish().await;
 }
 
 #[tokio::test]

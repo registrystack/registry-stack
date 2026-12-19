@@ -31,19 +31,21 @@ fn transient(error: &ReviewClientError) -> bool {
 }
 
 pub(crate) async fn consume_feed(
-    client: &mut tokio_postgres::Client,
+    pool: &RuntimePool,
     authority: &ReviewAuthorityClient,
     mutations: &crate::postgres::PostgresRecordMutationService,
 ) -> Result<bool, MutationError> {
     // Deadline cleanup must not depend on credentials or authority availability.
+    let mut client = review_connection(pool).await?;
     let expired =
-        expire_announcements(client, &authority.authority, authority.recovery_days).await?;
+        expire_announcements(&mut client, &authority.authority, authority.recovery_days).await?;
+    let cursor = checkpoint(&**client, &authority.authority).await?;
+    drop(client);
     let token = authority
         .token_provider
         .bearer_token()
         .await
         .map_err(|_| MutationError::Unavailable)?;
-    let cursor = checkpoint(client, &authority.authority).await?;
     let page = match authority
         .client
         .ask_feed(
@@ -56,6 +58,7 @@ pub(crate) async fn consume_feed(
         Ok(page) => page.value,
         Err(ReviewClientError::Problem { status: 410, .. }) if cursor.is_some() => {
             // Compare the old cursor so a late reset cannot erase another worker's progress.
+            let client = review_connection(pool).await?;
             client.execute("UPDATE registry_internal.registry_proposal_review_ask_feed_checkpoints SET cursor=NULL,updated_at=transaction_timestamp() WHERE authority=$1 AND cursor=$2",&[&authority.authority,&cursor]).await.map_err(|_| MutationError::Unavailable)?;
             return Ok(true);
         }
@@ -65,35 +68,85 @@ pub(crate) async fn consume_feed(
         .next_cursor
         .or_else(|| page.items.last().map(|entry| entry.event_id))
         .or(cursor);
-    let mut entries = page
-        .items
-        .into_iter()
-        .map(|entry| (entry, false, false))
-        .collect::<Vec<_>>();
     // Unbound announcements contain only transport identifiers and time, never a question.
     // Unmatched rows wait without I/O until a binding appears or their deadline passes.
-    for row in client.query("SELECT announcement,expires_at<=transaction_timestamp() FROM registry_internal.registry_proposal_review_ask_announcements a WHERE a.authority=$1 AND a.producer_id=$2 AND (a.expires_at<=transaction_timestamp() OR EXISTS(SELECT 1 FROM registry_internal.registry_proposal_review_submissions s WHERE s.authority=a.authority AND s.producer_id=a.producer_id AND s.accepted_binding->>'requestId'=a.review_request_id::text)) ORDER BY a.expires_at,a.ask_id LIMIT 100",&[&authority.authority,&authority.producer_id]).await.map_err(|_| MutationError::Unavailable)? {
-        entries.push((serde_json::from_value(row.get(0)).map_err(|_| MutationError::Unavailable)?, true, row.get(1)));
-    }
+    // Read the page and any recoverable announcements together. Keep the
+    // authority's order, then the parked rows in expiry order. A nonunique
+    // request index permits legacy duplicates, so look for up to two matches.
+    let entries = review_connection(pool)
+        .await?
+        .query(
+            "WITH entries AS (
+                 SELECT entry, ordinal, NULL::timestamptz AS expires_at, NULL::uuid AS parked_id
+                   FROM jsonb_array_elements($3::jsonb) WITH ORDINALITY AS page(entry, ordinal)
+                 UNION ALL
+                 (SELECT a.announcement, NULL, a.expires_at, a.ask_id
+                    FROM registry_internal.registry_proposal_review_ask_announcements a
+                   WHERE a.authority=$1 AND a.producer_id=$2
+                     AND (a.expires_at<=transaction_timestamp() OR EXISTS (
+                         SELECT 1 FROM registry_internal.registry_proposal_review_submissions s
+                          WHERE s.authority=a.authority AND s.producer_id=a.producer_id
+                            AND s.accepted_binding->>'requestId'=a.review_request_id::text))
+                   ORDER BY a.expires_at,a.ask_id LIMIT 100)
+             )
+             SELECT e.entry, e.expires_at IS NOT NULL AS parked,
+                    e.expires_at<=transaction_timestamp() AS expired,
+                    f.event_id IS NOT NULL AS recorded, a.state, a.last_feed_event_id,
+                    COALESCE(a.last_feed_changed_at_wire,a.asked_at_wire) AS last_change,
+                    b.action_id,b.proposal_id,b.submission_version,b.accepted_binding,
+                    b.recovery_deadline<=transaction_timestamp() AS recovery_expired,
+                    b.matches,
+                    CASE WHEN b.action_id IS NULL THEN (
+                        SELECT max(s.recovery_deadline)
+                          FROM registry_internal.registry_proposal_review_submissions s
+                          JOIN registry_internal.registry_proposal_submissions p
+                            USING(action_id,proposal_id,submission_version)
+                         WHERE s.authority=$1 AND s.producer_id=$2 AND s.accepted_binding IS NULL
+                           AND s.state IN ('pending','submitting','uncertain') AND NOT s.withdrawn
+                           AND p.erased_at IS NULL AND s.recovery_deadline>transaction_timestamp()
+                    ) END AS park_until
+               FROM entries e
+               LEFT JOIN registry_internal.registry_proposal_review_ask_feed_events f
+                 ON f.authority=$1 AND f.event_id=(e.entry->>'eventId')::uuid
+               LEFT JOIN registry_internal.registry_proposal_review_asks a
+                 ON a.authority=$1 AND a.review_request_id=(e.entry->>'requestId')::uuid
+                AND a.ask_id=(e.entry->>'askId')::uuid
+               LEFT JOIN LATERAL (
+                    SELECT candidate.*, count(*) OVER () AS matches
+                      FROM (SELECT action_id,proposal_id,submission_version,accepted_binding,recovery_deadline
+                              FROM registry_internal.registry_proposal_review_submissions
+                             WHERE authority=$1 AND producer_id=$2
+                               AND accepted_binding->>'requestId'=e.entry->>'requestId'
+                             LIMIT 2) candidate
+                     LIMIT 1
+               ) b ON true
+              ORDER BY e.ordinal NULLS LAST,e.expires_at,e.parked_id",
+            &[&authority.authority, &authority.producer_id, &json!(page.items)],
+        )
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
     let changed = expired > 0 || !entries.is_empty();
     let mut staged = Vec::with_capacity(entries.len());
-    for (entry, parked, expired) in entries {
-        if client.query_opt("SELECT 1 FROM registry_internal.registry_proposal_review_ask_feed_events WHERE authority=$1 AND event_id=$2",&[&authority.authority,&entry.event_id]).await.map_err(|_|MutationError::Unavailable)?.is_some() {
+    for row in entries {
+        let entry: ReviewAskFeedEntry =
+            serde_json::from_value(row.get("entry")).map_err(|_| MutationError::Unavailable)?;
+        let parked: bool = row.get("parked");
+        if row.get::<_, bool>("recorded") {
             continue;
         }
-        if let Some(row) = client.query_opt("SELECT state,asked_at_wire,last_feed_changed_at_wire,last_feed_event_id FROM registry_internal.registry_proposal_review_asks WHERE authority=$1 AND review_request_id=$2 AND ask_id=$3",&[&authority.authority,&entry.request_id,&entry.ask_id]).await.map_err(|_|MutationError::Unavailable)? {
+        if let Some(state) = row.get::<_, Option<String>>("state") {
             // Terminal mirrors never change through the feed. Open mirrors skip
             // only the exact event already applied, or for a legacy open mirror
             // without last_feed_event_id, an exact match on its recorded time.
-            if row.get::<_, String>(0) != "open" {
+            if state != "open" {
                 continue;
             }
-            if let Some(last_event_id) = row.get::<_, Option<Uuid>>(3) {
+            if let Some(last_event_id) = row.get::<_, Option<Uuid>>("last_feed_event_id") {
                 if last_event_id == entry.event_id {
                     continue;
                 }
             } else {
-                let last = row.get::<_, Option<String>>(2).unwrap_or_else(|| row.get(1));
+                let last = row.get::<_, String>("last_change");
                 let last = last
                     .parse::<DateTime<Utc>>()
                     .map_err(|_| MutationError::Unavailable)?;
@@ -111,25 +164,23 @@ pub(crate) async fn consume_feed(
             park_until: None,
             parked,
         };
-        if expired {
+        if parked && row.get::<_, bool>("expired") {
             staged.push(observation);
             continue;
         }
-        // A nonunique index permits upgrading a database that already contains duplicates.
         // Ambiguous authority output is counted and skipped rather than stalling the page.
-        let rows = client.query("SELECT action_id,proposal_id,submission_version,accepted_binding,recovery_deadline<=transaction_timestamp() FROM registry_internal.registry_proposal_review_submissions WHERE authority=$1 AND producer_id=$2 AND accepted_binding->>'requestId'=$3 LIMIT 2",&[&authority.authority,&authority.producer_id,&observation.entry.request_id.to_string()]).await.map_err(|_| MutationError::Unavailable)?;
-        if rows.len() > 1 {
+        if row.get::<_, Option<i64>>("matches") == Some(2) {
             observation.error = Some("ask-request-ambiguous");
-        } else if let Some(row) = rows.first() {
-            if parked && row.get::<_, bool>(4) {
+        } else if let Some(action) = row.get::<_, Option<String>>("action_id") {
+            if parked && row.get::<_, bool>("recovery_expired") {
                 staged.push(observation);
                 continue;
             }
             let binding = Binding {
-                action: row.get(0),
-                proposal: row.get(1),
-                version: row.get(2),
-                accepted: serde_json::from_value(row.get(3))
+                action,
+                proposal: row.get("proposal_id"),
+                version: row.get("submission_version"),
+                accepted: serde_json::from_value(row.get("accepted_binding"))
                     .map_err(|_| MutationError::Unavailable)?,
             };
             let (ask, state, error) = match authority
@@ -161,11 +212,13 @@ pub(crate) async fn consume_feed(
         } else {
             // Before acceptance there is no trustworthy request-to-submission mapping.
             // Retain only the announcement, no longer than any candidate hand-off can recover.
-            observation.park_until = client.query_one("SELECT max(s.recovery_deadline) FROM registry_internal.registry_proposal_review_submissions s JOIN registry_internal.registry_proposal_submissions p USING(action_id,proposal_id,submission_version) WHERE s.authority=$1 AND s.producer_id=$2 AND s.accepted_binding IS NULL AND s.state IN ('pending','submitting','uncertain') AND NOT s.withdrawn AND p.erased_at IS NULL AND s.recovery_deadline>transaction_timestamp()",&[&authority.authority,&authority.producer_id]).await.map_err(|_| MutationError::Unavailable)?.get(0);
+            observation.park_until = row.get("park_until");
         }
         staged.push(observation);
     }
     // No outbound I/O below this point. A page commits all observations and its cursor together.
+    let mut connection = review_connection(pool).await?;
+    let client = &mut **connection;
     let tx = client
         .transaction()
         .await

@@ -127,11 +127,15 @@ class) and keep serving.
 | --- | --- |
 | `hook` | Delivers outbox events to webhook destinations and local hook handlers (loops at least once per second) |
 | `record-timer` | Executes due [Record timers](../../configure/breg-record-timers/) when declared or retained |
-| `review` | Submits Proposals for review and polls results (loops at least once per second) |
+| `review` | Submits and cancels reviews, collects results and questions, and delivers answers. It waits one second between idle passes. |
 | `attachment-verification` | Calls external attachment verifier when enabled (loops at least once per second) |
 | `subject-access-log-retention` | Drops expired subject access log rows every minute |
 | `external-projection-retention` | Deletes expired, replaced, or purged projection snapshots, receipts, and stale refresh queue rows every 5 seconds (up to 8 batches of 1,000 per pass, absent until first pass) |
 | `external-refresh` | Runs configured [refresh plans](../../configure/breg-external-views/#refresh-plans-and-the-in-process-worker) in process |
+
+The review worker returns its database connection before fetching a token or calling a review authority.
+If the pool is full when the authority accepts a submission, the worker retries until its lease ends.
+The next worker can recover the acceptance with the same idempotency key.
 
 Alert signals:
 
@@ -160,6 +164,8 @@ Alert signals:
   commits and the next sweep picks it up).
 
 {/* Evidence: crates/registry-breg/src/metrics.rs; crates/registry-breg/src/startup.rs;
+    crates/registry-breg/src/review_store.rs, ReviewWorker and settlement_connection;
+    crates/registry-breg/tests/postgres_proposal_review_delivery.rs;
     crates/registry-breg/src/postgres/external_runtime.rs;
     crates/registry-breg/src/postgres/external_refresh_queue.rs;
     crates/registry-breg/src/postgres/external_runtime/managed.rs;
