@@ -605,7 +605,11 @@ impl PostgresStore {
         .await;
         match applied {
             Ok(applied) => {
-                if let Err(error) = audit.commit(transaction).await {
+                let committed = match audit.commit(transaction).await {
+                    Ok(committed) => committed.settle(client).await,
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = committed {
                     // The commit may have taken effect before the response
                     // entry was refused; the ledger says which.
                     return Err(

@@ -512,7 +512,7 @@ impl PostgresStore {
                 .and_then(Value::as_i64)
                 .ok_or(StoreError::Corrupt)?;
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
-            audit.commit(transaction).await?;
+            audit.commit(transaction).await?.settle(client).await?;
             return Ok(revision);
         }
         let actual: i64 = transaction
@@ -579,7 +579,7 @@ impl PostgresStore {
             &response,
         )
         .await?;
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(next)
     }
     pub async fn directory(

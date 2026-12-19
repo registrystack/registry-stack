@@ -120,7 +120,7 @@ impl PostgresStore {
         let mut client = self.client().await?;
         let transaction = client.transaction().await?;
         activate_task_templates_in(&transaction, &mut audit, templates).await?;
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(())
     }
 
@@ -352,7 +352,7 @@ impl PostgresStore {
                 invalidated: previous.get(2),
             };
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
-            audit.commit(transaction).await?;
+            audit.commit(transaction).await?.settle(client).await?;
             return Ok(stored);
         }
         if request_id != eligible_request_id
@@ -430,7 +430,7 @@ impl PostgresStore {
             Some(actor),
         )
         .await?;
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(StoredReviewTaskGrant {
             grant,
             invalidated: false,
@@ -597,7 +597,7 @@ impl PostgresStore {
                 )
                 .await?
                 .get::<_, bool>(0);
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(active)
     }
 
@@ -708,7 +708,7 @@ impl PostgresStore {
             // The grant was already invalidated, so no domain event is recorded.
             audit.record_outcome(crate::audit::AuditOutcome::Unchanged);
         }
-        audit.commit(transaction).await?;
+        audit.commit(transaction).await?.settle(client).await?;
         Ok(())
     }
 }

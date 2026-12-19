@@ -36,10 +36,10 @@ pub const CASEWORK_AUDIT_SCHEMA: &str = "registry-casework-audit/v1";
 pub struct CaseworkAudit {
     writer: AuditWriter,
     identifiers: AuditKeyHasher,
-    /// A test switch that reports the next commit that took effect as one
+    /// A test switch that reports the next commits that took effect as ones
     /// whose acknowledgment never arrived.
     #[cfg(any(test, feature = "postgres-test"))]
-    lose_acknowledgment: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    lose_acknowledgment: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// A test statement run, on the read-back connection, just before the
     /// next read-back.
     #[cfg(any(test, feature = "postgres-test"))]
@@ -141,9 +141,11 @@ impl CaseworkAudit {
     /// acknowledgment arrived does, when the test switch asks for it.
     #[cfg(any(test, feature = "postgres-test"))]
     fn acknowledged(&self) -> Result<(), StoreError> {
+        use std::sync::atomic::Ordering::SeqCst;
         if self
             .lose_acknowledgment
-            .swap(false, std::sync::atomic::Ordering::SeqCst)
+            .fetch_update(SeqCst, SeqCst, |left| left.checked_sub(1))
+            .is_ok()
         {
             return Err(StoreError::Unavailable);
         }
@@ -327,6 +329,54 @@ impl Drop for SettleOnCancel {
     }
 }
 
+/// What an audited `COMMIT` answered, short of a refusal: `None` when it was
+/// acknowledged and every response entry is appended, otherwise the operation
+/// whose commit may or may not have taken effect and the error it returned.
+#[must_use = "an uncertain commit is read back only by `settle`"]
+pub(crate) struct AuditCommit(Option<(SettleOnCancel, StoreError)>);
+
+impl AuditCommit {
+    /// Read an uncertain commit back and answer its operation. `client` is
+    /// the connection the commit ran on.
+    pub(crate) async fn settle(self, client: deadpool_postgres::Client) -> Result<(), StoreError> {
+        let Some((settling, error)) = self.0 else {
+            return Ok(());
+        };
+        // Give up the first connection before the read-back takes one, so
+        // uncertain commits never wait for each other's connection. Closing
+        // it is safe: this session can no longer tell the outcome, and
+        // closing cannot change it. The read-back asks the server for the
+        // transaction's status by its id, which needs no session. The session
+        // is not returned to the pool, because its state is unknown.
+        drop(deadpool_postgres::Client::take(client));
+        let read_back = settling
+            .operation()
+            .read_back(&settling.transaction_id)
+            .await;
+        let this = settling.disarm();
+        match read_back {
+            ReadBack::Committed => {
+                tracing::warn!(
+                    "a Casework commit was not acknowledged but took effect; its response entries are appended"
+                );
+                this.complete().await
+            }
+            ReadBack::RolledBack => Err(error),
+            ReadBack::InProgress | ReadBack::Unknown => {
+                tracing::error!(
+                    "a Casework commit was not acknowledged and its outcome could not be read back; its response entry is unfinished"
+                );
+                if this.abandon_unresolved().await.is_err() {
+                    tracing::error!(
+                        "the unfinished response entries of an unresolved Casework commit were refused"
+                    );
+                }
+                Err(error)
+            }
+        }
+    }
+}
+
 /// How an operation's `response` entries are correlated.
 enum Pairing {
     /// A caller-requested operation: its accepted `request` entry, which owes
@@ -399,11 +449,12 @@ impl AuditOperation {
     ///
     /// A commit that fails may still have taken effect, as when the
     /// connection is lost after `COMMIT` reached the database. One the
-    /// server refused at `ERROR` severity rolled back. Otherwise the
-    /// transaction's status is read back on another connection: a committed
-    /// change is answered and appended like any other, and one that rolled
-    /// back or whose outcome cannot be established returns the commit error,
-    /// so the dropped operation appends its unfinished response.
+    /// server refused at `ERROR` severity rolled back. Otherwise the outcome
+    /// is uncertain, and [`AuditCommit::settle`] reads the transaction's
+    /// status back on another connection: a committed change is answered and
+    /// appended like any other, and one that rolled back or whose outcome
+    /// cannot be established returns the commit error, so the dropped
+    /// operation appends its unfinished response.
     ///
     /// A caller canceled once `COMMIT` was sent does not take the operation
     /// with it: a task of its own reads the transaction's status back and
@@ -411,7 +462,7 @@ impl AuditOperation {
     pub(crate) async fn commit(
         self,
         transaction: deadpool_postgres::Transaction<'_>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<AuditCommit, StoreError> {
         self.ensure_terminal()?;
         let transaction_id: String = transaction
             .query_one("SELECT pg_current_xact_id()::text", &[])
@@ -431,31 +482,10 @@ impl AuditOperation {
                 drop(settling.disarm());
                 return Err(error);
             }
-            let read_back = settling
-                .operation()
-                .read_back(&settling.transaction_id)
-                .await;
-            let this = settling.disarm();
-            match read_back {
-                ReadBack::Committed => tracing::warn!(
-                    "a Casework commit was not acknowledged but took effect; its response entries are appended"
-                ),
-                ReadBack::RolledBack => return Err(error),
-                ReadBack::InProgress | ReadBack::Unknown => {
-                    tracing::error!(
-                        "a Casework commit was not acknowledged and its outcome could not be read back; its response entry is unfinished"
-                    );
-                    if this.abandon_unresolved().await.is_err() {
-                        tracing::error!(
-                            "the unfinished response entries of an unresolved Casework commit were refused"
-                        );
-                    }
-                    return Err(error);
-                }
-            }
-            return this.complete().await;
+            return Ok(AuditCommit(Some((settling, error))));
         }
-        settling.disarm().complete().await
+        settling.disarm().complete().await?;
+        Ok(AuditCommit(None))
     }
 
     /// Settle an operation whose caller stopped waiting after its `COMMIT`
@@ -790,7 +820,7 @@ mod capture {
         writer: Option<AuditWriter>,
         /// The switch the audit recording here reads before it treats a
         /// commit as acknowledged.
-        lose_acknowledgment: Arc<std::sync::atomic::AtomicBool>,
+        lose_acknowledgment: Arc<std::sync::atomic::AtomicUsize>,
         /// The statement the audit recording here runs before its next
         /// read-back.
         before_read_back: Arc<Mutex<Option<String>>>,
@@ -888,11 +918,17 @@ mod capture {
         /// Report the next commit of an audited operation as unacknowledged
         /// after it took effect, as a connection lost during `COMMIT` does.
         pub fn lose_next_commit_acknowledgment(&self) {
+            self.lose_next_commit_acknowledgments(1);
+        }
+
+        /// [`Self::lose_next_commit_acknowledgment`] for the next `commits`
+        /// commits.
+        pub fn lose_next_commit_acknowledgments(&self, commits: usize) {
             self.0
                 .lock()
                 .expect("audit capture")
                 .lose_acknowledgment
-                .store(true, std::sync::atomic::Ordering::SeqCst);
+                .store(commits, std::sync::atomic::Ordering::SeqCst);
         }
 
         /// Run `statement` on the read-back connection just before the next
