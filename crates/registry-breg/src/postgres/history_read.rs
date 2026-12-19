@@ -2416,7 +2416,7 @@ mod tests {
     #[test]
     fn historical_statements_parse_each_selected_snapshot_once() {
         let fields = HistoryFieldSet {
-            by_field: ["status", "household-code", "jurisdiction"]
+            by_field: ["status", "probe-code", "jurisdiction"]
                 .into_iter()
                 .map(|field_id| {
                     (
