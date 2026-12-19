@@ -12,7 +12,7 @@ signed disclosure in a separate production deployment. Messaging continues its
 database and both audit streams and checks that retained views still agree and
 no table lost a row. BReg applies a tested successor to the active sealed
 predecessor and reads a Record written before the upgrade. Casework checks the
-active package, a retained pending Review request and its reviewer task.
+active package, completes a retained review and checks audit continuity.
 Scheduling activates a successor package with the same policy over the
 predecessor's ledger, reapplies its supply records, and checks that a retained
 appointment and the availability view still agree and no table lost a row.
@@ -1974,7 +1974,7 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
 
 
 # ---------------------------------------------------------------------------
-# Casework: activate a package, upgrade its ledger, and read a retained review.
+# Casework: activate a package, upgrade its ledger, and finish a retained review.
 # ---------------------------------------------------------------------------
 
 
@@ -2019,6 +2019,35 @@ def advance_casework_schema(new: Side, runtime: list[str], before: dict[str, Any
             "activePackageDigest": digest, "activationCount": len(status["history"])}
 
 
+def check_casework_audit(before: bytes, after: bytes) -> None:
+    if not before.endswith(b"\n") or not after.startswith(before):
+        raise RehearsalError("Casework audit lost or changed predecessor entries")
+
+    def committed(data: bytes, events: tuple[str, ...]) -> list[dict[str, Any]]:
+        records = []
+        for line in data.splitlines():
+            try:
+                entry = json.loads(line)
+                record = entry["record"]
+                if (entry["phase"] == "response" and record["event"] in events
+                        and "outcome" not in record):
+                    records.append(record)
+            except (ValueError, KeyError, TypeError) as exc:
+                raise RehearsalError("Casework audit contains an invalid entry") from exc
+        if [record["event"] for record in records] != list(events):
+            raise RehearsalError("Casework audit lacks the committed events in order: "
+                                 + ", ".join(events))
+        return records
+
+    created, = committed(before, ("casework.request-created",))
+    claimed, decided = committed(after[len(before):], ("casework.task-claimed", "casework.review-decided"))
+    request = created.get("reviewRequestPseudonym")
+    task = claimed.get("reviewTaskPseudonym")
+    if (not request or not task or decided.get("reviewTaskPseudonym") != task
+            or any(record.get("reviewRequestPseudonym") != request for record in (claimed, decided))):
+        raise RehearsalError("Casework audit did not continue the same review and task")
+
+
 def rehearse_casework(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Side,
                       report: dict[str, Any], *, require_203: bool = False) -> None:
     private_directory(work)
@@ -2044,6 +2073,7 @@ def rehearse_casework(work: Path, keys: Keys, postgres: Postgres, old: Side, new
     port = free_port()
     origin = f"http://127.0.0.1:{port}"
     runtime_path = work / "runtime.yaml"
+    audit = work / "casework-audit.jsonl"
     dump_yaml(runtime_path, {
         "apiVersion": "id.registrystack.org/formats/casework/runtime/v1",
         "kind": "CaseworkRuntimeConfig",
@@ -2054,7 +2084,7 @@ def rehearse_casework(work: Path, keys: Keys, postgres: Postgres, old: Side, new
         "database": {"runtimeUrlRef": "secret:file/runtime-database-url",
                      "migrationUrlRef": "secret:file/migration-database-url",
                      "caBundleRef": "secret:file/postgres-ca.pem"},
-        "audit": {"path": str(work / "casework-audit.jsonl"),
+        "audit": {"path": str(audit),
                   "hashKeyRef": "secret:file/audit-key"},
         "authentication": {"oidc": {"issuers": {"main": {
             "issuer": issuer, "audience": audience,
@@ -2119,6 +2149,7 @@ def rehearse_casework(work: Path, keys: Keys, postgres: Postgres, old: Side, new
         before_view = retained(request_id, task_id)
     finally:
         service.stop()
+    before_audit = audit.read_bytes()
     before_counts = postgres.row_counts(database)
     upgraded = advance_casework_schema(new, runtime, before, require_203=require_203)
     losses = row_count_losses(before_counts, postgres.row_counts(database))
@@ -2128,9 +2159,29 @@ def rehearse_casework(work: Path, keys: Keys, postgres: Postgres, old: Side, new
     try:
         if retained(request_id, task_id) != before_view:
             raise RehearsalError("Casework did not serve the retained Review request and task unchanged")
+        request, _, task = before_view
+        path = f"/v1/review-tasks/{task_id}"
+        claimed = call("POST", path + "/claim", "staff", "casework:staff", 200,
+                       headers={"If-Match": f'"{task["revision"]}"', "Idempotency-Key": "rehearsal-claim"})
+        if claimed["taskId"] != task_id or claimed["requestId"] != request_id:
+            raise RehearsalError("Casework claimed a different task")
+        call("POST", path + "/decisions", "staff", "casework:staff", 204,
+             headers={"If-Match": f'"{claimed["revision"]}"', "Idempotency-Key": "rehearsal-decision"},
+             body={"decision": {"type": "answer", "outcome": "confirmed"}})
+        result = call("GET", f"/v1/review-requests/{request_id}/result",
+                      "requester", "casework:request", 200)
+        if (result["status"] != "answered" or result.get("outcome") != "confirmed"
+                or any(result[key] != request[key]
+                       for key in ("requestId", "subject", "policy", "submissionDigest"))):
+            raise RehearsalError("Casework result did not confirm the retained Review request")
     finally:
         service.stop()
-    report["casework"] = {**upgraded, "reviewRequestsRetained": 1, "tables": len(before_counts)}
+    after_audit = audit.read_bytes()
+    check_casework_audit(before_audit, after_audit)
+    report["casework"] = {
+        **upgraded, "reviewRequestsRetained": 1, "reviewsCompleted": 1, "tables": len(before_counts),
+        "auditRecordsBefore": len(before_audit.splitlines()), "auditRecordsAfter": len(after_audit.splitlines()),
+    }
 
 
 # ---------------------------------------------------------------------------
