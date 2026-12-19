@@ -221,9 +221,12 @@ async fn an_unverified_delivery_is_refused_and_never_journaled() {
             signed("msg_1", at - 301, BODY),
             BODY.to_vec(),
         ),
+        // The service reads its own clock after `at`, so a later second only
+        // brings a future delivery closer. The exact boundary is pinned with an
+        // injected clock in registry-platform-crypto.
         (
-            "301 seconds ahead",
-            signed("msg_1", at + 301, BODY),
+            "360 seconds ahead",
+            signed("msg_1", at + 360, BODY),
             BODY.to_vec(),
         ),
         ("absent webhook-id", without("webhook-id"), BODY.to_vec()),
