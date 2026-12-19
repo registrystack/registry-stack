@@ -944,7 +944,15 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
                 .unwrap();
         }
     }
-    let mut missing_tls = runtime.as_ref().clone();
+    // deployment::open locks the audit file before checking transport.
+    // Give each probe its own file because a parallel test's child can
+    // hold the inherited lock until exec, even after a failed open.
+    let transport_probe = |file: &str| {
+        let mut config = runtime.as_ref().clone();
+        config.deployment.as_mut().unwrap().audit_path = root_path.join(file);
+        config
+    };
+    let mut missing_tls = transport_probe("missing-tls.jsonl");
     missing_tls.database.transport = None;
     let error = deployment::open(&missing_tls, false)
         .await
@@ -960,7 +968,8 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         &root_path.join("runtime-url"),
         remote_url.as_str().as_bytes(),
     );
-    let error = deployment::open(&runtime, false)
+    let remote_host = transport_probe("remote-host.jsonl");
+    let error = deployment::open(&remote_host, false)
         .await
         .err()
         .expect("loopback transport refuses remote hosts");
