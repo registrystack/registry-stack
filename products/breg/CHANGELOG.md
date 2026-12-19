@@ -211,9 +211,10 @@
   Action revision is unchanged, as when the inputs of an additional form
   that `reviewContext` shows change. The revision covers each context
   field's binding and published classification. Upgrade note: a submission
-  from v0.60.0 has no recorded revision, so this check does not cover it and
-  the earlier rule still applies: its context is served under the new
-  package when activation carries it. After a context change, export the new
+  from v0.60.0 has no recorded revision, so this check does not cover it.
+  When activation carries it after a review context change, its reviewer
+  sees it through the new review context, within the reviewer's current
+  grants. After a context change, export the new
   review context to Casework before resubmitted Proposals are reviewed.
 - Added: `bregctl proposal-retention list` shows `blockedDetail` beside
   `blockedReason` for a Proposal an activation blocked.
@@ -448,10 +449,11 @@
   applicable on their original approval. Drafts take the current revision.
 - Changed: `plan` and `apply` ask for a recovery grant only when the
   activation would block open Proposals. They then refuse with
-  `apply.proposals.recovery-required` unless one access profile holds both
-  Get and Cancel on the Action, and name each Action, its open count and
-  the fix. `bregctl check` reports `breg.proposal.recovery-grant-missing`
-  for a Proposal Action with no such profile.
+  `apply.proposals.recovery-required` unless one access profile holds Get
+  and one holds Cancel with Get or List on the Action (they may be the same
+  profile), and name each Action, its open count and the fix. `bregctl
+  check` reports `breg.proposal.recovery-grant-missing` for a Proposal
+  Action with no such grants.
 - BREAKING: a `package-changed` block now stays when a later activation
   restores the Action. Its Review was already withdrawn and its application
   closed, so the requester Cancels, or Rebases and Submits, as after any
