@@ -856,12 +856,25 @@ def breg_change(code: str, kind: str, record_type: str, member: str) -> dict[str
 
 
 class BregSuccessorRehearsalTest(unittest.TestCase):
+    ORIGINAL_REVISION = "sha256:" + "a1" * 32
+    CHANGED_REVISION = "sha256:" + "b2" * 32
     HOOK_PRIVILEGES_OK = (
         "table|registry_internal.registry_outbox|f\n"
         "table|registry_internal.registry_webhook_deliveries|f\n"
         "table|registry_internal.registry_webhook_delivery_state|f\n"
         "function|registry_internal.prune_terminal_hook_deliveries(integer, integer)|t\n"
     )
+
+    def open_proposal_documents(self) -> dict[str, dict[str, Any]]:
+        opened = {
+            label: {"id": label, "state": label, "actionRevision": self.ORIGINAL_REVISION,
+                    "submissionVersion": 1,
+                    "input": {"name": f"Proposal {label}", "email": f"proposal-{label}@example.test",
+                              "jurisdiction": MODULE.BREG_PROPOSAL_JURISDICTION}}
+            for label in ("draft", "submitted")
+        }
+        opened["submitted"]["effectDigest"] = "sha256:" + "c" * 64
+        return opened
 
     @contextlib.contextmanager
     def mocked_breg_rehearsal(
@@ -875,6 +888,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
         sql_return_value: str | None = None,
         rows_after: dict[str, int] | None = None,
         audit_after: int = 50,
+        final_draft_revision: str | None = None,
     ) -> Iterator[dict[str, Any]]:
         predecessor_digest = "sha256:" + "a" * 64
         successor_digest = "sha256:" + "b" * 64
@@ -930,13 +944,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             handle.stop.side_effect = lambda: events.append(("service_stop", side.label, name))
             return handle
 
-        opened = {
-            label: {"id": label, "state": label, "actionRevision": "old", "submissionVersion": 1,
-                    "input": {"name": f"Proposal {label}", "email": f"proposal-{label}@example.test",
-                              "jurisdiction": MODULE.BREG_PROPOSAL_JURISDICTION}}
-            for label in ("draft", "submitted")
-        }
-        opened["submitted"]["effectDigest"] = "sha256:" + "c" * 64
+        opened = self.open_proposal_documents()
         proposals = {}
         proposal_calls = []
 
@@ -948,7 +956,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                     events.append(("proposals", "finish", changed))
                     proposals.update({label: dict(document) for label, document in opened.items()})
                     if changed:
-                        proposals["draft"]["actionRevision"] = "new"
+                        proposals["draft"]["actionRevision"] = self.CHANGED_REVISION
                         proposals["submitted"]["blockedReason"] = "package-changed"
                 path = url.split("/v1/proposals/")[1]
                 proposal_calls.append((method, path))
@@ -966,6 +974,8 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                     current.update(state="applied", application={**body, "resultLinks": links})
                 else:
                     current["state"] = {"submit": "submitted", "cancel": "cancelled"}[operation]
+                    if operation == "submit" and final_draft_revision is not None:
+                        current["actionRevision"] = final_draft_revision
                 return 200, {}, dict(current)
             if url.endswith("/v1/records/contacts/applied-contact"):
                 self.assertEqual(method, "GET")
@@ -1291,7 +1301,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                   "effectDigest": "sha256:" + "c" * 64, "applicationStatus": {"state": "pending"}}
         self.assertEqual(failures("submitted", before, dict(before)), [])
         draft = {"id": "d", "state": "draft", "submissionVersion": 0}
-        self.assertEqual(failures("draft", draft, {**draft, "actionRevision": "next"}), [])
+        self.assertEqual(failures("draft", draft, {**draft, "actionRevision": self.CHANGED_REVISION}), [])
         for label, after, pattern in (
                 ("state", {**before, "state": "cancelled"}, "state changed"),
                 ("version", {**before, "submissionVersion": 2}, "submissionVersion changed"),
@@ -1304,10 +1314,9 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 self.assertRegex(failure, pattern)
 
     def test_same_compiler_rejects_lost_proposal_state_before_recovery(self) -> None:
-        draft = {"id": "d", "state": "draft", "actionRevision": "old", "input": {"name": "saved"}}
-        submitted = {"id": "s", "state": "submitted", "submissionVersion": 1, "effectDigest": "original"}
-        opened = {"draft": draft, "submitted": submitted}
-        carried = {**draft, "actionRevision": "new"}
+        opened = self.open_proposal_documents()
+        draft, submitted = opened["draft"], opened["submitted"]
+        carried = {**draft, "actionRevision": self.CHANGED_REVISION}
         blocked = {**submitted, "blockedReason": "package-changed"}
         for label, after_draft, after_submission, pattern in (
             ("draft blocked", {**carried, "blockedReason": "package-changed"}, blocked, "draft Proposal is blocked"),
@@ -1316,7 +1325,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             ("lost input", {**carried, "input": {}}, blocked, "input"),
             ("no block", carried, submitted, "not blocked"),
             ("version", carried, {**blocked, "submissionVersion": 2}, "submissionVersion"),
-            ("digest", carried, {**blocked, "effectDigest": "other"}, "effectDigest"),
+            ("digest", carried, {**blocked, "effectDigest": "sha256:" + "d" * 64}, "effectDigest"),
         ):
             reads = [(after_draft, "etag"), (after_submission, "etag")]
             with self.subTest(label), unittest.mock.patch.object(MODULE, "breg_proposal", side_effect=reads), \
@@ -1324,6 +1333,55 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 with self.assertRaisesRegex(Error, pattern):
                     MODULE.finish_breg_proposals("http://fixture", {}, opened, action_changed=True)
                 transition.assert_not_called()
+
+    def test_invalid_action_revisions_stop_recovery_before_any_write(self) -> None:
+        for location, invalid in (
+            ("draft", "sha256:" + "A" * 64),
+            ("submitted", "sha256:" + "f" * 63),
+            ("submitted", 42),
+            ("submitted", self.CHANGED_REVISION),
+            ("carried", "new"),
+            ("carried", "sha256:" + "f" * 64 + "\n"),
+            ("carried", 42),
+            ("frozen", "sha256:" + "g" * 64),
+        ):
+            opened = self.open_proposal_documents()
+            draft, submitted = opened["draft"], opened["submitted"]
+            carried = {**draft, "actionRevision": self.CHANGED_REVISION}
+            frozen = {**submitted, "blockedReason": "package-changed"}
+            documents = {**opened, "carried": carried, "frozen": frozen}
+            documents[location]["actionRevision"] = invalid
+            reads = [(carried, "etag"), (frozen, "etag")]
+            with self.subTest(location=location, invalid=invalid), \
+                    unittest.mock.patch.object(MODULE, "breg_proposal", side_effect=reads), \
+                    unittest.mock.patch.object(MODULE, "breg_proposal_transition") as transition:
+                with self.assertRaisesRegex(Error, "actionRevision"):
+                    MODULE.finish_breg_proposals("http://fixture", {}, opened, action_changed=True)
+                transition.assert_not_called()
+
+    def test_same_compiler_rejects_a_draft_submitted_under_the_predecessor_revision(self) -> None:
+        with self.mocked_breg_rehearsal(workspace_version="0.61.0", from_version="0.61.0",
+                                        candidate_version="0.61.0-dev",
+                                        final_draft_revision=self.ORIGINAL_REVISION) as run:
+            self.assertEqual(run["status"], 1)
+            self.assertIn("retained actionRevision", run["stderr"])
+            self.assertNotIn("breg", run["document"])
+
+    def test_v060_to_v061_applies_the_original_submission_and_edits_the_draft(self) -> None:
+        with self.mocked_breg_rehearsal(workspace_version="0.61.0", from_version="0.60.0",
+                                        candidate_version="0.61.0-dev", audit_after=37) as run:
+            self.assertEqual(run["status"], 0, run["stderr"])
+            breg = run["document"]["breg"]
+            self.assertTrue(breg["releaseOnly"])
+            self.assertEqual(run["models"]["from"], run["models"]["to"])
+            self.assertEqual(breg["modelChanges"], 1)
+            self.assertEqual(breg["openProposalsRetained"], 2)
+            self.assertEqual(breg["proposalsAppliedAfterUpgrade"], 1)
+            self.assertEqual(breg["draftProposalsSubmittedAfterUpgrade"], 1)
+            self.assertNotIn("openProposalsBlocked", breg)
+            self.assertEqual(len(run["proposal_calls"]), 12)
+            self.assertEqual([path for method, path in run["proposal_calls"] if method == "POST"],
+                             ["submitted/apply", "draft/edit", "draft/submit"])
 
     def test_same_compiler_carries_the_draft_and_cancels_only_the_blocked_submission(self) -> None:
         versions = {"from_version": "0.61.0", "candidate_version": "0.61.0-dev", "workspace_version": "0.61.0"}
