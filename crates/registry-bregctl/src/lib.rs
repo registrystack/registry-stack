@@ -6622,6 +6622,18 @@ fn statistics_client_diagnostic(
                     "statistics.release.negative-value",
                     "a summed field holds a negative value in the period; correct the records before publishing",
                 ),
+                Some("code-removed-from-list") => (
+                    "statistics.release.code-removed-from-list",
+                    "a dimension's list lacks a code that a stored release of this series carries; put the code back in the list and publish again",
+                ),
+                Some("period-served-by-earlier-series") => (
+                    "statistics.release.period-served-by-earlier-series",
+                    "an earlier definition of the dataset still serves this period; withdraw its releases of the period, then publish again",
+                ),
+                Some("code-outside-period-list") => (
+                    "statistics.release.code-outside-period-list",
+                    "a record of the period carries a code outside the list of the period's first release, and a period keeps that list; correct the record before publishing",
+                ),
                 _ => (
                     BRegProblemCode::StatisticalDatasetReleaseRefused.code(),
                     BRegProblemCode::StatisticalDatasetReleaseRefused.detail(),
@@ -15780,7 +15792,7 @@ fn write_plan_success(
         push_timer_activation_previews(&report.timer_previews, &mut lines);
         if !report.statistical_release_impacts.is_empty() {
             lines.blank();
-            lines.item("statistical release series hidden by activation");
+            lines.item("statistical datasets that start a new release series, with the earlier releases still readable by definitionDigest");
             for impact in &report.statistical_release_impacts {
                 lines.item_at(
                     1,
@@ -18183,6 +18195,21 @@ mod tests {
                 "statistics.release.negative-value",
             ),
             (
+                Some(BRegProblemCode::StatisticalDatasetReleaseRefused),
+                Some("code-removed-from-list"),
+                "statistics.release.code-removed-from-list",
+            ),
+            (
+                Some(BRegProblemCode::StatisticalDatasetReleaseRefused),
+                Some("period-served-by-earlier-series"),
+                "statistics.release.period-served-by-earlier-series",
+            ),
+            (
+                Some(BRegProblemCode::StatisticalDatasetReleaseRefused),
+                Some("code-outside-period-list"),
+                "statistics.release.code-outside-period-list",
+            ),
+            (
                 Some(BRegProblemCode::StatisticalDatasetVersionConflict),
                 None,
                 "statistical-dataset.version-conflict",
@@ -18302,6 +18329,9 @@ mod tests {
                     assert!(
                         message.contains(match reason {
                             "negative-value" => "negative value",
+                            "code-removed-from-list" => "put the code back",
+                            "period-served-by-earlier-series" => "withdraw its releases",
+                            "code-outside-period-list" => "correct the record",
                             _ => "publish after",
                         }),
                         "{rendered}"

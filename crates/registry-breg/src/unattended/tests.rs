@@ -456,6 +456,17 @@ fn activations_other_than_a_plain_successor_name_their_reason() {
         codes(&unattended_reasons(&resumed, &candidate, Some(&active))),
         [INTERRUPTED_ACTIVATION, REVIEWED_MIGRATION]
     );
+    let mut redefined = plan(PlannedActivation::Successor);
+    redefined.statistical_release_impacts = vec![crate::migration::StatisticalReleaseImpact {
+        dataset_id: "contacts-by-month".to_owned(),
+        old_definition_digest: format!("sha256:{}", "a".repeat(64)),
+        candidate_definition_digest: format!("sha256:{}", "b".repeat(64)),
+    }];
+    let reasons = unattended_reasons(&redefined, &candidate, Some(&active));
+    assert_eq!(codes(&reasons), [STATISTICAL_RELEASE_HIDDEN]);
+    // The earlier releases are served until a person withdraws them.
+    assert!(reasons[0].message.contains("stay readable"));
+    assert!(reasons[0].message.contains("withdraw"));
     // Without the active package nothing is compared, so nothing is "yes".
     assert_eq!(
         codes(&unattended_reasons(

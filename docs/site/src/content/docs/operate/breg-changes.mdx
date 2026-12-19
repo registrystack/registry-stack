@@ -213,7 +213,7 @@ no-change rebuild first when crossing compiler releases, runtime-file changes al
 | `access-or-disclosure-change`, `derived-sql-changed`, `record-type-added` | Alters access, disclosure, derived SQL, or Record types |
 | `frozen-proposals-affected` | Proposal Action revision changed (blocks in-flight Proposals as `package-changed` and withdraws Reviews) |
 | `lock-or-rewrite-risk`, `unrecognised-statement`, `engine-schema-change` | Table-locking constraint/index, non-trivial DDL, or engine schema change |
-| `timezone-changed`, `timer-change`, `statistical-release-hidden`, `unclassified-change` | Timezone, timer, hidden release series, or other model change |
+| `timezone-changed`, `timer-change`, `statistical-release-hidden`, `unclassified-change` | Timezone, timer, statistical dataset definition, or other model change |
 
 {/* Evidence: crates/registry-breg/src/migration.rs; crates/registry-breg/src/unattended.rs;
     crates/registry-breg/src/tooling.rs; crates/registry-breg/src/package.rs;
