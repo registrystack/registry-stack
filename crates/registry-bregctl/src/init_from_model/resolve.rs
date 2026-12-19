@@ -22,8 +22,8 @@ use serde_json::{json, Value};
 
 use super::recording_action_id;
 use super::selection::{
-    DerivationMode, EntitySelection, PropertySelection, ReportingSelection, Selection,
-    VocabularyMode,
+    DerivationMode, EntitySelection, PropertySelection, RegistrySelection, ReportingSelection,
+    Selection, VocabularyMode, VocabularySelection,
 };
 use crate::diagnostic;
 
@@ -46,7 +46,7 @@ pub(super) const ENTITY_JOURNEY_STEPS: usize = 3;
 // The Stack journey allows 32 steps. Reserve two creates per Record type
 // and six steps for the confinement and final readback checks.
 const ISSUED_PERMISSION_MAX_RECORD_TYPES: usize = (32 - 6) / 2;
-const IDENTIFIER_MAX_LENGTH: u32 = 64;
+pub(super) const IDENTIFIER_MAX_LENGTH: u32 = 64;
 const LIST_MAX_ITEMS: u32 = 50;
 const LIST_MAX_BYTES: u32 = 4096;
 const OBJECT_MAX_BYTES: u32 = 16384;
@@ -126,8 +126,15 @@ impl Classification {
 pub(crate) struct ModelFacts {
     pub display_name: &'static str,
     pub version: String,
-    /// The upstream commit the embedded snapshot was copied from.
+    /// The embedded snapshot's commit or the SHA-256 of the exact local input.
     pub revision: String,
+    /// Only the embedded snapshot carries a reviewed upstream attribution.
+    /// Local files use their digest and retain their own licence separately.
+    pub attribution: Option<Attribution>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Attribution {
     pub repository: String,
     pub license: String,
     pub license_url: String,
@@ -417,39 +424,56 @@ pub(crate) fn resolve(selection: &Selection, model: &Model) -> Result<Plan, Diag
             ));
         }
     }
-    if let Some(message) = registry_identifier_refusal(&selection.registry.id) {
+    derive(
+        model,
+        facts,
+        &selection.registry,
+        &selection.entities,
+        &selection.vocabularies,
+        selection.reporting.as_ref(),
+        selection.mode == Some(DerivationMode::IssuedPermission),
+    )
+}
+
+pub(super) fn derive(
+    model: &Model,
+    facts: ModelFacts,
+    registry: &RegistrySelection,
+    records: &[EntitySelection],
+    vocabularies: &[VocabularySelection],
+    reporting: Option<&ReportingSelection>,
+    issued_permissions: bool,
+) -> Result<Plan, Diagnostic> {
+    if let Some(message) = registry_identifier_refusal(&registry.id) {
         return Err(diagnostic(
             "init.selection.identifier",
             "/registry/id",
             &message,
         ));
     }
-    if selection.registry.title.trim().is_empty()
-        || DisplayText::new(selection.registry.title.as_str()).is_err()
-    {
+    if registry.title.trim().is_empty() || DisplayText::new(registry.title.as_str()).is_err() {
         return Err(diagnostic(
             "init.selection.registry-title",
             "/registry/title",
             "the registry title must be non-empty display text",
         ));
     }
-    if selection.entities.is_empty() {
+    if records.is_empty() {
         return Err(diagnostic(
             "init.selection.record-types",
             "/recordTypes",
             "a selection names at least one concept",
         ));
     }
-    let issued_permissions = selection.mode == Some(DerivationMode::IssuedPermission);
     if issued_permissions {
-        if selection.reporting.is_some() {
+        if reporting.is_some() {
             return Err(diagnostic(
                 "init.selection.issued-permission-reporting",
                 "/reporting",
                 "issued-permission projects use a jurisdiction-bound reader. Omit whole-collection reporting.",
             ));
         }
-        if selection.entities.len() > ISSUED_PERMISSION_MAX_RECORD_TYPES {
+        if records.len() > ISSUED_PERMISSION_MAX_RECORD_TYPES {
             return Err(diagnostic(
                 "init.selection.issued-permission-size",
                 "/recordTypes",
@@ -462,7 +486,7 @@ pub(crate) fn resolve(selection: &Selection, model: &Model) -> Result<Plan, Diag
     let mut ids = BTreeSet::new();
     let mut sourced_ids = Vec::new();
     let mut routes = BTreeSet::new();
-    for (position, entity) in selection.entities.iter().enumerate() {
+    for (position, entity) in records.iter().enumerate() {
         let path = entity_pointer(position);
         let class = model.classes.get(&entity.concept).ok_or_else(|| {
             diagnostic(
@@ -561,7 +585,7 @@ pub(crate) fn resolve(selection: &Selection, model: &Model) -> Result<Plan, Diag
 
     let mut vocabulary_modes = BTreeMap::new();
     let mut vocabulary_pointers = BTreeMap::new();
-    for (position, vocabulary) in selection.vocabularies.iter().enumerate() {
+    for (position, vocabulary) in vocabularies.iter().enumerate() {
         let path = format!("/vocabularies/{position}");
         if !model.enums.contains_key(&vocabulary.r#enum) {
             return Err(diagnostic(
@@ -588,7 +612,7 @@ pub(crate) fn resolve(selection: &Selection, model: &Model) -> Result<Plan, Diag
 
     let mut entities = Vec::new();
     let mut enums = EnumUse::default();
-    for (position, (entity, entry)) in selection.entities.iter().zip(&index).enumerate() {
+    for (position, (entity, entry)) in records.iter().zip(&index).enumerate() {
         let path = entity_pointer(position);
         let mut planned = resolve_entity(
             &path,
@@ -659,21 +683,18 @@ pub(crate) fn resolve(selection: &Selection, model: &Model) -> Result<Plan, Diag
         .max()
         .unwrap_or(Classification::Internal);
 
-    let concepts: Vec<String> = selection
-        .entities
+    let concepts: Vec<String> = records
         .iter()
         .map(|entity| entity.concept.clone())
         .collect();
     let connectors = connectors(model, &concepts)?;
-    let reporting = selection
-        .reporting
-        .as_ref()
+    let reporting = reporting
         .map(|reporting| resolve_reporting(reporting, &entities))
         .transpose()?;
 
     Ok(Plan {
-        registry_id: selection.registry.id.clone(),
-        registry_title: selection.registry.title.trim().to_owned(),
+        registry_id: registry.id.clone(),
+        registry_title: registry.title.trim().to_owned(),
         model: facts,
         entities,
         reporting,
@@ -1589,14 +1610,16 @@ pub(crate) fn model_facts(model: &Model) -> Result<ModelFacts, Diagnostic> {
         display_name: "PublicSchema",
         version: model.version.clone().unwrap_or(pin.version),
         revision: pin.commit,
-        repository: pin.repository,
-        license: pin.license,
-        license_url: pin.license_url,
+        attribution: Some(Attribution {
+            repository: pin.repository,
+            license: pin.license,
+            license_url: pin.license_url,
+        }),
     })
 }
 
 /// The labels of `item` in every language the model carries one for.
-fn labels(item: &impl publicschema::Labeled) -> Text {
+pub(super) fn labels(item: &impl publicschema::Labeled) -> Text {
     LANGUAGES
         .iter()
         .filter_map(|language| {
@@ -1850,8 +1873,9 @@ mod tests {
         assert_eq!(plan.model.display_name, "PublicSchema");
         assert_eq!(plan.model.version, "0.3.0");
         assert!(!plan.model.revision.is_empty());
-        assert!(!plan.model.repository.is_empty());
-        assert!(!plan.model.license.is_empty());
+        let attribution = plan.model.attribution.as_ref().unwrap();
+        assert!(!attribution.repository.is_empty());
+        assert!(!attribution.license.is_empty());
         let ids: Vec<&str> = plan
             .entities
             .iter()

@@ -275,7 +275,7 @@ enum Command {
     /// Operate the optional citizen review page.
     Review(ReviewArgs),
     /// Create an authoring project in a new directory: a domain-neutral example,
-    /// one derived from an embedded reference model with `--from`, or a shipped
+    /// one derived from a local model or PublicSchema with `--from`, or a shipped
     /// starter with `--template`.
     Init(InitArgs),
     /// Check a Base Registry Engine authoring project, package, tool file, or runtime
@@ -594,12 +594,12 @@ struct InitArgs {
     /// New directory that will receive the project closure.
     #[arg(value_name = "DESTINATION")]
     destination: PathBuf,
-    /// Derive the project from an embedded reference model instead of writing
-    /// the example. Without `--selection` or `--selection-preset`, the command
-    /// asks which concepts and properties to select at the terminal.
-    #[arg(long, value_enum, value_name = "MODEL")]
-    from: Option<init_from_model::ModelName>,
-    /// A selection document naming the concepts and properties to derive;
+    /// Import a local LinkML file (.yaml, .yml, .linkml) or JSON Schema
+    /// object (.json) with restricted fields. Use `publicschema` for the
+    /// embedded model and choose its properties at the terminal or with a selection.
+    #[arg(long, value_name = "MODEL")]
+    from: Option<PathBuf>,
+    /// A PublicSchema selection document naming the concepts and properties to derive;
     /// the written project echoes one under `model/selection.yaml`.
     #[arg(
         long,
@@ -3738,7 +3738,7 @@ where
                     (None, Some(name)) => init_from_model::Source::Starter(name),
                     (None, None) => init_from_model::Source::Interactive,
                 };
-                return match init_from_model::run(&args.destination, model, source) {
+                return match init_from_model::derive_from(&args.destination, &model, source) {
                     Ok(report) => write_success(&report, format, stdout, stderr),
                     Err(refusal) => write_refusal(&refusal, format, stdout, stderr),
                 };

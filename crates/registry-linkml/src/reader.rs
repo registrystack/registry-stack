@@ -20,7 +20,7 @@ use crate::model::{ClassDef, EnumDef, Model, PermissibleValue, Range, SlotDef};
 
 /// The built-in types of `linkml:types`, which a bundle may name as a range
 /// without importing them.
-const LINKML_TYPES: &[&str] = &[
+pub const LINKML_TYPES: &[&str] = &[
     "string",
     "integer",
     "boolean",

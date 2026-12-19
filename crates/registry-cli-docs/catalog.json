@@ -4244,7 +4244,7 @@
         {
           "name": "init",
           "invocation": "bregctl init",
-          "about": "Create an authoring project in a new directory: a domain-neutral example, one derived from an embedded reference model with `--from`, or a shipped starter with `--template`",
+          "about": "Create an authoring project in a new directory: a domain-neutral example, one derived from a local model or PublicSchema with `--from`, or a shipped starter with `--template`",
           "long_about": null,
           "usage": "bregctl init [OPTIONS] <DESTINATION>",
           "arguments": [
@@ -4261,18 +4261,16 @@
           "options": [
             {
               "display": "--from <MODEL>",
-              "description": "Derive the project from an embedded reference model instead of writing the example. Without `--selection` or `--selection-preset`, the command asks which concepts and properties to select at the terminal",
+              "description": "Import a local LinkML file (.yaml, .yml, .linkml) or JSON Schema object (.json) with restricted fields. Use `publicschema` for the embedded model and choose its properties at the terminal or with a selection",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
-              "possible_values": [
-                "publicschema"
-              ],
+              "possible_values": [],
               "environment": null
             },
             {
               "display": "--selection <FILE>",
-              "description": "A selection document naming the concepts and properties to derive; the written project echoes one under `model/selection.yaml`. A symbolic link at any component of this path is refused.",
+              "description": "A PublicSchema selection document naming the concepts and properties to derive; the written project echoes one under `model/selection.yaml`. A symbolic link at any component of this path is refused.",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -4317,7 +4315,7 @@
             },
             {
               "display": "-h, --help",
-              "description": "Print help (see a summary with '-h')",
+              "description": "Print help",
               "always_required": false,
               "repeatable": false,
               "default_values": [],

@@ -3,8 +3,9 @@
 //!
 //! A plain `init` writes one fixed example project. This path writes a
 //! project whose entities, fields, and vocabularies come from a selection over
-//! an embedded reference model, so an adopter starts from the concepts their
-//! registry is about instead of renaming an example. The selection is read
+//! a local or embedded model, so an adopter starts from the concepts their
+//! registry is about instead of renaming an example. A local file contributes
+//! every concrete class. For the embedded model, the selection is read
 //! from a file, taken from a shipped starter, or gathered at the terminal; the
 //! three converge on one document before anything is derived, and that
 //! document is echoed into the written project.
@@ -14,6 +15,9 @@
 //! read any other. No concept of the model becomes a Rust type here, and the
 //! command's own text names none of them.
 
+mod file;
+mod json_schema;
+mod linkml;
 mod render;
 mod resolve;
 mod selection;
@@ -127,6 +131,38 @@ pub(crate) enum Source<'a> {
     Interactive,
 }
 
+pub(crate) fn derive_from(
+    destination: &Path,
+    model: &Path,
+    source: Source<'_>,
+) -> Result<SuccessReport, Refusal> {
+    if model.as_os_str() == "publicschema" {
+        return run(destination, ModelName::Publicschema, source);
+    }
+    if !matches!(source, Source::Interactive) {
+        return Err(usage_failure(diagnostic(
+            "init.model.selection", "arguments",
+            "Local models include every concrete Record type. Omit --selection and --selection-preset or use --from publicschema.",
+        )).into());
+    }
+    let model_failure = |error| {
+        crate::source_failure(
+            "init",
+            error,
+            DiagnosticArtifact::ProjectInitialization,
+            SuggestedAction::CorrectAuthoringSource,
+        )
+    };
+    let plan = file::load(model).map_err(model_failure)?;
+    let files = render::project_files(&plan);
+    file::validate(
+        &files["registry.yaml"],
+        &files[registry_breg::package::FIXTURE_JOURNEYS_PATH],
+    )
+    .map_err(model_failure)?;
+    write_project(destination, &plan, files)
+}
+
 /// Derives a project from `model` into `destination`.
 pub(crate) fn run(
     destination: &Path,
@@ -179,6 +215,14 @@ pub(crate) fn run(
     }
     let plan = resolve::resolve(&selection, &model_data).map_err(selection_failure)?;
     let files = render::render(&plan, &selection);
+    write_project(destination, &plan, files)
+}
+
+fn write_project(
+    destination: &Path,
+    plan: &resolve::Plan,
+    files: std::collections::BTreeMap<String, Vec<u8>>,
+) -> Result<SuccessReport, Refusal> {
     crate::write_source_files(destination, &files).map_err(|diagnostic| FailureReport {
         ok: false,
         command: "init",
@@ -202,7 +246,7 @@ pub(crate) fn run(
             .map(|(path, bytes)| artifact_report(path, init_media_type(path), bytes))
             .collect(),
         explanation: None,
-        next_steps: next_steps(destination, &plan),
+        next_steps: next_steps(destination, plan),
     })
 }
 
@@ -320,7 +364,7 @@ fn next_steps(destination: &Path, plan: &resolve::Plan) -> Vec<String> {
         review,
     ];
     let unlinked = plan.unlinked_entities();
-    if !unlinked.is_empty() {
+    if plan.model.attribution.is_some() && !unlinked.is_empty() {
         let quoted: Vec<String> = unlinked.iter().map(|id| format!("`{id}`")).collect();
         let named = match quoted.as_slice() {
             [only] => only.clone(),
@@ -348,11 +392,27 @@ fn next_steps(destination: &Path, plan: &resolve::Plan) -> Vec<String> {
             "replace canonicalBaseIri in {} before you build a production package. The derived value is a reserved .invalid name. Package the unchanged project with 'bregctl package --posture development', or set REGISTRY_STACK_POSTURE=development. Serve it locally with 'rstack dev start'",
             destination.join("registry.yaml").display()
         ),
-        format!(
+    ]);
+    if plan.model.attribution.is_some() {
+        steps.push(format!(
             "keep {} beside the project: edit it and pass it back with --selection to derive a fresh project",
             destination.join(render::SELECTION_PATH).display()
-        ),
-    ]);
+        ));
+    } else {
+        let fields = plan
+            .entities
+            .iter()
+            .flat_map(|record| {
+                record
+                    .all_fields()
+                    .map(move |field| format!("{}.{}", record.id, field.id))
+            })
+            .collect::<Vec<_>>();
+        steps.push(format!(
+            "Review the fields classified restricted by default before sharing data: {}",
+            fields.join(", ")
+        ));
+    }
     steps
 }
 
