@@ -4,6 +4,7 @@
 //! rustls install its provider from crate features. The workspace features
 //! make that provider the seam's own, so installing the seam afterwards is
 //! accepted. This file runs in its own process.
+//! Assumes rustls has no `ring` feature (`registry-rstack` in the same build turns it on).
 
 use registry_platform_crypto::tls;
 use rustls::crypto::CryptoProvider;
