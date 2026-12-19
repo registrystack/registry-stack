@@ -575,7 +575,38 @@ test('periods that report every run without sending do not hold the scan', async
   assert.equal(dhis2.current(key('2025-01', 'north', 'female')), '10')
 })
 
-test('the destination must be the mapped recipient and only a machine caller may run', async () => {
+test('a pending older send cannot delay or overwrite the newest correction', async () => {
+  const { breg, dhis2, run } = deployment()
+  breg.release.publish('2026-03', 1)
+  const restore = loseNextOutcome(dhis2)
+  await assert.rejects(run(), { code: 'function.publish-unavailable' })
+  restore()
+  breg.release.publish('2026-03', 2, { cells: { 'north,female': 30 } })
+  assert.deepEqual(outcomes((await run()).body), [['2026-03', 2, 'delivered']])
+  assert.equal(dhis2.current(key('2026-03', 'north', 'female')), '30')
+})
+
+test('only an admitted inline webhook can wake a scan and unfinished work is not acknowledged', async () => {
+  const { breg, dhis2, store } = deployment()
+  const wake = async (webhook, timeLeft = 300_000) => {
+    const ctx = fakeContext('publish-dhis2', {
+      caller: { kind: 'service', via: 'webhook', role: null, clientId: 'webhook' }, webhook,
+      store, secrets: { 'dhis2-base-url': origin, 'dhis2-token': 'synthetic-token' },
+      asService: { births: breg.client }, timeLeft: () => timeLeft,
+    })
+    return publish(new Request('https://functions.example.test/', { method: 'POST' }), ctx, { fetch: dhis2.fetch, mapping: testMapping() })
+  }
+  const verified = { eventId: 'test', delivery: 'inline', receivedAt: new Date() }
+  breg.release.publish('2026-02', 1)
+  assert.equal((await wake(undefined)).status, 403)
+  assert.deepEqual(breg.calls, [])
+  assert.equal((await wake(verified, 1000)).status, 503)
+  assert.equal(dhis2.values.size, 0)
+  assert.equal((await wake(verified)).status, 204)
+  assert.equal(dhis2.values.size, 6)
+})
+
+test('the destination must be the mapped recipient and only a machine caller may run without verified webhook context', async () => {
   const elsewhere = deployment({ baseUrl: 'https://dhis2.elsewhere.example' })
   elsewhere.breg.release.publish('2026-03', 1)
   const refused = await elsewhere.run()

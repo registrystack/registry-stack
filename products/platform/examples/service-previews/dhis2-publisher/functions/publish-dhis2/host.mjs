@@ -12,6 +12,8 @@ import { createServer } from 'node:http'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { memoryStore } from '@registrystack/client/functions/testing'
+import { configure } from '../../configure.mjs'
+import { parse } from 'yaml'
 import { latestFinal, releaseDocument, releaseHeader, releasePage } from './doubles.mjs'
 
 const example = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
@@ -81,9 +83,10 @@ cp "$STATISTICS_FIXTURE_OPENAPI" "$5/generated/openapi.json"
 
 // A copy of the example, built as rstack dev compiles its service.yaml for the
 // preview build. `mapping` replaces the bundled mapping file in the copy.
-export async function buildBundle(root, mapping) {
+export async function buildBundle(root, mapping, mode) {
   const project = join(root, 'service')
-  await cp(example, project, { recursive: true, filter: source => !/(?:^|\/)(?:node_modules|dist|fixture|registry-preview-client\.tgz)$/u.test(source) })
+  if (mode) await configure(mode, project)
+  else await cp(example, project, { recursive: true, filter: source => !/(?:^|\/)(?:node_modules|dist|fixture|registry-preview-client\.tgz)$/u.test(source) })
   if (mapping) await writeFile(join(project, 'functions', 'publish-dhis2', 'mapping.json'), JSON.stringify(mapping))
   const service = await readFile(join(project, 'service.yaml'))
   const openapi = join(root, 'statistics.openapi.json')
@@ -98,6 +101,15 @@ export async function buildBundle(root, mapping) {
   const { buildPreview } = await import(pathToFileURL(join(clientPackage, 'preview', 'build.mjs')).href)
   const built = join(root, 'built')
   const name = 'publish-dhis2'
+  const declaration = parse(service.toString()).functions[name]
+  const webhook = declaration.callers.webhook
+  if (mode === 'signed') {
+    assert.deepEqual(webhook, { scheme: 'standard-webhooks', secret: 'births-notice', delivery: 'inline' })
+    assert.ok(!declaration.secrets.includes(webhook.secret))
+    const registry = parse(await readFile(join(project, 'project/registry.yaml'), 'utf8'))
+    assert.deepEqual(registry.statisticalDatasets.births.hooks,
+      [{ id: 'release-notice', handler: { type: 'url', destinationId: 'births-observer' } }])
+  }
   try {
     await buildPreview({
       file: join(project, 'service.yaml'),
@@ -106,7 +118,7 @@ export async function buildBundle(root, mapping) {
       product: { id: 'births', member: 'births', audience: 'urn:example:birth-register', profile: null, project: join(project, 'project') },
       ui: { project: join(project, 'web'), output: join(project, 'web', 'dist') },
       functions: { [name]: join(project, 'functions', name, 'index.ts') },
-      preview: { page: '/', breg: {}, functions: [], coordinatorFunctions: [name] },
+      preview: { page: '/', breg: {}, functions: [], coordinatorFunctions: [name], ...(webhook && { webhookFunctions: [name] }) },
       functionProducts: { [name]: [] },
       functionServiceProducts: { [name]: { role, products: ['births'] } },
       machineFunctions: [name],
@@ -114,7 +126,7 @@ export async function buildBundle(root, mapping) {
       store: { collections: ['receipts', 'runs'] },
       manifestFunctions: [{
         id: name, entry: `functions/${name}.mjs`, secrets: ['dhis2-base-url', 'dhis2-token'], store: ['receipts', 'runs'],
-        timeoutSeconds: 300, bodyBytes: 1024 * 1024, concurrency: { perCaller: 1, total: 1 },
+        timeoutSeconds: 300, bodyBytes: declaration.limits.bodyBytes ?? 1024 * 1024, concurrency: { perCaller: 1, total: 1 },
       }],
     }, built)
   } finally {
@@ -202,20 +214,25 @@ export async function publisherHost(t, breg, dhis2Origin, token, { built, manife
   const store = memoryStore()
   const logs = []
   const module = { handle: (await import(pathToFileURL(join(built, 'functions', 'publish-dhis2.mjs')).href)).default.handle }
-  const call = async () => {
+  const call = async webhook => {
     const callId = wire.newCallId()
     const timeout = 300_000
     const pass = passes.mint({
       owner: 'publish-scheduler', functionName: 'publish-dhis2', callId, products: [], serviceProducts: ['births'],
       declarationDigest: manifest.declarationDigest, deadline: performance.now() + timeout, forward,
     })
+    const caller = webhook ? { kind: 'service', via: 'webhook', role: null, clientId: 'webhook' }
+      : { kind: 'service', via: 'machine', role, clientId: 'publish-scheduler' }
     const request = new Request('http://127.0.0.1/api/functions/publish-dhis2', {
-      method: 'POST',
+      method: 'POST', body: webhook?.body,
       headers: {
         [wire.functionCallHeaders.pass]: pass, [wire.functionCallHeaders.id]: callId,
         [wire.functionCallHeaders.timeout]: String(timeout),
-        [wire.functionCallHeaders.caller]: wire.callerHeader({ kind: 'service', via: 'machine', role, clientId: 'publish-scheduler' }),
-        traceparent: wire.callTraceparent(callId), 'idempotency-key': 'publish-' + callId,
+        [wire.functionCallHeaders.caller]: wire.callerHeader(caller),
+        traceparent: wire.callTraceparent(callId),
+        ...(webhook ? { 'registry-call-key': 'webhook:' + webhook.eventId, 'registry-call-webhook-event': webhook.eventId,
+          'registry-call-webhook-received-at': new Date().toISOString(), 'content-type': 'application/json' }
+          : { 'idempotency-key': 'publish-' + callId }),
       },
     })
     const response = await module.handle(request, Object.freeze({
@@ -225,7 +242,8 @@ export async function publisherHost(t, breg, dhis2Origin, token, { built, manife
       limits: Object.freeze({ timeoutSeconds: 300, bodyBytes: 1024 * 1024 }), log: line => logs.push(String(line)),
       dev: Object.freeze({ showErrors: true }),
     }))
-    return { status: response.status, body: await response.json() }
+    const body = await response.text()
+    return { status: response.status, body: body ? JSON.parse(body) : null }
   }
 
   return { call, logs, module }

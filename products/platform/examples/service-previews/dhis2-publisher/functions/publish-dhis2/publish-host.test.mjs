@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
+import { verifyDelivery } from '@registrystack/client/webhook'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { dhis2Double, key, testMapping } from './doubles.mjs'
+import { definitionDigest, dhis2Double, key, testMapping } from './doubles.mjs'
 import { buildBundle, credential, listen, profile, publisherHost, role, statisticsBreg } from './host.mjs'
 
 test('the built publisher reads releases through its service pass and delivers and withdraws in DHIS2', async t => {
@@ -64,4 +66,71 @@ test('the built publisher reads releases through its service pass and delivers a
   assert.deepEqual(withdrawn.body, { status: 'complete', periods: [{ period: '2026-03', version: 1, outcome: 'withdrawn' }] })
   assert.equal([...dhis2.values.values()].filter(stored => !stored.deleted).length, 0)
   assert.doesNotMatch(JSON.stringify(logs), /synthetic-token/u)
+})
+
+test('signed prompts only wake reconciliation, including after a missed or stale event', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'signed-publisher-')))
+  t.after(() => rm(root, { recursive: true }))
+  const breg = await statisticsBreg()
+  t.after(() => breg.close())
+  const server = await listen(async (request, response) => {
+    const body = await Array.fromAsync(request)
+    const answer = await dhis2.fetch(server.origin + request.url, {
+      method: request.method, headers: request.headers, body: Buffer.concat(body).toString(),
+    })
+    response.writeHead(answer.status, { 'content-type': 'application/json' }).end(await answer.text())
+  })
+  t.after(() => server.close())
+  const dhis2 = dhis2Double({ at: server.origin })
+  const bundle = await buildBundle(root, testMapping(m => m, server.origin), 'signed')
+  assert.deepEqual(bundle.manifest.preview.webhookFunctions, ['publish-dhis2'])
+  assert.deepEqual(bundle.manifest.machineFunctions, ['publish-dhis2'])
+  const { call, logs } = await publisherHost(t, breg, server.origin, 'synthetic-token', bundle)
+  const currentKey = randomBytes(32)
+  const period = '2026-03'
+  const cell = key(period, 'north', 'female')
+  const notice = (version, transition) => {
+    const id = randomUUID()
+    const timestamp = String(Math.floor(Date.now() / 1000))
+    const body = JSON.stringify({
+      id, type: 'release-notice', source: 'urn:registrystack:registry:birth-register:instance:example',
+      time: new Date().toISOString(), causation: { root: id, parent: null, hop: 0 },
+      dataschema: 'https://id.registrystack.org/contracts/breg/statistical-release-event/v1',
+      subject: { releaseReference: 'births/' + period, releaseVersion: version },
+      data: { datasetId: 'births', periodCode: period, version, status: 'final', transition, definitionDigest },
+    })
+    const signature = createHmac('sha256', currentKey).update([id, timestamp, body].join('.')).digest('base64')
+    return { body, headers: new Headers({ 'content-type': 'application/json', 'webhook-id': id,
+      'webhook-timestamp': timestamp, 'webhook-signature': 'v1,' + signature }) }
+  }
+  // Use the maintained verifier in place of Session before minting the test pass.
+  async function notify({ body, headers }) {
+    const event = await verifyDelivery(headers, Buffer.from(body), { currentKey })
+    return call({ eventId: event.id, body })
+  }
+  const first = notice(1, 'published')
+  breg.publish(period, 1)
+  await assert.rejects(notify({ ...first, body: first.body + ' ' }), { code: 'signature-mismatch' })
+  assert.deepEqual(breg.calls, [])
+  assert.deepEqual(dhis2.requests, [])
+  dhis2.locked.add('202603')
+  assert.equal((await notify(first)).status, 503)
+  dhis2.locked.clear()
+  assert.equal((await notify(first)).status, 204)
+  assert.equal((await notify(first)).status, 204)
+  assert.equal(dhis2.imports().length, 3)
+  assert.equal(dhis2.current(cell), '10')
+  // An early withdrawal prompt cannot remove a currently published value.
+  const withdrawal = notice(2, 'withdrawn')
+  assert.equal((await notify(withdrawal)).status, 204)
+  assert.equal(dhis2.current(cell), '10')
+  breg.publish(period, 2, { cells: { 'north,female': 35 } })
+  assert.equal((await call()).status, 200)
+  assert.equal(dhis2.current(cell), '35')
+  breg.withdraw(period, 2)
+  assert.equal((await notify(withdrawal)).status, 204)
+  assert.equal((await notify(first)).status, 204)
+  assert.equal(dhis2.current(cell), undefined)
+  assert.ok(breg.calls.every(([, path, grant]) => path.startsWith('/v1/statistics/births/releases') && grant === profile))
+  assert.ok(!JSON.stringify(logs).includes(first.body))
 })
