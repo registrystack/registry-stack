@@ -32,6 +32,7 @@ pub(super) struct FeedState {
     feed_unavailable: bool,
     gone_once: bool,
     pause_answer: bool,
+    pause_read: bool,
     answer_status: u16,
     answer_code: Option<String>,
     reads: Vec<Uuid>,
@@ -91,6 +92,10 @@ pub(super) async fn read(
             .map(String::as_str),
         Some("producer")
     );
+    let pause = std::mem::take(&mut state.asks.lock().unwrap().pause_read);
+    if pause {
+        state.gates[1].pause().await;
+    }
     let mut asks = state.asks.lock().unwrap();
     asks.reads.push(ask);
     let (status, body) = asks.replies.get(&ask).unwrap();
@@ -1261,14 +1266,23 @@ async fn committed_answer(
     key: &str,
 ) -> (client_http::ClientFixture, Uuid, Uuid) {
     let fixture = answer_fixture(authority).await;
-    let id = submitted(&fixture, key).await;
-    let binding = retained_binding(&fixture, id).await;
-    accept(&fixture, id, &binding).await;
+    let (id, ask) = commit_answer(&fixture, authority, key).await;
+    (fixture, id, ask)
+}
+
+async fn commit_answer(
+    fixture: &client_http::ClientFixture,
+    authority: &Authority,
+    key: &str,
+) -> (Uuid, Uuid) {
+    let id = submitted(fixture, key).await;
+    let binding = retained_binding(fixture, id).await;
+    accept(fixture, id, &binding).await;
     *authority.state.accepted.lock().unwrap() = Some(binding.clone());
     let (ask, _) = announce(authority, &binding);
-    worker(&fixture, authority).await.unwrap();
+    worker(fixture, authority).await.unwrap();
     let (_, headers, _) = request(
-        &fixture,
+        fixture,
         "GET",
         &format!("/v1/proposals/{id}"),
         None,
@@ -1277,7 +1291,7 @@ async fn committed_answer(
     )
     .await;
     let answered = request(
-        &fixture,
+        fixture,
         "POST",
         &format!("/v1/proposals/{id}/asks/{ask}/answer"),
         Some(headers["etag"].to_str().unwrap()),
@@ -1286,7 +1300,7 @@ async fn committed_answer(
     )
     .await;
     assert_eq!(answered.0, StatusCode::OK, "{}", answered.2);
-    (fixture, id, ask)
+    (id, ask)
 }
 async fn delivery(fixture: &client_http::ClientFixture, ask: Uuid) -> Value {
     fixture.database.admin.query_one("SELECT jsonb_build_object('state',delivery_state,'error',last_error_code,'attempts',attempt_count,'answeredAt',answered_at,'deadline',delivery_deadline) FROM registry_internal.registry_proposal_review_ask_answers WHERE ask_id=$1",&[&ask]).await.unwrap().get(0)
@@ -1328,6 +1342,34 @@ async fn cursor_expiry_resets_then_replays_without_duplicating_the_ask_or_revisi
         .last()
         .unwrap()
         .is_none());
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn answer_delivery_allows_record_reads_during_post_and_follow_up() {
+    let authority = Authority::start(false, true).await;
+    let project = parse_project_json(&serde_json::to_vec(&answer_source()).unwrap()).unwrap();
+    let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+    let bindings = authority.registry.clone();
+    let fixture =
+        client_http::ClientFixture::start_with_pool(registry, claims(), 1, move |service| {
+            service.with_review_result_source(bindings)
+        })
+        .await;
+    let (_, ask) = commit_answer(&fixture, &authority, "answer-pool").await;
+    {
+        let mut state = authority.state.asks.lock().unwrap();
+        state.pause_answer = true;
+        state.answer_status = 409;
+        state.pause_read = true;
+    }
+    let worker = run_worker(&fixture, &authority);
+    read_during_call(&fixture, &authority.state.gates[0]).await;
+    read_during_call(&fixture, &authority.state.gates[1]).await;
+    assert!(worker.await.unwrap().unwrap());
+    let answer = delivery(&fixture, ask).await;
+    assert_eq!(answer["state"], "refused");
+    assert_eq!(answer["error"], "review.ask-not-open");
     fixture.finish().await;
 }
 
