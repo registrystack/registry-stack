@@ -247,10 +247,11 @@ open Proposals store:
 - `reviewRequestsUnsettled` counts carried Proposals under an exact review pin the package replaces,
   whose review request may have been sent with no outcome known yet. The handoff settles them after
   activation. Those never sent are blocked as `review-pin-changed`.
-- `droppedRecoveryTargets` names each access profile and Record type the package leaves out of that
-  profile's Get and Cancel grants, with the number of open Proposals that store such a target. The
-  number includes drafts and blocked Proposals. The profile can no longer read or cancel them, and
-  nothing is refused. Keep the Record type in the grant's `targets` until they are closed.
+- `droppedRecoveryTargets` names each access profile and Record type the package leaves out of one
+  of that profile's Get or Cancel grants, for one party or with the grant removed altogether, with
+  the number of open Proposals that store such a target. The number includes drafts and blocked
+  Proposals. Requesters under that grant can no longer read or cancel them, and nothing is refused.
+  Keep the Record type in the grant's `targets` until they are closed.
 - An Evidence change that BReg has not exported again is invisible to `plan`, and new work fails
   too in that window.
 
