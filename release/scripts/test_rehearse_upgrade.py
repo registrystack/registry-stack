@@ -844,6 +844,11 @@ def dump_json(path: Path, document: object) -> None:
     path.write_text(json.dumps(document), encoding="utf-8")
 
 
+def breg_change(code: str, kind: str, record_type: str, member: str) -> dict[str, Any]:
+    return {"class": "compatible-additive", "code": code,
+            "target": {"kind": kind, "recordTypeId": record_type, "memberId": member}}
+
+
 class BregSuccessorRehearsalTest(unittest.TestCase):
     HOOK_PRIVILEGES_OK = (
         "table|registry_internal.registry_outbox|f\n"
@@ -890,8 +895,13 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 output.mkdir(parents=True)
                 if side.label == "from":
                     return {"packageDigest": predecessor_digest}
+                # A predecessor before v0.61.0 lacks the compiler's row-boundary index.
+                changes = ([breg_change("index-added", "index", "contact", "row-boundary:jurisdiction")]
+                           if MODULE.parse_version(from_version) < (0, 61, 0)
+                           <= MODULE.parse_version(candidate_version.removesuffix("-dev")) else [])
                 dump_json(output / "package.json", {"manifest": {"migrationPlan": {
-                    "fromPackageDigest": predecessor_digest, "changes": [], "statements": [],
+                    "fromPackageDigest": predecessor_digest, "changes": changes,
+                    "statements": [{}] * len(changes),
                 }}})
                 return {"packageDigest": successor_digest}
             if command == "plan":
@@ -1012,13 +1022,33 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
 
     def test_release_only_upgrade_requires_zero_sql_only_for_the_verified_pair(self) -> None:
         check = MODULE.check_breg_release_only_plan
-        check("bregctl 0.54.0", "bregctl 0.55.0-dev", 0, 0)
+        check("bregctl 0.54.0", "bregctl 0.55.0-dev", [], 0)
         with self.assertRaisesRegex(Error, "v0.54.0 to v0.55.0.*migration statements"):
-            check("bregctl 0.54.0", "bregctl 0.55.0-dev", 0, 1)
-        check("bregctl 0.54.0", "bregctl 0.55.1-dev", 0, 1)
-        check("bregctl 0.55.1", "bregctl 0.56.0-dev", 0, 1)
+            check("bregctl 0.54.0", "bregctl 0.55.0-dev", [], 1)
+        check("bregctl 0.54.0", "bregctl 0.55.1-dev", [], 1)
+        check("bregctl 0.55.1", "bregctl 0.56.0-dev", [], 1)
         with self.assertRaisesRegex(Error, "changed the registry model"):
-            check("bregctl 0.55.1", "bregctl 0.56.0-dev", 1, 0)
+            check("bregctl 0.55.1", "bregctl 0.56.0-dev", [breg_change("field-added-optional", "field", "contact", "notes")], 0)
+
+    def test_release_only_upgrade_to_0_61_adds_only_the_row_boundary_indexes(self) -> None:
+        check = MODULE.check_breg_release_only_plan
+        row_boundary = breg_change("index-added", "index", "contact", "row-boundary:jurisdiction")
+        check("bregctl 0.60.0", "bregctl 0.61.0-dev", [row_boundary], 3)
+        check("bregctl 0.59.0", "bregctl 0.61.0", [row_boundary], 3)
+        refusals = {
+            "authored index": [row_boundary, breg_change("index-added", "index", "contact", "email-index")],
+            "other change": [row_boundary, breg_change("field-added-optional", "field", "contact", "notes")],
+            "other index change": [breg_change("index-changed", "index", "contact", "row-boundary:jurisdiction")],
+        }
+        for name, changes in refusals.items():
+            with self.subTest(refused=name), self.assertRaisesRegex(Error, "changed the registry model.*contact"):
+                check("bregctl 0.60.0", "bregctl 0.61.0-dev", changes, 3)
+        with self.assertRaisesRegex(Error, "missing.*contact row-boundary:jurisdiction"):
+            check("bregctl 0.60.0", "bregctl 0.61.0-dev", [], 0)
+        for previous, candidate in (("bregctl 0.61.0", "bregctl 0.61.1-dev"),
+                                    ("bregctl 0.61.0", "bregctl 0.62.0-dev")):
+            with self.subTest(previous=previous), self.assertRaisesRegex(Error, "changed the registry model"):
+                check(previous, candidate, [row_boundary], 3)
 
     def test_v055_bridge_copies_and_converts_only_candidate_authored_source(self) -> None:
         script = ROOT / "products/breg/scripts/test-released-predecessors.py"
@@ -1184,6 +1214,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 self.assertEqual(breg["proposalsAppliedAfterUpgrade"], 1)
                 self.assertEqual(breg["draftProposalsSubmittedAfterUpgrade"], 1)
                 self.assertIs(breg["proposalActionRevisionChanged"], False)
+                self.assertEqual(breg["modelChanges"], 1 if workspace_version == "0.61.0" else 0)
 
     def test_rehearsal_refuses_an_activation_that_drops_rows_before_the_candidate_serves(self) -> None:
         with self.mocked_breg_rehearsal(rows_after={"public.contact": 2}) as run:
