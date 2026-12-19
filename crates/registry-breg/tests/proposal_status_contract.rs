@@ -396,7 +396,11 @@ fn every_proposal_error_response_declares_its_problem_body() {
                 expected.insert(Code::ProposalSubmissionExpired);
             }
             if id == "proposals.submit" {
-                expected.extend([Code::ProposalSubjectNotCaller, Code::ProposalSubjectChanged]);
+                expected.extend([
+                    Code::ProposalSubjectNotCaller,
+                    Code::ProposalSubjectChanged,
+                    Code::ProposalStartAuthorityRefused,
+                ]);
             }
             if id.ends_with(".start")
                 || matches!(

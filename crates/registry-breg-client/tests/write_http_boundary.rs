@@ -2409,6 +2409,9 @@ fn problem_detail(code: BRegProblemCode) -> &'static str {
         Code::ProposalSubjectChanged => {
             "The person this Proposal is about changed since it was first submitted. Cancel it and file a new Proposal."
         }
+        Code::ProposalStartAuthorityRefused => {
+            "This draft's input names a record your access profile cannot use for this Action, or one that does not exist. Edit the draft to name another, or cancel it."
+        }
         Code::ProposalSubjectNotCaller => {
             "This Proposal names someone other than you as the person it is about, and your access profile files only for yourself."
         }

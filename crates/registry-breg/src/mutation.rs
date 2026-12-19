@@ -2815,6 +2815,11 @@ pub enum MutationError {
     /// first Submit.
     #[error("the Proposal's subject changed since it was first submitted")]
     ProposalSubjectChanged,
+    /// Submit read the stored input under the active Action, and the caller's
+    /// own Submit grant does not admit a Record it names, or no such Record
+    /// exists. The two are not told apart.
+    #[error("the draft names a record the caller may not use for this Action")]
+    ProposalStartAuthorityRefused,
     /// The Proposal's thread holds as many messages as its Action allows.
     #[error("the Proposal's message thread is full")]
     ProposalMessageLimitReached,
@@ -2962,6 +2967,7 @@ impl MutationError {
             | Self::ActingForTargetOutsideParty
             | Self::ActingForTransferRefused
             | Self::ProposalSubjectChanged
+            | Self::ProposalStartAuthorityRefused
             | Self::ProposalMessageLimitReached
             | Self::AttachmentSlotWriteOnce
             | Self::AttachmentTooLarge

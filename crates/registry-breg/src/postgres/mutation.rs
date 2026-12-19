@@ -2250,6 +2250,7 @@ impl PostgresRecordMutationService {
                     | MutationError::ActingForTargetOutsideParty
                     | MutationError::ActingForTransferRefused
                     | MutationError::ProposalSubjectChanged
+                    | MutationError::ProposalStartAuthorityRefused
                     | MutationError::ProposalMessageLimitReached
                     | MutationError::AuthorizationRefused(_)
                     // Ingestion consumes the batch mutation outcome through

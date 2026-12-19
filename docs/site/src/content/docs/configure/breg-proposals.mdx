@@ -59,7 +59,9 @@ Direct Patch and immediate Actions cannot bypass that rule.
 Proposal Plans are input-only (`type: fixed` or Rhai `type: scripted`).
 BReg refuses plan-time `evidence` and WASM handlers on Proposal Actions (`breg.action.proposal-capability-unsupported`, `breg.action.evidence-ceiling-invalid`).
 Draft operations (Start, Edit, Revise, Rebase) allow omitting required inputs, authorise supplied reference targets, and never run the planner.
-Submit validates every required input, runs the Plan once (capturing `today()` once if used), checks target `commitGuards`, and freezes inputs, effects, target revisions, Action revision, and any `commitGuards.evidence` selectors.
+Submit checks the stored input again under the active Action: required inputs, types, patterns, and the Records its reference inputs name, under the caller's Submit grant.
+A draft an activation moved to a changed Action can therefore be refused at Submit, with `400 request.invalid` or `409 proposal.start-authority-refused`: Edit it and Submit again.
+Submit then runs the Plan once (capturing `today()` once if used), checks target `commitGuards`, and freezes inputs, effects, target revisions, Action revision, and any `commitGuards.evidence` selectors.
 In a fixed Plan, omitted optional inputs are skipped, and Submit returns `400 request.invalid` (`fieldPath`) if a required input is missing or an effect has nothing to write.
 
 Proposal Evidence checks belong in `commitGuards.evidence` and run at Apply (manual or automatic) against the frozen selectors while confirming locked live rows still match them.
@@ -87,6 +89,7 @@ Start, Get, List, Edit, Submit, Revise, Rebase, Retry, Cancel, Apply, Add, Answe
 
 Add `writableInputs` to a Proposal grant to restrict which inputs that profile may set.
 Edit, Revise, and Rebase must restate every other input unchanged (`400 request.invalid` on mismatch).
+Submit writes no input, so a profile may submit a draft that holds a fixed input another role set.
 Because writes replace stored inputs as a whole, any profile with Edit, Revise, or Rebase (except blind-drafting agent profiles without task grants) must hold `get` and cover every declared input in `readableInputs` (`breg.proposal.input-write-unreadable` otherwise).
 Edit, Revise, and Rebase audit only changed input IDs, never values.
 
@@ -222,7 +225,7 @@ Apply evaluates a carried submission's frozen commit Evidence rules, never the c
 A submission that did not stand under the replaced activation is blocked too.
 When only the exact review pin changed, a submission the provider accepted keeps its Review under the pin it was sent with. One that may have been sent is carried too: activation neither sends nor cancels it, and the handoff afterwards ends accepted or refused.
 Without the verified archive every Action counts as changed.
-Drafts are never blocked: a draft takes the current revision.
+Drafts are never blocked: a draft takes the current revision, and Submit checks its input against it.
 Such a carried submission's document states the current revision as `actionRevision` and the revision it was submitted under as `submittedActionRevision`, also once it is applied or cancelled, until a later activation.
 Blocking marks a submitted Proposal `package-changed`, records why in `blocked_detail` on its state row (for example `statement-missing`, `shape-changed` or `outside-ceiling`; `bregctl proposal-retention list` shows it as `blockedDetail`), closes its queued or blocked application jobs, and withdraws its open Review in the same transaction.
 The block stays: a later activation never lifts it, even one that restores the Action, so the requester must Rebase and Submit (or Cancel).

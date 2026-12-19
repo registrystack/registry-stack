@@ -177,6 +177,7 @@ pub enum BRegProblemCode {
     ProposalMessageLimitReached,
     ProposalRejected,
     ProposalReviewResultMismatch,
+    ProposalStartAuthorityRefused,
     ProposalSubjectChanged,
     ProposalSubjectNotCaller,
     ProposalSubmissionExpired,
@@ -205,7 +206,7 @@ pub enum BRegProblemCode {
 }
 
 impl BRegProblemCode {
-    pub const ALL: [Self; 64] = [
+    pub const ALL: [Self; 65] = [
         Self::AccessProfileAmbiguous,
         Self::ActingForNotHeld,
         Self::ActingForTargetOutsideParty,
@@ -245,6 +246,7 @@ impl BRegProblemCode {
         Self::ProposalMessageLimitReached,
         Self::ProposalRejected,
         Self::ProposalReviewResultMismatch,
+        Self::ProposalStartAuthorityRefused,
         Self::ProposalSubjectChanged,
         Self::ProposalSubjectNotCaller,
         Self::ProposalSubmissionExpired,
@@ -316,6 +318,7 @@ impl BRegProblemCode {
             Self::ProposalReviewResultMismatch => "proposal.review-result-mismatch",
             Self::ProposalSubjectChanged => "proposal.subject-changed",
             Self::ProposalSubjectNotCaller => "proposal.subject-not-caller",
+            Self::ProposalStartAuthorityRefused => "proposal.start-authority-refused",
             Self::ProposalSubmissionExpired => "proposal.submission-expired",
             Self::QueryCursorInvalid => "query.cursor-invalid",
             Self::QueryFilterRequired => "query.filter-required",
@@ -385,6 +388,7 @@ impl BRegProblemCode {
             | Self::ActingForTransferRefused
             | Self::ProposalRejected
             | Self::ProposalSubjectChanged
+            | Self::ProposalStartAuthorityRefused
             | Self::ActingForTargetOutsideParty
             | Self::StatisticalDatasetVersionConflict => 409,
             Self::IdempotencyExpired
@@ -525,6 +529,9 @@ impl BRegProblemCode {
             }
             Self::ProposalSubjectChanged => {
                 "The person this Proposal is about changed since it was first submitted. Cancel it and file a new Proposal."
+            }
+            Self::ProposalStartAuthorityRefused => {
+                "This draft's input names a record your access profile cannot use for this Action, or one that does not exist. Edit the draft to name another, or cancel it."
             }
             Self::ProposalSubjectNotCaller => {
                 "This Proposal names someone other than you as the person it is about, and your access profile files only for yourself."
