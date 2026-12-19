@@ -347,6 +347,8 @@ pub struct PostgresStatisticsService {
     publish_pause: Option<StatisticsPublishPause>,
     #[cfg(feature = "postgres-test")]
     withdrawal_pause: Option<StatisticsWithdrawalPause>,
+    #[cfg(feature = "postgres-test")]
+    computation_plans: Option<Arc<std::sync::Mutex<Vec<serde_json::Value>>>>,
 }
 
 impl PostgresStatisticsService {
@@ -899,6 +901,8 @@ impl PostgresStatisticsService {
             .iter()
             .map(BoundValue::as_parameter)
             .collect::<Vec<&(dyn ToSql + Sync)>>();
+        self.explain_computation_for_test(transaction.transaction(), &sql, &parameters)
+            .await?;
         let rows = transaction
             .transaction()
             .query(&sql, &parameters)
@@ -1043,6 +1047,8 @@ impl PostgresStatisticsService {
             publish_pause: None,
             #[cfg(feature = "postgres-test")]
             withdrawal_pause: None,
+            #[cfg(feature = "postgres-test")]
+            computation_plans: None,
         }
     }
 
@@ -1164,6 +1170,45 @@ impl PostgresStatisticsService {
         }
         #[cfg(not(feature = "postgres-test"))]
         let _ = (stage, error);
+    }
+
+    /// Run every computation once more under `EXPLAIN ANALYZE` first and keep
+    /// its plan, in the transaction and with the parameters it computes with.
+    #[cfg(feature = "postgres-test")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_computation_plans_for_test(
+        mut self,
+        plans: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+    ) -> Self {
+        self.computation_plans = Some(plans);
+        self
+    }
+
+    async fn explain_computation_for_test(
+        &self,
+        transaction: &tokio_postgres::Transaction<'_>,
+        sql: &str,
+        parameters: &[&(dyn ToSql + Sync)],
+    ) -> Result<(), StatisticsServiceError> {
+        #[cfg(feature = "postgres-test")]
+        if let Some(plans) = &self.computation_plans {
+            let plan = transaction
+                .query_one(
+                    &format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {sql}"),
+                    parameters,
+                )
+                .await
+                .map_err(map_statement_error)?
+                .get(0);
+            plans
+                .lock()
+                .expect("statistics computation plans lock")
+                .push(plan);
+        }
+        #[cfg(not(feature = "postgres-test"))]
+        let _ = (transaction, sql, parameters);
+        Ok(())
     }
 
     async fn pause_before_persist_for_test(&self) {
