@@ -4,6 +4,7 @@
 //! replay, and cancellation over one product's job table.
 
 use std::future::Future;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -417,22 +418,24 @@ impl<S: DispatchStore> Dispatcher<S> {
     ) -> Result<Claim<S::Job>, DispatchError> {
         let mut client = self.inner.store.connection().await?;
         if maintenance == ClaimMaintenance::Run {
-            self.run_maintenance(&mut client, context).await?;
+            client = self.run_maintenance(client, context).await?;
         }
         loop {
-            if let Some(claim) = self.claim_in_transaction(&mut client, context).await? {
-                return Ok(claim);
+            match self.claim_in_transaction(client, context).await? {
+                ControlFlow::Break(claim) => return Ok(claim),
+                ControlFlow::Continue(next) => client = next,
             }
         }
     }
 
     /// Recover up to 64 lapsed leases and expire up to 64 undispatched jobs in
-    /// one maintenance transaction before a claim opens its own transaction.
+    /// one maintenance transaction before a claim opens its own transaction on
+    /// the connection this returns.
     async fn run_maintenance(
         &self,
-        client: &mut DispatchConnection,
+        mut client: DispatchConnection,
         context: &S::Context,
-    ) -> Result<(), DispatchError> {
+    ) -> Result<DispatchConnection, DispatchError> {
         const MAX_MAINTENANCE_SWEEP_ITEMS: usize = 64;
         let transaction = client.transaction().await?;
         if self
@@ -471,23 +474,24 @@ impl<S: DispatchStore> Dispatcher<S> {
             self.record_refused(&committed, context).await;
             return Err(error);
         }
-        if transaction.commit().await.is_err() {
+        if let Err(error) = transaction.commit().await {
+            give_up(client, &error);
             self.record_resolved(committed, context).await;
             self.refused(TransitionCode::ClaimCommitFailed);
             return Err(DispatchError::Unavailable);
         }
         self.record_committed(&committed, context).await?;
         self.report(&committed);
-        Ok(())
+        Ok(client)
     }
 
-    /// One claim transaction, or `None` when its due row was quarantined
-    /// and the claim should select the next.
+    /// One claim transaction. It continues with the connection when its due
+    /// row was quarantined and the claim should select the next.
     async fn claim_in_transaction(
         &self,
-        client: &mut DispatchConnection,
+        mut client: DispatchConnection,
         context: &S::Context,
-    ) -> Result<Option<Claim<S::Job>>, DispatchError> {
+    ) -> Result<ControlFlow<Claim<S::Job>, DispatchConnection>, DispatchError> {
         let store = &self.inner.store;
         let transaction = client.transaction().await?;
         if store.verify_transaction(&transaction).await.is_err() {
@@ -503,14 +507,15 @@ impl<S: DispatchStore> Dispatcher<S> {
                 DispatchError::Unavailable
             })?;
         let Some(row) = row else {
-            if transaction.commit().await.is_err() {
+            if let Err(error) = transaction.commit().await {
+                give_up(client, &error);
                 self.record_resolved(committed, context).await;
                 self.refused(TransitionCode::ClaimCommitFailed);
                 return Err(DispatchError::Unavailable);
             }
             self.record_committed(&committed, context).await?;
             self.report(&committed);
-            return Ok(Some(Claim::Idle));
+            return Ok(ControlFlow::Break(Claim::Idle));
         };
         let selected = Selected::read(&row, JobState::Pending)?;
         let taken = self
@@ -524,25 +529,27 @@ impl<S: DispatchStore> Dispatcher<S> {
             .await?;
         let (decoded, attempt) = match taken {
             None => {
-                if transaction.commit().await.is_err() {
+                if let Err(error) = transaction.commit().await {
+                    give_up(client, &error);
                     self.record_resolved(committed, context).await;
                     self.refused(TransitionCode::ClaimCommitFailed);
                     return Err(DispatchError::Unavailable);
                 }
                 self.record_committed(&committed, context).await?;
                 self.report(&committed);
-                return Ok(None);
+                return Ok(ControlFlow::Continue(client));
             }
             Some(Taken::Expired(audit)) => {
                 committed.transitions.push(audit);
-                if transaction.commit().await.is_err() {
+                if let Err(error) = transaction.commit().await {
+                    give_up(client, &error);
                     self.record_resolved(committed, context).await;
                     self.refused(TransitionCode::ClaimCommitFailed);
                     return Err(DispatchError::Unavailable);
                 }
                 self.record_committed(&committed, context).await?;
                 self.report(&committed);
-                return Ok(Some(Claim::Expired));
+                return Ok(ControlFlow::Break(Claim::Expired));
             }
             Some(Taken::Due { decoded, attempt }) => (decoded, attempt),
         };
@@ -611,7 +618,8 @@ impl<S: DispatchStore> Dispatcher<S> {
                 .await;
             return Err(DispatchError::Unavailable);
         }
-        if transaction.commit().await.is_err() {
+        if let Err(error) = transaction.commit().await {
+            give_up(client, &error);
             self.refused(TransitionCode::ClaimCommitFailed);
             self.record_resolved(committed, context).await;
             let disposition = match self.attempt_started_committed(&job).await {
@@ -628,7 +636,7 @@ impl<S: DispatchStore> Dispatcher<S> {
         }
         self.record_committed(&committed, context).await?;
         self.report(&committed);
-        Ok(Some(Claim::Leased(job)))
+        Ok(ControlFlow::Break(Claim::Leased(job)))
     }
 
     /// Decode one claimed row and decide what the claim does with it:
@@ -974,7 +982,8 @@ impl<S: DispatchStore> Dispatcher<S> {
         store
             .after_finished(&transaction, &job, disposition)
             .await?;
-        if transaction.commit().await.is_err() {
+        if let Err(error) = transaction.commit().await {
+            give_up(client, &error);
             match self.attempt_finished_committed(&job, disposition).await {
                 Some(true) => {}
                 Some(false) => return Err(DispatchError::Unavailable),
@@ -1932,6 +1941,23 @@ impl<S: DispatchStore> Dispatcher<S> {
         self.inner
             .store
             .operational_event(DispatchEvent::TransitionFailed(code));
+    }
+}
+
+/// Give up the connection a failed commit ran on before its outcome is read
+/// back on another, so failed commits never wait for each other's
+/// connection.
+///
+/// Closing it after an uncertain failure is safe: the session can no longer
+/// tell the outcome, and closing cannot change it. A server still committing
+/// finishes and keeps its job row locks until then, and the read-back waits
+/// for that lock. The session's state is unknown, so it is not given back.
+/// After a refusal the session is sound and goes back to its pool.
+fn give_up(client: DispatchConnection, error: &tokio_postgres::Error) {
+    if rolled_back(error) {
+        drop(client);
+    } else {
+        client.close();
     }
 }
 

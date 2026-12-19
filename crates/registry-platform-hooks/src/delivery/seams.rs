@@ -10,7 +10,6 @@
 //! the operational vocabulary, and the identity check stay with the product, expressed as the neutral
 //! contracts below.
 
-use std::ops::DerefMut;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -29,7 +28,7 @@ use crate::{
 /// The worker opens its claim, material, and finalize transactions on
 /// separate connections, exactly as the owning product's pool provided them
 /// before the move.
-pub type DeliveryConnection = Box<dyn DerefMut<Target = tokio_postgres::Client> + Send>;
+pub type DeliveryConnection = registry_platform_dispatch::postgres::DispatchConnection;
 
 /// Value-free refusal while doing delivery work.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]

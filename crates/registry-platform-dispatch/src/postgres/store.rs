@@ -16,7 +16,19 @@ use crate::outcome::{DispatchError, Sent};
 use crate::retry::{remaining_attempt_budget, JobPolicy, UncertainOutcome};
 
 /// One PostgreSQL client the store lends the core for one transaction.
-pub type DispatchConnection = Box<dyn DerefMut<Target = tokio_postgres::Client> + Send>;
+pub type DispatchConnection = Box<dyn LentClient>;
+
+/// A client lent through [`DispatchStore::connection`]. Dropping it gives
+/// the client back to whoever lent it.
+pub trait LentClient: DerefMut<Target = tokio_postgres::Client> + Send {
+    /// End the session instead of giving it back.
+    fn close(self: Box<Self>);
+}
+
+/// A client nobody pools: dropping it ends its session.
+impl LentClient for Box<tokio_postgres::Client> {
+    fn close(self: Box<Self>) {}
+}
 
 /// A decoded consumer row: the policy the job was captured with and the
 /// consumer's own value.

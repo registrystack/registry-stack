@@ -257,6 +257,13 @@
   name that does not resolve yet is still reported at the key fetch.
   Evidence, the OID4VCI service and Session still report a refused declared
   `jwksSource.uri` at the key fetch (#2138).
+- `registry-platform-dispatch` (`Dispatcher`) gives up the connection a failed
+  claim, maintenance or finish commit ran on before it takes another one to
+  read the outcome back, so as many failed commits at once as a pool has
+  connections no longer block each other and record a readable outcome as
+  `unknown` or unfinished. After an uncertain failure the session is closed.
+  `DispatchConnection` is now `Box<dyn LentClient>`; a store that does not use
+  `PooledClient` implements `LentClient` for its own client type.
 
 ## 0.60.0
 
