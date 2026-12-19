@@ -1059,6 +1059,7 @@ fn parsed_snapshot_sql(table: &str, selection: &str) -> String {
         "LATERAL (
              SELECT convert_from({table}.snapshot, 'UTF8')::jsonb AS doc
               WHERE {table}.record_revision = {selection}.record_revision
+                AND {table}.record_id = {selection}.record_id
              OFFSET 0
          ) AS parsed_{table}"
     )
@@ -2452,7 +2453,8 @@ mod tests {
         assert_eq!(
             parsed.split_whitespace().collect::<Vec<_>>().join(" "),
             "LATERAL ( SELECT convert_from(revision.snapshot, 'UTF8')::jsonb AS doc \
-             WHERE revision.record_revision = latest.record_revision OFFSET 0 ) \
+             WHERE revision.record_revision = latest.record_revision \
+             AND revision.record_id = latest.record_id OFFSET 0 ) \
              AS parsed_revision"
         );
     }
