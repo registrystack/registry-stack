@@ -61,8 +61,9 @@ declare statistical datasets). Each dataset declares:
 
 Every `read-live`, `publish`, and `exactReads` profile must be able to read (not merely filter)
 each field used by `sum`, `mean`, `distinct-count`, or `percentile`. One period fits at most 10,000
-cells (`periods * dimension combinations * measures`), ranges span at most 366 periods (through
-`9999-11`), and JSON/CSV responses cap at 8 MiB. A derived field calling
+cells (`periods * dimension combinations * measures`). That is a disclosure limit as well as a size
+limit: every added breakdown leaves more cells that describe few people. Ranges span at most 366
+periods (through `9999-11`), and JSON/CSV responses cap at 8 MiB. A derived field calling
 `registry_context.evaluation_date()` limits live reads to the current period and evaluates releases
 against present rows at the period's reference date (it does not reconstruct historical rows).
 
@@ -131,7 +132,7 @@ old areas.
 Released sums under `minimum-count-and-rounding` are held for statistical review: `bregctl check`
 refuses `publish` or `read-releases` on any dataset declaring a sum under that method
 (`breg.statistical-dataset.sum-release-held`). Lifting the hold also requires contributor
-aggregation to fit the 30-second statement budget at large scale. Until then, serve sums via
+aggregation to fit the computation time limit at large scale. Until then, serve sums via
 `read-live`, `read-exact`, or `exact-public-values`.
 
 When enabled, protected sums also require `dominancePercent` (1 to 100, omitted from the release
@@ -348,16 +349,24 @@ Wire and operational rules:
 - Stored JSON uses RFC 8785 canonicalisation. Responses carry RFC 9530 `Repr-Digest`,
   `Cache-Control: no-store`, and `Vary: authorization, accept`. The API is native JSON/CSV, not
   SDMX REST or JSON-stat.
-- Computations enforce a 30-second PostgreSQL statement cap. If a publish or withdraw commit fails
-  or times out in flight, BReg returns `503 source.unavailable` with an `unfinished` audit attempt
-  (never `refused`): retry with the same `Idempotency-Key`. Audit logs record lifecycle metadata
-  only, never cell values or individual subject access-log entries.
+- A computation has the request's time limit less 0.5 seconds: 9.5 seconds at the default
+  `operationalTimeouts.httpRequestMilliseconds` of 10,000, and never more than 29.5. As a guide, one
+  release of 10,000 cells over one million Records took 1.1 seconds for a count and 4.0 seconds
+  for a count and a median on one development machine (PostgreSQL 18, default `work_mem`).
+- At most half of `database.pool.maximumConnections` (at least one) computations run at once, live
+  and exact reads, dry runs, and publications together. One more answers `503 source.unavailable`
+  with `Retry-After: 1`. Stored releases are read without this limit.
+- If a publish or withdraw commit fails or times out in flight, BReg returns
+  `503 source.unavailable` with an `unfinished` audit attempt (never `refused`): retry with the
+  same `Idempotency-Key`. Audit logs record lifecycle metadata only, never cell values or
+  individual subject access-log entries.
 
 {/* Evidence: crates/registry-breg/src/api/statistics.rs; crates/registry-breg/src/statistics.rs;
     crates/registry-breg/src/postgres/statistics.rs; crates/registry-breg/src/statistics_store.rs;
     crates/registry-breg/tests/postgres_statistics.rs;
     crates/registry-breg/tests/postgres_statistics_http.rs;
     crates/registry-breg/tests/postgres_statistics_measures.rs;
+    crates/registry-breg/tests/postgres_statistics_load.rs;
     crates/registry-bregctl/src/lib.rs. */}
 
 ## Notify a subscriber when a release changes
@@ -619,9 +628,11 @@ population adds `<field> ne null`. Never average means: BReg computes every tabl
 
 One code is reserved: `_U` holds Records with no value. It appears only when the field is optional
 or derived, and its Records count in every table without that dimension. A reader
-with `read-releases` only sees each dimension's field id, vocabulary id, and codes. It cannot see
-code labels, what a code stands for, the administrative level of a dimension, or which identifier
-scheme organisation codes follow.
+with `read-releases` only sees each dimension's field id, vocabulary id, codes, and `codeLabels` in
+the dataset's entry of `GET /v1/registry`. A label is the one `manifestProjection.vocabularies`
+gives the code, or the code in words. It is current configuration, not part of a stored release.
+The reader cannot see what a code stands for, the administrative level of a dimension, or which
+identifier scheme organisation codes follow.
 
 A [Registry Manifest codelist](../../products/registry-manifest/reference/#codelistmanifest-keys)
 with the vocabulary's id names the publisher's concept scheme. It does not prove that the codes
