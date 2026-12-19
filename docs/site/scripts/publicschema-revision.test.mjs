@@ -89,7 +89,7 @@ test('every current page names the embedded PublicSchema version', () => {
 // one format literal. Read that literal, so a wording change there fails here as surely as a sync.
 function attributionTemplate() {
   const source = readRepo('crates/registry-bregctl/src/init_from_model/render.rs');
-  const literal = source.match(/"(The concepts, properties, and code lists in this project[^"]*)",\s*\n\s*plan\.model\.repository, plan\.model\.license, plan\.model\.license_url\s*\n/);
+  const literal = source.match(/"(The concepts, properties, and code lists in this project[^"]*)",\s*\n\s*attribution\.repository, attribution\.license, attribution\.license_url\s*\n/);
   assert.ok(literal, 'render.rs readme() must still format the attribution from repository, license and licenseUrl');
   // A Rust string continuation drops the backslash, the newline and the next line's indentation.
   const template = literal[1].replace(/\\\n\s*/g, '');
