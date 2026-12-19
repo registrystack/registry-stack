@@ -183,12 +183,15 @@
   Proposal the message link has recovery `receipt-only`, like every other
   link, instead of `revise`. Both were wrong in v0.60.0 too.
 - Fixed: `bregctl apply` reads the target Records of open Proposals before it
-  changes anything, also for a role change. A Proposal whose target was
+  changes anything. A Proposal whose target was
   edited after Submit now gives `apply.proposals.event-destination-required`
   or `apply.proposals.recovery-required` up front, where activation failed
   after the migrations ran or blocked it without a recovery grant, and
   `openProposals` counts it as `target-changed`. `bregctl plan` does not read
-  target Records and still counts it as carried.
+  target Records and still counts it as carried. A role change, which
+  activates the same package again, now blocks no open Proposal: a carried
+  one whose target was edited stays open, and its Apply is refused as
+  `application-rebase`.
 - Fixed: the `apply.proposals.recovery-required` message says what the check
   accepts, a profile with Get and a profile with Cancel plus Get or List, and
   that it also covers Proposals blocked before this activation.

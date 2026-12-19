@@ -2500,15 +2500,21 @@ async fn apply_refuses_before_maintenance_to_block_a_submission_whose_target_was
     fixture.finish().await;
 }
 
-/// Activating the active package again reads the same targets, so a role
-/// change that would block a carried submission is refused the same way.
+/// A role change blocks no open Proposal, so it needs no event destination: a
+/// carried submission whose target was edited stays carried with its Review.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_role_change_refuses_to_block_a_carried_submission_whose_target_was_edited() {
-    let source = notifying(&registry_source(false));
+async fn a_role_change_keeps_a_carried_submission_whose_target_was_edited() {
+    let mut source = notifying(&registry_source(false));
+    source["reviewAuthorities"] =
+        json!({"local-review":{"protocol":"id.registrystack.org/protocols/review/v1"}});
+    source["actions"]["correct-name"]["execution"]["proposal"]["review"] = json!({
+        "type":"required","authority":"local-review","source":"proposal-carry-ledger",
+        "policy":{"id":"name-correction","version":"1","digest":format!("sha256:{}","b".repeat(64))}
+    });
     let (fixture, published) = proposal_activation::start_over_published_package(
         &source,
         claims(),
-        |mutations| mutations,
+        with_undecided_review,
         None,
     )
     .await;
@@ -2527,18 +2533,99 @@ async fn a_role_change_refuses_to_block_a_carried_submission_whose_target_was_ed
         client_http::ClientHttp::start(registry_breg::api::router(service.clone()), claims()).await;
     edit_target(&http, service, &record).await;
     drop(http);
-    let before = activation_footprint(&fixture).await;
-    assert_eq!(
-        proposal_activation::try_reactivate_for_role_change(&fixture, &package, &active).await,
-        Err(
-            registry_breg::migration::MigrationError::BlockedProposalEventDestinationUnavailable(
-                vec!["correct-name".to_owned()]
+    // Every activation stamps `updated_at` on the submissions it carries.
+    let workflow = || async {
+        let row = fixture
+            .database
+            .admin
+            .query_one(
+                "SELECT (to_jsonb(s)-'updated_at')::text,
+                        (SELECT to_jsonb(h)::text
+                           FROM registry_internal.registry_proposal_review_submissions h
+                          WHERE h.proposal_id=s.proposal_id),
+                        (SELECT count(*) FROM registry_internal.registry_outbox
+                          WHERE event_type='proposal.blocked')
+                   FROM registry_internal.registry_proposal_state s WHERE s.proposal_id=$1",
+                &[&uuid::Uuid::parse_str(carried.id()).unwrap()],
             )
-        )
+            .await
+            .unwrap();
+        let review = row.get::<_, Option<String>>(1).expect("a stored Review");
+        (row.get::<_, String>(0), review, row.get::<_, i64>(2))
+    };
+    let before = workflow().await;
+    assert_eq!(before.2, 0);
+    let reactivated =
+        proposal_activation::reactivate_for_role_change(&fixture, &package, &active).await;
+    assert_carried(
+        &fixture,
+        carried.id(),
+        &package,
+        &reactivated,
+        "a role change blocks no open Proposal",
+    )
+    .await;
+    assert_eq!(
+        workflow().await,
+        before,
+        "the Proposal and its Review are untouched and no event is recorded"
     );
-    assert_eq!(active_identity(&fixture).await, active);
-    assert_eq!(activation_footprint(&fixture).await, before);
-    assert_eq!(block(&fixture, carried.id()).await, (None, None));
+    fixture.finish().await;
+}
+
+/// Apply is the backstop for what a role change leaves carried: it writes at
+/// the target revision Submit froze, with no authored guard to say so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn apply_after_a_role_change_refuses_a_submission_whose_target_was_edited() {
+    let source = with_guards(&registry_source(false), json!([]));
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let (record, carried) = submitted(&fixture.http, "correct-name", "carried").await;
+    let (package, active) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &changed_action(&source, "correct-name"),
+    )
+    .await;
+    let service = successor_service(&fixture, package.registry(), &active);
+    let http =
+        client_http::ClientHttp::start(registry_breg::api::router(service.clone()), claims()).await;
+    edit_target(&http, service, &record).await;
+    drop(http);
+    let reactivated =
+        proposal_activation::reactivate_for_role_change(&fixture, &package, &active).await;
+    assert_carried(&fixture, carried.id(), &package, &reactivated, "still open").await;
+    let stored = || async {
+        fixture
+            .database
+            .admin
+            .query_one(
+                &format!(
+                    "SELECT to_jsonb(r)::text FROM registry_data.\"{}\" r WHERE record_id=$1",
+                    package.registry().entities()["target"].physical_table
+                ),
+                &[&uuid::Uuid::parse_str(&record).unwrap()],
+            )
+            .await
+            .unwrap()
+            .get::<_, String>(0)
+    };
+    let before = stored().await;
+    let service = successor_service(&fixture, package.registry(), &reactivated);
+    let (status, answer) = http_apply(service, carried.id(), "edited-after-role-change").await;
+    assert_refused(status, &answer, "the target moved past the frozen revision");
+    assert_eq!(
+        block(&fixture, carried.id()).await.0.as_deref(),
+        Some("application-rebase")
+    );
+    assert_eq!(stored().await, before, "the refused Apply wrote nothing");
     fixture.finish().await;
 }
 
@@ -2578,6 +2665,24 @@ async fn the_apply_report_counts_a_submission_whose_target_was_edited_as_blocked
     assert_eq!(
         report.blocked_by_detail,
         std::collections::BTreeMap::from([("target-changed".to_owned(), 1)])
+    );
+    fixture.finish().await;
+}
+
+/// A role change runs no guard, so a Proposal blocked before it does not
+/// refuse it, even when the active package grants no recovery.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_change_is_admitted_beside_a_proposal_the_application_blocked() {
+    let mut source = registry_source(false);
+    source["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["operations"] =
+        json!(["get", "list", "edit", "submit", "apply"]);
+    let (fixture, id, package, active) =
+        carried_across(&source, &changed_action(&source, "correct-name")).await;
+    set_blocked(&fixture, &id, Some("application-rebase")).await;
+    proposal_activation::reactivate_for_role_change(&fixture, &package, &active).await;
+    assert_eq!(
+        block(&fixture, &id).await.0.as_deref(),
+        Some("application-rebase")
     );
     fixture.finish().await;
 }
