@@ -1905,7 +1905,7 @@ impl MutationTransaction {
         let mut bound_subject = None;
         let mut message_id = None;
         // How the active Action admitted the Apply's frozen submission; the
-        // Evidence check reads it instead of deciding again.
+        // Evidence and commit guard checks read it instead of deciding again.
         let mut admission = None;
         let (id, from_state, transition) = match input.operation {
             ProposalAuthorityOperation::Start => {
@@ -2760,6 +2760,7 @@ impl MutationTransaction {
                                 document,
                                 input.authority,
                                 frozen,
+                                admission,
                             )
                             .await?;
                             if let Some(error) = membership
@@ -3843,6 +3844,9 @@ impl MutationTransaction {
         Ok(current)
     }
 
+    /// Evaluate the frozen commit guards against the current Records, once
+    /// [`admit_frozen_rules`] admits them.
+    #[allow(clippy::too_many_arguments)]
     async fn verify_frozen_guards(
         &self,
         tx: &Transaction<'_>,
@@ -3851,18 +3855,20 @@ impl MutationTransaction {
         document: &ProposalDocument,
         authority: &ProposalAuthority,
         frozen: &crate::proposal_workflow::ProposalSnapshot,
+        admission: Option<crate::proposal_retention::SubmissionAdmission>,
     ) -> Result<(), MutationError> {
         let trusted_now = time::OffsetDateTime::now_utc();
-        let Some(preconditions) = frozen.application_preconditions() else {
-            return if action.requires.is_empty() {
-                Ok(())
-            } else {
-                Err(MutationError::PreconditionFailed)
-            };
+        let preconditions = frozen.application_preconditions();
+        admit_frozen_rules(
+            admission,
+            preconditions
+                .map(|guards| guards.contract.as_slice())
+                .unwrap_or(&[]),
+            &crate::model::without_labels(&action.requires),
+        )?;
+        let Some(preconditions) = preconditions else {
+            return Ok(());
         };
-        if preconditions.contract != crate::model::without_labels(&action.requires) {
-            return Err(MutationError::PreconditionFailed);
-        }
         preconditions.validate().map_err(workflow_error)?;
         let input = preconditions.input_values.clone().into_iter().collect();
         for target in &preconditions.targets {
@@ -6188,11 +6194,8 @@ fn verify_proposal_evidence(
     )
 }
 
-/// The frozen Evidence rules Apply verifies, as the compatibility check
-/// admitted the submission: under the same Action revision they must equal
-/// the active Action's; carried by the active activation, they stand alone
-/// and nothing of the active Action's rules is evaluated. An unadmitted
-/// submission is refused.
+/// The frozen Evidence rules Apply verifies, once [`admit_frozen_rules`]
+/// admits them.
 fn admitted_evidence_guards<'a>(
     action: &CompiledAction,
     preconditions: Option<&'a crate::proposal_workflow::FrozenApplicationPreconditions>,
@@ -6201,15 +6204,26 @@ fn admitted_evidence_guards<'a>(
     let guards = preconditions
         .map(|guards| guards.evidence.as_slice())
         .unwrap_or(&[]);
-    match admission.ok_or(MutationError::PreconditionFailed)? {
-        crate::proposal_retention::SubmissionAdmission::SameRevision => {
-            if guards != action.commit_evidence.as_slice() {
-                return Err(MutationError::PreconditionFailed);
-            }
-        }
-        crate::proposal_retention::SubmissionAdmission::Carried => {}
-    }
+    admit_frozen_rules(admission, guards, &action.commit_evidence)?;
     Ok(guards)
+}
+
+/// Whether Apply may evaluate a submission's `frozen` commit rules, as the
+/// compatibility check admitted it: under the same Action revision they must
+/// equal the `active` Action's; carried by the active activation, they stand
+/// alone and nothing of the active Action's rules is evaluated. An unadmitted
+/// submission is refused.
+fn admit_frozen_rules<T: PartialEq>(
+    admission: Option<crate::proposal_retention::SubmissionAdmission>,
+    frozen: &[T],
+    active: &[T],
+) -> Result<(), MutationError> {
+    use crate::proposal_retention::SubmissionAdmission;
+    match admission {
+        Some(SubmissionAdmission::Carried) => Ok(()),
+        Some(SubmissionAdmission::SameRevision) if frozen == active => Ok(()),
+        Some(SubmissionAdmission::SameRevision) | None => Err(MutationError::PreconditionFailed),
+    }
 }
 
 /// The timestamp flags of the inputs the frozen Evidence rules read. A

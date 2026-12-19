@@ -221,7 +221,7 @@ When the new package publishes another revision, a submission whose required Rev
 Once any result is stored, that Review has ended and the submission is carried, but its review context is no longer served.
 A submission from v0.60.0 or earlier recorded no revision, so this check does not cover it.
 A submission frozen before Submit recorded which inputs its commit Evidence compares as timestamps is blocked (`evidence-input-changed`) when one of those inputs changes type or is removed, whatever the statement says.
-Apply evaluates a carried submission's frozen commit Evidence rules, never the candidate Action's.
+Apply evaluates a carried submission's frozen commit guards and commit Evidence rules, never the candidate Action's.
 A submission that did not stand under the replaced activation is blocked too.
 When only the exact review pin changed, a submission the provider accepted keeps its Review under the pin it was sent with. One that may have been sent is carried too: activation neither sends nor cancels it, and the handoff afterwards ends accepted or refused.
 Without the verified archive every Action counts as changed.
