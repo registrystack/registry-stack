@@ -48,12 +48,16 @@ function presentation(credential, params) {
 }
 
 async function verify(origin, expected) {
+  // waltid-status.sh publishes the fixture verifier on this loopback port.
+  const verifier = "http://127.0.0.1:18491";
+  assert.ok(origin === verifier, `use the local walt.id verifier at ${verifier}`);
   const credential = readFileSync("credential.txt", "utf8").trim();
   assert.ok(credential.endsWith("~"));
   const { vct } = JSON.parse(Buffer.from(credential.split(".")[1], "base64url"));
-  const base = origin + "/verification-session";
+  const base = verifier + "/verification-session";
   const created = await fetch(base + "/create", {
     method: "POST",
+    redirect: "error",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       flow_type: "cross_device",
@@ -88,7 +92,7 @@ async function verify(origin, expected) {
     }),
   });
   assert.ok(response.ok || response.status === 400, `presentation returned HTTP ${response.status}`);
-  const info = await fetch(session + "/info");
+  const info = await fetch(session + "/info", { redirect: "error" });
   assert.ok(info.ok, `session lookup returned HTTP ${info.status}`);
   const result = await info.json();
   checkVerdict(result, expected);
