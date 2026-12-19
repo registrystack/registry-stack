@@ -150,25 +150,15 @@ pub(super) fn purge_bounds(retention: Duration, batch: u32) -> Result<(i64, i64)
 
 impl CredentialStatus {
     /// Delete what is past its retention now, then again every hour, until
-    /// `shutdown` completes. A failed pass is logged and the next one runs
-    /// an hour later. A shutdown during a pass rolls its open batch back.
+    /// `shutdown` completes. A failed purge is logged and runs again an hour
+    /// later. A shutdown during a pass rolls its open batch back.
     pub async fn run_retention<F>(&self, observation_retention: Duration, shutdown: F)
     where
         F: Future<Output = ()>,
     {
         let passes = async {
             loop {
-                match self.purge_expired(observation_retention).await {
-                    Ok((observations, operator_requests)) => tracing::info!(
-                        observations,
-                        operator_requests,
-                        "credential status retention pass complete"
-                    ),
-                    Err(error) => tracing::warn!(
-                        error = %error,
-                        "a credential status retention pass failed; it runs again in an hour"
-                    ),
-                }
+                self.purge_expired(observation_retention).await;
                 tokio::time::sleep(RETENTION_PASS_INTERVAL).await;
             }
         };
@@ -178,20 +168,29 @@ impl CredentialStatus {
         }
     }
 
-    /// One retention pass: the observations and the operator request claims
-    /// it deleted.
-    async fn purge_expired(
-        &self,
-        observation_retention: Duration,
-    ) -> Result<(u64, u64), StatusError> {
+    /// One retention pass. Each purge runs whether or not the other failed,
+    /// and each logs how many rows it deleted or why it failed.
+    async fn purge_expired(&self, observation_retention: Duration) {
         let (ledger, pool) = (self.ledger(), self.reserved());
         let observations = ledger
             .purge_observations(pool, observation_retention, PURGE_BATCH_ROWS)
-            .await?;
-        let operator_requests = ledger
-            .purge_operator_requests(pool, PURGE_BATCH_ROWS)
-            .await?;
-        Ok((observations, operator_requests))
+            .await;
+        let operator_requests = ledger.purge_operator_requests(pool, PURGE_BATCH_ROWS).await;
+        for (rows, result) in [
+            ("observations", observations),
+            ("operator requests", operator_requests),
+        ] {
+            match result {
+                Ok(deleted) => {
+                    tracing::info!(rows, deleted, "credential status retention purge complete")
+                }
+                Err(error) => tracing::warn!(
+                    rows,
+                    error = %error,
+                    "a credential status retention purge failed; it runs again in an hour"
+                ),
+            }
+        }
     }
 }
 
