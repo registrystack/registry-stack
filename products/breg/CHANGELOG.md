@@ -373,9 +373,10 @@
   carried submission is still blocked when
   its frozen review authority is gone, a Record type its frozen effects
   write changes shape, or its frozen effects, guard reads or input targets
-  fall outside the candidate Action's ceiling. Removing the Action, leaving
-  Proposal mode, and switching between manual and automatic application
-  block every open submission. Activation no longer
+  fall outside the candidate Action's ceiling. Switching between manual and
+  automatic application blocks every open submission. Removing the Action or
+  leaving Proposal mode is refused while a draft or submitted Proposal is
+  open on it. Activation no longer
   blocks drafts: an unblocked draft takes the candidate's revision. Each
   activation block records why in the new `blocked_detail` column of the
   Proposal state row; `blocked_reason` stays `package-changed`.
@@ -402,15 +403,17 @@
   changes a Proposal Action's commit guards, commit evidence rules, review
   requirement, application policy or another member beyond its Plan,
   inputs, messages, display, grants, retention, hooks, submit guards,
-  review context and attachment slots, or removes the Action, until a
+  review context and attachment slots, until a
   reviewed migration states `openWork: [{action: <id>, mode: continue}]`
-  beside `covers` to decide its open Proposals under the new rule, or
-  `mode: resubmit` (optionally with `revisions`) to block them
-  (`breg.migration.open-work-statement-required`). A removed Action, a
-  change out of Proposal mode, or a removed Record type its inputs or
-  targets name accepts only `resubmit`
+  beside `covers` to keep its open Proposals and decide them under the rules
+  they were submitted with, or `mode: resubmit` (optionally with
+  `revisions`) to block them, so they are submitted again under the new rule
+  (`breg.migration.open-work-statement-required`). A switch between manual
+  and automatic application, or a removed Record type its inputs or
+  targets name, accepts only `resubmit`
   (`breg.migration.open-work-continue-refused`), and a statement for an
-  Action with no such change is refused
+  Action with no such change, or one the successor removes or takes out of
+  Proposal mode, is refused
   (`breg.migration.open-work-statement-unused`). `bregctl migration draft`
   writes the placeholder `choose-continue-or-resubmit`, lists it as
   `openWorkToChoose`, and warns with
