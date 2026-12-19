@@ -250,7 +250,7 @@ Use `--access-token-file` instead of the five private-key JWT settings when anot
 It reads the registry revision BReg serves before the first page and again after the last.
 It refuses with `data.status-extract.package-mismatch` when either differs, so a package activated during the run leaves no file.
 
-The selectors must be exactly the fields of one `unique` constraint declared on the Record type, with no condition other than the active lifecycle.
+The selectors must be exactly the fields of one `unique` constraint declared on the Record type, with no condition other than the active lifecycle, and every one of them must be `required`.
 A register whose subjects are keyed by a field that is not declared unique cannot be extracted.
 
 The output file must not exist, and the command never replaces one.
