@@ -6,30 +6,45 @@ import { join } from "node:path";
 import test from "node:test";
 import { checkVerdict } from "./waltid-verifier.mjs";
 
-test("only the fixture verifier can receive a session request, without redirects", (t) => {
+test("request only standalone adult status from the fixture verifier, without redirects", async (t) => {
   const cwd = mkdtempSync(join(tmpdir(), "waltid-verifier-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const payload = Buffer.from(JSON.stringify({ vct: "fixture" })).toString("base64url");
-  writeFileSync(join(cwd, "credential.txt"), `fixture.${payload}.fixture~`);
+  const verifier = "http://127.0.0.1:18491";
+  const adultStatus = "urn:example:evidence-type:adult-status:v1";
   const offline = join(cwd, "offline.mjs");
   writeFileSync(offline, `
     globalThis.fetch = async (url, options) => {
+      console.log("request");
+      const [query] = JSON.parse(options.body).core_flow.dcql_query.credentials;
       if (url !== "http://127.0.0.1:18491/verification-session/create" ||
-          options.redirect !== "error") throw new Error("unexpected request");
+          options.redirect !== "error" ||
+          JSON.stringify(query.meta.vct_values) !== JSON.stringify(["${adultStatus}"])) {
+        throw new Error("unexpected request");
+      }
       return new Response(null, { status: 403 });
     };`);
-  function run(origin) {
+  function run(origin, claims = { vct: adultStatus }) {
+    const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
+    writeFileSync(join(cwd, "credential.txt"), `fixture.${payload}.fixture~`);
     const script = join(import.meta.dirname, "waltid-verifier.mjs");
     const result = spawnSync(process.execPath, ["--import", offline, script, origin, "0"], {
       cwd, encoding: "utf8",
     });
     assert.equal(result.status, 1);
-    return result.stderr;
+    return result;
   }
   for (const origin of ["https://example.invalid", "http://127.0.0.1:18490"]) {
-    assert.match(run(origin), /use the local walt.id verifier/);
+    assert.match(run(origin).stderr, /use the local walt.id verifier/);
   }
-  assert.match(run("http://127.0.0.1:18491"), /session creation returned HTTP 403/);
+  assert.match(run(verifier).stderr, /session creation returned HTTP 403/);
+  for (const [name, claims] of [["missing", {}], ["different", { vct: "other-type" }]]) {
+    await t.test(`reject a ${name} credential type before any request`, () => {
+      const result = run(verifier, claims);
+      assert.equal(result.stdout, "");
+      assert.match(result.stderr, /expected the standalone adult status credential type/);
+      assert.doesNotMatch(result.stderr, /other-type/);
+    });
+  }
 });
 
 function session(value) {

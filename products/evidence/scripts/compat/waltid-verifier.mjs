@@ -53,7 +53,9 @@ async function verify(origin, expected) {
   assert.ok(origin === verifier, `use the local walt.id verifier at ${verifier}`);
   const credential = readFileSync("credential.txt", "utf8").trim();
   assert.ok(credential.endsWith("~"));
+  const expectedVct = "urn:example:evidence-type:adult-status:v1";
   const { vct } = JSON.parse(Buffer.from(credential.split(".")[1], "base64url"));
+  assert.ok(vct === expectedVct, "expected the standalone adult status credential type");
   const base = verifier + "/verification-session";
   const created = await fetch(base + "/create", {
     method: "POST",
@@ -64,7 +66,7 @@ async function verify(origin, expected) {
       core_flow: {
         signed_request: false,
         dcql_query: {
-          credentials: [{ id: "proof", format: "dc+sd-jwt", meta: { vct_values: [vct] } }],
+          credentials: [{ id: "proof", format: "dc+sd-jwt", meta: { vct_values: [expectedVct] } }],
         },
         policies: {
           vc_policies: [
