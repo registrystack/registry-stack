@@ -13,9 +13,11 @@
 //! or `revoked` suspends the subject's valid entries, the second reported as
 //! the source saying revoked for an operator to confirm; a record mapped to
 //! `valid` lifts nothing and feeds the pending list; an entry whose subject
-//! has no record is absent and suspended. The extract file is removed when
-//! the run ends, whatever the outcome, and nothing from it is logged,
-//! audited or stored but pseudonyms, statuses, revisions and its digest.
+//! has no record is absent and suspended, unless its credential was issued
+//! after the extract was published, so the extract cannot hold it. The
+//! extract file is removed when the run ends, whatever the outcome, and
+//! nothing from it is logged, audited or stored but pseudonyms, statuses,
+//! revisions and its digest.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -419,6 +421,11 @@ pub struct ReconcileReport {
     pub already_suspended_source_says_revoked: Vec<String>,
     pub valid_for_suspended: u64,
     pub absent: u64,
+    /// The live entries, as `<list-id>/<index>`, that no record matched and
+    /// whose credential was issued after the extract's `publishedAt`, less
+    /// the clock-skew allowance. The extract says nothing about them, so the
+    /// run leaves them as they are.
+    pub issued_after_extract: Vec<String>,
     pub stale_or_equal: u64,
     pub guard: GuardReport,
     /// After a guard stop, the flag to rerun with once a person accepts
@@ -449,6 +456,7 @@ impl ReconcileReport {
             already_suspended_source_says_revoked: Vec::new(),
             valid_for_suspended: 0,
             absent: 0,
+            issued_after_extract: Vec::new(),
             stale_or_equal: 0,
             guard: GuardReport {
                 maximum_change_percent,
@@ -521,6 +529,7 @@ impl ReconcileReport {
                     .len() as u64,
                 valid_for_suspended: self.valid_for_suspended,
                 absent: self.absent,
+                issued_after_extract: self.issued_after_extract.len() as u64,
                 stale_or_equal: self.stale_or_equal,
             },
         }
@@ -707,7 +716,17 @@ async fn run(
         })
         .map(|record| record.entries.iter().filter(|index| valid(index)).count() as u64)
         .sum::<u64>();
-    let absent: Vec<usize> = (0..entries.len()).filter(|index| !seen[*index]).collect();
+    // An entry issued after the extract was published cannot be in it, so
+    // its absence says nothing. A skew too large to subtract leaves no entry
+    // absent.
+    let covered_until = published_at.checked_sub_signed(skew);
+    let (issued_after, absent): (Vec<usize>, Vec<usize>) = (0..entries.len())
+        .filter(|index| !seen[*index])
+        .partition(|index| covered_until.is_none_or(|until| entries[*index].issued_at > until));
+    report.issued_after_extract = issued_after
+        .iter()
+        .map(|index| entry_text(&entries[*index]))
+        .collect();
     would_suspend += absent.iter().filter(|index| valid(index)).count() as u64;
     let live = entries.len() as u64;
     report.guard.live_entries = live;

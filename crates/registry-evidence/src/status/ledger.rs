@@ -539,7 +539,7 @@ impl Statements {
             // no suspension row; its applied revision decides. No observed
             // revision the entry already reflects is newer.
             requirement_live_entries: format!(
-                "SELECT list_id, idx, selector_pseudonym, pseudonym_key_version, status \
+                "SELECT list_id, idx, selector_pseudonym, pseudonym_key_version, status, issued_at \
                  FROM {s}.allocations \
                  WHERE requirement_id = $1 AND status <> 1 \
                    AND not_after > statement_timestamp() \

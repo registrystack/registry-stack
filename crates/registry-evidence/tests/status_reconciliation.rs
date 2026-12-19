@@ -10,7 +10,7 @@ mod status_support;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, DurationRound, TimeDelta, Utc};
 use registry_evidence::audit::{EvidenceAuditLog, STATUS_AUDIT_SCHEMA, STATUS_RUN_AUDIT_SCHEMA};
 use registry_evidence::config::{AssuranceProfile, SourceChangeMapping};
 use registry_evidence::status::{
@@ -24,8 +24,9 @@ use registry_evidence::status_source_changes::RequirementMapping;
 use registry_platform_audit::operator_reason::OperatorReference;
 use serde_json::{json, Value};
 use status_support::{
-    allocate_under, dump_schema, http_read, inspector, ledger, mapping_version, now, reason,
-    revision, rows, selector_profile, subject, text, DumpedRow, TestLedger, SELECTOR_PROFILE_ID,
+    allocate_issued_at, allocate_under, dump_schema, http_read, inspector, ledger, mapping_version,
+    now, reason, revision, rows, selector_profile, subject, text, DumpedRow, TestLedger,
+    SELECTOR_PROFILE_ID,
 };
 use uuid::Uuid;
 
@@ -161,14 +162,21 @@ impl Harness {
         }
     }
 
-    /// Allocate one unbound entry for `person`, read from the source two
-    /// hours ago so any extract published since is newer.
+    /// Allocate one unbound entry for `person`, read from the source and
+    /// issued two hours ago so any extract published since is newer.
     async fn allocate(&self, person: &str) -> StatusEntry {
-        allocate_under(
+        self.allocate_at(person, now() - TimeDelta::hours(2)).await
+    }
+
+    /// Allocate one unbound entry for `person`, read from the source and
+    /// issued at `issued_at`.
+    async fn allocate_at(&self, person: &str, issued_at: DateTime<Utc>) -> StatusEntry {
+        allocate_issued_at(
             &self.ledger,
             REQUIREMENT,
             &subject(person),
-            http_read(now() - TimeDelta::hours(2)),
+            issued_at,
+            http_read(issued_at),
             CredentialMembers::Unbound { count: 1 },
         )
         .await
@@ -631,10 +639,77 @@ async fn an_extract_older_than_an_issuance_does_not_suspend_it_as_absent() {
     let report = test.run(&mapping(100), &extract, None).await;
 
     assert_eq!(report.outcome, RunOutcome::Applied);
-    assert_eq!(report.absent, 1);
-    assert_eq!(report.stale_or_equal, 1);
+    assert_eq!(report.issued_after_extract, vec![named(&entry)]);
+    assert_eq!(report.absent, 0);
+    assert_eq!(report.stale_or_equal, 0);
     assert_eq!(report.suspended, 0);
     assert_eq!(test.status_of(&entry).await, EntryStatus::Valid);
+}
+
+#[tokio::test]
+async fn an_entry_issued_after_the_extract_is_absent_only_from_a_newer_one() {
+    let test = Harness::new().await;
+    // The extract was published in the hour of the issuance, so the entry's
+    // hourly source read does not show that the extract is older.
+    let hour = (now() - TimeDelta::hours(2))
+        .duration_trunc(TimeDelta::hours(1))
+        .unwrap();
+    let entry = test
+        .allocate_at("person-new", hour + TimeDelta::minutes(30))
+        .await;
+    let older = Extract::published_at(hour, vec![]).write(test.directory.path());
+
+    let report = test.run(&mapping(100), &older, None).await;
+
+    assert_eq!(test.status_of(&entry).await, EntryStatus::Valid);
+    assert_eq!(report.outcome, RunOutcome::Applied);
+    assert_eq!(
+        serde_json::to_value(&report).unwrap()["issuedAfterExtract"],
+        json!([named(&entry)])
+    );
+    assert_eq!(report.guard.live_entries, 1);
+    assert_eq!(report.guard.would_suspend, 0);
+    assert_eq!((report.absent, report.suspended), (0, 0));
+    let runs = test.audit_records(STATUS_RUN_AUDIT_SCHEMA);
+    assert_eq!(runs[0]["counts"]["issuedAfterExtract"], 1);
+
+    let newer = Extract::new(vec![]).write(test.directory.path());
+    let report = test.run(&mapping(100), &newer, None).await;
+
+    assert_eq!(report.outcome, RunOutcome::Applied);
+    assert_eq!(
+        serde_json::to_value(&report).unwrap()["issuedAfterExtract"],
+        json!([])
+    );
+    assert_eq!((report.absent, report.suspended), (1, 1));
+    assert_eq!(test.status_of(&entry).await, EntryStatus::Suspended);
+    assert_eq!(
+        test.run_rows(&report.digest.unwrap()).await,
+        vec![("source-absent".to_owned(), 2, None)]
+    );
+}
+
+#[tokio::test]
+async fn an_issuance_within_the_clock_skew_of_the_extract_is_not_absent() {
+    let test = Harness::new().await;
+    let published_at = now() - TimeDelta::hours(2);
+    let within = test
+        .allocate_at("person-within", published_at - TimeDelta::minutes(9))
+        .await;
+    let before = test
+        .allocate_at("person-before", published_at - TimeDelta::minutes(11))
+        .await;
+    let extract = Extract::published_at(published_at, vec![]).write(test.directory.path());
+
+    let report = test.run(&mapping(100), &extract, None).await;
+
+    assert_eq!(test.status_of(&within).await, EntryStatus::Valid);
+    assert_eq!(test.status_of(&before).await, EntryStatus::Suspended);
+    assert_eq!(
+        serde_json::to_value(&report).unwrap()["issuedAfterExtract"],
+        json!([named(&within)])
+    );
+    assert_eq!((report.absent, report.suspended), (1, 1));
 }
 
 #[tokio::test]

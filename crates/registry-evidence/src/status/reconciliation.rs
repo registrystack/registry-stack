@@ -8,6 +8,8 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
+
 use super::apply::entry_status_column;
 use super::error::StatusError;
 use super::issuance::validate_requirement_id;
@@ -19,12 +21,13 @@ use super::pseudonym::StatusPseudonym;
 use super::transition::EntryStatus;
 
 /// One live entry of a requirement, with the pseudonym it was allocated
-/// under.
+/// under and the instant its credential was issued.
 #[derive(Clone, Debug)]
 pub struct KeyedEntry {
     pub entry: StatusEntry,
     pub pseudonym: StatusPseudonym,
     pub status: EntryStatus,
+    pub issued_at: DateTime<Utc>,
 }
 
 /// The latest observation of one subject: its revision, the mapping version
@@ -99,6 +102,7 @@ impl StatusLedger {
                 entry: StatusEntry::new(StatusListId::parse(row.get(0))?, idx),
                 pseudonym: pseudonym_column(row.get(2), row.get(3))?,
                 status: entry_status_column(row.get(4))?,
+                issued_at: row.get(5),
             });
         }
         for row in client

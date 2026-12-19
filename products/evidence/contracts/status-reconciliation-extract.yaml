@@ -118,7 +118,10 @@ what_evidence_does:
     record the source removed (a tombstone) is absent from every later
     extract. Absence suspends a valid entry and leaves a suspended one
     suspended. It never revokes, and a revoked entry stays revoked: absence
-    never moves it to suspended or valid.
+    never moves it to suspended or valid. An entry whose credential was issued
+    after the extract's publishedAt, less the ledger's clock-skew allowance,
+    is not absent: the extract cannot hold it, so the run leaves it as it is
+    and lists it in the run report.
   revision_without_hook: >-
     A record whose revision is newer than the last revision Evidence applied
     to the entry, when no hook carried it, is reported as a missed change and
