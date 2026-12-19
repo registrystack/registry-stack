@@ -1,4 +1,10 @@
-//! The observation retention floor.
+//! What the ledger deletes on a schedule, and the observation retention
+//! floor.
+//!
+//! Two tables hold rows that are only useful for a while: the observations,
+//! which are keyed pseudonyms of people, and the idempotency claims of
+//! operator requests. One retention pass deletes the rows of both that are
+//! past their retention, in batches that each commit on their own.
 //!
 //! An observation must outlive every evaluation that read the source before
 //! it. An evaluation from an extract can read it as late as the extract's
@@ -6,9 +12,25 @@
 //! as the signing transaction deadline after that, so the floor adds both; a
 //! requirement with only HTTP sources has no extract age to add.
 
+use std::future::Future;
 use std::time::Duration;
 
 use thiserror::Error;
+
+use super::apply::begin;
+use super::database::CredentialStatus;
+use super::error::StatusError;
+use super::ledger::StatusLedger;
+use super::pools::ReservedPool;
+
+/// How long an operator request's idempotency claim answers a repeat.
+pub const OPERATOR_REQUEST_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The most rows one purge transaction deletes.
+pub const PURGE_BATCH_ROWS: u32 = 1_000;
+
+/// The time between two retention passes.
+const RETENTION_PASS_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// The shortest observation retention a deployment may configure.
 ///
@@ -49,6 +71,113 @@ pub fn check_observation_retention(
         });
     }
     Ok(())
+}
+
+impl StatusLedger {
+    /// Delete the idempotency claims of operator requests made longer ago
+    /// than [`OPERATOR_REQUEST_RETENTION`], `batch` rows a transaction. A
+    /// repeat of a request whose claim is gone runs as a new request.
+    /// Returns how many were deleted.
+    pub async fn purge_operator_requests(
+        &self,
+        pool: &ReservedPool,
+        batch: u32,
+    ) -> Result<u64, StatusError> {
+        self.purge_in_batches(
+            pool,
+            &self.statements.purge_operator_requests,
+            OPERATOR_REQUEST_RETENTION,
+            batch,
+        )
+        .await
+    }
+
+    /// Run `statement` ($1 the retention in milliseconds, $2 the most rows to
+    /// delete) in a transaction of its own until one deletes fewer than
+    /// `batch` rows. Returns how many were deleted.
+    pub(super) async fn purge_in_batches(
+        &self,
+        pool: &ReservedPool,
+        statement: &str,
+        retention: Duration,
+        batch: u32,
+    ) -> Result<u64, StatusError> {
+        let retention = i64::try_from(retention.as_millis())
+            .ok()
+            .filter(|milliseconds| *milliseconds > 0)
+            .ok_or(StatusError::InvalidInput(
+                "the retention must be positive and representable",
+            ))?;
+        if batch == 0 {
+            return Err(StatusError::InvalidInput(
+                "a purge deletes at least one row a batch",
+            ));
+        }
+        let mut purged = 0;
+        loop {
+            let mut client = pool.client().await?;
+            let transaction = begin(&mut client).await?;
+            let deleted = transaction
+                .execute(statement, &[&retention, &i64::from(batch)])
+                .await
+                .map_err(|error| StatusError::database(&error))?;
+            transaction
+                .commit()
+                .await
+                .map_err(|error| StatusError::database(&error))?;
+            purged += deleted;
+            if deleted < u64::from(batch) {
+                return Ok(purged);
+            }
+        }
+    }
+}
+
+impl CredentialStatus {
+    /// Delete what is past its retention now, then again every hour, until
+    /// `shutdown` completes. A failed pass is logged and the next one runs
+    /// an hour later. A shutdown during a pass rolls its open batch back.
+    pub async fn run_retention<F>(&self, observation_retention: Duration, shutdown: F)
+    where
+        F: Future<Output = ()>,
+    {
+        let passes = async {
+            loop {
+                match self.purge_expired(observation_retention).await {
+                    Ok((observations, operator_requests)) => tracing::info!(
+                        observations,
+                        operator_requests,
+                        "credential status retention pass complete"
+                    ),
+                    Err(error) => tracing::warn!(
+                        error = %error,
+                        "a credential status retention pass failed; it runs again in an hour"
+                    ),
+                }
+                tokio::time::sleep(RETENTION_PASS_INTERVAL).await;
+            }
+        };
+        tokio::select! {
+            () = shutdown => {}
+            () = passes => {}
+        }
+    }
+
+    /// One retention pass: the observations and the operator request claims
+    /// it deleted.
+    async fn purge_expired(
+        &self,
+        observation_retention: Duration,
+    ) -> Result<(u64, u64), StatusError> {
+        let (ledger, pool) = (self.ledger(), self.reserved());
+        let observations = ledger
+            .purge_observations(pool, observation_retention, PURGE_BATCH_ROWS)
+            .await?;
+        let operator_requests = ledger
+            .purge_operator_requests(pool, PURGE_BATCH_ROWS)
+            .await?;
+        Ok((observations, operator_requests))
+    }
 }
 
 #[cfg(test)]

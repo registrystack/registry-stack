@@ -463,6 +463,17 @@ properties:
         minimum: 1
         maximum: 720
         default: 36
+      observationRetentionDays:
+        description: >-
+          How long a source observation, a keyed pseudonym of a person, is kept after the
+          source captured it. An observation whose subject still has a credential that is
+          neither revoked nor expired is kept for longer. Startup and `check` refuse a value
+          below the floor: the largest `maximumExtractAgeSeconds` among the sources of
+          requirements that declare `credentialStatus`, plus 620 seconds. Absent, 30 days or
+          the floor, whichever is longer.
+        type: integer
+        minimum: 1
+        maximum: 3650
       hookSources:
         description: >-
           The publishers whose signed source changes Evidence accepts at `POST

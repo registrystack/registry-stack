@@ -30,7 +30,9 @@ use registry_platform_crypto::{
     canonicalize_json, PublicJwk, SigningAlgorithm as ProviderSigningAlgorithm,
 };
 use registry_platform_sqlite::{CapturedSnapshot, ErrorKind as SqliteErrorKind};
-use registry_platform_yaml::{ApiVersion, EnvelopeRule, Expect, FormatSpec, Reader, Report};
+use registry_platform_yaml::{
+    ApiVersion, Diagnostic, EnvelopeRule, Expect, FormatSpec, Reader, Report,
+};
 use rhai::{Engine, AST};
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -45,6 +47,7 @@ use crate::config::{
     SourceInputPresenceContract, SourceInputPresenceRequirement, TextLocation,
 };
 use crate::public_check::PUBLIC_CHECK_STATUSES;
+use crate::status::{retention_floor, DEFAULT_CLOCK_SKEW, DEFAULT_SIGNING_TRANSACTION_DEADLINE};
 
 pub const MAX_BUNDLE_FILES: usize = 1_024;
 pub const MAX_BUNDLE_BYTES: u64 = 16 * 1024 * 1024;
@@ -3878,6 +3881,24 @@ pub fn runtime_binding_findings(
             action: "Remove the extract binding, or name the profile from a bundle source.",
         });
     }
+    if let Some(status) = &runtime.credential_status {
+        if let Err(refused) = status.observation_retention(observation_retention_floor(bundle)) {
+            const CODE: &str = "evidence.runtime.observation-retention-below-floor";
+            const POINTER: &str = "/credentialStatus/observationRetentionDays";
+            const ACTION: &str = "Raise observationRetentionDays so it covers the floor the message names, or remove it.";
+            findings.push(BindingFinding {
+                code: CODE,
+                pointer: POINTER.to_owned(),
+                error: BundleError::Refused(Box::new(Report::new(vec![Diagnostic::error(
+                    CODE,
+                    POINTER,
+                    refused.to_string(),
+                    ACTION,
+                )]))),
+                action: ACTION,
+            });
+        }
+    }
     Ok(findings)
 }
 
@@ -4120,6 +4141,35 @@ fn config_runtime_binding_findings(
     }
     credential_status_binding_findings(bundle, runtime, &mut find);
     findings
+}
+
+/// The shortest time this deployment may keep a source observation. The
+/// extract age is the largest any endpoint of a source pack declares among
+/// the sources of the requirements that declare `credentialStatus`.
+pub(crate) fn observation_retention_floor(bundle: &Bundle) -> std::time::Duration {
+    let largest_extract_age = bundle
+        .config
+        .requirements
+        .iter()
+        .filter(|requirement| requirement.credential_status.is_some())
+        .flat_map(|requirement| requirement.acquisition.source_ids())
+        .filter_map(|source_id| bundle.source_pack(source_id))
+        .flat_map(|closure| {
+            closure
+                .pack()
+                .endpoints
+                .iter()
+                .filter_map(|endpoint| endpoint.sqlite_extract.as_ref())
+                .map(|extract| extract.maximum_extract_age_seconds.get())
+                .max()
+        })
+        .max()
+        .unwrap_or(0);
+    retention_floor(
+        std::time::Duration::from_secs(largest_extract_age),
+        DEFAULT_SIGNING_TRANSACTION_DEADLINE,
+        DEFAULT_CLOCK_SKEW,
+    )
 }
 
 /// The artifact name of a fault that concerns one bundle requirement, followed
@@ -7733,6 +7783,69 @@ sourceConnections:
         assert!(
             !missing_path.exists(),
             "static binding validation never opens or creates the extract"
+        );
+    }
+
+    /// The observation retention floor takes the extract age from the pack of
+    /// each source a status-required requirement reads, and deployment
+    /// refuses a configured retention below it.
+    #[cfg(unix)]
+    #[test]
+    fn an_observation_retention_below_the_extract_floor_is_refused() {
+        let directory = tempfile::tempdir().expect("temporary bundle");
+        write_statement_bundle(directory.path(), STATEMENT_TEXT);
+        set_tree_mode(directory.path(), 0o555, 0o444);
+        let mut bundle = Bundle::load(directory.path()).expect("the statement bundle loads");
+        set_tree_mode(directory.path(), 0o755, 0o644);
+        assert_eq!(
+            observation_retention_floor(&bundle).as_secs(),
+            620,
+            "no requirement declares status"
+        );
+        bundle.config.requirements[0].credential_status =
+            Some(serde_json::from_value(serde_json::json!({})).expect("the declaration parses"));
+        assert_eq!(observation_retention_floor(&bundle).as_secs(), 86_400 + 620);
+
+        let runtime = |retention: &str| {
+            RuntimeConfig::parse_yaml(
+                format!(
+                    "{OPERATOR_RUNTIME_DOCUMENT}sourceExtracts:
+  {EXTRACT_PROFILE}: {{path: /var/lib/registry-evidence/extract.sqlite}}
+credentialStatus:
+  database:
+    runtimeUrlRef: secret:file/status-runtime-url
+    migrationUrlRef: secret:file/status-migration-url
+  pseudonymKeys:
+    current: {{version: 1, keyRef: secret:file/status-pseudonym-key}}
+  holderDigestKeys:
+    current: {{version: 1, keyRef: secret:file/status-holder-digest-key}}
+{retention}"
+                )
+                .as_bytes(),
+            )
+            .expect("the runtime document parses")
+        };
+        let refusals = |runtime: &RuntimeConfig| {
+            runtime_binding_findings(&bundle, runtime)
+                .expect("the pack route compiles")
+                .into_iter()
+                .filter(|finding| finding.pointer == "/credentialStatus/observationRetentionDays")
+                .collect::<Vec<_>>()
+        };
+        assert!(refusals(&runtime("")).is_empty());
+        assert!(refusals(&runtime("  observationRetentionDays: 2\n")).is_empty());
+        let refused = refusals(&runtime("  observationRetentionDays: 1\n"));
+        let [refused] = refused.as_slice() else {
+            panic!("one refused retention: {refused:?}");
+        };
+        assert_eq!(
+            refused.code,
+            "evidence.runtime.observation-retention-below-floor"
+        );
+        let message = refused.error.to_string();
+        assert!(
+            message.contains("the observation retention of 86400 s is below its floor of 87020 s"),
+            "{message}"
         );
     }
 

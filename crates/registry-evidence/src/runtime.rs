@@ -43,7 +43,7 @@ use crate::{
         EvidenceRequestBatchAuditPhase, PublicCheckAuditDecision, ResponseProtection,
     },
     auth::{AuthenticatedContext, AuthenticationError, Authenticator},
-    bundle::{Bundle, DeploymentInputs, RuntimeDocument},
+    bundle::{observation_retention_floor, Bundle, DeploymentInputs, RuntimeDocument},
     config::{
         subject_binding_permits_response_format, AcquisitionConfig, AssuranceProfile,
         AuthorityKind, ConceptForm, RequirementConfig, RequirementKind, ResponseFormat,
@@ -593,6 +593,9 @@ pub struct EvidenceRuntime {
     /// The open credential status ledger, present when the runtime file has
     /// a `credentialStatus` block and a requirement declares status.
     credential_status: Option<Arc<CredentialStatus>>,
+    /// How long the status ledger keeps a source observation, present when
+    /// the runtime file has a `credentialStatus` block.
+    observation_retention: Option<Duration>,
     /// The source-change intake, present when the ledger is open and the
     /// runtime file names a hook source. The intake route exists only then.
     source_changes: Option<Arc<SourceChangeIntake>>,
@@ -1072,6 +1075,16 @@ impl EvidenceRuntime {
             },
         )
         .await?;
+        // Loading the deployment already refused a retention below the floor.
+        let observation_retention = startup
+            .runtime_config
+            .credential_status
+            .as_ref()
+            .map(|status| {
+                status.observation_retention(observation_retention_floor(startup.kernel.bundle()))
+            })
+            .transpose()
+            .map_err(|_| RuntimeInitializationError::Bundle)?;
         let credential_status = open_credential_status(&mut startup).await?;
         let source_changes = open_source_changes(&mut startup, credential_status.as_ref()).await?;
         let status_lists = credential_status
@@ -1092,6 +1105,7 @@ impl EvidenceRuntime {
             source_diagnostics: startup.source_diagnostics,
             status_lists,
             credential_status,
+            observation_retention,
             source_changes,
         })
     }
@@ -1141,6 +1155,19 @@ impl EvidenceRuntime {
     {
         if let Some(publisher) = &self.status_lists {
             publisher.run(&self.signer, shutdown).await;
+        }
+    }
+
+    /// Run the status ledger's retention task until `shutdown` completes.
+    /// Returns at once when this deployment opened no ledger.
+    pub async fn run_status_retention<F>(&self, shutdown: F)
+    where
+        F: std::future::Future<Output = ()>,
+    {
+        if let (Some(status), Some(retention)) =
+            (&self.credential_status, self.observation_retention)
+        {
+            status.run_retention(retention, shutdown).await;
         }
     }
 
