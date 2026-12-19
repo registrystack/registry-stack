@@ -209,7 +209,8 @@ GovStack profile or the generated OpenAPI, and they need no bearer token.
 - **CSRF.** Each request has a random form token stored with it and rendered in
   the form. A submission must carry it (`application/x-www-form-urlencoded`
   fields `token` and `decision`, at most 4 KiB), or the simulator returns `403
-  auth.forbidden` and changes nothing. A page on another site cannot read the
+  auth.forbidden`. A refused form cannot record a payer decision or a payment.
+  Checking the page can still expire an overdue request. A page on another site cannot read the
   token, so it cannot forge a choice. This avoids depending on `Origin` or
   `Referer` headers, which browsers and proxies do not always send. Other
   malformed submissions return `400`, `413` or `415`.
@@ -232,7 +233,8 @@ GovStack profile or the generated OpenAPI, and they need no bearer token.
   same transaction as the decision. Expired requests settle to `EXP/EXPIRED`
   with `request-expired`. A replay never extends the deadline. A request without
   a return URL advances as before and can also be decided at the page until it
-  is final.
+  is final. Use the simulator from the same checkout as the Adapter. The
+  simulator enforces expiry. An older version can keep a saved form payable.
 
 ## Deterministic local outcomes and verification
 

@@ -109,10 +109,14 @@ adapterctl --format json payments contract /absolute/path/payments.mifos.yaml \
   --provider-pack /absolute/path/mifos-payment-hub/pack.yaml
 ```
 
-Start the payment-only host with the configured PostgreSQL and OIDC service:
+For the local simulator, use the simulator and Adapter from the same
+checkout. The simulator enforces the 30-minute checkout deadline. Older
+versions can keep a saved form payable. Select development posture
+explicitly when checking and starting this payment-only host.
 
 ```sh
-adapter serve --runtime-config /absolute/path/runtime.yaml \
+adapterctl payments check /absolute/path/payments.yaml --posture development
+adapter serve --posture development --runtime-config /absolute/path/runtime.yaml \
   --payments-config /absolute/path/payments.yaml
 ```
 
@@ -194,7 +198,7 @@ passing those focused tests alone does not establish a live integration.
 
 Use an owned loopback PostgreSQL cluster with TLS and a trusted CA, normal
 `breg`, `bregctl`, `adapter`, `adapterctl`, `coordinator`, and `coordinatorctl`
-binaries from the same checkout, Node, `psql`, and the simulator's locked `uv`
+binaries from the same checkout, Node, `python3` with SQLite, `psql`, and the simulator's locked `uv`
 environment. Build into the repository's required external Cargo target.
 The native run does not use `postgres-test` or bypass package activation.
 

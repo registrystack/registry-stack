@@ -61,12 +61,18 @@ Leave both settings absent for automatic simulation.
 
 ## Check and package
 
-From the repository root, use binaries built from this checkout:
+Use binaries and the simulator from the same checkout. For this local
+simulation, select development posture on the Adapter and Coordinator
+before the first database activation. Activation pins the posture.
+Use the same posture for remote CLI calls because production clients
+refuse development responses.
+
+From the repository root, check and package the workflow.
 
 ```sh
-coordinatorctl check products/coordinator/examples/payment-collections --explain
-coordinatorctl test products/coordinator/examples/payment-collections
-coordinatorctl package \
+coordinatorctl --posture development check products/coordinator/examples/payment-collections --explain
+coordinatorctl --posture development test products/coordinator/examples/payment-collections
+coordinatorctl --posture development package \
   products/coordinator/examples/payment-collections \
   --output /absolute/private/payment-collections-package
 ```
@@ -76,14 +82,14 @@ digest with the package command's output. Set the actual database URLs,
 PostgreSQL role, issuer, JWKS source, Adapter and token endpoints, listener,
 secret root, and audit path. The loopback values match the neighbouring
 synthetic Adapter example, but they name real processes in a joined run, not
-HTTP doubles. Then run the normal deployment sequence:
+HTTP doubles. Deploy to a fresh database for this example.
 
 ```sh
-coordinatorctl --runtime-config /absolute/path/runtime.yaml check --deny-warnings
-coordinatorctl --runtime-config /absolute/path/runtime.yaml plan
-coordinatorctl --runtime-config /absolute/path/runtime.yaml apply
-coordinatorctl --runtime-config /absolute/path/runtime.yaml deployment-status
-coordinator --runtime-config /absolute/path/runtime.yaml
+coordinatorctl --posture development --runtime-config /absolute/path/runtime.yaml check --deny-warnings
+coordinatorctl --posture development --runtime-config /absolute/path/runtime.yaml plan
+coordinatorctl --posture development --runtime-config /absolute/path/runtime.yaml apply
+coordinatorctl --posture development --runtime-config /absolute/path/runtime.yaml deployment-status
+coordinator --posture development --runtime-config /absolute/path/runtime.yaml
 ```
 
 The runtime's payment connection must select Adapter connection
@@ -133,12 +139,12 @@ revision to `start`. For `status`, use `run.runId` from the `start` report
 as the value of `--run`.
 
 ```sh
-coordinatorctl --format json workflow \
+coordinatorctl --posture development --format json workflow \
   --workflow payment-collections \
   --url http://127.0.0.1:8108 \
   --token-file /absolute/private/licence-service.token
 
-coordinatorctl --format json start \
+coordinatorctl --posture development --format json start \
   --workflow payment-collections \
   --workflow-revision sha256:<revision-from-workflow> \
   --input /absolute/private/payment-input.json \
@@ -146,7 +152,7 @@ coordinatorctl --format json start \
   --url http://127.0.0.1:8108 \
   --token-file /absolute/private/licence-service.token
 
-coordinatorctl --format json status \
+coordinatorctl --posture development --format json status \
   --run <run-uuid-from-start> \
   --url http://127.0.0.1:8108 \
   --token-file /absolute/private/licence-service.token
@@ -156,19 +162,19 @@ The same producer subject owns the run and may read its status. Use the
 operator token for bounded diagnostics and recovery:
 
 ```sh
-coordinatorctl --format json inspect \
+coordinatorctl --posture development --format json inspect \
   --run <run-uuid> \
   --url http://127.0.0.1:8108 \
   --token-file /absolute/private/payment-operator.token
 
-coordinatorctl --format json reconcile \
+coordinatorctl --posture development --format json reconcile \
   --run <run-uuid> \
   --reason-code response-lost \
   --operator-reference INC-1482 \
   --url http://127.0.0.1:8108 \
   --token-file /absolute/private/payment-operator.token
 
-coordinatorctl --format json retry-same \
+coordinatorctl --posture development --format json retry-same \
   --run <run-uuid> \
   --reason-code response-lost \
   --operator-reference INC-1483 \

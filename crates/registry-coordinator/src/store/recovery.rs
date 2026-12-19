@@ -579,6 +579,7 @@ impl Store {
         bill: &registry_payment_client::RequestCollection,
         runtime: &RuntimeConfig,
         adapters: &dyn AdapterSet,
+        trace: Option<&registry_platform_httpsec::TraceContext>,
     ) -> Result<registry_payment_client::CollectionCheckout> {
         let run = status.run_id;
         self.audited("collection-checkout", actor, Some(run), None, async {
@@ -656,7 +657,7 @@ impl Store {
                 return Err(hidden());
             }
             adapters
-                .collection_checkout(&call.connection, &accepted, origin)
+                .collection_checkout(&call.connection, &accepted, origin, trace)
                 .await
         })
         .await

@@ -1118,6 +1118,7 @@ impl AdapterSet for HttpAdapters {
         connection: &str,
         accepted: &CollectionAccepted,
         origin: &Url,
+        trace: Option<&registry_platform_httpsec::TraceContext>,
     ) -> Result<registry_payment_client::CollectionCheckout> {
         let unavailable =
             || CoordinatorError::new("status-unavailable", "payment checkout is unavailable");
@@ -1131,6 +1132,7 @@ impl AdapterSet for HttpAdapters {
         };
         payment
             .client
+            .with_trace_context(trace)
             .collection_checkout(&token, accepted.collection_id, &bill, origin)
             .await
             .map(|response| response.value)

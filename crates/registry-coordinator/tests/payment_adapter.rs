@@ -204,18 +204,29 @@ async fn checkout_uses_the_workflow_payment_client_without_creating_a_workflow_r
             json!({"collectionId":collection_id, "billId":bill_id,
             "billVersion":3, "destination":destination}),
         ))
-        .expect(1)
+        .expect(2)
         .mount(&fixture.payment)
         .await;
-    let answer = fixture
-        .adapters
-        .collection_checkout("payments", &acceptance, &origin)
-        .await
-        .unwrap();
-    assert_eq!(answer.destination, Some(destination));
+    let parent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("traceparent", parent.parse().unwrap());
+    headers.insert("tracestate", "test=local".parse().unwrap());
+    let trace = registry_platform_httpsec::TraceContext::from_inbound(&headers).unwrap();
+    for inbound in [Some(&trace), None] {
+        let answer = fixture
+            .adapters
+            .collection_checkout("payments", &acceptance, &origin, inbound)
+            .await
+            .unwrap();
+        assert_eq!(answer.destination.as_ref(), Some(&destination));
+    }
+    let calls = fixture.payment.received_requests().await.unwrap();
+    assert_eq!(calls[0].headers["traceparent"], parent);
+    assert!(!calls[0].headers.contains_key("tracestate"));
+    assert!(!calls[1].headers.contains_key("traceparent"));
     assert!(fixture
         .adapters
-        .collection_checkout("other", &acceptance, &origin)
+        .collection_checkout("other", &acceptance, &origin, None)
         .await
         .is_err());
 }

@@ -3701,6 +3701,197 @@ async fn interrupt_status(
 }
 
 #[tokio::test]
+async fn checkout_requires_a_current_owner_and_wait_without_spending_observations() {
+    use registry_coordinator::protocol::{
+        AdapterSet, CallOutcome, CallRequest, CompletionObservation, Operation,
+    };
+    use registry_payment_client::{CollectionAccepted, CollectionCheckout};
+    use registry_platform_httpsec::TraceContext;
+
+    struct Payments {
+        digest: String,
+        accepted: Value,
+        reads: std::sync::Mutex<Vec<Option<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl AdapterSet for Payments {
+        fn binding_digest(&self) -> &str {
+            &self.digest
+        }
+        async fn call(&self, request: &CallRequest) -> CallOutcome {
+            assert_eq!(request.operation, Operation::RequestCollection);
+            CallOutcome::Success(self.accepted.clone())
+        }
+        async fn observe_completion(
+            &self,
+            _: &CallRequest,
+            _: &Value,
+            _: &registry_coordinator::definition::CompletionDefinition,
+        ) -> CompletionObservation {
+            CompletionObservation::Pending { retry_after: None }
+        }
+        async fn collection_checkout(
+            &self,
+            connection: &str,
+            accepted: &CollectionAccepted,
+            origin: &url::Url,
+            trace: Option<&TraceContext>,
+        ) -> registry_coordinator::Result<CollectionCheckout> {
+            assert_eq!(connection, "licence-fees");
+            assert_eq!(origin.as_str(), "http://127.0.0.1:8099/");
+            assert_eq!(serde_json::to_value(accepted).unwrap(), self.accepted);
+            self.reads
+                .lock()
+                .unwrap()
+                .push(trace.map(|t| t.trace_id.to_string()));
+            Ok(CollectionCheckout {
+                bill_id: accepted.bill_id,
+                bill_version: accepted.bill_version,
+                collection_id: accepted.collection_id,
+                destination: Some(format!("{origin}pay/{}", Uuid::new_v4())),
+            })
+        }
+    }
+
+    let mut f = TwoFlowFixture::start().await;
+    let flow = "payment-collections";
+    let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/coordinator/examples/payment-collections");
+    let pin = f.pin(&project, flow);
+    let example = yaml_value(
+        include_str!("../../../products/coordinator/examples/payment-collections/runtime.yaml"),
+        registry_coordinator::runtime::API_VERSION,
+        registry_coordinator::runtime::KIND,
+    )
+    .unwrap();
+    f.doc["connections"] = example["connections"].clone();
+    let payment = &mut f.doc["connections"]["licence-fees"];
+    payment["checkoutBaseUrl"] = json!("http://127.0.0.1:8099");
+    payment["authorization"]["signingKeyRef"] = json!("secret:file/reader-jwk");
+    let (_, runtime, workflows) = f.runtime("payment.yaml", json!([pin]));
+    let migration = deployment::open_ctl(&runtime, true).await.unwrap();
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
+        .await
+        .unwrap();
+    let bill = Uuid::new_v4();
+    let payments = Arc::new(Payments {
+        digest: runtime
+            .binding_digest_for(&workflows.get(flow).unwrap().definition.workflow)
+            .unwrap(),
+        accepted: json!({"collectionId":Uuid::new_v4(),"billId":bill,"billVersion":1,
+            "bindingRevision":format!("sha256:{}", "a".repeat(64)), "simulation":true}),
+        reads: Default::default(),
+    });
+    let mut state = runtime_http_state(&runtime, &workflows).await;
+    state.adapters = payments.clone();
+    let (origin, server) = serve_fixture(state.clone()).await;
+    let http = registry_platform_httputil::reqwest_client();
+    let owner = f.token("producer-wide", "owner-wide", "coordinator:start");
+    let (code, admitted) = start_run(
+        &http,
+        &origin,
+        &owner,
+        "payment",
+        flow,
+        json!({"billId":bill,"billVersion":1}),
+    )
+    .await;
+    assert_eq!(code, 200);
+    let run = admitted["runId"].as_str().unwrap();
+    let worker = registry_coordinator::worker::Worker::new(state.store.clone(), payments.clone());
+    for _ in 0..5 {
+        if !worker.tick().await.unwrap() {
+            break;
+        }
+    }
+    let checkout = |base: &str, version: u64| {
+        http.post(format!("{base}/v1/runs/{run}/collection-checkout"))
+            .bearer_auth(&owner)
+            .json(&json!({"billId":bill,"billVersion":version}))
+    };
+    let wait = async || -> Value {
+        f.admin.query_one(&format!(
+            "SELECT jsonb_build_array(timeout_at, observations, not_before, recheck_at) FROM {}.completion_waits",
+            f.namespace), &[]).await.unwrap().get(0)
+    };
+    let before = wait().await;
+    let first = checkout(&origin, 1)
+        .header(
+            "traceparent",
+            "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), 200);
+    assert_eq!(first.headers()["cache-control"], "no-store");
+    assert_eq!(checkout(&origin, 1).send().await.unwrap().status(), 200);
+    assert_eq!(wait().await, before);
+    assert_eq!(checkout(&origin, 2).send().await.unwrap().status(), 404);
+    for (mode, expected) in [
+        ("recovery", 409),
+        ("revoked", 403),
+        ("disabled", 404),
+        ("changed", 404),
+    ] {
+        let mut restricted = state.clone();
+        let mut config = runtime.as_ref().clone();
+        if mode == "recovery" {
+            restricted.recovery_only = true;
+        } else if mode == "revoked" {
+            config
+                .deployment
+                .as_mut()
+                .unwrap()
+                .workflows
+                .values_mut()
+                .next()
+                .unwrap()
+                .starting_profiles
+                .clear();
+            restricted.authenticator = Arc::new(
+                deployment::config(&config)
+                    .unwrap()
+                    .authenticator(&config.secret_providers, config.development.as_ref())
+                    .await
+                    .unwrap(),
+            );
+        } else {
+            let registry_coordinator::runtime::ConnectionConfig::Payments(payment) =
+                config.connections.get_mut("licence-fees").unwrap()
+            else {
+                unreachable!()
+            };
+            payment.checkout_base_url =
+                (mode == "changed").then(|| "http://127.0.0.1:8098".parse().unwrap());
+        }
+        restricted.runtime = Arc::new(config);
+        let (base, task) = serve_fixture(restricted).await;
+        assert_eq!(
+            checkout(&base, 1).send().await.unwrap().status().as_u16(),
+            expected,
+            "{mode}"
+        );
+        task.abort();
+    }
+    for change in [
+        "UPDATE ns.control SET restore_hold=true WHERE id",
+        "UPDATE ns.control SET restore_hold=false WHERE id; UPDATE ns.runs SET cancel_requested=true",
+        "UPDATE ns.runs SET cancel_requested=false; UPDATE ns.completion_waits SET started_at=now()-interval '2 hours',timeout_at=now()-interval '1 hour'",
+    ] {
+        f.admin.batch_execute(&change.replace("ns.", &format!("{}.", f.namespace))).await.unwrap();
+        assert_eq!(checkout(&origin, 1).send().await.unwrap().status(), 404, "{change}");
+    }
+    assert_eq!(
+        *payments.reads.lock().unwrap(),
+        [Some("0123456789abcdef0123456789abcdef".to_owned()), None]
+    );
+    server.abort();
+    f.stop().await;
+}
+
+#[tokio::test]
 async fn ordinary_start_refuses_raw_party_headers_before_workflow_authorization() {
     for configured in [false, true] {
         let mut f = TwoFlowFixture::start().await;
