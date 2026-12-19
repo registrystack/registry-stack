@@ -3132,17 +3132,16 @@ fn relabelled(source: &Value) -> Value {
     successor
 }
 
-/// Stand in for an application refusal: the submission is blocked
-/// `application-refused`.
-async fn block_application(fixture: &client_http::ClientFixture, id: Uuid) {
+/// Stand in for an application refusal: the submission is blocked `reason`.
+async fn block_application(fixture: &client_http::ClientFixture, id: Uuid, reason: &str) {
     assert_eq!(
         fixture
             .database
             .admin
             .execute(
                 "UPDATE registry_internal.registry_proposal_state
-                    SET blocked_reason='application-refused' WHERE proposal_id=$1",
-                &[&id],
+                    SET blocked_reason=$2 WHERE proposal_id=$1",
+                &[&id, &reason],
             )
             .await
             .unwrap(),
@@ -3151,17 +3150,17 @@ async fn block_application(fixture: &client_http::ClientFixture, id: Uuid) {
 }
 
 /// Stand in for an Apply the target refused: the submission is blocked
-/// `application-refused` and its application job is blocked with that code.
-async fn refuse_application(fixture: &client_http::ClientFixture, id: Uuid) {
-    block_application(fixture, id).await;
+/// `reason` and its application job is blocked with that code.
+async fn refuse_application(fixture: &client_http::ClientFixture, id: Uuid, reason: &str) {
+    block_application(fixture, id, reason).await;
     let admin = &fixture.database.admin;
     assert_eq!(
         admin
             .execute(
                 "UPDATE registry_internal.registry_proposal_application_jobs
-                    SET state='blocked',last_error_code='application-refused'
+                    SET state='blocked',last_error_code=$2
                   WHERE proposal_id=$1",
-                &[&id],
+                &[&id, &reason],
             )
             .await
             .unwrap(),
@@ -3592,43 +3591,66 @@ async fn commands_from_before_the_activation_recover_and_replay_after_it() {
 
 /// An application-blocked submission with an accepted Review, on an Action
 /// the successor leaves unchanged against the verified archive although its
-/// stored revision string moves: activation changes nothing for it.
+/// stored revision string moves: activation changes nothing for it, also when
+/// the Record its frozen Patch targets has moved.
 #[tokio::test]
 async fn an_unchanged_action_keeps_an_application_blocked_submission_as_it_was() {
-    let authority = Authority::start(false, true).await;
-    let (fixture, source, published) = earlier_release_fixture(&authority).await;
-    let id = submitted(&fixture, "unchanged-application-block").await;
-    approve(&fixture, &authority).await;
-    refuse_application(&fixture, id).await;
-    let before = proposal_trace(&fixture, id).await;
-    assert_eq!(before["blocked"], "application-refused");
-    assert_eq!(before["reviews"], json!([["accepted", false]]));
-    assert_eq!(before["jobs"], json!(["blocked"]));
+    for (reason, moved) in [("application-refused", false), ("application-rebase", true)] {
+        let authority = Authority::start(false, true).await;
+        let (fixture, source, published) = earlier_release_fixture(&authority).await;
+        let id = submitted(&fixture, "unchanged-application-block").await;
+        approve(&fixture, &authority).await;
+        if moved {
+            let table = &fixture.registry.entities()["target"].physical_table;
+            assert_eq!(
+                fixture
+                    .database
+                    .admin
+                    .execute(
+                        &format!(
+                            "UPDATE registry_data.\"{table}\" SET record_revision=record_revision+1
+                          WHERE record_id IN (SELECT target_record_id
+                            FROM registry_internal.registry_proposal_targets WHERE proposal_id=$1)"
+                        ),
+                        &[&id],
+                    )
+                    .await
+                    .unwrap(),
+                1
+            );
+        }
+        refuse_application(&fixture, id, reason).await;
+        let before = proposal_trace(&fixture, id).await;
+        assert_eq!(before["blocked"], reason);
+        assert_eq!(before["reviews"], json!([["accepted", false]]));
+        assert_eq!(before["jobs"], json!(["blocked"]));
 
-    let (package, identity) = proposal_activation::activate_successor_over_verified_predecessor(
-        &fixture,
-        &fixture.registry,
-        &fixture.identity,
-        &published.predecessor(),
-        &relabelled(&source),
-    )
-    .await;
-    assert_eq!(
-        proposal_trace(&fixture, id).await,
-        before,
-        "the block, the accepted Review, the job and the revision stay as they were"
-    );
-    assert_eq!(carry_rows(&fixture, id, &identity.activation_id).await, 1);
-    revise_carried(
-        &fixture,
-        package.registry(),
-        &identity,
-        &authority,
-        id,
-        "unchanged-application-block-revise",
-    )
-    .await;
-    fixture.finish().await;
+        let (package, identity) =
+            proposal_activation::activate_successor_over_verified_predecessor(
+                &fixture,
+                &fixture.registry,
+                &fixture.identity,
+                &published.predecessor(),
+                &relabelled(&source),
+            )
+            .await;
+        assert_eq!(
+            proposal_trace(&fixture, id).await,
+            before,
+            "{reason}: the block, the accepted Review, the job and the revision stay as they were"
+        );
+        assert_eq!(carry_rows(&fixture, id, &identity.activation_id).await, 1);
+        revise_carried(
+            &fixture,
+            package.registry(),
+            &identity,
+            &authority,
+            id,
+            "unchanged-application-block-revise",
+        )
+        .await;
+        fixture.finish().await;
+    }
 }
 
 /// A submission carried at one activation, then refused at application, keeps
@@ -3648,7 +3670,7 @@ async fn a_role_change_keeps_a_carried_submission_refused_at_application() {
     )
     .await;
     assert_eq!(carry_rows(&fixture, id, &identity.activation_id).await, 1);
-    refuse_application(&fixture, id).await;
+    refuse_application(&fixture, id, "application-refused").await;
     let before = proposal_trace(&fixture, id).await;
     assert_eq!(before["blocked"], "application-refused");
     assert_eq!(before["reviews"], json!([["accepted", false]]));
@@ -3680,7 +3702,7 @@ async fn a_changed_action_replaces_an_application_block_with_a_package_change() 
     let id = submitted(&fixture, "changed-application-block").await;
     // The authority accepted the Review; it has reported no result yet.
     send(&fixture, &authority).await;
-    block_application(&fixture, id).await;
+    block_application(&fixture, id, "application-refused").await;
     let before = proposal_trace(&fixture, id).await;
     assert_eq!(before["reviews"], json!([["accepted", false]]));
     let mut changed = source.clone();
