@@ -274,7 +274,7 @@ pub(crate) fn append_statistics_openapi(
                         read_parameters(RangeParameters::Optional, false, false, false, false),
                         dataset,
                     ),
-                    success_document_response(),
+                    computed_document_response(),
                     None,
                 ),
             );
@@ -290,7 +290,7 @@ pub(crate) fn append_statistics_openapi(
                 .as_ref()
                 .map(|exact| exact.readers.clone())
                 .unwrap_or_default();
-            let mut responses = success_document_response();
+            let mut responses = computed_document_response();
             // An exact read of a period that has not ended is refused.
             responses["422"] = problem_response();
             insert_operation(
@@ -424,7 +424,7 @@ pub(crate) fn append_statistics_openapi(
                     &publisher,
                     &admission_publisher,
                     publish_parameters(false),
-                    json!({"201": json_response("StatisticalReleaseHeader", true), "400":problem_response(), "401":bearer_refusal_response(), "403":forbidden_response(), "404":problem_response(), "409":problem_response(), "410":problem_response(), "415":problem_response(), "422":problem_response(), "500":problem_response(), "503":problem_response(), "504":problem_response()}),
+                    json!({"201": json_response("StatisticalReleaseHeader", true), "400":problem_response(), "401":bearer_refusal_response(), "403":forbidden_response(), "404":problem_response(), "409":problem_response(), "410":problem_response(), "415":problem_response(), "422":problem_response(), "500":problem_response(), "503":computation_unavailable_response(), "504":problem_response()}),
                     Some("StatisticalReleaseRequest"),
                 ),
             );
@@ -439,7 +439,7 @@ pub(crate) fn append_statistics_openapi(
                     &publisher,
                     &admission_publisher,
                     dry_run_parameters(),
-                    json!({"200": json_response("StatisticalReleaseDryRun", true), "400":problem_response(), "401":bearer_refusal_response(), "403":forbidden_response(), "404":problem_response(), "409":problem_response(), "415":problem_response(), "422":problem_response(), "500":problem_response(), "503":problem_response(), "504":problem_response()}),
+                    json!({"200": json_response("StatisticalReleaseDryRun", true), "400":problem_response(), "401":bearer_refusal_response(), "403":forbidden_response(), "404":problem_response(), "409":problem_response(), "415":problem_response(), "422":problem_response(), "500":problem_response(), "503":computation_unavailable_response(), "504":problem_response()}),
                     Some("StatisticalReleaseRequest"),
                 ),
             );
@@ -788,6 +788,13 @@ fn dry_run_parameters() -> Vec<Value> {
     ]
 }
 
+/// [`success_document_response`] for a document computed on request.
+fn computed_document_response() -> Value {
+    let mut responses = success_document_response();
+    responses["503"] = computation_unavailable_response();
+    responses
+}
+
 fn success_document_response() -> Value {
     json!({
         "200": {
@@ -848,6 +855,17 @@ fn json_response(schema: &str, digest: bool) -> Value {
 fn bearer_refusal_response() -> Value {
     let mut response = problem_response();
     response["headers"]["WWW-Authenticate"] = crate::artifacts::bearer_challenge_header();
+    response
+}
+
+/// [`problem_response`] for the 503 of an operation that computes: it carries
+/// `Retry-After` when the engine already runs as many computations as it admits.
+fn computation_unavailable_response() -> Value {
+    let mut response = problem_response();
+    response["headers"]["Retry-After"] = json!({
+        "description":"Present when the engine is at its limit of concurrent statistics computations.",
+        "schema":{"type":"integer","minimum":1}
+    });
     response
 }
 

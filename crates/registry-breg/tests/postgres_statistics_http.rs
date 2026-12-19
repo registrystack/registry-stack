@@ -8595,3 +8595,226 @@ async fn table_not_published_404_metadata_disclosure_cell_cap_and_denied_access(
     cap_db.assert_every_audit_request_answered_once();
     cap_db.cleanup().await;
 }
+
+/// Half the pool computes statistics at once. The next computation answers
+/// 503 at once while a stored release still reads, and the permits return
+/// when the computations end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_busy_engine_refuses_the_next_computation_and_still_reads_releases() {
+    let database = TestDatabase::create(4).await;
+    let (migration, migration_task) = database.connect_migration().await;
+    let compiled = Arc::new(compiled_registry());
+    install_compiled_schema(&migration, &compiled, &database.runtime_role)
+        .await
+        .expect("compiled schema installs");
+    let identity = initialize_compiled_registry_state_for_test(
+        &migration,
+        &database.runtime_role,
+        &compiled,
+        RegistryStateTestIdentity {
+            package_id: PACKAGE_ID,
+            database_id: DATABASE_ID,
+            label: "package-statistics-busy-1",
+        },
+    )
+    .await
+    .expect("runtime identity initializes");
+    migration_task.abort();
+    let pool = database.runtime_config.build_pool().expect("pool builds");
+    let lock_key = RegistryLockKey::derive(PACKAGE_ID).expect("lock key derives");
+    let today = Utc::now().date_naive();
+    let prior_date = today
+        .with_day(1)
+        .unwrap()
+        .checked_sub_days(Days::new(1))
+        .unwrap();
+    let prior = month_code(prior_date);
+    seed_records(&pool, lock_key, &identity, &compiled, today, prior_date).await;
+    let audit = database.audit(
+        AuditProfile::production_from_secret_bytes(vec![0x7d; 32].into())
+            .expect("audit profile is keyed"),
+    );
+    // The lock wait outlasts the test, so the blocked computations hold their
+    // permits until the blocker releases them.
+    let statistics = PostgresStatisticsService::new(
+        pool.clone(),
+        compiled.clone(),
+        identity.clone(),
+        lock_key,
+        Duration::from_secs(30),
+        audit.clone(),
+    );
+    let table = format!(
+        "registry_data.{}",
+        quote_identifier(&compiled.entities()["record"].physical_table)
+    );
+    let app = statistics_router_over(pool, compiled, identity, lock_key, audit, statistics);
+    let first = publish(
+        &app,
+        &prior,
+        "busy-first",
+        "final",
+        claims("publisher", false),
+    )
+    .await;
+    assert_eq!(first.status(), StatusCode::CREATED);
+
+    let (mut blocker, blocker_task) = database.connect_migration().await;
+    let blocker_transaction = blocker.transaction().await.expect("blocker begins");
+    blocker_transaction
+        .batch_execute(&format!("LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"))
+        .await
+        .expect("the computations are deterministically blocked");
+    let live_uri = format!(
+        "/v1/statistics/records-by-category:live?accessProfile=analyst-wide&from={prior}&to={prior}"
+    );
+    let deadline = || Some(tokio::time::Instant::now() + Duration::from_secs(25));
+    let computing = (0..2)
+        .map(|_| {
+            let app = app.clone();
+            let uri = live_uri.clone();
+            let deadline = deadline();
+            tokio::spawn(async move {
+                send_with_deadline(
+                    &app,
+                    Method::GET,
+                    &uri,
+                    Some(claims("analyst-wide", false)),
+                    &[],
+                    Vec::new(),
+                    deadline,
+                )
+                .await
+            })
+        })
+        .collect::<Vec<_>>();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let waiting: i64 = database
+                .admin
+                .query_one(
+                    "SELECT count(*) FROM pg_catalog.pg_locks
+                      WHERE NOT granted AND relation = $1::text::regclass",
+                    &[&table],
+                )
+                .await
+                .expect("lock waits read")
+                .get(0);
+            if waiting == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("two computations hold the limit of a pool of four");
+
+    let dry_run_uri = format!(
+        "/v1/statistics/records-by-category/releases/{prior}/versions:dry-run?accessProfile=publisher"
+    );
+    let publish_uri = format!(
+        "/v1/statistics/records-by-category/releases/{prior}/versions?accessProfile=publisher"
+    );
+    let json_body = ("content-type", "application/json");
+    let key = ("idempotency-key", "busy-second");
+    for (method, uri, profile, headers, body, operation) in [
+        (
+            Method::GET,
+            &live_uri,
+            "analyst-wide",
+            Vec::new(),
+            Vec::new(),
+            "read-live",
+        ),
+        (
+            Method::POST,
+            &dry_run_uri,
+            "publisher",
+            vec![json_body],
+            br#"{"status":"final"}"#.to_vec(),
+            "dry-run-release",
+        ),
+        (
+            Method::POST,
+            &publish_uri,
+            "publisher",
+            vec![json_body, key],
+            br#"{"status":"final"}"#.to_vec(),
+            "publish-release",
+        ),
+    ] {
+        let busy = send_with_deadline(
+            &app,
+            method,
+            uri,
+            Some(claims(profile, false)),
+            &headers,
+            body,
+            deadline(),
+        )
+        .await;
+        assert_eq!(
+            busy.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{operation}"
+        );
+        assert_eq!(busy.headers()["retry-after"], "1", "{operation}");
+        assert_eq!(body_json(busy).await["code"], "source.unavailable");
+        let records = database.audit_records();
+        let terminal = records.last().unwrap();
+        assert_eq!(terminal["phase"], "terminal");
+        assert_eq!(terminal["outcome"], "refused");
+        assert_eq!(
+            terminal["operationId"],
+            format!("statistics.records-by-category.{operation}")
+        );
+    }
+    for uri in [
+        format!("/v1/statistics/records-by-category/releases/{prior}?accessProfile=reader"),
+        "/v1/statistics/records-by-category/releases?accessProfile=reader".to_owned(),
+    ] {
+        get_json(&app, &uri, claims("reader", false)).await;
+    }
+
+    blocker_transaction
+        .rollback()
+        .await
+        .expect("blocker releases");
+    blocker_task.abort();
+    for computation in computing {
+        assert_eq!(computation.await.unwrap().status(), StatusCode::OK);
+    }
+    let openapi = openapi_for(&app, "publisher", false).await;
+    for (path, method, computes) in [
+        ("releases/{period}/versions", "post", true),
+        ("releases/{period}/versions:dry-run", "post", true),
+        ("releases/{period}", "get", false),
+        (
+            "releases/{period}/versions/{version}/withdrawal",
+            "post",
+            false,
+        ),
+    ] {
+        let path = format!("/v1/statistics/records-by-category/{path}");
+        let refusal = &openapi["paths"][&path][method]["responses"]["503"];
+        assert!(refusal.is_object(), "{path}");
+        assert_eq!(
+            refusal["headers"].get("Retry-After").is_some(),
+            computes,
+            "{path}"
+        );
+    }
+    // The refused publication spent no idempotency key and the permits are
+    // free again.
+    let retried = publish(
+        &app,
+        &prior,
+        "busy-second",
+        "final",
+        claims("publisher", false),
+    )
+    .await;
+    assert_eq!(retried.status(), StatusCode::CREATED);
+    database.assert_every_audit_request_answered_once();
+    database.cleanup().await;
+}

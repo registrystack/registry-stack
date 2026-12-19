@@ -30,6 +30,12 @@
   above it, because an activation that times out stays in maintenance until
   the apply is retried. Fixes #3423.
 - Added: `bregctl check` reports an advisory finding (`breg.statistical-dataset.dimension-mutable-stored-field`) when a released statistical dataset uses a stored dimension field that can be overwritten on a mutable Record type, warning that a late publication or correction uses today's value instead of the value on the reference date.
+- Changed: at most half of `database.pool.maximumConnections` (at least one)
+  statistics computations run at once, so live reads, exact reads, publications
+  and dry runs cannot take the connections record reads need. A computation over
+  the limit answers `503 source.unavailable` with `Retry-After: 1` at once.
+  Stored releases and release lists are not limited. Refs #3359.
+
 - Changed: `breg.statistical-dataset.cells-exceeded` now states the cell-count
   arithmetic (measures, up to the five largest dimensions with their code, `_U`,
   and absent-table counts, the product, and the 10,000-cell limit), explains
