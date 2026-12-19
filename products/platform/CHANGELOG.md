@@ -160,6 +160,35 @@
   `FOR UPDATE` with a 500 ms lock wait, so a commit still in flight is waited
   for instead of journaled refused; a wait past the bound is unfinished
   (#1604).
+- BREAKING: Every TLS connection a runtime, CLI or client binding makes or accepts now
+  offers the hybrid post-quantum key exchange `X25519MLKEM768` first and falls
+  back to a classical group for a peer without it. rustls runs on `aws-lc-rs`
+  for the whole workspace, installed once through
+  `registry_platform_crypto::tls::install_default_provider()`. Operators:
+  - Regenerate the Session gateway (`registry-session gateway envoy`): the
+    generated listener now sets `ecdh_curves: [X25519MLKEM768, X25519, P-256]`,
+    and `--verify-assembled` refuses an assembly generated before this change.
+    Envoy offers only classical groups without that setting.
+  - An ingress you run in front of Registry Stack needs the group for browser
+    traffic to use it (Traefik on Go 1.24 or later offers it by default).
+  - PostgreSQL 17 negotiates a classical group. PostgreSQL 18 with
+    `ssl_groups` and an OpenSSL that has the group can negotiate the hybrid one.
+  - FIPS builds (the Adapter job's RabbitMQ host) offer `X25519MLKEM768`,
+    P-256 and P-384, not X25519.
+  - TLS clients now also accept server certificates signed with ECDSA P-521,
+    ECDSA with SHA-512, and ML-DSA. Trust roots, hostname checks and mTLS are
+    unchanged, and `registry-platform-x509` document chains keep their previous
+    algorithm list.
+  - The `rstack` launcher keeps a classical key exchange for its release
+    downloads, which are checked against their digests.
+  Integrators embedding the Rust client crates: a process that installed a
+  different rustls provider before our clients run now gets
+  `TlsProviderConflict` instead of a silent mix of providers. SFTP sources offer
+  `mlkem768x25519-sha256` first.
+- A key set fetched from an OIDC issuer is read key by key. A key the runtime
+  cannot use, such as an ML-DSA (`AKP`) or X25519 key, is skipped and counted
+  instead of failing the whole set, and a token whose `kid` names it is refused.
+  Key sets an operator writes stay strict.
 - Session call contexts (`Txn-Token`) can be signed with ML-DSA-65 (RFC 9964)
   as an opt-in. ES256 stays the default. Put an `AKP` private JWK with
   `alg: ML-DSA-65` in `callContext.signingKeyRef`, and
