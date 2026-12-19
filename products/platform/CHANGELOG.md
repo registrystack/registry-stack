@@ -160,7 +160,7 @@
   `FOR UPDATE` with a 500 ms lock wait, so a commit still in flight is waited
   for instead of journaled refused; a wait past the bound is unfinished
   (#1604).
-- BREAKING: Every TLS connection a runtime, CLI or client binding makes or accepts now
+- BREAKING: Every TLS connection a runtime, CLI or client binding makes now
   offers the hybrid post-quantum key exchange `X25519MLKEM768` first and falls
   back to a classical group for a peer without it. rustls runs on `aws-lc-rs`
   for the whole workspace, installed once through
@@ -168,7 +168,8 @@
   - Regenerate the Session gateway (`registry-session gateway envoy`): the
     generated listener now sets `ecdh_curves: [X25519MLKEM768, X25519, P-256]`,
     and `--verify-assembled` refuses an assembly generated before this change.
-    Envoy offers only classical groups without that setting.
+    Envoy offers only classical groups without that setting. The listener needs
+    a standard Envoy build that has the group.
   - An ingress you run in front of Registry Stack needs the group for browser
     traffic to use it (Traefik on Go 1.24 or later offers it by default).
   - PostgreSQL 17 negotiates a classical group. PostgreSQL 18 with
