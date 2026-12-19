@@ -1032,23 +1032,27 @@ impl ReviewAuthorityRegistry {
                 return Ok(true);
             }
         }
-        let mut connection = review_connection(pool).await?;
-        let client = &mut **connection;
-        for authority in self
-            .authorities_for_pending(client, &["cancelling"])
-            .await?
-        {
+        let client = review_connection(pool).await?;
+        let cancellations = self
+            .authorities_for_pending(&client, &["cancelling"])
+            .await?;
+        drop(client);
+        for authority in cancellations {
             let token = match authority.token_provider.bearer_token().await {
                 Ok(token) => token,
                 Err(_) => {
                     authority_unavailable = true;
-                    Self::back_off_token_failure(client, &authority.authority, &["cancelling"])
-                        .await?;
+                    Self::back_off_token_failure(
+                        &**review_connection(pool).await?,
+                        &authority.authority,
+                        &["cancelling"],
+                    )
+                    .await?;
                     continue;
                 }
             };
             if run_one_cancellation(
-                client,
+                pool,
                 &authority.authority,
                 &authority.client,
                 &authority.profile,
@@ -1061,6 +1065,8 @@ impl ReviewAuthorityRegistry {
                 return Ok(true);
             }
         }
+        let mut connection = review_connection(pool).await?;
+        let client = &mut **connection;
         let mut unavailable_lookups = 0usize;
         // The feed also carries completions for submissions in every other
         // state, including ones not yet bound or already given up, so it is
@@ -2963,7 +2969,7 @@ async fn package_changed_cancellation(
 }
 
 pub async fn run_one_cancellation(
-    client: &mut tokio_postgres::Client,
+    pool: &RuntimePool,
     authority_id: &str,
     review_client: &ReviewClient,
     profile: &str,
@@ -2971,6 +2977,8 @@ pub async fn run_one_cancellation(
     lease_seconds: i64,
     mutations: &crate::postgres::PostgresRecordMutationService,
 ) -> Result<bool, MutationError> {
+    let client = review_connection(pool).await?;
+    let started = tokio::time::Instant::now();
     let Some(row) = client
         .query_opt(
             "UPDATE registry_internal.registry_proposal_review_submissions
@@ -3003,7 +3011,7 @@ pub async fn run_one_cancellation(
     // so each cause has its own key: a retry that finds another cause asks
     // again under a new key, which the authority answers as already terminal.
     let (key_suffix, reason) =
-        if package_changed_cancellation(client, &entity_id, proposal_id, version).await? {
+        if package_changed_cancellation(&client, &entity_id, proposal_id, version).await? {
             (
                 "cancel-package-changed",
                 PACKAGE_CHANGED_CANCELLATION_REASON,
@@ -3016,15 +3024,17 @@ pub async fn run_one_cancellation(
         subject: accepted.subject.clone(),
         reason: reason.to_owned(),
     };
-    match review_client
+    drop(client);
+    let response = review_client
         .cancel_request(
             ReviewAuth::new(token, profile),
             &accepted,
             &key,
             &cancellation,
         )
-        .await
-    {
+        .await;
+    let mut client = settlement_connection(pool, started, lease_seconds).await?;
+    match response {
         Ok(complete) => {
             let result = match complete.value {
                 registry_review_client::ReviewCancelResponse::Cancelled { result }
