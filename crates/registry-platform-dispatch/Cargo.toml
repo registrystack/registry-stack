@@ -38,6 +38,7 @@ tokio-postgres = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
+registry-platform-testing = { workspace = true, features = ["test-utils"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 
 [[test]]

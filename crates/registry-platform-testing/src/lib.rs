@@ -6,6 +6,9 @@ compile_error!(
     "registry-platform-testing is a test-only crate; enable feature \"test-utils\" from dev-dependencies"
 );
 
+mod commit_proxy;
+pub use commit_proxy::CommitProxy;
+
 mod diagnostic_capture;
 pub use diagnostic_capture::{
     assert_resource_audience_and_token_type_rules, malformed_access_token_fixtures,
