@@ -230,7 +230,8 @@ impl PostgresRecordMutationService {
 
     /// Carry a review result recorded in `transaction` into the Proposal
     /// lifecycle: a rejection ends the Proposal and a changes-requested
-    /// result records `review-returned`, each with its lifecycle event.
+    /// result records `review-returned`, each with its lifecycle event. A
+    /// refused review request records `review-request-refused` the same way.
     pub(crate) async fn record_review_change(
         &self,
         transaction: &tokio_postgres::Transaction<'_>,

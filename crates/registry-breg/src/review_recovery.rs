@@ -703,11 +703,13 @@ impl ReviewRecoveryOperatorService {
                 // Retry the original request and key while preserving any concrete
                 // acceptance. A different acceptance cannot replace it even
                 // when the original selector delegated policy selection.
-                // Only the delivery budgets and recovery window restart.
+                // Only the delivery budgets and recovery window restart. The
+                // authority may already hold the request, so the row is
+                // uncertain: pending with no attempt always means never sent.
                 transaction
                     .execute(
                         "UPDATE registry_internal.registry_proposal_review_submissions
-                            SET state='pending',attempt_count=0,
+                            SET state='uncertain',attempt_count=0,
                                 result_poll_attempts=0,lease_until=NULL,last_error_code=NULL,
                                 next_attempt_at=transaction_timestamp(),
                                 next_result_poll_at=transaction_timestamp(),
@@ -723,7 +725,7 @@ impl ReviewRecoveryOperatorService {
                     )
                     .await
                     .map_err(|_| ReviewRecoveryError::Unavailable)?;
-                ("pending", None)
+                ("uncertain", None)
             }
             Operation::Close => {
                 transaction

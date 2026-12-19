@@ -3346,7 +3346,8 @@
         "applied",
         "rejected",
         "review-returned",
-        "blocked"
+        "blocked",
+        "review-request-refused"
       ],
       "type": "string"
     },

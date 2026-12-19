@@ -831,6 +831,7 @@ pub enum ProposalEventTransition {
     Rejected,
     ReviewReturned,
     Blocked,
+    ReviewRequestRefused,
 }
 
 impl ProposalEventTransition {
@@ -851,6 +852,7 @@ impl ProposalEventTransition {
             Self::Rejected => "rejected",
             Self::ReviewReturned => "review-returned",
             Self::Blocked => "blocked",
+            Self::ReviewRequestRefused => "review-request-refused",
         }
     }
 }

@@ -514,11 +514,14 @@ fn validate_recovery_actor(
 }
 
 impl MutationTransaction {
-    /// Carry a review result or newly opened ask for one submission into the
+    /// Carry a review result, newly opened ask or refused review request for
+    /// one submission into the
     /// Proposal lifecycle, in the transaction that recorded it. A rejection
     /// of the current submission ends the Proposal in `rejected`; a
     /// changes-requested result leaves it submitted and revisable and records
     /// `review-returned`. A new open ask bumps the revision and records `asked`.
+    /// A refused review request bumps the revision and records
+    /// `review-request-refused` under the system: no review opened to decide.
     /// A mirrored ask state change or first-mirrored terminal ask bumps the
     /// revision without a lifecycle event.
     /// Any other result, or an observation for a submission that
@@ -540,6 +543,7 @@ impl MutationTransaction {
             "asked" => "asked",
             "rejected" => "rejected",
             "changes-requested" => "review-returned",
+            "review-request-refused" => "review-request-refused",
             _ => return Ok(()),
         };
         let action = proposal_action(registry, action_id)?;
@@ -550,7 +554,10 @@ impl MutationTransaction {
             return Ok(());
         }
         let mut workflow = proposal_store::load(tx, action_id, proposal_id, false).await?;
-        if matches!(transition, "rejected" | "asked" | "ask-state-changed") {
+        if matches!(
+            transition,
+            "rejected" | "asked" | "ask-state-changed" | "review-request-refused"
+        ) {
             let previous = i64::try_from(workflow.workflow_revision().get())
                 .map_err(|_| MutationError::Unavailable)?;
             // A review authority is no token caller: it is named under the
@@ -563,6 +570,8 @@ impl MutationTransaction {
                 workflow.record_ask_change(transition_context(&actor)?)
             } else if transition == "asked" {
                 workflow.record_ask(transition_context(&actor)?)
+            } else if transition == "review-request-refused" {
+                workflow.record_review_request_refused(transition_context(&actor)?)
             } else {
                 workflow.reject(transition_context(&actor)?)
             }
@@ -597,7 +606,11 @@ impl MutationTransaction {
                     .current_proposal()
                     .map(|proposal| proposal.effect_digest().as_str()),
                 from_blocked_reason: None,
-                authority_kind: "review",
+                authority_kind: if transition == "review-request-refused" {
+                    "system"
+                } else {
+                    "review"
+                },
                 system_grant_revision: None,
                 turn: current_turn(tx, &document, workflow.current_proposal()).await?,
                 reference: &reference,
@@ -1453,11 +1466,16 @@ impl MutationTransaction {
                 )
                 .await
                 .map_err(target_install_error)?;
+            // Cancel writes no target, so it checks the caller's current row
+            // boundaries without a row lock, which would need a write
+            // privilege on a Record type no Action may write any more. The
+            // Proposal's own row lock serializes it with Apply.
             let lock = lock_targets
                 && !matches!(
                     authority.operation,
                     ProposalAuthorityOperation::Lifecycle(
                         ProposalOperation::Get
+                            | ProposalOperation::Cancel
                             | ProposalOperation::List
                             | ProposalOperation::GetReviewContext
                             | ProposalOperation::GetTaskGrantContext
@@ -1466,16 +1484,11 @@ impl MutationTransaction {
                     )
                 );
             let row = load_proposal_row(tx, entity, *id, lock).await?;
-            // Cancel writes no target, so it checks the caller's current row
-            // boundaries without a row lock, which would need a write
-            // privilege on a Record type no Action may write any more. The
-            // Proposal's own row lock serializes it with Apply.
             require_proposal_target_snapshot(tx, authority, entity, *id, &row.data).await?;
         }
         if document.header.state == "submitted" && !document.header.current_proposal_erased {
             let workflow =
                 proposal_store::load(tx, &document.action_id, document.proposal_id, false).await?;
-                            | ProposalOperation::Cancel
             let frozen = workflow
                 .current_proposal()
                 .ok_or(MutationError::PreconditionFailed)?;

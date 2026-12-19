@@ -64,6 +64,7 @@
                 "answered",
                 "messaged",
                 "blocked",
+                "review-request-refused",
                 "published",
                 "withdrawn"
               ]

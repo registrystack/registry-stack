@@ -172,14 +172,15 @@ fn blocked_refusal(
 }
 
 async fn send(fixture: &client_http::ClientFixture, authority: &Authority) {
-    let client = fixture.pool.get_for_test().await.unwrap();
+    let mut client = fixture.pool.get_for_test().await.unwrap();
     assert!(run_one_submission(
-        &**client,
+        &mut client,
         AUTHORITY,
         &authority.client,
         "producer",
         &BearerToken::new(OUTGOING_TOKEN).unwrap(),
-        30
+        30,
+        &fixture.mutations,
     )
     .await
     .unwrap());
@@ -491,14 +492,15 @@ async fn activation_cancels_unsent_review_before_worker_delivery() {
     let (fixture, source) = automatic_fixture(&authority).await;
     let id = submitted(&fixture, "activation-pending-canary").await;
     let _ = activate(&fixture, &source).await;
-    let client = fixture.pool.get_for_test().await.unwrap();
+    let mut client = fixture.pool.get_for_test().await.unwrap();
     let ran = run_one_submission(
-        &**client,
+        &mut client,
         AUTHORITY,
         &authority.client,
         "producer",
         &BearerToken::new(OUTGOING_TOKEN).unwrap(),
         30,
+        &fixture.mutations,
     )
     .await
     .unwrap();
@@ -1580,7 +1582,10 @@ async fn upgrade_fences_failed_reviews_that_can_be_resubmitted() {
     check_review_initiator_upgrade(&fixture.pool, fixture.registry.registry_id())
         .await
         .unwrap();
-    assert_eq!(operator.resubmit(scope(id)).await.unwrap().state, "pending");
+    assert_eq!(
+        operator.resubmit(scope(id)).await.unwrap().state,
+        "uncertain"
+    );
     let after: Value = snapshot().await.get(0);
     assert_eq!(after["create_request"], current);
     assert_eq!(after["accepted_binding"], accepted);
@@ -1866,7 +1871,10 @@ async fn previous_accepted_review_cancellation(withdraw_by_owner: bool) {
         "result-unknown-to-authority"
     );
     let operator = recovery(&fixture, &fixture.registry, &fixture.identity);
-    assert_eq!(operator.resubmit(scope(id)).await.unwrap().state, "pending");
+    assert_eq!(
+        operator.resubmit(scope(id)).await.unwrap().state,
+        "uncertain"
+    );
     authority.state.refuse_create.store(true, Ordering::SeqCst);
     send(&fixture, &authority).await;
     let refused = job(&fixture, id).await;
@@ -2213,15 +2221,17 @@ async fn activation_fences_inflight_submission_and_recovers_only_to_cancel() {
     let submit = || {
         let pool = fixture.pool.clone();
         let review = authority.client.clone();
+        let mutations = fixture.mutations.clone();
         tokio::spawn(async move {
-            let client = pool.get_for_test().await.unwrap();
+            let mut client = pool.get_for_test().await.unwrap();
             run_one_submission(
-                &**client,
+                &mut client,
                 AUTHORITY,
                 &review,
                 "producer",
                 &BearerToken::new(OUTGOING_TOKEN).unwrap(),
                 30,
+                &mutations,
             )
             .await
         })

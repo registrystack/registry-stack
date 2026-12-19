@@ -285,6 +285,17 @@ impl ProposalWorkflow {
         Ok(transition)
     }
 
+    /// Record that the review request ended refused, without changing the
+    /// submission.
+    pub fn record_review_request_refused(
+        self,
+        context: TrustedTransitionContext,
+    ) -> Result<WorkflowTransition, WorkflowError> {
+        let mut transition = self.record_addition(context)?;
+        transition.effect = TransitionEffect::ReviewRequestRefused;
+        Ok(transition)
+    }
+
     /// Record the applicant's answer without changing the submission.
     pub fn record_answer(
         self,
@@ -1864,6 +1875,7 @@ pub enum TransitionEffect {
     Added,
     Asked,
     AskChanged,
+    ReviewRequestRefused,
     Answered,
     Messaged,
     RetryScheduled,
@@ -2499,6 +2511,7 @@ impl fmt::Debug for TransitionEffect {
             Self::Added => formatter.write_str("Added"),
             Self::Asked => formatter.write_str("Asked"),
             Self::AskChanged => formatter.write_str("AskChanged"),
+            Self::ReviewRequestRefused => formatter.write_str("ReviewRequestRefused"),
             Self::Answered => formatter.write_str("Answered"),
             Self::Messaged => formatter.write_str("Messaged"),
             Self::RetryScheduled => formatter.write_str("RetryScheduled"),

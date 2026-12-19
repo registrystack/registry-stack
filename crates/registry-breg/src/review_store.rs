@@ -1044,6 +1044,7 @@ impl ReviewAuthorityRegistry {
                 &authority.profile,
                 &token,
                 authority.lease_seconds,
+                mutations,
             )
             .await?
             {
@@ -2614,15 +2615,82 @@ pub async fn claim_submission(
     .transpose()
 }
 
+/// End a claimed submission whose review request was refused for good, and
+/// carry the refusal into the Proposal lifecycle in the same transaction. A
+/// withdrawn submission no longer waits on the request, so it records none.
+/// Returns false when the claim was lost.
+async fn refuse_submission(
+    client: &mut tokio_postgres::Client,
+    job: &ClaimedReviewSubmission,
+    code: &str,
+    refusal_code: Option<&str>,
+    mutations: &crate::postgres::PostgresRecordMutationService,
+) -> Result<bool, MutationError> {
+    let transaction = client
+        .transaction()
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
+    // Lock the lifecycle row before the review submission, as mutations and
+    // result reconciliation do.
+    transaction
+        .query_opt(
+            "SELECT 1 FROM registry_internal.registry_proposal_state
+              WHERE action_id=$1 AND proposal_id=$2 FOR UPDATE",
+            &[&job.action_id, &job.proposal_id],
+        )
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
+    let Some(refused) = transaction
+        .query_opt(
+            "UPDATE registry_internal.registry_proposal_review_submissions
+                SET state='failed',lease_until=NULL,last_error_code=$5,
+                    refusal_code=$6,updated_at=transaction_timestamp()
+              WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3
+                AND state='submitting' AND lease_until=$4
+              RETURNING withdrawn",
+            &[
+                &job.action_id,
+                &job.proposal_id,
+                &job.submission_version,
+                &job.lease_until,
+                &code,
+                &refusal_code,
+            ],
+        )
+        .await
+        .map_err(|_| MutationError::Unavailable)?
+    else {
+        return Ok(false);
+    };
+    if !refused.get::<_, bool>(0) {
+        mutations
+            .record_review_change(
+                &transaction,
+                &job.authority,
+                &job.action_id,
+                job.proposal_id,
+                job.submission_version,
+                "review-request-refused",
+            )
+            .await?;
+    }
+    transaction
+        .commit()
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
+    Ok(true)
+}
+
 pub async fn run_one_submission(
-    client: &impl GenericClient,
+    client: &mut tokio_postgres::Client,
     authority: &str,
     review_client: &ReviewClient,
     profile: &str,
     token: &BearerToken,
     lease_seconds: i64,
+    mutations: &crate::postgres::PostgresRecordMutationService,
 ) -> Result<bool, MutationError> {
-    let Some(mut job) = claim_submission(client, authority, lease_seconds).await? else {
+    let Some(mut job) = claim_submission(&*client, authority, lease_seconds).await? else {
         return Ok(false);
     };
     job.request
@@ -2733,22 +2801,7 @@ pub async fn run_one_submission(
                 None
             };
             if let Some(code) = refusal {
-                client
-                    .execute(
-                        "UPDATE registry_internal.registry_proposal_review_submissions
-                        SET state='failed',lease_until=NULL,last_error_code=$5
-                      WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3
-                        AND state='submitting' AND lease_until=$4",
-                        &[
-                            &job.action_id,
-                            &job.proposal_id,
-                            &job.submission_version,
-                            &job.lease_until,
-                            &code,
-                        ],
-                    )
-                    .await
-                    .map_err(|_| MutationError::Unavailable)?;
+                refuse_submission(client, &job, code, None, mutations).await?;
                 return Ok(true);
             }
             let accepted =
@@ -2788,15 +2841,9 @@ pub async fn run_one_submission(
         Err(ReviewClientError::ProducerIdentityMismatch {
             expected, actual, ..
         }) => {
-            let updated = client.execute(
-                "UPDATE registry_internal.registry_proposal_review_submissions
-                    SET state='failed',lease_until=NULL,last_error_code='producer-identity-mismatch',
-                        updated_at=transaction_timestamp()
-                  WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3
-                    AND state='submitting' AND lease_until=$4",
-                &[&job.action_id, &job.proposal_id, &job.submission_version, &job.lease_until],
-            ).await.map_err(|_| MutationError::Unavailable)?;
-            if updated == 1 {
+            if refuse_submission(client, &job, "producer-identity-mismatch", None, mutations)
+                .await?
+            {
                 tracing::warn!(
                     configured_producer_id = %expected,
                     provider_producer_id = %actual,
@@ -2805,24 +2852,15 @@ pub async fn run_one_submission(
             }
         }
         Err(error) if terminal_submission_error(&error) => {
-            let updated = client
-                .execute(
-                    "UPDATE registry_internal.registry_proposal_review_submissions
-                        SET state='failed',lease_until=NULL,last_error_code='remote-refused',
-                            refusal_code=$5,updated_at=transaction_timestamp()
-                      WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3
-                        AND state='submitting' AND lease_until=$4",
-                    &[
-                        &job.action_id,
-                        &job.proposal_id,
-                        &job.submission_version,
-                        &job.lease_until,
-                        &public_refusal_code(&error),
-                    ],
-                )
-                .await
-                .map_err(|_| MutationError::Unavailable)?;
-            if updated == 1 {
+            if refuse_submission(
+                client,
+                &job,
+                "remote-refused",
+                public_refusal_code(&error),
+                mutations,
+            )
+            .await?
+            {
                 let (status, problem_code) = match &error {
                     ReviewClientError::Problem { status, problem } => {
                         (Some(*status), Some(problem.code.as_str()))

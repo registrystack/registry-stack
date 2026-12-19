@@ -400,7 +400,9 @@ not blocked, still a draft, already ended or absent is refused with
 Using the same arguments as `retry-application`: `bregctl review-recovery resubmit` resends the
 retained review request under its original idempotency key (for unknown results, exhausted polls,
 expired recovery, or after an operator close), and `bregctl review-recovery close` ends an
-unanswered wait as `operator-closed`. Neither runs on withdrawn, settled, or erased Proposals.
+unanswered wait as `operator-closed`. Neither runs on withdrawn, settled, or erased Proposals, nor
+on a request the authority refused. `resubmit` reports the state `uncertain`, because the authority
+may already hold the request.
 Re-fetch the Proposal afterwards and keep its `submissionVersion`.
 
 {/* Evidence: crates/registry-bregctl/src/lib.rs; crates/registry-breg/src/review_recovery.rs. */}
