@@ -58,26 +58,38 @@ test('the built publisher reads releases through its service pass and delivers a
   for (const [method, , accessProfile, authorization] of breg.calls) {
     assert.deepEqual([method, accessProfile, authorization], ['GET', profile, credential])
   }
-  assert.deepEqual([...new Set(breg.calls.map(([, path]) => path))].sort(), [
-    '/v1/statistics/births/releases', '/v1/statistics/births/releases/2026-03', '/v1/statistics/births/releases/2026-03/versions/1',
-  ])
-
-  // BReg still lists and serves releases of the previous definition by
-  // digest. Without it, the list is empty and both document reads give 404.
+  // The mapped definition is inactive before its replacement has any
+  // releases. That alone never removes the delivered March figures.
   breg.publish('2026-02', 1)
   breg.changeDefinition()
+  const changed = await call()
+  assert.equal(changed.status, 422)
+  assert.deepEqual(changed.body, { status: 'attention', code: 'definition-drift', periods: [
+    { period: '2026-02', version: 1, outcome: 'delivered' },
+  ] })
+  assert.equal(dhis2.current(key('2026-03', 'north', 'female')), '10')
+  assert.equal(dhis2.current(key('2026-02', 'north', 'female')), '10')
+
+  // A new release under the replacement definition does not displace
+  // the pinned reads. Only the withdrawn version is removed.
+  breg.publish('2026-03', 2, { cells: { 'north,female': 30 } })
   breg.withdraw('2026-03', 1)
   const withdrawn = await call()
-  assert.deepEqual(withdrawn.body, { status: 'complete', periods: [
+  assert.equal(withdrawn.status, 422)
+  assert.deepEqual(withdrawn.body, { status: 'attention', code: 'definition-drift', periods: [
     { period: '2026-03', version: 1, outcome: 'withdrawn' },
-    { period: '2026-02', version: 1, outcome: 'delivered' },
   ] })
   assert.equal(dhis2.current(key('2026-03', 'north', 'female')), undefined)
   assert.ok([...dhis2.values].every(([key, row]) => !key.includes('|202603|') || row.deleted))
   assert.equal(dhis2.current(key('2026-02', 'north', 'female')), '10')
   breg.withdraw('2026-02', 1)
-  assert.deepEqual((await call()).body, { status: 'complete', periods: [{ period: '2026-02', version: 1, outcome: 'withdrawn' }] })
+  assert.deepEqual((await call()).body, { status: 'attention', code: 'definition-drift',
+    periods: [{ period: '2026-02', version: 1, outcome: 'withdrawn' }] })
   assert.equal([...dhis2.values.values()].filter(stored => !stored.deleted).length, 0)
+  assert.deepEqual([...new Set(breg.calls.map(([, path]) => path))].sort(), [
+    '/v1/statistics/births/releases', '/v1/statistics/births/releases/2026-02', '/v1/statistics/births/releases/2026-02/versions/1',
+    '/v1/statistics/births/releases/2026-03', '/v1/statistics/births/releases/2026-03/versions/1', '/v1/statistics/births/releases:definitions',
+  ])
   assert.doesNotMatch(JSON.stringify(logs), /synthetic-token/u)
 })
 
@@ -157,6 +169,10 @@ test('signed prompts only wake reconciliation, including after a missed or stale
   breg.withdraw(period, 2)
   assert.equal((await notify(withdrawal)).status, 204)
   assert.equal((await notify(first)).status, 204)
+  assert.equal(dhis2.current(cell), undefined)
+  breg.changeDefinition()
+  breg.publish(period, 3)
+  assert.equal((await notify(first)).status, 503)
   assert.equal(dhis2.current(cell), undefined)
   assert.ok(breg.calls.every(([, path, grant]) => path.startsWith('/v1/statistics/births/releases') && grant === profile))
   assert.ok(!JSON.stringify(logs).includes(first.body))

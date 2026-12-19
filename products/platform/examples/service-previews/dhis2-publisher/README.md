@@ -63,7 +63,7 @@ Each call is one bounded run. The run:
    organisation unit and data element belongs to the data set, and that the
    effective category combination holds each mapped combination. Each mapped
    data element must store zero, sum values, and hold integers.
-3. Pins the mapped `definitionDigest` on all release reads, even after a
+3. Pins the mapped `definitionDigest` on header and version reads, even after a
    definition change. Rechecks each previously delivered version. A
    confirmed withdrawal (`410 statistical-dataset.version-withdrawn`)
    removes the values it owns.
@@ -100,7 +100,10 @@ The answer and the logs name periods, versions and fixed codes, never values.
 `200` with `complete` or `more` is a finished run. `422` with `attention`
 means a period, or the whole run, needs the owner. The `code` says why, for
 example `ownership-uncertain`, `import-refused` (with DHIS2 error codes),
-`definition-drift` or `release-state-uncertain`.
+`definition-drift` or `release-state-uncertain`. After processing the pinned
+releases, the function reports `definition-drift` if BReg marks the pinned
+definition inactive or another one active. BReg lists up to 100 definitions
+with stored releases, so a change can go unseen if neither appears.
 
 ## Wake the same function on a signed release event
 

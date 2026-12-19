@@ -44,6 +44,7 @@ const sexes = ['female', 'male']
  * totals independently; a withheld detail cell adds nothing here.
  */
 export function releaseDocument(period, version, {
+  digest = definitionDigest,
   cells = {}, dimensions, tables, extraCells = [], unknown, contributor = { type: 'each-record' },
 } = {}) {
   const rows = unknown ? [...districts, '_U'] : districts
@@ -85,7 +86,7 @@ export function releaseDocument(period, version, {
     format: 'id.registrystack.org/formats/breg/statistics/v2',
     dataset: {
       id: 'births', unitType: 'birth', measures: [{ id: 'count', type: 'count' }], periodKind: 'flow', granularity: 'month',
-      population: 'district ne null', definitionDigest,
+      population: 'district ne null', definitionDigest: digest,
     },
     periods: [{ code: period, start: period + '-01', end, referenceDate, ended: true }],
     dimensions: dimensions ?? [
@@ -117,11 +118,22 @@ export function releaseDocument(period, version, {
 export function releaseHeader(period, version, { withdrawn = false, status = 'final', ...options } = {}) {
   return {
     dataset: 'births', period, version, status, snapshot: null, computedAt: timestamp,
-    packageDigest: digestOf('package ' + period + ' ' + version), definitionDigest,
+    packageDigest: digestOf('package ' + period + ' ' + version), definitionDigest: options.digest ?? definitionDigest,
     ...withdrawn
       ? { withdrawal: { withdrawnAt: timestamp, reason: 'computation-error' } }
       : { contentDigest: digestOf(canonicalJson(releaseDocument(period, version, options))) },
   }
+}
+
+// BReg only lists definitions that have stored releases, including withdrawn ones.
+export function releaseDefinitions(releases, active = definitionDigest) {
+  const entries = [...releases.values()].filter(entry => !entry.lost)
+  const groups = Map.groupBy(entries, entry => entry.header.definitionDigest)
+  return [...groups].map(([digest, versions]) => {
+    const periods = versions.map(entry => entry.header.period).sort()
+    return { definitionDigest: digest, active: digest === active, firstPeriod: periods[0], lastPeriod: periods.at(-1),
+      releases: versions.length, withdrawn: versions.filter(entry => entry.withdrawn).length }
+  }).sort((a, b) => Number(b.active) - Number(a.active))
 }
 
 function refusal(status, code) {
@@ -208,6 +220,11 @@ export function bregDouble() {
       return { items: structuredClone(items.items), nextCursor: items.nextCursor }
     },
     async call(operation, values) {
+      if (operation === 'statistics.births.list-release-definitions') {
+        calls.push([operation])
+        if (unavailable) throw refusal(503, 'service.unavailable')
+        return { data: { definitions: releaseDefinitions(releases) }, headers: new Headers() }
+      }
       const { period, version } = values.path
       if (operation === 'statistics.births.read-latest-release') {
         calls.push([operation, period, values.query?.status ?? null])
