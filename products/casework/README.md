@@ -195,7 +195,8 @@ mutation independently.
 ## Observe review and delivery status
 
 Use a separate human access profile for people responsible for all queues and
-producers in one deployment. Omit the profile to keep these reads disabled.
+producers in one deployment. Omit both operator and recovery profiles to keep
+these reads disabled.
 For example, add the following entry under the project's existing `accessProfiles`
 when its human profiles use `sub`.
 
@@ -226,6 +227,29 @@ completion for deliveries. The default limit is `inbox.defaultPageSize`
 (25 unless configured). Choose `limit` from 1 to 100. Pass `nextCursor` as
 `cursor` with the same filters to continue in ascending UUID order. Each page
 reflects current state. An absent or expired detail returns 404.
+
+## Redeliver a failed completion
+
+Leave `operator` read-only. If someone needs to queue a failed completion
+again, give that person a separate human profile with `actsAs: recovery`,
+the same principal claim and its own scope such as `casework:recover`.
+This grants the same deployment-wide reads plus one action. The policy
+pin and client upgrade steps above apply to this profile too.
+
+1. Check that the producer can handle a duplicate notification. Read the
+   exact delivery with the recovery profile. Proceed only if it includes
+   `redeliveryGeneration`.
+2. Send `POST /v1/operator/completion-deliveries/{eventId}/redeliver` with
+   that number in quotes in `If-Match`, a fresh `Idempotency-Key` and a
+   JSON body such as `{"reasonCode":"receiver-recovered"}`. The other
+   accepted reasons are `response-lost` and `incident`.
+3. A 204 confirms queuing. Read the event again to check delivery. If the
+   response was lost, repeat only the identical request with the same key.
+   If the generation changed, check the new state and consult the producer
+   before deciding whether to act again.
+
+Casework restarts the existing worker's attempt budget with the same event,
+destination and expiry. The review stays closed.
 
 ## Distinct approvals and source versions
 

@@ -226,6 +226,8 @@ pub(crate) fn delegated_read_request_record(
 pub(crate) enum AuditOutcome {
     /// A read completed and released its result after terminal audit.
     Succeeded,
+    /// A retained wake was queued again. The receiver has not acknowledged it.
+    Queued,
     /// It returned the result retained for an earlier request it repeats,
     /// such as one under the same idempotency key.
     Replayed,
@@ -241,6 +243,7 @@ impl AuditOutcome {
     fn as_str(self) -> &'static str {
         match self {
             Self::Succeeded => "succeeded",
+            Self::Queued => "queued",
             Self::Replayed => "replayed",
             Self::Unchanged => "unchanged",
             Self::Refused => "refused",
@@ -709,6 +712,8 @@ fn published_audit_record(
         "planKind",
         "roleMode",
         "operatorReferenceHash",
+        "redeliveryReasonCode",
+        "redeliveryGeneration",
         "schemaVersionsApplied",
         "readerPolicyId",
     ] {

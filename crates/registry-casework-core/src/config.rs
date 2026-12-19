@@ -1283,7 +1283,7 @@ impl CaseworkProject {
                     keyed("accessProfiles", &self.access_profiles[index].id)
                 ),
                 "the combined scopes of other profiles could select this profile",
-                "Require a scope absent from other profiles at the same or a lower role. Keep operator grants separate from every other profile in both directions.",
+                "Require a scope absent from other profiles at the same or a lower role. Give each operator and recovery profile its own separate scope.",
             );
         }
         let defaults: Vec<&AccessProfile> = self
@@ -2018,7 +2018,7 @@ fn project_integrity_diagnostics(decoded: &mut Decoded<CaseworkProject>) -> Vec<
 /// a profile, including authority retained under an earlier review policy. A
 /// higher-role credential may still explicitly carry the scopes required by a
 /// lower role. A profile that requires no scope is reported as such and not
-/// here. Operator authority is independent of this hierarchy. Require
+/// here. Operator and recovery authority are independent of this hierarchy. Require
 /// separation in both directions, including from administrators.
 fn profiles_without_a_separate_scope(profiles: &[AccessProfile]) -> Vec<usize> {
     fn role_rank(role: CaseworkActsAs) -> u8 {
@@ -2027,7 +2027,7 @@ fn profiles_without_a_separate_scope(profiles: &[AccessProfile]) -> Vec<usize> {
             CaseworkActsAs::Staff => 1,
             CaseworkActsAs::Supervisor => 2,
             CaseworkActsAs::Administrator => 3,
-            CaseworkActsAs::Operator => 4,
+            CaseworkActsAs::Operator | CaseworkActsAs::Recovery => 4,
         }
     }
     profiles
@@ -2040,8 +2040,10 @@ fn profiles_without_a_separate_scope(profiles: &[AccessProfile]) -> Vec<usize> {
                 .enumerate()
                 .filter(|(index, profile)| {
                     index != target_index
-                        && (profile.acts_as == CaseworkActsAs::Operator
-                            || role_rank(profile.acts_as) <= target_rank)
+                        && (matches!(
+                            profile.acts_as,
+                            CaseworkActsAs::Operator | CaseworkActsAs::Recovery
+                        ) || role_rank(profile.acts_as) <= target_rank)
                 })
                 .flat_map(|(_, profile)| profile.required_scopes.iter())
                 .collect();
@@ -2077,6 +2079,16 @@ fn operator_authority_is_independent_of_all_existing_roles() {
         profile(Staff, &["staff"]),
         profile(Administrator, &["admin"]),
         profile(Operator, &["observe"]),
+    ];
+    assert!(profiles_without_a_separate_scope(&profiles).is_empty());
+    let profiles = [
+        profile(Operator, &["observe"]),
+        profile(Recovery, &["observe"]),
+    ];
+    assert_eq!(profiles_without_a_separate_scope(&profiles), vec![0, 1]);
+    let profiles = [
+        profile(Operator, &["observe"]),
+        profile(Recovery, &["recover"]),
     ];
     assert!(profiles_without_a_separate_scope(&profiles).is_empty());
 }

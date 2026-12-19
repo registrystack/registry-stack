@@ -562,11 +562,15 @@ class CompletionDeliveryQuery(ReviewPageQuery, total=False):
     requestId: Uuid
     state: CompletionDeliveryState
     minAgeSeconds: SafeInteger
+CompletionRedeliveryReason: TypeAlias = Literal["receiver-recovered", "response-lost", "incident"]
+class CompletionRedeliveryRequest(TypedDict):
+    reasonCode: CompletionRedeliveryReason
 class CompletionDelivery(TypedDict):
     eventId: Uuid
     requestId: Uuid
     state: CompletionDeliveryState
     attempts: SafeInteger
+    redeliveryGeneration: NotRequired[int]
     lastFailureClass: NotRequired[CompletionFailureClass]
     completedAt: str
     updatedAt: str
@@ -961,6 +965,7 @@ class CaseworkClient:
     def operator_review_request(self, token: str, profile: str | None, request_id: Uuid) -> Complete[OperatorReviewRequest]: ...
     def completion_deliveries(self, token: str, profile: str | None = None, query: CompletionDeliveryQuery | None = None) -> Complete[CompletionDeliveryPage]: ...
     def completion_delivery(self, token: str, profile: str | None, event_id: Uuid) -> Complete[CompletionDelivery]: ...
+    def redeliver_completion(self, token: str, profile: str | None, event_id: Uuid, generation: int, idempotency_key: str, request: CompletionRedeliveryRequest) -> Complete[None]: ...
     def review_policies(self, token: str, profile: str | None = None) -> Complete[list[ReviewPolicyClosure]]: ...
     def review_policy(self, token: str, profile: str | None, policy_id: str) -> Complete[ReviewPolicyClosure]: ...
     def next_review_task(self, token: str, profile: str | None = None, query: ReviewStaffingQuery | None = None, source_profile: str | None = None, source_credential: HumanSourceCredential | None = None) -> Complete[ReviewTask | None]: ...

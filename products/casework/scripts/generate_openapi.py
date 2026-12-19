@@ -51,6 +51,7 @@ ENDPOINTS = [
     Endpoint("GET","/v1/operator/review-requests/{request_id}","getOperatorReviewRequest","OperatorReviewRequest"),
     Endpoint("GET","/v1/operator/completion-deliveries","listCompletionDeliveries","CompletionDeliveryPage",query="operator-deliveries"),
     Endpoint("GET","/v1/operator/completion-deliveries/{event_id}","getCompletionDelivery","CompletionDelivery"),
+    Endpoint("POST","/v1/operator/completion-deliveries/{event_id}/redeliver","redeliverCompletion",body="CompletionRedeliveryRequest",revision="positive",idempotency=True),
     Endpoint("GET","/v1/review-policies","listReviewPolicies","ReviewPolicyClosureList"),
     Endpoint("GET","/v1/review-policies/{policy_id}","getReviewPolicy","ReviewPolicyClosure"),
     Endpoint("POST","/v1/review-requests","createOrRecoverReviewRequest","ReviewRequestAccepted","ReviewCreateRequest",idempotency=True,review=True),
@@ -357,6 +358,12 @@ def document(contract: dict, wire: dict) -> dict:
             operation["requestBody"]={"required":True,"content":{"application/json":{"schema":ref(endpoint.body)}}}
         if endpoint.response and endpoint.response not in schemas:raise ValueError(f"missing Rust success DTO {endpoint.response}")
         if endpoint.idempotency:operation["description"]="Recovery repeats the exact request and caller-supplied idempotency key. Clients do not retry mutations implicitly."
+        if endpoint.operation_id == "redeliverCompletion":
+            operation["description"] = (
+                "Use a separate human recovery profile and the quoted redeliveryGeneration from the exact delivery read. "
+                "A 204 confirms that Casework accepted the request to queue the original wake. "
+                "It does not confirm delivery or producer action. " + operation["description"]
+            )
         if endpoint.body in ("ReviewCreateRequest","ReviewTaskDecisionRequest","TaskApprovalRequest"):
             headers=responses.get("400",{}).get("headers",{})
             prefix="Registry-Review" if endpoint.review else "Registry-Casework"

@@ -18,8 +18,8 @@ export interface CaseworkClientConfig {
    * How many times an idempotency-keyed mutation whose outcome is unknown is
    * resent, identically and under the same key, before its error is
    * returned: a whole number from 0 to 2, default 2; 0 sends it once. Reads,
-   * unkeyed operations, and review request create and cancel are never
-   * resent. Any other value is a `configuration` error.
+   * unkeyed operations, completion redelivery, and review request creation and
+   * cancellation are never resent. Any other value is a `configuration` error.
    */
   maximumMutationRetries?: SafeInteger
 }
@@ -306,11 +306,14 @@ export interface CompletionDeliveryQuery extends ReviewPageQuery {
   state?: CompletionDeliveryState
   minAgeSeconds?: SafeInteger
 }
+export type CompletionRedeliveryReason = 'receiver-recovered' | 'response-lost' | 'incident'
+export interface CompletionRedeliveryRequest { reasonCode: CompletionRedeliveryReason }
 export interface CompletionDelivery {
   eventId: Uuid
   requestId: Uuid
   state: CompletionDeliveryState
   attempts: SafeInteger
+  redeliveryGeneration?: SafeInteger
   lastFailureClass?: CompletionFailureClass
   completedAt: string
   updatedAt: string
@@ -509,6 +512,7 @@ export class CaseworkClient {
   operatorReviewRequest(token: string, profile: string | null | undefined, requestId: Uuid): Promise<CaseworkOutcome<OperatorReviewRequest>>
   completionDeliveries(token: string, profile?: string | null, query?: CompletionDeliveryQuery | null): Promise<CaseworkOutcome<CompletionDeliveryPage>>
   completionDelivery(token: string, profile: string | null | undefined, eventId: Uuid): Promise<CaseworkOutcome<CompletionDelivery>>
+  redeliverCompletion(token: string, profile: string | null | undefined, eventId: Uuid, generation: SafeInteger, idempotencyKey: string, request: CompletionRedeliveryRequest): Promise<CaseworkOutcome<null>>
   reviewPolicies(token: string, profile?: string | null): Promise<CaseworkOutcome<ReadonlyArray<ReviewPolicyClosure>>>
   reviewPolicy(token: string, profile: string | null | undefined, policyId: string): Promise<CaseworkOutcome<ReviewPolicyClosure>>
   nextReviewTask(token: string, profile?: string | null, query?: ReviewStaffingQuery | null, sourceProfile?: string | null, sourceCredential?: HumanSourceCredential | null): Promise<CaseworkOutcome<ReviewTask | null>>

@@ -56,6 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     input!(
         ReviewCreateRequest,
         ReviewCancelRequest,
+        CompletionRedeliveryRequest,
         ReviewTaskDecisionRequest,
         ReviewTaskAskRequest,
         ReviewAskAnswer,

@@ -99,12 +99,16 @@ fn every_human_profile_kind_must_share_the_claim_of_the_others() {
         "supervisor",
         "administrator",
         "operator",
+        "recovery",
         "initiator",
         "requester",
     ] {
         let mut value = project_value();
         value["accessProfiles"]["operator"] = json!({
             "actsAs":"operator","principalClaim":"principal","requiredScopes":["casework:observe"]
+        });
+        value["accessProfiles"]["recovery"] = json!({
+            "actsAs":"recovery","principalClaim":"principal","requiredScopes":["casework:recover"]
         });
         value["accessProfiles"][odd]["principalClaim"] = json!("sub");
         let refused = refusals(&value);
