@@ -119,6 +119,7 @@ fn two_seam_peers_negotiate_the_hybrid_group() {
     assert_eq!(server, NamedGroup::X25519MLKEM768);
 }
 
+// Assumes rustls `fips` is off (`registry-adapter-job/job-rabbitmq` in the same build turns it on).
 #[test]
 fn a_classical_only_server_still_completes_the_handshake() {
     let identity = identity();
