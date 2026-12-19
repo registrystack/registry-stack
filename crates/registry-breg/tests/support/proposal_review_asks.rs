@@ -675,7 +675,7 @@ async fn ask_feed_allows_record_reads_while_fetching_a_page() {
 }
 
 #[tokio::test]
-async fn ask_feed_reads_all_bindings_before_fetching_the_questions() {
+async fn ask_feed_releases_the_connection_for_each_question() {
     let authority = Authority::start(false, true).await;
     let fixture = single_connection_fixture(&authority).await;
     let id = submitted(&fixture, "ask-page").await;
@@ -688,13 +688,19 @@ async fn ask_feed_reads_all_bindings_before_fetching_the_questions() {
     let gate = &authority.state.gates[1];
     gate.reached().await;
     read_raw(&fixture, "/v1/records/targets?accessProfile=clerk").await;
-    // The second question needs no checkout between the two authority calls.
+    // Each question gets a fresh binding check before its remote read.
     let held = fixture.pool.get_for_test().await.unwrap();
     authority.state.asks.lock().unwrap().pause_read = true;
     gate.release.notify_one();
-    gate.reached().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fixture.pool.status().waiting == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the second binding check needs a connection");
     drop(held);
-    gate.release.notify_one();
+    read_during_call(&fixture, gate).await;
     assert!(worker.await.unwrap().unwrap());
     assert_eq!(authority.state.asks.lock().unwrap().reads, [first, second]);
     let row = fixture
@@ -708,6 +714,72 @@ async fn ask_feed_reads_all_bindings_before_fetching_the_questions() {
         .await
         .unwrap();
     assert_eq!(row.get::<_, Uuid>(0), last);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn ask_feed_observes_an_acceptance_committed_during_the_previous_question() {
+    let authority = Authority::start(false, true).await;
+    let fixture = single_connection_fixture(&authority).await;
+    let first = submitted(&fixture, "first").await;
+    let binding = retained_binding(&fixture, first).await;
+    accept(&fixture, first, &binding).await;
+    let (a, _) = announce(&authority, &binding);
+    let second = submitted(&fixture, "second").await;
+    let binding = retained_binding(&fixture, second).await;
+    let (b, last) = announce(&authority, &binding);
+    let admin = &fixture.database.admin;
+    admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_review_submissions
+            SET state='uncertain', next_attempt_at=clock_timestamp()+interval '1 hour'
+          WHERE proposal_id=$1",
+            &[&second],
+        )
+        .await
+        .unwrap();
+    {
+        let mut asks = authority.state.asks.lock().unwrap();
+        asks.pause_feed = true;
+        asks.pause_read = true;
+    }
+    let task = run_worker(&fixture, &authority);
+    authority.state.gates[0].reached().await;
+    admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_review_submissions
+            SET recovery_deadline=clock_timestamp()+interval '1 second' WHERE proposal_id=$1",
+            &[&second],
+        )
+        .await
+        .unwrap();
+    authority.state.gates[0].release.notify_one();
+    authority.state.gates[1].reached().await;
+    accept(&fixture, second, &binding).await;
+    // The binding arrived while the first question was in flight. By the
+    // time that read ends it is too late to park the second announcement.
+    admin
+        .execute(
+            "SELECT pg_sleep(extract(epoch FROM recovery_deadline-clock_timestamp())::float8)
+           FROM registry_internal.registry_proposal_review_submissions WHERE proposal_id=$1",
+            &[&second],
+        )
+        .await
+        .unwrap();
+    authority.state.gates[1].release.notify_one();
+    assert!(task.await.unwrap().unwrap());
+    assert_eq!(authority.state.asks.lock().unwrap().reads, [a, b]);
+    let row = admin
+        .query_one(
+            "SELECT cursor, (SELECT count(*) FROM registry_internal.registry_proposal_review_asks
+                          WHERE proposal_id=$1 AND ask_id=$2 AND state='open')
+           FROM registry_internal.registry_proposal_review_ask_feed_checkpoints WHERE authority=$3",
+            &[&second, &b, &AUTHORITY],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, Uuid>(0), last);
+    assert_eq!(row.get::<_, i64>(1), 1);
     fixture.finish().await;
 }
 
