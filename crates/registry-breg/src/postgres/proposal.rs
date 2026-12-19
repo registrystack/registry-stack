@@ -407,8 +407,10 @@ impl PostgresRecordMutationService {
                 None => match crate::mutation::ApplicationRefusal::for_error(&error) {
                     Some(refusal) => (false, refusal.storage_code()),
                     None => {
-                        // Left unblocked: the operator sees it repeat by its
-                        // class, which carries no request or record value.
+                        // The job is blocked `application-refused` and the
+                        // Proposal stores no blocked reason. The operator sees
+                        // the error by its class, which carries no request or
+                        // record value.
                         tracing::warn!(
                             target: "registry_breg::proposal_application",
                             error_class = mutation_error_class(&error),
