@@ -39,6 +39,10 @@ spec:
                   umask 077
                   mkdir -p /work/client-key/private
                   cp /staging/client-key/private.jwk /work/client-key/private/private.jwk
+                  {{- if $reconcile.caBundleKey }}
+                  cp /staging/client-key/ca.pem /work/client-key/private/ca.pem
+                  chmod 0400 /work/client-key/private/ca.pem
+                  {{- end }}
                   chmod 0700 /work/client-key/private
                   chmod 0400 /work/client-key/private/private.jwk
               securityContext:
@@ -126,6 +130,11 @@ spec:
                 - {{ $reconcile.requirement | quote }}
                 - --output
                 - {{ printf "%s/extract.jsonl" $extract | quote }}
+              {{- if $reconcile.caBundleKey }}
+              env:
+                - name: SSL_CERT_FILE
+                  value: /run/secrets/status-extract/ca.pem
+              {{- end }}
               securityContext:
                 {{- include "registry-stack.containerSecurityContext" . | nindent 16 }}
               resources:
@@ -186,6 +195,10 @@ spec:
                 items:
                   - key: private.jwk
                     path: private.jwk
+                  {{- with $reconcile.caBundleKey }}
+                  - key: {{ . | quote }}
+                    path: ca.pem
+                  {{- end }}
             - name: client-key-private
               emptyDir:
                 medium: Memory

@@ -1507,6 +1507,8 @@ pub enum StatusExtractPlanError {
     EncryptedField(String),
     #[error("the selector fields are not exactly one declared unique key of the Record type")]
     NotAUniqueKey,
+    #[error("the selector field {0} is optional, and every field of an extract's key must be required, so no record is written without a key")]
+    OptionalSelectorField(String),
 }
 
 /// The compiled facts one status reconciliation extract reads: the whole
@@ -1673,6 +1675,11 @@ impl StatusExtractPlan {
             };
             if field.logical.encryption.is_some() {
                 errors.push(StatusExtractPlanError::EncryptedField(field_id.clone()));
+            }
+            if !field.required && selectors.contains(field_id) {
+                errors.push(StatusExtractPlanError::OptionalSelectorField(
+                    field_id.clone(),
+                ));
             }
             if snapshot.is_some_and(|query| !query.projection_fields.contains(field_id)) {
                 errors.push(StatusExtractPlanError::FieldNotReadable(field_id.clone()));

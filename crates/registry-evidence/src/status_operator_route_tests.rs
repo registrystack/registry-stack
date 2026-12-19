@@ -335,6 +335,72 @@ fn a_replay_answers_the_first_report_and_a_conflicting_replay_is_refused() {
     );
 }
 
+/// A claim answers a repeat for 24 hours. A purge then deletes it, and the
+/// same key and request run as a new request with a report of their own.
+#[test]
+fn a_purged_claim_no_longer_answers_its_request() {
+    let database_url = status_database_url();
+    let url = database_url.clone();
+    with_deployment(&database_url, move |_, runtime, http| async move {
+        let status = issue_one(&http).await;
+        let operator = operator_server(&runtime);
+        let body = change_body(&named(&entry_of(&status).0), "lost-device");
+        let post = async |key: &str| {
+            let response = post_change(&operator, SUSPENSIONS_ROUTE, key, &body).await;
+            assert_eq!(response.status_code(), 200, "{}", response.text());
+            response.json::<Value>()
+        };
+        let client = administrator(&url).await;
+        assert_eq!(post("key-old-1").await["changed"], 1);
+        post("key-old-2").await;
+        post("key-old-3").await;
+        client
+            .batch_execute(
+                "UPDATE evidence_status.operator_requests \
+                 SET created_at = created_at - interval '24 hours 1 second'",
+            )
+            .await
+            .expect("the claims age");
+        post("key-young").await;
+        client
+            .batch_execute(
+                "UPDATE evidence_status.operator_requests \
+                 SET created_at = created_at - interval '23 hours' \
+                 WHERE created_at > statement_timestamp() - interval '1 hour'",
+            )
+            .await
+            .expect("the last claim ages");
+        assert_eq!(
+            post("key-old-1").await["changed"],
+            1,
+            "a claim answers until it is purged"
+        );
+
+        let ledger = runtime.credential_status().expect("the ledger is open");
+        let purged = ledger
+            .ledger()
+            .purge_operator_requests(ledger.reserved(), 2)
+            .await
+            .expect("the claims purge");
+        assert_eq!(purged, 3);
+        let held: i64 = client
+            .query_one(
+                "SELECT count(*) FROM evidence_status.operator_requests",
+                &[],
+            )
+            .await
+            .expect("the claims count")
+            .get(0);
+        assert_eq!(held, 1, "the young claim stays");
+
+        let fresh = post("key-old-1").await;
+        assert_eq!(
+            (&fresh["changed"], &fresh["unchanged"]),
+            (&json!(0), &json!(1))
+        );
+    });
+}
+
 /// Revocation is final: a later suspension or reinstatement is refused with
 /// a stable code and changes nothing.
 #[test]

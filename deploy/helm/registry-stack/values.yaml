@@ -574,6 +574,9 @@ evidence:
       # Secret holding the client's private JWK under the key private.jwk.
       # Only the extract step mounts it.
       privateJwkSecretName: ""
+      # Key in that Secret holding PEM roots for BReg and the token endpoint,
+      # when they use a private CA. Only the extract step receives it.
+      caBundleKey: ""
       extractSizeLimit: 64Mi
       # Egress to BReg and the token endpoint, added to the job's policy
       # beside networkPolicy.dependencyEgress (which reaches the status

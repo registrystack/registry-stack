@@ -1490,11 +1490,19 @@ pub struct StatusRunCounts {
     /// Entries whose source says revoked, which the run suspends and an
     /// operator may confirm.
     pub source_says_revoked: u64,
+    /// Entries whose source says revoked and that were already suspended, so
+    /// the run changed nothing for them.
+    pub already_suspended_source_says_revoked: u64,
     /// Suspended entries whose source says valid, which wait in the pending
     /// list for an operator.
     pub valid_for_suspended: u64,
-    /// Entries whose subject has no record in the extract.
+    /// Entries whose subject has no record in the extract, other than those
+    /// issued after it was published.
     pub absent: u64,
+    /// Entries whose subject has no record in the extract and whose
+    /// credential was issued after it was published, which the run leaves
+    /// as they are.
+    pub issued_after_extract: u64,
     /// Records and entries whose revision was not newer than what the
     /// ledger already reflects.
     pub stale_or_equal: u64,

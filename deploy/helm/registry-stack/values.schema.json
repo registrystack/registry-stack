@@ -1202,6 +1202,7 @@
         "resource": {"type": "string", "pattern": "^$|^[a-z][a-z0-9+.-]*:[^\\s]+$", "maxLength": 2048},
         "scopes": {"type": "array", "items": {"type": "string", "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$", "maxLength": 256}},
         "privateJwkSecretName": {"$ref": "#/definitions/dnsName"},
+        "caBundleKey": {"$ref": "#/definitions/optionalSecretKey"},
         "extractSizeLimit": {"type": "string", "pattern": "^[1-9][0-9]*(Ki|Mi|Gi)$"},
         "bregEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}}
       }

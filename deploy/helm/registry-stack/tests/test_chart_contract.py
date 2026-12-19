@@ -4572,6 +4572,28 @@ class EvidenceStatusReconcileTest(ChartTest):
         self.assertTrue(set(mounts(self.reconcile)) & runtime)
         self.assertFalse(set(mounts(self.reconcile)) & key)
 
+    def test_a_private_ca_reaches_the_extract_step_only(self):
+        for c in init_containers(self.job) + containers(self.job):
+            self.assertNotIn("SSL_CERT_FILE", env(c), c["name"])
+        docs = render(
+            self.SCHEDULE
+            + ["--set-string", "evidence.credentialStatus.reconcile.caBundleKey=private-ca.pem"]
+        )
+        job = cron_job(named(docs, "CronJob", self.NAME))
+        self.assertEqual(
+            volumes(job)["client-key-source"]["secret"]["items"],
+            [{"key": "private.jwk", "path": "private.jwk"}, {"key": "private-ca.pem", "path": "ca.pem"}],
+        )
+        stage = [c for c in init_containers(job) if c["name"] == "stage-client-key"][0]
+        self.assertIn(
+            "cp /staging/client-key/ca.pem /work/client-key/private/ca.pem", stage["args"][0]
+        )
+        extract = [c for c in init_containers(job) if c["name"] == "status-extract"][0]
+        self.assertEqual(env(extract)["SSL_CERT_FILE"], "/run/secrets/status-extract/ca.pem")
+        for c in init_containers(job) + containers(job):
+            if c["name"] != "status-extract":
+                self.assertNotIn("SSL_CERT_FILE", env(c), c["name"])
+
     def test_no_container_takes_an_access_token_file(self):
         for c in init_containers(self.job) + containers(self.job):
             self.assertNotIn("--access-token-file", c.get("command", []) + c.get("args", []))

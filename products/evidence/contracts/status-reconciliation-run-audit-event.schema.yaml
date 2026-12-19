@@ -73,7 +73,7 @@ properties:
   counts:
     type: object
     additionalProperties: false
-    required: [recordsRead, matched, ignored, suspended, sourceSaysRevoked, validForSuspended, absent, staleOrEqual]
+    required: [recordsRead, matched, ignored, suspended, sourceSaysRevoked, alreadySuspendedSourceSaysRevoked, validForSuspended, absent, issuedAfterExtract, staleOrEqual]
     properties:
       recordsRead: {$ref: '#/$defs/count'}
       matched: {$ref: '#/$defs/count'}
@@ -88,8 +88,10 @@ properties:
           unmatched: {$ref: '#/$defs/count'}
       suspended: {$ref: '#/$defs/count'}
       sourceSaysRevoked: {$ref: '#/$defs/count'}
+      alreadySuspendedSourceSaysRevoked: {$ref: '#/$defs/count'}
       validForSuspended: {$ref: '#/$defs/count'}
       absent: {$ref: '#/$defs/count'}
+      issuedAfterExtract: {$ref: '#/$defs/count'}
       staleOrEqual: {$ref: '#/$defs/count'}
 $defs:
   count: {type: integer, minimum: 0, maximum: 18446744073709551615}

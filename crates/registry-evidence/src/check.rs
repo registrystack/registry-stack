@@ -595,7 +595,10 @@ fn push_binding_findings(
                 fault.to_string()
             }
             Some(fault) => fault.fault().cause().to_owned(),
-            None => finding.error.to_string(),
+            None => match &finding.error {
+                BundleError::Refused(report) => report.diagnostics()[0].message.clone(),
+                error => error.to_string(),
+            },
         };
         check.push_runtime(
             layout,

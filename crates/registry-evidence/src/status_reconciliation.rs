@@ -13,9 +13,11 @@
 //! or `revoked` suspends the subject's valid entries, the second reported as
 //! the source saying revoked for an operator to confirm; a record mapped to
 //! `valid` lifts nothing and feeds the pending list; an entry whose subject
-//! has no record is absent and suspended. The extract file is removed when
-//! the run ends, whatever the outcome, and nothing from it is logged,
-//! audited or stored but pseudonyms, statuses, revisions and its digest.
+//! has no record is absent and suspended, unless both its issuance and its
+//! evaluation's source read come after the extract was published, so its
+//! data may be newer than the extract. The extract file is removed when the run ends, whatever the outcome, and
+//! nothing from it is logged, audited or stored but pseudonyms, statuses,
+//! revisions and its digest.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
@@ -389,7 +391,8 @@ pub struct GuardReport {
     pub accepted: Option<u64>,
 }
 
-/// The value-free report of one run.
+/// The report of one run. It holds no value from the extract: entries are
+/// named by list identifier and index.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReconcileReport {
@@ -411,8 +414,17 @@ pub struct ReconcileReport {
     pub ignored: BTreeMap<&'static str, u64>,
     pub suspended: u64,
     pub source_says_revoked: u64,
+    /// The entries, as `<list-id>/<index>`, that were already suspended when
+    /// the run applied a revoked record to them. The run wrote no transition
+    /// for them, so a run decision does not reach them: an operator revokes
+    /// each one by its entry.
+    pub already_suspended_source_says_revoked: Vec<String>,
     pub valid_for_suspended: u64,
     pub absent: u64,
+    /// The live entries no record matched whose credential was issued after
+    /// the extract's `publishedAt`, less the clock-skew allowance. The run
+    /// leaves them as they are.
+    pub issued_after_extract: u64,
     pub stale_or_equal: u64,
     pub guard: GuardReport,
     /// After a guard stop, the flag to rerun with once a person accepts
@@ -440,8 +452,10 @@ impl ReconcileReport {
             ignored: BTreeMap::new(),
             suspended: 0,
             source_says_revoked: 0,
+            already_suspended_source_says_revoked: Vec::new(),
             valid_for_suspended: 0,
             absent: 0,
+            issued_after_extract: 0,
             stale_or_equal: 0,
             guard: GuardReport {
                 maximum_change_percent,
@@ -509,8 +523,12 @@ impl ReconcileReport {
                     .collect(),
                 suspended: self.suspended,
                 source_says_revoked: self.source_says_revoked,
+                already_suspended_source_says_revoked: self
+                    .already_suspended_source_says_revoked
+                    .len() as u64,
                 valid_for_suspended: self.valid_for_suspended,
                 absent: self.absent,
+                issued_after_extract: self.issued_after_extract,
                 stale_or_equal: self.stale_or_equal,
             },
         }
@@ -697,7 +715,17 @@ async fn run(
         })
         .map(|record| record.entries.iter().filter(|index| valid(index)).count() as u64)
         .sum::<u64>();
-    let absent: Vec<usize> = (0..entries.len()).filter(|index| !seen[*index]).collect();
+    // An entry whose source data is newer than the extract may describe a
+    // record the extract could not hold yet, so its absence says nothing. A
+    // credential evaluated from older data, even one issued later, is
+    // absent. A skew too large to subtract leaves no entry absent.
+    let covered_until = published_at.checked_sub_signed(skew);
+    let (issued_after, absent): (Vec<usize>, Vec<usize>) = (0..entries.len())
+        .filter(|index| !seen[*index])
+        .partition(|index| {
+            covered_until.is_none_or(|until| entries[*index].source_data_until() > until)
+        });
+    report.issued_after_extract = issued_after.len() as u64;
     would_suspend += absent.iter().filter(|index| valid(index)).count() as u64;
     let live = entries.len() as u64;
     report.guard.live_entries = live;
@@ -786,6 +814,11 @@ async fn run(
     Ok(())
 }
 
+/// `<list-id>/<index>`, the form `--entry` takes.
+fn entry_text(entry: &KeyedEntry) -> String {
+    format!("{}/{}", entry.entry.list_id(), entry.entry.idx())
+}
+
 /// What every transition of one run carries.
 struct Apply<'a> {
     ledger: &'a StatusLedger,
@@ -856,6 +889,13 @@ impl Apply<'_> {
             TransitionOutcome::StaleRevision | TransitionOutcome::StaleSource => {
                 report.stale_or_equal += 1;
             }
+            TransitionOutcome::Unchanged(EntryStatus::Suspended)
+                if reason == SOURCE_REVOKED_REASON =>
+            {
+                report
+                    .already_suspended_source_says_revoked
+                    .push(entry_text(entry));
+            }
             TransitionOutcome::Unchanged(_) | TransitionOutcome::Refused(_) => {}
         }
         Ok(())
@@ -891,7 +931,8 @@ impl RunDecision {
 /// Apply a person's decision to every entry the run with `digest` suspended
 /// for the decision's reason and that is still in the state the run left
 /// it, one operator change per entry. The entries are found from the
-/// transitions rows the run wrote.
+/// transitions rows the run wrote, so an entry that was already suspended
+/// when the run read revoked is not among them; the run's report lists it.
 #[allow(clippy::too_many_arguments)]
 pub async fn decide_run(
     ledger: &StatusLedger,

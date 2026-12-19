@@ -9984,24 +9984,39 @@ mod credential_status_commands {
         assert!(applied.get("publisherNotified").is_none(), "{applied}");
         assert_eq!(applied["extractRemoved"], true);
 
-        let decision = run(
-            "confirm-revoked-run",
-            &[
-                "--run",
-                &digest,
-                "--operator-reference",
-                OPERATOR,
-                "--case-reference",
-                CASE,
-                "--reason",
-                "source-confirmed",
-            ],
-        );
+        let decision_arguments = [
+            "--run",
+            &digest,
+            "--operator-reference",
+            OPERATOR,
+            "--case-reference",
+            CASE,
+            "--reason",
+            "source-confirmed",
+        ];
+        // The answer says which entries the decision did not reach.
         assert_eq!(
-            decision,
+            run("confirm-revoked-run", &decision_arguments),
             (
                 Some(0),
-                json!({"action": "revoke", "matched": 2, "changed": 2, "unchanged": 0, "refused": {}})
+                json!({
+                    "action": "revoke",
+                    "matched": 2,
+                    "changed": 2,
+                    "unchanged": 0,
+                    "refused": {},
+                    "covers": "the entries this run suspended; entries that were already \
+                               suspended when the run read revoked are listed in the run's \
+                               report under alreadySuspendedSourceSaysRevoked"
+                })
+            )
+        );
+        // The run left no absent entry to reinstate.
+        assert_eq!(
+            run("reinstate-run", &decision_arguments),
+            (
+                Some(1),
+                json!({"action": "reinstate", "matched": 0, "changed": 0, "unchanged": 0, "refused": {}})
             )
         );
 

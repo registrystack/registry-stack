@@ -127,6 +127,9 @@ impl fmt::Debug for StatusListId {
 
 /// One entry of one list. The index is a signed credential claim; it stays
 /// out of logs and diagnostics, which carry list identifiers and counts only.
+/// One report names entries: a reconciliation run lists, as
+/// `<list-id>/<index>`, the entries a person must revoke one by one, because
+/// no run decision reaches them. That report reaches the job's log.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct StatusEntry {
     list_id: StatusListId,
@@ -331,7 +334,9 @@ pub(crate) struct Statements {
     pub(crate) latest_observation_provenance: String,
     pub(crate) latest_observation: String,
     pub(crate) upsert_observation: String,
+    pub(crate) live_key_versions: String,
     pub(crate) purge_observations: String,
+    pub(crate) purge_operator_requests: String,
     pub(crate) set_staleness_clock: String,
     pub(crate) start_staleness_clocks: String,
     pub(crate) stop_staleness_clocks: String,
@@ -461,10 +466,71 @@ impl Statements {
                      captured_at = EXCLUDED.captured_at, \
                      mapping_version = EXCLUDED.mapping_version"
             ),
+            // The (requirement, key version) pairs of live entries, read
+            // once at the start of a purge pass.
+            live_key_versions: format!(
+                "SELECT DISTINCT requirement_id, pseudonym_key_version FROM {s}.allocations \
+                 WHERE status <> 1 AND not_after > statement_timestamp()"
+            ),
+            // One window of a purge pass: the next $2 observations past the
+            // retention ($1 milliseconds) after the cursor ($5, $6), in
+            // primary key order, read without a lock. Only the window's rows
+            // that no live entry needs are locked, and locking re-reads the
+            // capture time, so an observation a hook has just replaced is
+            // never deleted; a row another transaction holds waits for the
+            // next pass. $3 and $4 are the live (requirement, key version)
+            // pairs. The live checks run on the window alone, so a batch
+            // costs one probe a row whatever the table holds. Answers the
+            // window's size, the rows deleted and the window's last key, the
+            // next cursor.
             purge_observations: format!(
-                "DELETE FROM {s}.observations \
-                 WHERE captured_at < statement_timestamp() \
-                       - ($1::bigint::double precision * interval '1 millisecond')"
+                "WITH cutoff AS MATERIALIZED ( \
+                     SELECT statement_timestamp() \
+                            - ($1::bigint::double precision * interval '1 millisecond') AS at), \
+                 scanned AS MATERIALIZED ( \
+                     SELECT o.requirement_id, o.selector_pseudonym, o.pseudonym_key_version \
+                     FROM {s}.observations o \
+                     WHERE (o.requirement_id, o.selector_pseudonym) > ($5::text, $6::bytea) \
+                       AND o.captured_at < (SELECT at FROM cutoff) \
+                     ORDER BY o.requirement_id, o.selector_pseudonym \
+                     LIMIT $2::bigint), \
+                 unneeded AS MATERIALIZED ( \
+                     SELECT w.requirement_id, w.selector_pseudonym FROM scanned w \
+                     WHERE NOT EXISTS ( \
+                           SELECT 1 FROM {s}.allocations a \
+                           WHERE a.requirement_id = w.requirement_id \
+                             AND a.selector_pseudonym = w.selector_pseudonym \
+                             AND a.pseudonym_key_version = w.pseudonym_key_version \
+                             AND a.status <> 1 AND a.not_after > statement_timestamp()) \
+                       AND NOT EXISTS ( \
+                           SELECT 1 FROM unnest($3::text[], $4::integer[]) AS k(requirement_id, key_version) \
+                           WHERE k.requirement_id = w.requirement_id \
+                             AND k.key_version <> w.pseudonym_key_version)), \
+                 expired AS ( \
+                     SELECT o.requirement_id, o.selector_pseudonym FROM unneeded u \
+                     JOIN {s}.observations o ON o.requirement_id = u.requirement_id \
+                                            AND o.selector_pseudonym = u.selector_pseudonym \
+                     WHERE o.captured_at < (SELECT at FROM cutoff) \
+                     FOR UPDATE OF o SKIP LOCKED), \
+                 deleted AS ( \
+                     DELETE FROM {s}.observations o USING expired \
+                     WHERE o.requirement_id = expired.requirement_id \
+                       AND o.selector_pseudonym = expired.selector_pseudonym \
+                     RETURNING 1), \
+                 last AS ( \
+                     SELECT requirement_id, selector_pseudonym FROM scanned \
+                     ORDER BY requirement_id DESC, selector_pseudonym DESC LIMIT 1) \
+                 SELECT (SELECT count(*) FROM scanned), (SELECT count(*) FROM deleted), \
+                        (SELECT requirement_id FROM last), (SELECT selector_pseudonym FROM last)"
+            ),
+            purge_operator_requests: format!(
+                "WITH expired AS ( \
+                     SELECT key_reference FROM {s}.operator_requests \
+                     WHERE created_at < statement_timestamp() \
+                           - ($1::bigint::double precision * interval '1 millisecond') \
+                     LIMIT $2::bigint FOR UPDATE SKIP LOCKED) \
+                 DELETE FROM {s}.operator_requests r USING expired \
+                 WHERE r.key_reference = expired.key_reference"
             ),
             set_staleness_clock: format!(
                 "INSERT INTO {s}.staleness_clock (mapping_block, last_observed_at) \
@@ -515,7 +581,8 @@ impl Statements {
             // no suspension row; its applied revision decides. No observed
             // revision the entry already reflects is newer.
             requirement_live_entries: format!(
-                "SELECT list_id, idx, selector_pseudonym, pseudonym_key_version, status \
+                "SELECT list_id, idx, selector_pseudonym, pseudonym_key_version, status, issued_at, \
+                        source_read_hour \
                  FROM {s}.allocations \
                  WHERE requirement_id = $1 AND status <> 1 \
                    AND not_after > statement_timestamp() \

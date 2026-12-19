@@ -101,6 +101,10 @@ key in the bundle and one block in `runtime.yaml`.
   - `operatorClients`, optional, lists the OAuth clients admitted to the operator routes under
     `/v1/operator/credential-status/`. Each must be declared `human` in the `clientActorKinds` of
     an issuer that admits it. Absent or empty, the routes are not mounted.
+  - `observationRetentionDays`, optional, is how long Evidence keeps what a source reported about
+    a person who holds no live credential: 30 days by default, and never less than the
+    deployment's extracts need
+    ([what the ledger keeps](../../operate/evidence-credential-status/#what-the-ledger-keeps)).
 
   The [runtime schema](https://github.com/registrystack/registry-stack/blob/main/products/evidence/contracts/runtime.schema.yaml)
   gives the optional timing members, their defaults and every bound.

@@ -666,6 +666,8 @@ pub struct TargetCredentialStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staleness_bound_hours: Option<BoundedU32<1, 720>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation_retention_days: Option<BoundedU32<1, 3650>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(max = 16)))]
     pub hook_sources: Option<Vec<TargetStatusHookSource>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

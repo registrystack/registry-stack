@@ -68,7 +68,10 @@ pub use publisher::{
     StatusListPublisher,
 };
 pub use reconciliation::{newer_than, KeyedEntry, ObservedRevision, ReconciliationView};
-pub use retention::{check_observation_retention, retention_floor, RetentionBelowFloor};
+pub use retention::{
+    check_observation_retention, retention_floor, RetentionBelowFloor, OPERATOR_REQUEST_RETENTION,
+    PURGE_BATCH_ROWS,
+};
 pub use schema::{SchemaName, DEFAULT_SCHEMA};
 pub use transition::{transition, EntryStatus, Refusal, Transition, TransitionCause};
 

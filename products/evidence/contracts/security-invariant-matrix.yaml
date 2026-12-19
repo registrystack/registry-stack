@@ -522,11 +522,11 @@ cross_cutting:
     negative_test: sec-status-extract-incomplete-refused
   status_extract_no_values_retained:
     threat: A reconciliation extract's selector values or source status values reach the ledger, the audit, the run report or the logs, or the file outlives the run.
-    enforcement: Each record's selector fields are keyed as soon as the line is read and only the pseudonyms, mapped status and revision of records that match a live entry are kept. The ledger stores pseudonyms, statuses, revisions and the extract digest; the audit and the report carry counts, the digest and the extract identifier. The extract file is removed when the command ends, whatever the outcome, and is never copied.
+    enforcement: Each record's selector fields are keyed as soon as the line is read and only the pseudonyms, mapped status and revision of records that match a live entry are kept. The ledger stores pseudonyms, statuses, revisions and the extract digest; the audit and the report carry counts, the digest and the extract identifier, and the report also names ledger entries an operator must act on by list identifier and index. The extract file is removed when the command ends, whatever the outcome, and is never copied.
     negative_test: sec-status-extract-no-values-retained
   status_extract_stale_revision:
     threat: An old extract undoes a newer hook, or an extract that repeats the revision already applied changes an entry again.
-    enforcement: A record changes an entry only when its revision is strictly newer than the latest observation under the registered mapping version; an older or equal revision records nothing and is counted. No run suspension applies to an entry whose own source read is later than the extract's publishedAt plus the clock-skew allowance, so an extract older than an issuance never suspends it as absent.
+    enforcement: A record changes an entry only when its revision is strictly newer than the latest observation under the registered mapping version; an older or equal revision records nothing and is counted. No run suspension applies to an entry whose own source read is later than the extract's publishedAt plus the clock-skew allowance, and an entry with no record in the extract is not absent when both its issuance and the end of its evaluation's source read hour are later than publishedAt less that allowance, so an extract older than the data behind a credential never suspends it as absent, while a credential issued late from older data still is.
     negative_test: sec-status-extract-stale-revision-ignored
   status_extract_duplicate_entry:
     threat: Two lines of one extract name the same ledger entry with different statuses, and file order decides its status.

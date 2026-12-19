@@ -8,6 +8,8 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use chrono::{DateTime, TimeDelta, Utc};
+
 use super::apply::entry_status_column;
 use super::error::StatusError;
 use super::issuance::validate_requirement_id;
@@ -19,12 +21,28 @@ use super::pseudonym::StatusPseudonym;
 use super::transition::EntryStatus;
 
 /// One live entry of a requirement, with the pseudonym it was allocated
-/// under.
+/// under, the instant its credential was issued and the hour its evaluation
+/// read the source.
 #[derive(Clone, Debug)]
 pub struct KeyedEntry {
     pub entry: StatusEntry,
     pub pseudonym: StatusPseudonym,
     pub status: EntryStatus,
+    pub issued_at: DateTime<Utc>,
+    pub source_read_hour: DateTime<Utc>,
+}
+
+impl KeyedEntry {
+    /// The latest instant the source data behind the credential can
+    /// describe: its evaluation read the source within the stored hour, and
+    /// no later than the issuance. An extract-backed evaluation reads the
+    /// extract's `publishedAt`, which can be much older than the issuance.
+    #[must_use]
+    pub fn source_data_until(&self) -> DateTime<Utc> {
+        self.source_read_hour
+            .checked_add_signed(TimeDelta::hours(1))
+            .map_or(self.issued_at, |end| end.min(self.issued_at))
+    }
 }
 
 /// The latest observation of one subject: its revision, the mapping version
@@ -99,6 +117,8 @@ impl StatusLedger {
                 entry: StatusEntry::new(StatusListId::parse(row.get(0))?, idx),
                 pseudonym: pseudonym_column(row.get(2), row.get(3))?,
                 status: entry_status_column(row.get(4))?,
+                issued_at: row.get(5),
+                source_read_hour: row.get(6),
             });
         }
         for row in client

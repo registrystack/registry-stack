@@ -20,6 +20,7 @@ use registry_platform_crypto::delivery_signature::{self, DeliveryKey, DeliveryKe
 
 use crate::status::{
     AllocationFields, CredentialMembers, EntryStatus, MappingVersion, SourceRead, StatusSubject,
+    PURGE_BATCH_ROWS,
 };
 use crate::status_source_changes::IgnoredChange;
 
@@ -755,6 +756,164 @@ fn a_superseded_mapping_version_applies_no_hook() {
         );
         assert_eq!(entry_status(&runtime, &status).await, EntryStatus::Valid);
     });
+}
+
+/// A purge keeps the observation a live entry still needs. Its revision is
+/// what shows a redelivered older hook to be old, because reinstating an
+/// entry records no source revision on it.
+#[test]
+fn an_older_hook_redelivered_after_a_purge_suspends_no_reinstated_credential() {
+    let database_url = status_database_url();
+    with_deployment(&database_url, |_, runtime, http| async move {
+        let status = issue_one(&http).await;
+        let mut paused = Hook::record(5, "patched", canary_values(json!("paused")));
+        paused.time = hook_time(-3);
+        assert_no_content(&deliver(&http, &paused).await);
+        assert_eq!(
+            entry_status(&runtime, &status).await,
+            EntryStatus::Suspended
+        );
+        let mut active = Hook::record(6, "patched", canary_values(json!("active")));
+        active.time = hook_time(-2);
+        assert_no_content(&deliver(&http, &active).await);
+        transition(&runtime, &entry_of(&status).0, EntryStatus::Valid).await;
+
+        let ledger = runtime.credential_status().expect("the ledger is open");
+        let purged = ledger
+            .ledger()
+            .purge_observations(
+                ledger.reserved(),
+                Duration::from_millis(1),
+                PURGE_BATCH_ROWS,
+            )
+            .await
+            .expect("the observations purge");
+
+        assert_no_content(&deliver(&http, &paused).await);
+        assert_eq!(entry_status(&runtime, &status).await, EntryStatus::Valid);
+        assert_eq!(purged, 0, "the live entry keeps its observation");
+        assert_eq!(ignored(&runtime, IgnoredChange::Stale), 1);
+    });
+}
+
+/// The retention task runs a pass when it starts, which deletes the expired
+/// rows of both tables, and it ends with the server's shutdown.
+#[test]
+fn the_retention_task_purges_at_start_and_stops_on_shutdown() {
+    let database_url = status_database_url();
+    let url = database_url.clone();
+    let logs = with_deployment(&database_url, move |_, runtime, http| async move {
+        // A subject with no credential: only its observation is recorded.
+        let hook = Hook::record(5, "patched", canary_values(json!("paused")));
+        assert_no_content(&deliver(&http, &hook).await);
+        let client = administrator(&url).await;
+        client
+            .batch_execute(
+                "UPDATE evidence_status.observations \
+                 SET captured_at = captured_at - interval '31 days'; \
+                 INSERT INTO evidence_status.operator_requests \
+                 (key_reference, request_reference, answer, created_at) \
+                 VALUES ('key', 'request', '{}', statement_timestamp() - interval '25 hours')",
+            )
+            .await
+            .expect("one expired row in each table");
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn({
+            let runtime = Arc::clone(&runtime);
+            async move {
+                runtime
+                    .run_status_retention(async {
+                        let _ = stopped.await;
+                    })
+                    .await;
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let held: i64 = client
+                .query_one(
+                    "SELECT (SELECT count(*) FROM evidence_status.observations) \
+                     + (SELECT count(*) FROM evidence_status.operator_requests)",
+                    &[],
+                )
+                .await
+                .expect("the tables count")
+                .get(0);
+            if held == 0 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{held} expired rows stay");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        stop.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .expect("the task ends with the shutdown")
+            .unwrap();
+    });
+    let logs = serde_json::to_string(&logs).expect("the logs serialize");
+    assert_no_canary("the logs", &logs, &[]);
+}
+
+/// A pass whose observation purge fails still expires the operator request
+/// claims, and logs the failed purge.
+#[test]
+fn a_failed_observation_purge_does_not_keep_the_claims() {
+    let database_url = status_database_url();
+    let url = database_url.clone();
+    let logs = with_deployment(&database_url, move |_, runtime, _| async move {
+        let client = administrator(&url).await;
+        client
+            .batch_execute(
+                "ALTER TABLE evidence_status.observations RENAME TO observations_unreachable; \
+                 INSERT INTO evidence_status.operator_requests \
+                 (key_reference, request_reference, answer, created_at) \
+                 VALUES ('key', 'request', '{}', statement_timestamp() - interval '25 hours')",
+            )
+            .await
+            .expect("the observation purge cannot reach its table");
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn({
+            let runtime = Arc::clone(&runtime);
+            async move {
+                runtime
+                    .run_status_retention(async {
+                        let _ = stopped.await;
+                    })
+                    .await;
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let held: i64 = client
+                .query_one(
+                    "SELECT count(*) FROM evidence_status.operator_requests",
+                    &[],
+                )
+                .await
+                .expect("the claims count")
+                .get(0);
+            if held == 0 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the expired claim stays");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        stop.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .expect("the task ends with the shutdown")
+            .unwrap();
+    });
+    let failures: Vec<&Value> = logs
+        .iter()
+        .filter(|line| {
+            line["fields"]["message"]
+                == "a credential status retention purge failed; it runs again in an hour"
+        })
+        .collect();
+    assert_eq!(failures.len(), 1, "{logs:?}");
+    assert_eq!(failures[0]["fields"]["rows"], "observations");
 }
 
 #[path = "status_operator_route_tests.rs"]
