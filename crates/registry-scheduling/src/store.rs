@@ -807,6 +807,7 @@ fn witness_lock(id: Uuid) -> i64 {
 }
 
 /// What a capacity `COMMIT` answered, short of a refusal.
+#[must_use = "an uncertain capacity commit is read back only by `finish_commit`"]
 #[derive(Debug)]
 enum CapacityCommit {
     Acknowledged,
