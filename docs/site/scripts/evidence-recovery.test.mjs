@@ -65,3 +65,28 @@ test('the one-off reconciliation example requires a reviewed count, never a pres
   const guard = example.match(/"--accept-guard"\s*,\s*\$(\w+)\s*\]/u);
   assert.equal(guard?.[1], input[1], 'pass the reviewed count to the guard unchanged');
 });
+
+test('the v0.61 upgrade binds the rebuilt Evidence package before checking and starting it', () => {
+  const section = guide('advanced/upgrade-and-retire').split('## Upgrade from v0.60.x to v0.61.0')[1]?.split('\n## ')[0];
+  assert.ok(section);
+  let offset = 0;
+  for (const step of [
+    'authentication.oidc.claims',
+    'evidencectl package PROJECT --target TARGET --output DIR',
+    'DIR/bundle',
+    'package.root',
+    'DIR/runtime.yaml',
+    'package.expectedDigest',
+    'evidence authority activate --runtime-config FILE --document DIR/compiled-authority.yaml',
+    'evidencectl --format json status --runtime-config FILE',
+    'activeBindsPackage',
+    'true',
+    'evidence check --runtime-config FILE --require-runtime-dependencies',
+    'evidence serve --runtime-config FILE',
+  ]) {
+    const index = section.indexOf(step, offset);
+    assert.ok(index >= 0, `missing or out of order: ${step}`);
+    offset = index + step.length;
+  }
+  assert.ok(section.includes('evidence authority history --runtime-config FILE'));
+});

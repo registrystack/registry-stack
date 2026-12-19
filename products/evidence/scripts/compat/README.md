@@ -140,6 +140,11 @@ directories. Use a disposable `TMPDIR`. The containers reach Evidence over
 HTTPS on the Docker bridge with a test certificate authority. Only the test
 services trust that authority and allow the private network.
 
+Both runners use an empty install root for the test issuer, even if you have a
+managed release selected. With `RSTACK_BIN` set as above, run
+`node --test products/evidence/scripts/compat/waltid-status.test.mjs` to check
+issuer startup, token dispatch and teardown offline with stand-ins for the services.
+
 ### What the checks require
 
 - **wallet-api2** imports the credential once. Forced refresh must complete

@@ -373,9 +373,7 @@ In an earlier check during that window, the walt.id verifier still accepted the 
 | Inji Mobile v1.0.0-rc.1 with vc-verifier 1.10.0 | Stored, read back and verified the credential | Still verified, no status result | Still verified, no status result |
 
 The Inji test ran the wallet's storage and verification code with its Android library on Linux, using local files for device storage.
-A one-line change let Inji Mobile `v1.0.0-rc.1` start on an Android emulator, where it received and displayed Evidence credentials.
-In a separate test in December 2026, an Evidence `dc+sd-jwt` credential was presented from the emulator.
-Wallet displays after withdrawal were not tested.
+It did not test the wallet display after withdrawal.
 
 For a long-lived credential, use a verifier that checks the list to enforce withdrawal.
 Short validity with reissue remains an option where the verifier ignores status, as Inji did here.
@@ -387,11 +385,16 @@ It limits how long the credential can be used, but cannot withdraw it before exp
     products/evidence/scripts/compat/inji-status/InjiStatus.java, verifyAndGetCredentialStatus;
     products/evidence/fixtures/interoperability/inji-oid4vci/display-receipt.json, runs;
     crates/registry-evidence-oid4vci/tests/inji_interoperability.rs,
-    a_status_bearing_credential_is_delivered_with_its_status_unchanged. */}
+    a_status_bearing_credential_is_delivered_with_its_status_unchanged, collect_and_present, verify_presentation. */}
 
 ### Display on an Android emulator
 
-A separate display test on a modified build of Inji Mobile `v1.0.0-rc.1` found three limitations.
+A one-line startup change let Inji Mobile `v1.0.0-rc.1` run on an Android emulator.
+The recorded test covers receipt and display of Evidence credentials.
+In December 2026, the maintainer separately reported presenting an Evidence `dc+sd-jwt` credential from the emulator.
+The repository has no record of that presentation. Its automated presentation test uses an in-process client.
+
+The display test found three limitations.
 
 - Labelled facts whose claim name contained a dot vanished from the details view (prefer dot-free concept URNs such as `urn:example:permit:valid` if targeting that build).
 - Language tags matched exactly (`fil` did not match `fil-PH`), falling back to the first tag in sort order.
