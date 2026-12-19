@@ -213,7 +213,8 @@ Activation compares each Proposal Action in the active package's verified archiv
 | --- | --- |
 | None, or only its Plan, inputs, messages, display, grants, retention, hooks, submit guards, review context or attachment slots | Carried, except a Review in progress whose review context changed |
 | Commit guards, commit evidence rules, the type of an input either reads, review requirement, application policy, or any other change | Carried with the reviewed migration's `openWork: continue`; blocked with `openWork: resubmit` (only those frozen under the revisions it names, when it names any) or without a statement |
-| Removed, taken out of Proposal mode, or switched between manual and automatic application | Blocked |
+| Switched between manual and automatic application | Blocked; the reviewed migration states `openWork: resubmit`, and `continue` is refused |
+| Removed, or taken out of Proposal mode | Activation is refused while a draft or submitted Proposal is open on it; there is no `openWork` to state |
 
 A carried submission is still blocked when its frozen review authority is no longer declared, when the candidate names another exact review `version` and `digest` and the review request was never sent (`review-pin-changed`), when a field its frozen effects write is removed or changes contract (`field-changed`), when it holds a file in a slot whose promotions into Record file slots changed (`promotion-changed`), when a Record type its frozen effects write changes shape (an added index is not a shape change), when a frozen effect, guard read or input target falls outside what the candidate's Action may write or read, or when, after the reviewed migrations, a record a frozen Patch targets has moved past the revision Submit read (`target-changed`).
 Submit records the revision of the Action's review context schema, which covers what each context field shows and its published classification.
