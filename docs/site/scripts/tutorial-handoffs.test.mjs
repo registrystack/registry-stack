@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { parse } from 'yaml';
+import { readJourney } from './tutorial-runner/page.mjs';
 
 const read = (path) => readFile(new URL(path, import.meta.url), 'utf8');
 const page = (slug) => read(`../src/content/docs/${slug}.mdx`);
@@ -51,7 +52,8 @@ test('the first Adapter exercise checks the starter and then replays its recorde
 
 test('claim and decision each have a repeatable request with a saved key and revision', async () => {
   const source = await page('tutorials/review-an-application-and-send-a-notice');
-  const blocks = [...source.matchAll(/^```sh\n([\s\S]*?)\n```$/gmu)].map(([, body]) => body);
+  const blocks = readJourney(source).steps.filter((step) => step.kind === 'run').map((step) => step.code);
+  let start = 0;
   const keys = new Set();
   for (const operation of ['claim', 'decisions']) {
     const index = blocks.findIndex((body) => body.includes(`/$task_id/${operation}?`));
@@ -61,11 +63,13 @@ test('claim and decision each have a repeatable request with a saved key and rev
     const revision = request.match(/--if-match .*?\$(\w+)/u)?.[1];
     assert.ok(key && revision, operation);
     keys.add(key);
-    const preparation = blocks[index - 1];
-    assert.ok(preparation.includes(`${key}="$(openssl rand -hex 16)"`));
-    const saved = preparation.split('\n').find((line) => line.startsWith(`${revision}="$(jq`));
+    const preparation = blocks.slice(start, index).join('\n').split('\n');
+    start = index + 1;
+    const assignment = (name) => preparation.findLast((line) => line.startsWith(name + '='));
+    assert.match(assignment(key), /="?\$\(openssl\s+rand\s+-hex\s+[1-9]\d*\)"?$/u);
+    const saved = assignment(revision);
     const taskFile = operation === 'claim' ? 'tasks.json' : 'task.json';
-    assert.ok(saved?.includes('.revision') && saved.includes(`tutorial-work/${taskFile}`), operation);
+    assert.ok(saved?.includes('$(jq') && saved.includes('.revision') && saved.includes(`tutorial-work/${taskFile}`), operation);
     assert.doesNotMatch(request, /openssl rand|jq |cat >|^\w+=/mu);
     if (operation === 'decisions') assert.match(request, /--input tutorial-work\/decision\.json/u);
   }
@@ -74,11 +78,18 @@ test('claim and decision each have a repeatable request with a saved key and rev
 
 test('the SQLite starter passes unchanged before the grant and fixture are adapted', async () => {
   const tutorial = await page('tutorials/connect-a-sqlite-extract');
-  const proof = tutorial.indexOf('rstack evidence test . --target local-target.yaml --deny-warnings');
-  assert.ok(proof > 0);
-  const adaptation = tutorial.slice(proof).split('\n## ')[1];
-  assert.ok(adaptation);
-  for (const field of ['urn:example:', 'purpose', 'dev-authority.yaml', 'privacyExpectation.evidenceContains']) {
-    assert.ok(adaptation.includes(`\`${field}\``), field);
+  const { steps } = readJourney(tutorial);
+  const proof = steps.find((step) => step.kind === 'expect' && step.text.includes('fixtures/record-status.yaml'));
+  assert.ok(proof);
+  const command = steps[proof.runIndex].code.replaceAll(/\\\n\s*/gu, ' ');
+  assert.match(command, /^rstack evidence test \.\s/u);
+  assert.match(command, /--target local-target\.yaml\b/u);
+  assert.match(command, /--deny-warnings\b/u);
+  const before = tutorial.split('\n').slice(0, proof.line).join('\n');
+  assert.ok(!before.includes('`urn:example:`') || !before.includes('`purpose`'));
+  const edits = tutorial.slice(before.length).split(/^## /mu).find((part) => part.includes('`privacyExpectation.evidenceContains`'));
+  assert.ok(edits);
+  for (const field of ['urn:example:', 'purpose', 'dev-authority.yaml']) {
+    assert.ok(edits.includes(`\`${field}\``), field);
   }
 });

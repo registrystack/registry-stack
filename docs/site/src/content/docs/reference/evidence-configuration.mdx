@@ -93,8 +93,10 @@ key in the bundle and one block in `runtime.yaml`.
   move the status. It names the `publisher`, a `mappingVersion`, the `recordType`, the source
   `fields` that carry each selector field, the `statusField`, and `statusValues`, which maps each
   source value to `valid`, `suspended` or `revoked`.
-- `credentialStatus` in `runtime.yaml` turns status on for the deployment. Without it, Evidence
-  opens no database connection and serves no status list. It needs three members:
+- `credentialStatus` in `runtime.yaml` configures the ledger and keys.
+  Evidence opens the ledger and serves lists only when a requirement also declares status.
+  Without the runtime block, startup fails if any requirement declares status.
+  Supply the database connection and both key rings.
   - `database` is the status ledger's PostgreSQL connection, written like every other product's
     database block. Both URLs are secret references.
   - `pseudonymKeys` and `holderDigestKeys` are two separate key rings. Each has a `current` key,

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { parse } from 'yaml';
+import { extractLinks, headingSlugs } from './check-draft-links.mjs';
 
 function read(path) {
   return readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -16,6 +17,17 @@ function yamlExample(page, key) {
   const example = [...blocks].find(([, code]) => code.startsWith(key + ':'));
   assert.ok(example, key);
   return parse(example[1]);
+}
+
+// Locate an instruction by the data or command it explains. Heading labels can change.
+function section(page, marker) {
+  const part = page.split(/(?=^#{2,3} )/mu).find((text) => marker.test(text));
+  assert.ok(part, String(marker));
+  return part;
+}
+
+function anchor(part) {
+  return '#' + headingSlugs(part).values().next().value;
 }
 
 const statistics = guide('breg-statistics');
@@ -49,12 +61,14 @@ test('readers see the withdrawal consequences before the irreversible command', 
   const withdraw = statistics.indexOf('statistics withdraw ');
   assert.ok(withdraw > 0);
   const before = statistics.slice(statistics.lastIndexOf('\n## ', withdraw), withdraw);
-  assert.match(before, /:::danger[\s\S]+download[\s\S]*?:::/iu);
+  const warnings = [...before.matchAll(/^:::danger\b([\s\S]*?)^:::$/gmu)];
+  assert.ok(warnings.some(([, body]) => body.includes('410 statistical-dataset.version-withdrawn')));
 });
 
 test('external PostgreSQL recovery identifies the server without putting its URL in arguments', () => {
-  const recovery = development.split('\n## Recover a run')[1].split('\n## ')[0];
-  const stop = recovery.indexOf('--recover');
+  const recover = /^rstack dev stop .*--recover\b/mu;
+  const recovery = section(development, recover);
+  const stop = recovery.search(recover);
   assert.ok(stop > 0);
   const before = recovery.slice(0, stop);
   assert.ok(before.includes('RSTACK_DEV_DATABASE_URL'));
@@ -63,25 +77,30 @@ test('external PostgreSQL recovery identifies the server without putting its URL
 });
 
 test('the preview guide distinguishes single-dataset reads from the batch API', () => {
-  const preview = development.split('### Read BReg statistics from a page')[1].split('\n### ')[0];
-  assert.ok(preview.includes('/v1/statistics:batch-read'));
-  assert.ok(preview.includes('POST'));
+  const sample = section(development, /^preview:$/mu);
+  const { preview } = yamlExample(sample, 'preview');
+  const reads = Object.values(preview.actors).flatMap(({ breg }) => breg?.get ?? []);
+  assert.ok(reads.some((route) => route.startsWith('/v1/statistics/')));
+  assert.ok(!reads.includes('/v1/statistics:batch-read'));
+  assert.ok(sample.includes('POST /v1/statistics:batch-read'));
 });
 
 test('returning BReg users can find the replacement development plan before initialising a project', () => {
-  const intro = development.split('rstack breg init')[0];
-  for (const name of ['bregctl dev', 'rstack dev', 'dev-clients.yaml', 'dev.yaml', '#write-the-development-plan']) {
+  const init = development.search(/^rstack breg init /mu);
+  assert.ok(init > 0);
+  const intro = development.slice(0, init);
+  assert.ok(extractLinks(intro).includes(anchor(section(development, /kind: RStackDev/u))));
+  for (const name of ['bregctl dev', 'rstack dev', 'dev-clients.yaml', 'dev.yaml']) {
     assert.ok(intro.includes(name), name);
   }
 });
 
 test('both the count report and block detail lead to Proposal recovery', () => {
   const changes = read('../src/content/docs/operate/breg-changes.mdx');
-  const report = changes.split('### Read what a plan does to open Proposals')[1].split('\n## ')[0];
-  const rules = guide('breg-proposals').split('### Package activation blocks and apply authority')[1].split('\n## ')[0];
-  const recovery = '#recover-a-blocked-proposal';
-  assert.ok(changes.includes('## Recover a blocked Proposal'));
-  assert.ok(report.includes(`(${recovery})`));
-  assert.ok(rules.includes(`(../../operate/breg-changes/${recovery})`));
+  const report = section(changes, /`blockedByDetail`/u);
+  const rules = section(guide('breg-proposals'), /`blockedDetail`/u);
+  const recovery = anchor(section(changes, /`applicationStatus`/u));
+  assert.ok(extractLinks(report).includes(recovery));
+  assert.ok(extractLinks(rules).includes(`../../operate/breg-changes/${recovery}`));
   assert.match(rules, /bregctl --format json proposal-retention list --runtime-config \/\S+/u);
 });

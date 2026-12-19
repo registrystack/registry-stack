@@ -29,11 +29,39 @@ test('the restore instructions link to the credential status verification proced
   assert.ok(restore?.includes('verify-an-evidence-answer/#check-a-credentials-status'));
 });
 
+test('the drill changes status on the source before restoration and verifies the restored lists', () => {
+  const drill = guide('advanced/back-up-and-restore').split('\n## ')
+    .find((section) => section.includes('](#restore-evidence)'));
+  assert.ok(drill);
+  const setup = drill.split(/^1\. /mu)[0];
+  const backup = setup.indexOf('](#evidence-state)');
+  const change = 'evidence-credential-status/#change-a-status-as-an-operator)';
+  assert.ok(backup >= 0 && setup.indexOf(change) > backup, 'back up before changing status');
+  const after = drill.split('](#restore-evidence)')[1];
+  assert.ok(after.includes('verify-an-evidence-answer/#check-a-credentials-status)'));
+  assert.ok(!after.includes(change), 'never repeat a withdrawal on the restored system');
+});
+
+test('rollback checks list continuity and source mappings before directing an operator to the backup', () => {
+  const page = guide('advanced/upgrade-and-retire');
+  const rollback = page.split('\n## ').find((section) => section.includes('back-up-and-restore/#restore-evidence)'));
+  assert.ok(rollback);
+  const restore = rollback.indexOf('](../back-up-and-restore/)');
+  assert.ok(restore >= 0);
+  const before = rollback.slice(0, restore);
+  assert.ok(before.includes('](#retire-evidence)'));
+  assert.ok(before.includes('evidence-configuration/#credential-status)'));
+  assert.ok(before.includes('`mappingVersion`'));
+  assert.ok(before.includes('`mapping-superseded`'));
+});
+
 test('the one-off reconciliation example requires a reviewed count, never a preset allowance', () => {
   const example = guide('evidence-credential-status').split('```sh').slice(1)
     .map((block) => block.split('```')[0])
     .find((block) => block.includes('--accept-guard'));
   assert.ok(example, 'missing guard override example');
-  assert.ok(example.includes('<approved-count>'), 'make the approved count a required input');
-  assert.doesNotMatch(example, /--accept-guard["',=\s]+\d/);
+  const input = example.match(/--arg\s+(\w+)\s+['"]?<[^>\n]+>['"]?\s/u);
+  assert.ok(input, 'the operator must supply the count');
+  const guard = example.match(/"--accept-guard"\s*,\s*\$(\w+)\s*\]/u);
+  assert.equal(guard?.[1], input[1], 'pass the reviewed count to the guard unchanged');
 });

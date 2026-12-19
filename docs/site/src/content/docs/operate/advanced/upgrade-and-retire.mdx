@@ -949,8 +949,23 @@ Complete these steps for deployments whose BReg context providers all run v0.54.
 
 ## Roll back
 
-Pause callers and preserve the upgraded database and audit records.
+Pause new work and preserve the upgraded database and audit records.
 Never start an older binary against state a newer release wrote.
+
+For Evidence, stop the wallet adapter first.
+Before restoring a backup, check the previous release and bundle.
+
+- If outstanding credentials depend on [status lists](#retire-evidence), keep those lists current at their original URLs.
+  The release must support status and the bundle must include a
+  [requirement that declares it](../../../reference/evidence-configuration/#credential-status).
+- If you use source changes, keep each requirement's current mapping, even before the first issuance.
+  Compare the highest `mappingVersion` in the bundle with the version registered in the ledger.
+  If the bundle's version is lower, Evidence can start but refuses hooks.
+  [Reconciliation](../../evidence-credential-status/#reconcile-with-the-source)
+  reports `mapping-superseded`.
+
+If the previous release or bundle fails either check, keep the current ledger and repair Evidence in place.
+
 After an in-place migration, [restore the pre-upgrade backup](../back-up-and-restore/) in isolation.
 For a fresh installation, use the untouched previous database with its original package, configuration and binaries.
 For the v0.42.0 cutover, follow the
@@ -969,8 +984,8 @@ If you cannot account for every effect, keep traffic stopped and repair the upgr
 - For BReg and Casework, reconcile Records, Proposals, review decisions and pending webhooks together.
   Restore the matching pair. To undo a model change alone,
   [activate a successor](../../breg-changes/#roll-back-by-rolling-forward).
-- For Evidence, stop the wallet adapter first. Restore the matching bundle, authority and audit paths.
-  If you issue credentials with status, [check the current ledger and published lists](../back-up-and-restore/#restore-evidence).
+- For Evidence, restore the matching bundle, authority and audit paths.
+  If you enabled credential status, [recover the ledger through the last committed change](../back-up-and-restore/#restore-evidence).
   Never roll back a suspension or revocation with the software.
   [Keep verification keys available](#retire-evidence) for outstanding assertions.
   Restart the adapter after Evidence is ready.
@@ -982,7 +997,11 @@ Restore compatible clients and verify readiness and a synthetic request before r
     products/scheduling/README.md, records apply;
     crates/registry-breg/src/migration.rs, MigrationError::PackageBinding;
     crates/registry-casework-breg/src/lib.rs, BregContextProvider;
-    crates/registry-evidence/src/config.rs, maximumAssertionValiditySeconds. */}
+    crates/registry-evidence/src/config.rs, maximumAssertionValiditySeconds;
+    crates/registry-evidence/src/runtime.rs, open_credential_status and open_source_changes;
+    crates/registry-evidence/src/status_source_changes.rs, bundle_mapping_version();
+    crates/registry-evidence/src/status_source_change_tests.rs, a_superseded_mapping_version_applies_no_hook();
+    crates/registry-evidence/tests/status_reconciliation.rs, a_run_under_a_superseded_mapping_version_changes_nothing(). */}
 
 ## Retire a deployment
 

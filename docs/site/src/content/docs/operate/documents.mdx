@@ -338,12 +338,15 @@ validates the key bytes.
 
 ## Provision PostgreSQL
 
-Check the project and the runtime file together from the directory containing `my-documents`.
+From the directory containing `my-documents`, check the runtime file against the project.
 Add `--environment` to check `${VAR}` values.
 
 ```sh
 documentsctl check my-documents --runtime-config /etc/registry-documents/runtime.yaml
 ```
+
+To check only the project, run `documentsctl check my-documents`.
+To check only the runtime file, run `documentsctl check --runtime-config /etc/registry-documents/runtime.yaml`.
 
 Correct any errors before continuing.
 On the operator host, make sure both database URL files are in place.
@@ -379,7 +382,8 @@ operator commands fail with `documentsctl.activation.ledger-unreadable` at
 Document bytes on the database backend are stored as `bytea`, and `pg_dump` writes `bytea` as hex,
 so size backup storage larger than the database itself.
 
-{/* Evidence: crates/registry-documents/migrations/0100_documents.sql, content bytea;
+{/* Evidence: crates/registry-documentsctl/src/lib.rs, CheckArgs and check;
+    crates/registry-documents/migrations/0100_documents.sql, content bytea;
     crates/registry-documents/src/activation.rs, apply (grant_runtime_role, stray_authority),
     check_runtime, LedgerUnreadable; crates/registry-documentsctl/src/operate.rs, failure;
     observed with documents 0.43.0-dev on 2026-10-22 against PostgreSQL 17. */}

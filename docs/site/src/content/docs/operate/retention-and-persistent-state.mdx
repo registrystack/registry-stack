@@ -28,12 +28,13 @@ It never sets legal retention periods, erases external source systems, or turns 
 | Registry Messaging | PostgreSQL message records, payloads, delivery attempts, receipts | [Messaging retention](../messaging/#erase-expired-data-on-demand): `payloadRetentionDays`, `recordRetentionDays`, `receiptRetentionDays` |
 | Registry Scheduling | PostgreSQL supply, holds, appointments, outbox, hook payloads | [Scheduling retention](../scheduling/#retention): `receiptRetentionDays`, `hookPayloadRetentionDays`, `claimOwnerRetentionDays` |
 | Registry Coordinator | PostgreSQL workflow runs and terminal payloads | [Coordinator erasure](../coordinator/#erase-ended-payloads): explicit operator cutoff for ended payloads |
-| Registry Evidence | Authority store, signing configuration, audit files and, when credential status is enabled, a PostgreSQL ledger | `audit.retentionDays` covers [audit files](../evidence-audit/). Keep the [status ledger and key rings](../advanced/back-up-and-restore/#evidence-state) while issued credentials depend on them. |
+| Registry Evidence | Authority store, signing configuration, audit files and, when credential status is enabled, a PostgreSQL ledger | `audit.retentionDays` covers [audit files](../evidence-audit/). Keep the [status ledger and key rings](../advanced/back-up-and-restore/#evidence-state) from the moment you enable credential status. A source can report a withdrawal before you issue the first credential. |
 | Registry Render | No application DB. Sealed template bundles, audit file | [Render audit](../registry-render/#keep-the-audit-file): `audit.retentionDays` (archive pre-2026-09-25 chained logs separately, `directory`, `integrityKeyRef`, `maxSegmentBytes`, and `audit-verify` are removed) |
 
 Operator-owned packages, runtime files, checkpoints, exports, backups, and secret material are never expired by any product and stay under platform lifecycle policy.
 
 {/* Evidence: crates/registry-render/src/runtime.rs, audit.integrityKeyRef and audit.maxSegmentBytes;
+    crates/registry-evidence/tests/status_transitions.rs, a_new_allocation_inherits_a_withdrawal_captured_after_its_source_read();
     crates/registry-casework/src/review/maintenance.rs, erase_expired_reviews_at();
     crates/registry-casework-core/src/review.rs, ReviewRetentionPolicy;
     crates/registry-caseworkctl/src/lib.rs, Command. */}

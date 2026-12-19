@@ -42,6 +42,17 @@ test('Document Store recovery warns before selecting S3 keys for deletion', () =
   assert.match(page.slice(page.lastIndexOf('\n## ', keys), keys), /:::danger/u);
 });
 
+test('Document Store operators can check either input separately before provisioning', () => {
+  const setup = guide('documents').split('\ndocumentsctl provision ')[0];
+  const combined = setup.match(/^documentsctl check (\S+) (--runtime-config \/\S+)$/mu);
+  assert.ok(combined, 'check the project against the runtime file');
+  const commands = setup.split(/[`\n]/u);
+  for (const input of combined.slice(1)) {
+    const command = `documentsctl check ${input}`;
+    assert.ok(commands.includes(command), command);
+  }
+});
+
 test('the Document Store plan shows the schema changes the operator must inspect', () => {
   const page = guide('documents');
   const plan = shellBlocks(page).find(([, code]) => /^documentsctl .*\bplan\b/mu.test(code));
