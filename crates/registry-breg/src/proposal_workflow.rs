@@ -1016,6 +1016,7 @@ impl PreparedProposal {
             system_grant_revision: self.system_grant_revision.as_deref(),
             attachments: &self.attachments,
             application_preconditions: self.application_preconditions.as_ref(),
+            evaluation_contract: None,
         })?;
         Ok(ProposalSnapshot {
             inputs: self.inputs,
@@ -1038,6 +1039,7 @@ impl PreparedProposal {
             submitted_profile: context.access_profile,
             context_schema_revision: self.context_schema_revision,
             submit_guards: self.submit_guards,
+            evaluation_contract: None,
         })
     }
 }
@@ -1081,6 +1083,12 @@ pub struct ProposalSnapshot {
     /// The institution's attestation for the filing channel, outside the effect digest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     submit_guards: Vec<FrozenSubmitGuard>,
+    /// The guard and Evidence evaluation contract this version was frozen
+    /// under, inside the effect digest when present. Absent is the baseline.
+    /// A release that changes how a frozen guard or Evidence rule is evaluated
+    /// raises it and says so in its notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    evaluation_contract: Option<u32>,
 }
 
 impl ProposalSnapshot {
@@ -1174,6 +1182,7 @@ impl ProposalSnapshot {
             system_grant_revision: self.system_grant_revision.as_deref(),
             attachments: &self.attachments,
             application_preconditions: self.application_preconditions.as_ref(),
+            evaluation_contract: self.evaluation_contract,
         })?;
         if actual.matches(&self.effect_digest) {
             Ok(())
@@ -2736,6 +2745,7 @@ struct ProposalDigestInput<'a> {
     application_policy: &'a crate::model::CompiledProposalApplication,
     system_grant_revision: Option<&'a str>,
     application_preconditions: Option<&'a FrozenApplicationPreconditions>,
+    evaluation_contract: Option<u32>,
 }
 
 fn proposal_digest(input: ProposalDigestInput<'_>) -> Result<ProposalDigest, WorkflowError> {
@@ -2754,6 +2764,7 @@ fn proposal_digest(input: ProposalDigestInput<'_>) -> Result<ProposalDigest, Wor
         application_policy,
         system_grant_revision,
         application_preconditions,
+        evaluation_contract,
     } = input;
     let planning_binding = planning_binding.ok_or(WorkflowError::InvalidPlanningBinding)?;
     let mut value = match application_preconditions {
@@ -2790,6 +2801,9 @@ fn proposal_digest(input: ProposalDigestInput<'_>) -> Result<ProposalDigest, Wor
     if !attachments.is_empty() {
         value["attachments"] =
             serde_json::to_value(attachments).map_err(|_| WorkflowError::Canonicalization)?;
+    }
+    if let Some(contract) = evaluation_contract {
+        value["evaluationContract"] = json!(contract);
     }
     let canonical = canonicalize_json(&value).map_err(|_| WorkflowError::Canonicalization)?;
     ProposalDigest::new(format!("sha256:{}", hex_lower(&Sha256::digest(canonical))))
@@ -3265,6 +3279,31 @@ mod source_owned_review_tests {
         assert!(stored["applicationPreconditions"]
             .get("evidenceTimestampInputs")
             .is_none());
+    }
+
+    /// The evaluation contract is bound by the effect digest. Submit freezes
+    /// the baseline, which leaves the member out.
+    #[test]
+    fn an_evaluation_contract_is_bound_by_the_digest_and_absent_at_the_baseline() {
+        let submitted = workflow()
+            .submit(
+                context("submitter", "2026-12-18T00:00:00Z"),
+                proposal(no_review()),
+            )
+            .expect("submit")
+            .into_workflow();
+        let baseline = submitted.current_proposal().expect("frozen proposal");
+        let key = ProposalKey::new(entity("placement-correction-request"), record("request-1"));
+        let stored = serde_json::to_value(baseline).unwrap();
+        assert!(stored.get("evaluationContract").is_none());
+
+        let mut other: ProposalSnapshot = serde_json::from_value(stored).unwrap();
+        other.evaluation_contract = Some(1);
+        assert_eq!(
+            other.verify_digest(&key),
+            Err(WorkflowError::DigestMismatch),
+            "the contract cannot be stated after the fact"
+        );
     }
 
     #[test]
