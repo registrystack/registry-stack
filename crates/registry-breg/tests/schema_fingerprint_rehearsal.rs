@@ -60,14 +60,15 @@ const SOURCE_REVISION: &str = "rehearsal-source-revision";
 // columns with the check that sets them all or none, and the Proposal
 // state row's blocked-detail column with its allowed-code check, whose codes
 // include the per-submission `evidence-input-changed`, `field-changed`,
-// `target-changed`, `review-pin-changed` and `review-context-changed`, and
-// the `evidence-revision-changed` blocked reason.
+// `promotion-changed`, `target-changed`, `review-pin-changed` and
+// `review-context-changed`, and the `evidence-revision-changed` blocked
+// reason.
 // Even without configured hooks, the fingerprint includes the definition of
 // prune_terminal_hook_deliveries and its owner's EXECUTE privilege.
 // The statistical release header carries the code lists column and its
 // object check.
 const PORTABLE_SCHEMA_FINGERPRINT: &str =
-    "sha256:9284883fe9b18688645ad9801c1c16af7ec2c440b2c9aa0d26172d4d460bea7d";
+    "sha256:13810100cc8feddfb131861368f811367d26ac2bfbb0b6573457b2c461de4f0b";
 const FIXTURE_JOURNEYS: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
 journeys: []

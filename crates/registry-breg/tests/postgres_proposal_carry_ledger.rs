@@ -1873,6 +1873,33 @@ async fn a_carried_submission_whose_frozen_guard_fails_is_blocked_for_rebase() {
     assert_eq!(answers, expected);
 }
 
+/// A frozen effect arms the timers of the Record it writes when the active
+/// Action plans the same writes with a Function.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_submission_carried_to_a_function_plan_arms_the_timers_it_wrote() {
+    let source = timed(&registry_source(false));
+    let candidate = scripted(
+        &source,
+        "correct-name",
+        json!({"fromInput":"target"}),
+        "patch",
+    );
+    let (fixture, id, package, identity) = carried_across(&source, &candidate).await;
+    assert_carried(
+        &fixture,
+        &id,
+        &package,
+        &identity,
+        "a Plan change needs no statement",
+    )
+    .await;
+    let service = successor_service(&fixture, package.registry(), &identity);
+    let (status, answer) = http_apply(service, &id, "function-plan-apply").await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(timer_generations(&fixture).await, 1);
+    fixture.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_application_mode_change_blocks_every_open_submission() {
     let source = registry_source(false);

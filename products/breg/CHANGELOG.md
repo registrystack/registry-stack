@@ -322,7 +322,8 @@
   expired lease stays retryable.
 - Changed: activation also blocks a carried submission when a field its
   frozen effects write was removed or changed contract (`field-changed`),
-  when a record a frozen Patch targets moved past its frozen base revision
+  when it holds a file in a Proposal slot whose promotions into Record file
+  slots changed (`promotion-changed`), when a record a frozen Patch targets moved past its frozen base revision
   once the reviewed migrations ran (`target-changed`), or when it was frozen
   before Submit recorded which Evidence inputs are timestamps and an input
   its Evidence requirement reads changed type or was removed

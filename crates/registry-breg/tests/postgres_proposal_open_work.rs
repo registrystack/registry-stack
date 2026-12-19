@@ -292,6 +292,106 @@ async fn a_carried_submission_blocks_when_its_target_or_field_moved() {
     fixture.finish().await;
 }
 
+/// Apply promotes a frozen file as the active Action says, so a submission
+/// that holds a file in a slot whose promotions changed blocks whatever the
+/// statement says. One with no file there has nothing the change can move.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_changed_promotion_blocks_only_a_submission_holding_its_file() {
+    let promoted = promoting(&registry_source(false));
+    let edited = |edit: fn(&mut Value)| {
+        let mut candidate = promoted.clone();
+        edit(&mut candidate);
+        candidate
+    };
+    let unpromoted = edited(|source| {
+        source["actions"]["correct-name"]["plan"]["effects"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("attachments");
+    });
+    let renamed_effect = edited(|source| {
+        source["actions"]["correct-name"]["plan"]["effects"][0]["id"] = json!("renamed");
+    });
+    let other_slot = edited(|source| {
+        source["actions"]["correct-name"]["plan"]["effects"][0]["attachments"] =
+            json!({"remark":{"fromAttachment":"document"}});
+    });
+    let narrower_media = edited(|source| {
+        source["recordTypes"]["target"]["attachments"][0]["contentTypes"] = json!(["text/plain"]);
+    });
+    let smaller = edited(|source| {
+        source["recordTypes"]["target"]["attachments"][0]["maximumBytes"] = json!(48);
+    });
+    let cases = [
+        (
+            &promoted,
+            vec![
+                ("removed", &unpromoted),
+                ("renamed effect", &renamed_effect),
+                ("other Record slot", &other_slot),
+                ("narrower media", &narrower_media),
+                ("smaller file", &smaller),
+            ],
+        ),
+        (&unpromoted, vec![("added", &promoted)]),
+    ];
+    for (source, candidates) in cases {
+        let (fixture, published) = proposal_activation::start_over_published_package(
+            source,
+            claims(),
+            |mutations| mutations,
+            None,
+        )
+        .await;
+        let held = submitted_with_files(&fixture.http, &["document", "note"], "held").await;
+        let other = submitted_with_files(&fixture.http, &["note"], "other").await;
+        let predecessor = published.predecessor();
+        for (change, candidate) in candidates {
+            let candidate = compile(candidate);
+            let continued = || stated(OpenWorkMode::Continue, None);
+            assert_eq!(
+                classify(&fixture, &predecessor, &candidate, continued(), held.id()).await,
+                blocked("promotion-changed"),
+                "{change}: the submission holds the file"
+            );
+            assert_eq!(
+                classify(&fixture, &predecessor, &candidate, continued(), other.id()).await,
+                CARRIED,
+                "{change}: the submission holds no file in the slot"
+            );
+            assert_eq!(
+                registry_breg::proposal_retention::count_open_work_blocks(
+                    &fixture.database.admin,
+                    &candidate,
+                    Some(predecessor.migration_baseline()),
+                    &BTreeMap::from([("correct-name".to_owned(), continued())]),
+                )
+                .await
+                .unwrap(),
+                BTreeMap::from([(
+                    "correct-name".to_owned(),
+                    BTreeMap::from([("promotion-changed".to_owned(), 1)])
+                )]),
+                "{change}: `bregctl plan` counts the block"
+            );
+        }
+        // An unrelated guard change moves no file.
+        assert_eq!(
+            classify(
+                &fixture,
+                &predecessor,
+                &compile(&guarded(source)),
+                stated(OpenWorkMode::Continue, None),
+                held.id()
+            )
+            .await,
+            CARRIED,
+            "unchanged promotions carry the file"
+        );
+        fixture.finish().await;
+    }
+}
+
 /// `bregctl plan` reads what activation would block, by Action and detail,
 /// with the predicate activation applies; a moved record is decided at
 /// activation only.

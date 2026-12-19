@@ -297,3 +297,140 @@ pub fn guarded_on(source: &Value, action: &str) -> Value {
         .push(json!({"input":"target","field":"jurisdiction","equals":"zone-a"}));
     candidate
 }
+
+/// `source` whose Record type arms a timer, invoked as the Immediate Action
+/// `activate-target`. `correct-name` writes the timer fields too.
+pub fn timed(source: &Value) -> Value {
+    let mut source = source.clone();
+    let target = source["recordTypes"]["target"].as_object_mut().unwrap();
+    target.remove("mutationPolicy");
+    target["fields"].as_array_mut().unwrap().extend([
+        json!({"id":"activates-at","type":"timestamp","classification":"internal"}),
+        json!({"id":"activation-not-after","type":"timestamp","classification":"internal"}),
+        json!({"id":"activation-revision","type":"uuid","classification":"internal"}),
+    ]);
+    target.insert(
+        "timers".into(),
+        json!([{
+            "id":"activate","at":"activates-at","notAfter":"activation-not-after",
+            "rearmOn":"activation-revision","invoke":"activate-target",
+            "input":{"target":{"fromRecordId":true}}
+        }]),
+    );
+    source["timerGrants"] = json!([{"recordType":"target","timer":"activate"}]);
+    source["actions"]["activate-target"] = json!({
+        "execution":{"mode":"immediate"},
+        "inputs":[{"id":"target","type":"reference","target":"target","required":true,"classification":"internal"}],
+        "plan":{"type":"fixed","effects":[{
+            "id":"activated","target":{"fromInput":"target"},"operation":"patch",
+            "set":{"name":{"value":"Activated"}}
+        }]}
+    });
+    source["actions"]["correct-name"]["plan"]["effects"][0]["set"] = json!({
+        "name":{"fromInput":"value"},
+        "activates-at":{"value":"2100-06-01T00:00:00Z"},
+        "activation-not-after":{"value":"2100-06-02T00:00:00Z"},
+        "activation-revision":{"value":"00000000-0000-4000-8000-000000000001"}
+    });
+    source
+}
+
+/// The Function [`scripted`] plans with.
+const TIMED_PLAN_PATH: &str = "plans/timed.rhai";
+const TIMED_PLAN: &str = r#"fn plan(ctx) {
+    #{effects: [#{id: "name", set: #{
+        "name": ctx.inputs["value"],
+        "note": "Planned",
+        "jurisdiction": "zone-a",
+        "activates-at": "2100-06-01T00:00:00Z",
+        "activation-not-after": "2100-06-02T00:00:00Z",
+        "activation-revision": "00000000-0000-4000-8000-000000000001"
+    }}]}
+}"#;
+
+/// `source`, from [`timed`], with a Function as the Plan of `action`. The
+/// Function may apply `operation` to `target`. [`super::proposal_activation`]
+/// packages its script.
+pub fn scripted(source: &Value, action: &str, target: Value, operation: &str) -> Value {
+    let mut source = source.clone();
+    source["actionPlans"] = json!({"timed-plan":{"runtime":"rhai","source":TIMED_PLAN_PATH,
+        "entrypoint":"plan","abi":"registry.action-plan/v1"}});
+    let inputs = source["actions"][action]["inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|input| input["id"].clone())
+        .collect::<Vec<_>>();
+    source["actions"][action]["plan"] = json!({
+        "type":"scripted","actionPlan":"timed-plan","inputs":inputs,
+        "writes":[{"id":"name","target":target,"operation":operation,
+            "fields":["name","note","jurisdiction","activates-at","activation-not-after",
+                "activation-revision"]}]
+    });
+    source["x-fixture-scripts"] = json!({ TIMED_PLAN_PATH: TIMED_PLAN });
+    source
+}
+
+/// How many timer occurrences the database holds.
+pub async fn timer_generations(fixture: &client_http::ClientFixture) -> i64 {
+    fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT count(*) FROM registry_internal.registry_record_timer_generations",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// `source` whose `correct-name` takes a `document` and a `note` file, and
+/// whose effect promotes `document` into the Record slot `evidence`.
+pub fn promoting(source: &Value) -> Value {
+    let mut source = source.clone();
+    source["recordTypes"]["target"]["attachments"] = json!([
+        {"id":"evidence","maximumBytes":64,"contentTypes":["text/plain","application/pdf"],
+            "classification":"internal","writeOnce":true},
+        {"id":"remark","maximumBytes":64,"contentTypes":["text/plain"],
+            "classification":"internal","writeOnce":true}
+    ]);
+    let action = &mut source["actions"]["correct-name"];
+    action["execution"]["proposal"]["attachments"] = json!([
+        {"id":"document","required":false,"maximumBytes":32,
+            "contentTypes":["text/plain"],"classification":"internal"},
+        {"id":"note","required":false,"maximumBytes":32,
+            "contentTypes":["text/plain"],"classification":"internal"}
+    ]);
+    action["plan"]["effects"][0]["attachments"] = json!({"evidence":{"fromAttachment":"document"}});
+    let grant = &mut source["accessProfiles"]["clerk"]["permissions"]["proposals"][0];
+    grant["readableAttachments"] = json!(["document", "note"]);
+    grant["writableAttachments"] = json!(["document", "note"]);
+    source
+}
+
+/// Submit a `correct-name` Proposal holding a small text file in each of
+/// `slots`.
+pub async fn submitted_with_files(
+    http: &client_http::ClientHttp,
+    slots: &[&str],
+    name: &str,
+) -> BRegProposal {
+    let record = create_target(http, name).await;
+    let mut draft = start(http, "correct-name", &record, name).await;
+    for slot in slots {
+        draft = http
+            .client
+            .upload_proposal_attachment(
+                &draft,
+                slot,
+                "text/plain",
+                b"file",
+                &key(&format!("{name}-{slot}")),
+            )
+            .await
+            .unwrap()
+            .value;
+    }
+    submit(http, &draft, name).await
+}
