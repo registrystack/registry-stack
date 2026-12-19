@@ -383,7 +383,18 @@ pub async fn allocate_under(
     source_read: SourceRead,
     members: CredentialMembers<'_>,
 ) -> Vec<StatusReference> {
-    let issued_at = now();
+    allocate_issued_at(ledger, requirement_id, subject, now(), source_read, members).await
+}
+
+/// [`allocate_under`], for a credential issued at `issued_at`.
+pub async fn allocate_issued_at(
+    ledger: &TestLedger,
+    requirement_id: &str,
+    subject: &StatusSubject,
+    issued_at: DateTime<Utc>,
+    source_read: SourceRead,
+    members: CredentialMembers<'_>,
+) -> Vec<StatusReference> {
     let fields = AllocationFields {
         requirement_id,
         subject,
