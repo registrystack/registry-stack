@@ -11552,8 +11552,8 @@ fn stranded_proposals_message(
                     DRAIN_BEFORE_REMOVAL.to_owned(),
                 ),
                 ProposalRecoveryGap::NoRecoveryGrant => (
-                    "the candidate changes the Action, which blocks them, and no access profile holds both Get and Cancel on it".to_owned(),
-                    "grant one profile Get and Cancel on the Action, or leave the Action's definition unchanged so they stay open".to_owned(),
+                    "activation leaves them blocked, and no access profile holds Get on the Action, or none holds Cancel with Get or List".to_owned(),
+                    "grant a profile Get, and a profile Cancel with Get or List (one profile may hold both), or, if none is blocked yet, leave the Action's definition unchanged".to_owned(),
                 ),
                 ProposalRecoveryGap::RecordTypeNotGranted {
                     record_type,
@@ -23838,10 +23838,10 @@ fn plan_and_apply_name_each_action_whose_open_proposals_would_be_stranded() {
         assert_eq!(diagnostic.code, "apply.proposals.recovery-required");
         assert!(diagnostic
             .message
-            .contains("`correct-name` has 3 open Proposals: the candidate changes the Action"));
+            .contains("`correct-name` has 3 open Proposals: activation leaves them blocked, and no access profile holds Get on the Action, or none holds Cancel with Get or List"));
         assert!(diagnostic
             .message
-            .contains("grant one profile Get and Cancel on the Action"));
+            .contains("grant a profile Get, and a profile Cancel with Get or List (one profile may hold both), or, if none is blocked yet, leave the Action's definition unchanged"));
         assert!(diagnostic
             .message
             .contains("`retired-request` has 1 open Proposal: the candidate removes the Action"));

@@ -175,6 +175,9 @@
   id. Naming a module there is refused (`migration.draft.module-unknown`). A
   project with modules still names one, and leaving it out is now the refusal
   `migration.draft.module-required` with exit code 1, not a usage error.
+- Fixed: the `apply.proposals.recovery-required` message says what the check
+  accepts, a profile with Get and a profile with Cancel plus Get or List, and
+  that it also covers Proposals blocked before this activation.
 - Added: `bregctl plan` and `bregctl apply` report `openProposals`, for each
   changed Proposal Action how many open submitted Proposals the activation
   carries and how many it blocks, the blocked ones split by detail code. The
