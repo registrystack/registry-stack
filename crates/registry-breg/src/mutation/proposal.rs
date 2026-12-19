@@ -4608,13 +4608,13 @@ impl MutationTransaction {
         let action = proposal_action(registry, &document.action_id)?;
         // Current disclosure cannot reinterpret frozen work through a newer
         // Action mapping. Review document downloads use this same projection.
-        if matches!(
+        let reads_context = matches!(
             authority.operation,
             ProposalAuthorityOperation::Lifecycle(
                 ProposalOperation::GetReviewContext | ProposalOperation::GetTaskGrantContext
             )
-        ) && action.definition_revision != document.current_action_revision()
-        {
+        );
+        if reads_context && action.definition_revision != document.current_action_revision() {
             return Err(MutationError::PreconditionFailed);
         }
         let workflow =
@@ -4622,6 +4622,11 @@ impl MutationTransaction {
         let frozen = workflow
             .current_proposal()
             .ok_or(MutationError::PreconditionFailed)?;
+        let contract = crate::compiler::review_context::compile_schema(registry, action)
+            .map_err(|_| MutationError::Unavailable)?;
+        if reads_context && !context_schema_current(frozen, contract.as_ref()) {
+            return Err(MutationError::PreconditionFailed);
+        }
         // The same revision the Proposal document states.
         let mut value = json!({"id":document.proposal_id,"actionId":document.action_id,
             "actionRevision":document.current_action_revision(),"submissionVersion":frozen.version().get(),
@@ -4630,9 +4635,7 @@ impl MutationTransaction {
                 "digest":frozen.effect_digest().as_str()},
             "context":{"reference":format!("breg:{}:{}:{}:{}",registry.registry_id(),action.id,document.proposal_id,frozen.version().get())},
             "reviewable":document.header.state=="submitted"&&document.blocked_reason.is_none()});
-        if let Some(contract) = crate::compiler::review_context::compile_schema(registry, action)
-            .map_err(|_| MutationError::Unavailable)?
-        {
+        if let Some(contract) = contract {
             value["context"]["contract"] = json!({
                 "id":contract.id,"revision":contract.revision,"schemaDigest":contract.digest
             });
@@ -5116,6 +5119,21 @@ impl MutationTransaction {
                 document.header.submission_version,
             )
             .await?;
+        // Current disclosure never reads frozen work through another mapping
+        // than the one it was submitted under.
+        let context_changed = document.current_action_revision() != action.definition_revision
+            || match workflow
+                .as_ref()
+                .and_then(|workflow| workflow.current_proposal())
+            {
+                Some(frozen) => !context_schema_current(
+                    frozen,
+                    crate::compiler::review_context::compile_schema(registry, action)
+                        .map_err(|_| MutationError::Unavailable)?
+                        .as_ref(),
+                ),
+                None => false,
+            };
         let operations = [
             ("self", ProposalOperation::Get),
             ("edit", ProposalOperation::Edit),
@@ -5206,8 +5224,7 @@ impl MutationTransaction {
                         && review_available
                 }
                 ProposalOperation::GetReviewContext => {
-                    document.header.state == "submitted"
-                        && document.current_action_revision() == action.definition_revision
+                    document.header.state == "submitted" && !context_changed
                 }
                 ProposalOperation::GetTaskGrantContext => document.header.state == "submitted",
                 // The review-status read serves any submission whose frozen
@@ -5767,6 +5784,18 @@ fn proposal_action<'a>(
         return Err(MutationError::InvalidRequest);
     }
     Ok(action)
+}
+
+/// Whether the active package still publishes the review context schema
+/// `frozen` was submitted under, as `contract`. A submission that recorded no
+/// revision is bound by the Action revision alone.
+fn context_schema_current(
+    frozen: &crate::proposal_workflow::ProposalSnapshot,
+    contract: Option<&crate::compiler::review_context::CompiledReviewContextSchema>,
+) -> bool {
+    frozen
+        .context_schema_revision()
+        .is_none_or(|submitted| contract.is_some_and(|contract| contract.revision == submitted))
 }
 
 impl ProposalReviewProgress {

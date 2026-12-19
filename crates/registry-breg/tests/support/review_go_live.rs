@@ -3752,23 +3752,30 @@ fn repinned(source: &Value) -> Value {
     proposal_activation::stating(&successor, "correct-name", "continue")
 }
 
-/// What a plan counts for [`repinned`]: the blocks by detail, and the carried
-/// submissions whose review request has no known outcome.
 async fn repinned_counts(
     fixture: &client_http::ClientFixture,
     published: &proposal_activation::PublishedPackage,
     source: &Value,
 ) -> (BTreeMap<String, u64>, u64) {
+    candidate_counts(fixture, published, repinned(source)).await
+}
+
+/// What a plan counts for `successor`: the blocks by detail, and the carried
+/// submissions whose review request has no known outcome.
+async fn candidate_counts(
+    fixture: &client_http::ClientFixture,
+    published: &proposal_activation::PublishedPackage,
+    mut successor: Value,
+) -> (BTreeMap<String, u64>, u64) {
     use registry_breg::proposal_retention::{
         count_open_work_blocks, count_unsettled_review_requests,
     };
-    let mut successor = repinned(source);
     let statements: Vec<registry_breg::migration_plan::OpenWorkStatement> = serde_json::from_value(
         successor
             .as_object_mut()
             .unwrap()
             .remove("x-fixture-open-work")
-            .unwrap(),
+            .unwrap_or_else(|| json!([])),
     )
     .unwrap();
     let statements = statements
@@ -3799,15 +3806,16 @@ async fn repinned_counts(
     )
     .await
     .unwrap();
-    assert_eq!(impacts.len(), 1, "{impacts:?}");
-    assert_eq!(
+    // An unchanged Action whose open work the activation leaves alone is not
+    // listed, so nothing listed means nothing counted.
+    assert!(impacts.len() <= 1, "{impacts:?}");
+    let reported = impacts.first().map_or_else(Default::default, |impact| {
         (
-            impacts[0].blocked_by_detail.clone(),
-            impacts[0].review_requests_unsettled
-        ),
-        counts,
-        "plan and apply report the same counts"
-    );
+            impact.blocked_by_detail.clone(),
+            impact.review_requests_unsettled,
+        )
+    });
+    assert_eq!(reported, counts, "plan and apply report the same counts");
     counts
 }
 
@@ -4013,5 +4021,453 @@ async fn an_operator_resubmission_carries_across_a_changed_pin_and_is_sent() {
     .unwrap());
     drop(client);
     assert_eq!(job(&fixture, id).await["state"], "accepted");
+    fixture.finish().await;
+}
+
+/// The same project with the context field `proposedName` mapped to another
+/// input of the Action.
+fn remapped_context(source: &Value) -> Value {
+    let mut successor = source.clone();
+    successor["actions"]["correct-name"]["execution"]["proposal"]["reviewContext"]["fields"]
+        ["proposedName"] = json!({"type":"input","input":"target"});
+    successor
+}
+
+fn context_revision(registry: &registry_breg::CompiledRegistry) -> String {
+    registry_breg::compiler::review_context::compile_schema(
+        registry,
+        &registry.actions().actions[0],
+    )
+    .unwrap()
+    .expect("the Action publishes a review context")
+    .revision
+}
+
+async fn stored_context_revision(fixture: &client_http::ClientFixture, id: Uuid) -> Option<String> {
+    fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT snapshot->>'contextSchemaRevision'
+               FROM registry_internal.registry_proposal_submissions WHERE proposal_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// Stand in for a submission frozen before Submit recorded its context.
+async fn forget_context_revision(fixture: &client_http::ClientFixture, id: Uuid) {
+    assert_eq!(
+        fixture
+            .database
+            .admin
+            .execute(
+                "UPDATE registry_internal.registry_proposal_submissions
+                    SET snapshot=snapshot-'contextSchemaRevision' WHERE proposal_id=$1",
+                &[&id],
+            )
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+/// Store a result of `status` for the submission, available until
+/// `available_hours` from now.
+async fn store_result(
+    fixture: &client_http::ClientFixture,
+    id: Uuid,
+    status: &str,
+    available_hours: i32,
+) {
+    assert_eq!(
+        fixture
+            .database
+            .admin
+            .execute(
+                "INSERT INTO registry_internal.registry_proposal_review_results
+                    (action_id,proposal_id,submission_version,authority,result_id,result,status,
+                     completed_at,available_until)
+                 SELECT action_id,proposal_id,submission_version,authority,$2,'{}'::jsonb,$3,
+                        transaction_timestamp()-interval '2 days',
+                        transaction_timestamp()+make_interval(hours=>$4)
+                   FROM registry_internal.registry_proposal_review_submissions
+                  WHERE proposal_id=$1",
+                &[&id, &Uuid::new_v4(), &status, &available_hours],
+            )
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+/// The review context as the clerk reads it.
+async fn read_context(http: &client_http::ClientHttp, id: Uuid) -> (reqwest::StatusCode, Value) {
+    let response = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}/v1/proposals/{id}/review-context?accessProfile=clerk",
+            http.base_url
+        ))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    (status, response.json().await.unwrap())
+}
+
+#[tokio::test]
+async fn an_unchanged_review_context_is_served_in_full_after_an_activation() {
+    let authority = Authority::start(false, true).await;
+    let (fixture, source, published) = earlier_release_fixture(&authority).await;
+    let id = submitted(&fixture, "context-equal").await;
+    let (package, identity) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &relabelled(&source),
+    )
+    .await;
+    assert_eq!(carry_rows(&fixture, id, &identity.activation_id).await, 1);
+    assert_eq!(
+        stored_context_revision(&fixture, id).await,
+        Some(context_revision(package.registry())),
+        "Submit records the revision the successor still publishes"
+    );
+    let (http, _) = active_package_client(
+        &fixture,
+        package.registry(),
+        &identity,
+        &authority,
+        claims(),
+    )
+    .await;
+    let (status, context) = read_context(&http, id).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{context}");
+    assert_eq!(context["context"]["fields"]["proposedName"], "After");
+    fixture.finish().await;
+}
+
+/// A Review without a result is in progress whatever its hand-off state, so
+/// its reviewer would read frozen work through the new mapping: it blocks.
+/// Any stored result ends the Review, and the submission carries.
+#[tokio::test]
+async fn a_changed_review_context_blocks_only_a_review_without_a_result() {
+    let authority = Authority::start(false, true).await;
+    let (fixture, source, published) = earlier_release_fixture(&authority).await;
+    let admin = &fixture.database.admin;
+
+    let accepted = submitted(&fixture, "context-accepted").await;
+    send(&fixture, &authority).await;
+    assert_eq!(job(&fixture, accepted).await["state"], "accepted");
+
+    let mut waiting = vec![accepted];
+    for (state, attempts) in [("pending", 0), ("uncertain", 1), ("failed", 1)] {
+        let id = submitted(&fixture, &format!("context-{state}")).await;
+        admin
+            .execute(
+                "UPDATE registry_internal.registry_proposal_review_submissions
+                    SET state=$2,attempt_count=$3 WHERE proposal_id=$1",
+                &[&id, &state, &attempts],
+            )
+            .await
+            .unwrap();
+        waiting.push(id);
+    }
+    let mut ended = Vec::new();
+    for (status, available_hours) in [
+        ("approved", 1),
+        ("approved", -1),
+        ("rejected", 1),
+        ("changes-requested", 1),
+        ("answered", 1),
+        ("cancelled", 1),
+        ("superseded", 1),
+    ] {
+        let id = submitted(
+            &fixture,
+            &format!("context-ended-{status}-{}", available_hours > 0),
+        )
+        .await;
+        store_result(&fixture, id, status, available_hours).await;
+        ended.push(id);
+    }
+    let unrecorded = submitted(&fixture, "context-unrecorded").await;
+    forget_context_revision(&fixture, unrecorded).await;
+
+    let successor = remapped_context(&source);
+    assert_eq!(
+        candidate_counts(&fixture, &published, successor.clone())
+            .await
+            .0,
+        BTreeMap::from([("review-context-changed".to_owned(), waiting.len() as u64)]),
+        "a plan counts the blocks with no openWork statement"
+    );
+    let (package, identity) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &successor,
+    )
+    .await;
+    let (http, _) = active_package_client(
+        &fixture,
+        package.registry(),
+        &identity,
+        &authority,
+        claims(),
+    )
+    .await;
+    for id in &waiting {
+        assert_eq!(
+            blocked_detail(&fixture, *id).await,
+            (
+                Some("package-changed".to_owned()),
+                Some("review-context-changed".to_owned())
+            )
+        );
+        assert_eq!(carry_rows(&fixture, *id, &identity.activation_id).await, 0);
+        let (status, _) = read_context(&http, *id).await;
+        assert_eq!(status, reqwest::StatusCode::NOT_FOUND);
+    }
+    for id in &ended {
+        assert_eq!(blocked_detail(&fixture, *id).await, (None, None));
+        assert_eq!(carry_rows(&fixture, *id, &identity.activation_id).await, 1);
+    }
+
+    // With no recorded revision the Action revision alone decides, and the
+    // carry row answers for it.
+    assert_eq!(blocked_detail(&fixture, unrecorded).await, (None, None));
+    let (status, context) = read_context(&http, unrecorded).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{context}");
+    assert_ne!(context["context"]["fields"]["proposedName"], "After");
+    fixture.finish().await;
+}
+
+/// An approval stands across a changed review context: the frozen work applies,
+/// and nobody reads it through the new mapping.
+#[tokio::test]
+async fn an_approved_submission_applies_but_is_not_read_through_a_changed_context() {
+    // The authority reports the approval again when Apply asks.
+    let authority = Authority::start_with_results(false, true, [ResultReply::Approved; 2]).await;
+    let (fixture, source, published) = earlier_release_fixture_with(&authority, false).await;
+    let id = submitted(&fixture, "context-approved").await;
+    send(&fixture, &authority).await;
+    let accepted = authority.state.accepted.lock().unwrap().clone().unwrap();
+    reconcile_with_result_id(&fixture, &accepted, authority.state.result_id).await;
+    let (status, context) = read_context(&fixture.http, id).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{context}");
+    assert_eq!(context["context"]["fields"]["proposedName"], "After");
+    let (package, identity) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &remapped_context(&source),
+    )
+    .await;
+    assert_eq!(blocked_detail(&fixture, id).await, (None, None));
+    let (http, _) = active_package_client(
+        &fixture,
+        package.registry(),
+        &identity,
+        &authority,
+        claims(),
+    )
+    .await;
+    let (status, refused) = read_context(&http, id).await;
+    assert_eq!(status, reqwest::StatusCode::NOT_FOUND, "{refused}");
+    let document: Value = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}/v1/proposals/{id}?accessProfile=clerk",
+            http.base_url
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(document["state"], "submitted", "{document}");
+    assert!(
+        document["links"].get("reviewContext").is_none(),
+        "{document}"
+    );
+    let applied = client_transition(
+        &fixture,
+        package.registry(),
+        &identity,
+        &authority,
+        id,
+        "apply",
+        "context-approved-apply",
+    )
+    .await
+    .expect("the approved submission applies");
+    assert_eq!(
+        applied.state(),
+        registry_breg_client::BRegProposalState::Applied
+    );
+    fixture.finish().await;
+}
+
+/// The author as a verified person, who alone may read form values.
+fn person_claims() -> VerifiedRequestClaims {
+    VerifiedRequestClaims::authenticated_with_actor_kind(
+        "sub",
+        "author-canary",
+        BTreeSet::from(["proposal:manage".into()]),
+        Some("registry-administration".into()),
+        BTreeMap::from([(
+            "jurisdiction".into(),
+            registry_breg::api::VerifiedClaimValue::direct_string("zone-a").unwrap(),
+        )]),
+        registry_platform_oidc::ActorKind::Human,
+    )
+    .unwrap()
+}
+
+/// Two additional forms, of which the review context shows `shown`.
+fn with_forms(source: &Value) -> Value {
+    let mut source = source.clone();
+    let proposal = &mut source["actions"]["correct-name"]["execution"]["proposal"];
+    let form = json!({"inputs":[
+        {"id":"explanation","type":"string","maximumLength":240,"classification":"internal"}]});
+    proposal["additionalForms"] = json!({"shown":form,"hidden":form});
+    proposal["reviewContext"]["fields"]["clarification"] =
+        json!({"type":"additional-form","form":"shown"});
+    source["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["readableContextFields"] =
+        json!(["proposedName", "clarification"]);
+    source
+}
+
+/// Activate a successor that changes only the inputs of `form`, over three
+/// submissions: one whose Review has no result, one whose Review has ended,
+/// and one that recorded no context revision. Returns each with its stored
+/// work before the activation.
+async fn across_a_form_change(
+    authority: &Authority,
+    form: &str,
+) -> (
+    client_http::ClientFixture,
+    [(Uuid, Value); 3],
+    registry_breg::package::VerifiedPackage,
+    ExpectedRegistryIdentity,
+) {
+    let source = with_forms(&reviewed_source(true, true, false));
+    let bindings = authority.registry.clone();
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        move |service| service.with_review_result_source(bindings),
+        None,
+    )
+    .await;
+    let ended = submitted(&fixture, "form-ended").await;
+    approve(&fixture, authority).await;
+    let waiting = submitted(&fixture, "form-waiting").await;
+    let unrecorded = submitted(&fixture, "form-unrecorded").await;
+    forget_context_revision(&fixture, unrecorded).await;
+    let mut work = Vec::new();
+    for id in [waiting, ended, unrecorded] {
+        work.push((id, proposal_trace(&fixture, id).await));
+    }
+    let mut successor = source.clone();
+    successor["actions"]["correct-name"]["execution"]["proposal"]["additionalForms"][form]
+        ["inputs"][0]["maximumLength"] = json!(120);
+    let blocks = candidate_counts(&fixture, &published, successor.clone())
+        .await
+        .0;
+    let expected = if form == "shown" {
+        BTreeMap::from([("review-context-changed".to_owned(), 1)])
+    } else {
+        BTreeMap::new()
+    };
+    assert_eq!(blocks, expected);
+    let (package, identity) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &successor,
+    )
+    .await;
+    assert_eq!(
+        fixture.registry.actions().actions[0].definition_revision,
+        package.registry().actions().actions[0].definition_revision,
+        "a form is no part of the Action revision"
+    );
+    (fixture, work.try_into().unwrap(), package, identity)
+}
+
+#[tokio::test]
+async fn a_changed_form_reviewers_see_blocks_their_review_on_an_unchanged_action() {
+    let authority = Authority::start(false, true).await;
+    let (
+        fixture,
+        [(waiting, _), (ended, ended_work), (unrecorded, unrecorded_work)],
+        package,
+        identity,
+    ) = across_a_form_change(&authority, "shown").await;
+    assert_ne!(
+        context_revision(&fixture.registry),
+        context_revision(package.registry())
+    );
+    assert_eq!(
+        blocked_detail(&fixture, waiting).await,
+        (
+            Some("package-changed".to_owned()),
+            Some("review-context-changed".to_owned())
+        )
+    );
+    let (event_type, data) = lifecycle_events(&fixture, waiting).await.pop().unwrap();
+    assert_eq!(event_type, "proposal.blocked");
+    assert_eq!(data["authorityKind"], "system");
+    assert_eq!(proposal_trace(&fixture, ended).await, ended_work);
+    assert_eq!(proposal_trace(&fixture, unrecorded).await, unrecorded_work);
+    let (http, _) = active_package_client(
+        &fixture,
+        package.registry(),
+        &identity,
+        &authority,
+        person_claims(),
+    )
+    .await;
+    for (id, expected) in [
+        (waiting, reqwest::StatusCode::NOT_FOUND),
+        (ended, reqwest::StatusCode::NOT_FOUND),
+        (unrecorded, reqwest::StatusCode::OK),
+    ] {
+        let (status, body) = read_context(&http, id).await;
+        assert_eq!(status, expected, "{body}");
+    }
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_changed_form_reviewers_do_not_see_changes_nothing() {
+    let authority = Authority::start(false, true).await;
+    let (fixture, work, package, identity) = across_a_form_change(&authority, "hidden").await;
+    assert_eq!(
+        context_revision(&fixture.registry),
+        context_revision(package.registry())
+    );
+    let (http, _) = active_package_client(
+        &fixture,
+        package.registry(),
+        &identity,
+        &authority,
+        person_claims(),
+    )
+    .await;
+    for (id, before) in work {
+        assert_eq!(proposal_trace(&fixture, id).await, before);
+        let (status, body) = read_context(&http, id).await;
+        assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+        assert_eq!(body["context"]["fields"]["proposedName"], "After");
+    }
     fixture.finish().await;
 }

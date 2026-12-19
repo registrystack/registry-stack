@@ -174,6 +174,19 @@
   change that could block one, so a package that changes a Record type a
   Proposal Action writes can apply unattended when none is open. A Proposal
   submitted between plan and apply is not counted.
+- Changed: Submit records the revision of the Action's review context
+  schema, and reviewers never read a submission through another one. When a
+  package publishes another revision, activation blocks a submission whose
+  required Review has no result yet (`review-context-changed`), with no
+  `openWork` statement needed, and carries one whose Review has any stored
+  result without serving its review context again. This also applies when the
+  Action revision is unchanged, as when the inputs of an additional form
+  that `reviewContext` shows change. The revision covers each context
+  field's binding and published classification. Upgrade note: a submission
+  from v0.60.0 has no recorded revision, so this check does not cover it and
+  the earlier rule still applies: its context is served under the new
+  package when activation carries it. After a context change, export the new
+  review context to Casework before resubmitted Proposals are reviewed.
 - Added: `bregctl proposal-retention list` shows `blockedDetail` beside
   `blockedReason` for a Proposal an activation blocked.
 - Added: the metrics `breg_proposal_prior_revision_open` and

@@ -7,7 +7,8 @@
 //! submission on the Action, or the per-submission checks a carried
 //! submission must still pass: its frozen review authority is declared, its
 //! frozen exact review pin is the candidate's or its review request may have
-//! reached the authority, no
+//! reached the authority, its Review has a result or the candidate publishes
+//! the review context schema it was submitted under, no
 //! Record type its frozen effects write changed shape, and its frozen
 //! effects, guard reads and input targets fall inside what the candidate's
 //! Action may write or read. The per-submission checks run as one SQL
@@ -21,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 
+use super::ProposalRetentionError;
 use crate::contract::Operation;
 use crate::migration_plan::open_work::{
     changed_inputs, decide_open_work, open_work_changes, OpenWorkDecision, OpenWorkRefusal,
@@ -79,6 +81,9 @@ pub enum BlockDetail {
     /// The candidate names another exact review pin, and the review request
     /// carrying the frozen one was never sent.
     ReviewPinChanged,
+    /// The candidate's review context schema is not the one the submission
+    /// recorded, and its required Review has no result yet.
+    ReviewContextChanged,
     /// The submission was frozen before Submit recorded which Evidence
     /// inputs are timestamps, and an input a frozen Evidence requirement
     /// reads changed type or was removed.
@@ -93,7 +98,7 @@ pub enum BlockDetail {
 }
 
 impl BlockDetail {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::PredecessorUnverified,
         Self::ActionRemoved,
         Self::NotProposalMode,
@@ -103,6 +108,7 @@ impl BlockDetail {
         Self::NotCarriedForward,
         Self::ReviewAuthorityAbsent,
         Self::ReviewPinChanged,
+        Self::ReviewContextChanged,
         Self::EvidenceInputChanged,
         Self::FieldChanged,
         Self::ShapeChanged,
@@ -121,6 +127,7 @@ impl BlockDetail {
             Self::NotCarriedForward => "not-carried-forward",
             Self::ReviewAuthorityAbsent => "review-authority-absent",
             Self::ReviewPinChanged => "review-pin-changed",
+            Self::ReviewContextChanged => "review-context-changed",
             Self::EvidenceInputChanged => "evidence-input-changed",
             Self::FieldChanged => "field-changed",
             Self::ShapeChanged => "shape-changed",
@@ -221,7 +228,7 @@ fn changes_record_shape(code: CompiledRegistryChangeCode) -> bool {
 /// What activation does with the open submissions of one candidate
 /// Proposal Action.
 #[derive(Clone, Debug)]
-pub(crate) enum ActionCarry {
+enum ActionCarry {
     /// Every open submission not frozen under the candidate's revision
     /// blocks.
     BlockAll(BlockDetail),
@@ -231,7 +238,7 @@ pub(crate) enum ActionCarry {
 
 /// The per-submission checks of a carried Action, as SQL parameters.
 #[derive(Clone, Debug)]
-pub(crate) struct SubmissionChecks {
+struct SubmissionChecks {
     /// The revision the archive stored for the Action.
     pub archived_revision: String,
     /// Frozen revisions the reviewed migration asks to resubmit.
@@ -325,13 +332,27 @@ impl<'a> ActivationCarry<'a> {
         }
     }
 
+    /// The checks activation runs on the open submissions of one candidate
+    /// Proposal Action.
+    pub(crate) fn checks(
+        &self,
+        action: &CompiledAction,
+        statement: Option<&OpenWorkStatement>,
+    ) -> Result<BoundChecks, ProposalRetentionError> {
+        let context = crate::compiler::review_context::compile_schema(self.candidate, action)
+            .map_err(|_| ProposalRetentionError::Unavailable)?;
+        Ok(self
+            .classify(action, statement)
+            .bound(context.map(|context| context.revision)))
+    }
+
     /// Classify one candidate Proposal Action.
     ///
     /// The per-submission state predicate after migrations runs on top of
     /// this classification: a check added for it belongs in
     /// `SubmissionChecks` and in `submission_block_detail_sql`, so
     /// activation and the guard keep one answer.
-    pub(crate) fn classify(
+    fn classify(
         &self,
         action: &CompiledAction,
         statement: Option<&OpenWorkStatement>,
@@ -441,6 +462,24 @@ pub(crate) fn review_pin_differs_sql(pin: &str) -> String {
     )
 }
 
+/// The SQL condition that frozen row `p` waits on a required Review whose
+/// reviewers would read it through another review context schema than the one
+/// it was submitted under. `context` is the candidate's schema revision, NULL
+/// when its Action publishes none. A stored result of any status ends the
+/// Review, so nothing is left to read. A submission that recorded no
+/// revision never matches.
+fn review_context_differs_sql(context: &str) -> String {
+    format!(
+        "COALESCE(p.snapshot ? 'contextSchemaRevision'
+            AND p.snapshot->>'contextSchemaRevision' IS DISTINCT FROM {context}::text
+            AND p.snapshot->'reviewRequirement'->>'type'='required'
+            AND NOT EXISTS (
+              SELECT 1 FROM registry_internal.registry_proposal_review_results v
+               WHERE v.action_id=p.action_id AND v.proposal_id=p.proposal_id
+                 AND v.submission_version=p.submission_version),false)"
+    )
+}
+
 /// What the candidate's Action may write and read at application, as the
 /// target row policies bound it. Automatic application writes and reads
 /// through the compiled system grant. Manual application writes what the
@@ -508,17 +547,22 @@ fn operation_name(operation: Operation) -> &'static str {
 }
 
 /// The number of parameters `submission_block_detail_sql` binds.
-pub(crate) const SUBMISSION_CHECK_PARAMETERS: usize = 11;
+pub(crate) const SUBMISSION_CHECK_PARAMETERS: usize = 12;
 
 /// The SQL expression that answers, for one open submission `s` (the
 /// Proposal state row) and `p` (its frozen submission row), the detail code
-/// that blocks it, or NULL when it carries. Parameters, numbered from
+/// that blocks it, or NULL when it carries. `$2` is the candidate Action's
+/// revision, as every caller binds it. A submission already frozen under that
+/// revision is checked for its review context alone: an additional form's
+/// inputs are part of that schema and not of the Action revision. The other
+/// parameters, numbered from
 /// `first`, in `BoundChecks` order: the Action-level block (text, NULL to go
 /// on), the frozen revisions to resubmit (text[]), the archived revision,
 /// the replaced activation's package digest and id, the changed shapes
 /// (text[]), the ceiling (jsonb), the declared review authorities (text[]),
-/// the changed inputs (text[]), the changed fields (jsonb) and the exact
-/// review pin (jsonb, NULL when the Action names none).
+/// the changed inputs (text[]), the changed fields (jsonb), the exact
+/// review pin (jsonb, NULL when the Action names none) and the review context
+/// schema revision (text, NULL when the Action publishes none).
 ///
 /// A changed review pin blocks only a submission whose review request was
 /// certainly never sent: no hand-off row, or one still pending with no
@@ -536,7 +580,7 @@ pub(crate) const SUBMISSION_CHECK_PARAMETERS: usize = 11;
 /// field must fall inside the read ceiling: the frozen preconditions name
 /// the guard field, the selector, and each target with the values it read.
 fn submission_block_detail_sql(first: usize, stored_tables: &BTreeMap<String, String>) -> String {
-    let [block, resubmit, archived, replaced_digest, replaced_activation, shapes, ceiling, authorities, inputs, fields, review_pin]: [String; SUBMISSION_CHECK_PARAMETERS] =
+    let [block, resubmit, archived, replaced_digest, replaced_activation, shapes, ceiling, authorities, inputs, fields, review_pin, context]: [String; SUBMISSION_CHECK_PARAMETERS] =
         std::array::from_fn(|index| format!("${}", first + index));
     let moved_targets = stored_tables
         .iter()
@@ -560,6 +604,7 @@ fn submission_block_detail_sql(first: usize, stored_tables: &BTreeMap<String, St
         moved_targets.join(" OR ")
     };
     let review_pin_differs = review_pin_differs_sql(&review_pin);
+    let review_context_differs = review_context_differs_sql(&context);
     let readable = |entity: &str, field: &str| {
         format!(
             "COALESCE({ceiling}::jsonb->'read'->({entity})='true'::jsonb
@@ -570,6 +615,8 @@ fn submission_block_detail_sql(first: usize, stored_tables: &BTreeMap<String, St
     let selector_field = readable("t->>'entityId'", "sel.value->>'field'");
     format!(
         "CASE
+          WHEN s.action_revision=$2::text
+            THEN CASE WHEN {review_context_differs} THEN 'review-context-changed' END
           WHEN {block}::text IS NOT NULL THEN {block}::text
           WHEN s.action_revision=ANY({resubmit}::text[]) THEN 'statement-resubmit'
           WHEN p.erased_at IS NOT NULL OR NOT (s.action_revision={archived}::text OR EXISTS (
@@ -590,6 +637,7 @@ fn submission_block_detail_sql(first: usize, stored_tables: &BTreeMap<String, St
                  AND h.submission_version=p.submission_version
                  AND NOT (h.state='pending' AND h.attempt_count=0))
             THEN 'review-pin-changed'
+          WHEN {review_context_differs} THEN 'review-context-changed'
           WHEN NOT COALESCE(p.snapshot->'applicationPreconditions' ? 'evidenceTimestampInputs',false)
                AND EXISTS (
               SELECT 1 FROM jsonb_array_elements(
@@ -656,6 +704,7 @@ pub(crate) struct BoundChecks {
     changed_inputs: Vec<String>,
     changed_fields: Value,
     review_pin: Option<Value>,
+    context_schema_revision: Option<String>,
     stored_tables: BTreeMap<String, String>,
 }
 
@@ -700,12 +749,15 @@ impl BoundChecks {
             &self.changed_inputs,
             &self.changed_fields,
             &self.review_pin,
+            &self.context_schema_revision,
         ]
     }
 }
 
 impl ActionCarry {
-    pub(crate) fn bound(&self) -> BoundChecks {
+    /// `context_schema_revision` is the candidate's, whatever the Action-level
+    /// answer is.
+    fn bound(self, context_schema_revision: Option<String>) -> BoundChecks {
         match self {
             Self::BlockAll(detail) => BoundChecks {
                 block: Some(detail.code()),
@@ -717,19 +769,21 @@ impl ActionCarry {
                 changed_inputs: Vec::new(),
                 changed_fields: json!({}),
                 review_pin: None,
+                context_schema_revision,
                 stored_tables: BTreeMap::new(),
             },
             Self::Carry(checks) => BoundChecks {
                 block: None,
-                resubmit_revisions: checks.resubmit_revisions.clone(),
-                archived_revision: Some(checks.archived_revision.clone()),
-                changed_shapes: checks.changed_shapes.clone(),
-                ceiling: checks.ceiling.clone(),
-                authorities: checks.authorities.clone(),
-                changed_inputs: checks.changed_inputs.clone(),
-                changed_fields: checks.changed_fields.clone(),
-                review_pin: checks.review_pin.clone(),
-                stored_tables: checks.stored_tables.clone(),
+                resubmit_revisions: checks.resubmit_revisions,
+                archived_revision: Some(checks.archived_revision),
+                changed_shapes: checks.changed_shapes,
+                ceiling: checks.ceiling,
+                authorities: checks.authorities,
+                changed_inputs: checks.changed_inputs,
+                changed_fields: checks.changed_fields,
+                review_pin: checks.review_pin,
+                context_schema_revision,
+                stored_tables: checks.stored_tables,
             },
         }
     }

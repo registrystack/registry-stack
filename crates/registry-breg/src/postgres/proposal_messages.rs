@@ -134,7 +134,13 @@ impl PostgresRecordMutationService {
                     proposal_store::load_document(tx, id, proposal_store::DocumentLock::None)
                         .await?;
                 self.coordinator
-                    .proposal_thread_view(tx, self.thread_action(&document)?, &document, authority)
+                    .proposal_thread_view(
+                        tx,
+                        &self.registry,
+                        self.thread_action(&document)?,
+                        &document,
+                        authority,
+                    )
                     .await?
             } else {
                 None

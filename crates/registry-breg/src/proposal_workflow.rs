@@ -847,6 +847,8 @@ pub struct PreparedProposal {
     system_grant_revision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     application_preconditions: Option<FrozenApplicationPreconditions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context_schema_revision: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     submit_guards: Vec<FrozenSubmitGuard>,
 }
@@ -877,6 +879,7 @@ impl PreparedProposal {
             system_grant_revision: None,
             attachments: BTreeMap::new(),
             application_preconditions: None,
+            context_schema_revision: None,
             submit_guards: Vec::new(),
         })
     }
@@ -912,6 +915,14 @@ impl PreparedProposal {
     pub fn with_system_grant_revision(mut self, revision: &str) -> Result<Self, WorkflowError> {
         ProposalDigest::new(revision)?.validate()?;
         self.system_grant_revision = Some(revision.to_owned());
+        Ok(self)
+    }
+
+    /// Records the revision of the review context schema the Action
+    /// publishes at Submit.
+    pub fn with_context_schema_revision(mut self, revision: &str) -> Result<Self, WorkflowError> {
+        ProposalDigest::new(revision)?.validate()?;
+        self.context_schema_revision = Some(revision.to_owned());
         Ok(self)
     }
 
@@ -1025,6 +1036,7 @@ impl PreparedProposal {
             submitted_by: context.actor,
             submitted_at: context.now,
             submitted_profile: context.access_profile,
+            context_schema_revision: self.context_schema_revision,
             submit_guards: self.submit_guards,
         })
     }
@@ -1060,6 +1072,12 @@ pub struct ProposalSnapshot {
     /// it is outside the effect digest. A version frozen without one has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     submitted_profile: Option<String>,
+    /// The revision of the review context schema this version was submitted
+    /// under, outside the effect digest. A version frozen without one was
+    /// submitted before Submit recorded it, or on an Action that published
+    /// no review context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context_schema_revision: Option<String>,
     /// The institution's attestation for the filing channel, outside the effect digest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     submit_guards: Vec<FrozenSubmitGuard>,
@@ -1136,6 +1154,10 @@ impl ProposalSnapshot {
         self.submitted_profile.as_deref()
     }
 
+    pub fn context_schema_revision(&self) -> Option<&str> {
+        self.context_schema_revision.as_deref()
+    }
+
     pub fn verify_digest(&self, request: &ProposalKey) -> Result<(), WorkflowError> {
         let actual = proposal_digest(ProposalDigestInput {
             inputs: &self.inputs,
@@ -1187,6 +1209,9 @@ impl ProposalSnapshot {
         validate_frozen_submit_guards(&self.submit_guards)?;
         if let Some(profile) = &self.submitted_profile {
             ValidatedToken::new(profile.clone(), TokenKind::Profile)?;
+        }
+        if let Some(revision) = &self.context_schema_revision {
+            ProposalDigest::new(revision)?.validate()?;
         }
         self.verify_digest(request)
     }
@@ -3240,6 +3265,57 @@ mod source_owned_review_tests {
         assert!(stored["applicationPreconditions"]
             .get("evidenceTimestampInputs")
             .is_none());
+    }
+
+    #[test]
+    fn a_snapshot_keeps_its_context_schema_revision_outside_the_digest() {
+        let revision = format!("sha256:{}", "c".repeat(64));
+        let submit = |prepared| {
+            workflow()
+                .submit(context("submitter", "2026-09-19T00:00:00Z"), prepared)
+                .expect("submit")
+                .into_workflow()
+        };
+        let recorded = submit(
+            proposal(no_review())
+                .with_context_schema_revision(&revision)
+                .expect("context schema revision"),
+        );
+        let unrecorded = submit(proposal(no_review()));
+        let frozen = |workflow: &ProposalWorkflow| {
+            workflow
+                .current_proposal()
+                .expect("frozen proposal")
+                .clone()
+        };
+        assert_eq!(
+            frozen(&recorded).effect_digest().as_str(),
+            frozen(&unrecorded).effect_digest().as_str()
+        );
+        let stored = serde_json::to_value(&recorded).expect("workflow serializes");
+        assert_eq!(stored["proposals"]["1"]["contextSchemaRevision"], revision);
+        let restore = |stored: &Value| {
+            serde_json::from_value::<ProposalWorkflow>(stored.clone())
+                .expect("workflow deserializes")
+                .validate_restored()
+        };
+        assert_eq!(
+            frozen(&restore(&stored).expect("restores")).context_schema_revision(),
+            Some(revision.as_str())
+        );
+        let mut earlier = stored.clone();
+        earlier["proposals"]["1"]
+            .as_object_mut()
+            .expect("snapshot object")
+            .remove("contextSchemaRevision");
+        assert_eq!(
+            frozen(&restore(&earlier).expect("an earlier snapshot restores"))
+                .context_schema_revision(),
+            None
+        );
+        let mut invalid = stored;
+        invalid["proposals"]["1"]["contextSchemaRevision"] = json!("not-a-digest");
+        assert!(restore(&invalid).is_err(), "an invalid revision is refused");
     }
 
     #[test]

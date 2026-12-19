@@ -754,7 +754,13 @@ fn review_context_schema_has_exact_bytes_and_no_policy_digest_cycle() {
             ["city"]["maxLength"],
         json!(120)
     );
-    assert!(schema.revision.starts_with("sha256:"));
+    // Submit stores this revision, and activation blocks a Review in progress
+    // when it moves. A change to how the schema is generated therefore blocks
+    // every one of them on upgrade: say so in the changelog before updating it.
+    assert_eq!(
+        schema.revision,
+        "sha256:d66f9fa80d136e3f8a9e8c30bf03e5922e7ecfe980854282413f6e4f07694b47"
+    );
     let action_index = "correct-address";
     value["actions"][action_index]["execution"]["proposal"]["review"]["policy"]["version"] =
         json!("1");
@@ -821,6 +827,68 @@ fn review_context_schema_has_exact_bytes_and_no_policy_digest_cycle() {
             .unwrap()
             .revision
     );
+}
+
+/// The schema publishes one classification for a `record` field: the higher of
+/// the Record field's and that of the reference input that reaches it. Its
+/// revision follows that published value alone.
+#[test]
+fn review_context_revision_follows_the_published_classification() {
+    use registry_breg::compiler::review_context::compile_schema;
+    use registry_breg::contract::parse_project_json;
+    use serde_json::json;
+    let published = |input: &str, name: &str| {
+        let mut source: serde_json::Value = project_source();
+        let set = |fields: &mut serde_json::Value, id: &str, class: &str| {
+            let field = fields
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|field| field["id"] == id)
+                .unwrap();
+            field["classification"] = json!(class);
+        };
+        let action = &mut source["actions"]["correct-address"];
+        set(&mut action["inputs"], "facility", input);
+        action["execution"]["proposal"]["reviewContext"]["fields"]["currentName"] =
+            json!({"type":"record","input":"facility","field":"name"});
+        let fields = &mut source["recordTypes"]["facility"]["fields"];
+        set(fields, "name", name);
+        // What the Action writes may be no less classified than its inputs.
+        for written in ["address-line", "city", "postal-code"] {
+            set(fields, written, "restricted");
+        }
+        let registry =
+            compile(&parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap()).unwrap();
+        let action = registry
+            .actions()
+            .actions
+            .iter()
+            .find(|action| action.id == "correct-address")
+            .unwrap();
+        let schema = compile_schema(&registry, action).unwrap().unwrap();
+        (
+            schema.schema["x-registry-review-context"]["classifications"]["currentName"].clone(),
+            schema.revision,
+        )
+    };
+    let (class, masked) = published("restricted", "internal");
+    assert_eq!(class, "restricted");
+    assert_eq!(
+        published("restricted", "restricted"),
+        (json!("restricted"), masked.clone()),
+        "internal to restricted under a restricted reference input"
+    );
+    assert_eq!(
+        published("restricted", "public"),
+        (json!("restricted"), masked),
+        "restricted to public under a restricted reference input"
+    );
+    let (class, lower) = published("internal", "internal");
+    assert_eq!(class, "internal");
+    let (class, raised) = published("internal", "restricted");
+    assert_eq!(class, "restricted");
+    assert_ne!(lower, raised, "the published classification moved");
 }
 
 #[test]

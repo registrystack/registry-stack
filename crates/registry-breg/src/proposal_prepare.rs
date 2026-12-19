@@ -630,6 +630,11 @@ pub(crate) fn prepare_with_reserved_create_fields(
     if let Some(grant) = &policy.system_apply_grant {
         proposal = workflow(proposal.with_system_grant_revision(&grant.revision))?;
     }
+    if let Some(context) = crate::compiler::review_context::compile_schema(registry, action)
+        .map_err(|_| MutationError::Unavailable)?
+    {
+        proposal = workflow(proposal.with_context_schema_revision(&context.revision))?;
+    }
     if !action.requires.is_empty() || !action.commit_evidence.is_empty() {
         let evidence_fields = crate::commit_evidence::target_fields(&action.commit_evidence);
         let expected = action

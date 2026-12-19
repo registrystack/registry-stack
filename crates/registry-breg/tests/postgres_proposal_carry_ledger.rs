@@ -2022,3 +2022,25 @@ async fn a_blocked_carried_submission_is_refused_by_apply_the_worker_and_the_row
     assert_refused(status, &answer, "Apply under a row for other effects");
     fixture.finish().await;
 }
+
+/// An Action with no required Review has no reviewer to read frozen work
+/// through another mapping.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_changed_review_context_carries_a_submission_that_needs_no_review() {
+    let mut source = registry_source(false);
+    source["actions"]["correct-name"]["execution"]["proposal"]["reviewContext"] =
+        json!({"id":"review-name","fields":{"proposed":{"type":"input","input":"value"}}});
+    let mut candidate = source.clone();
+    candidate["actions"]["correct-name"]["execution"]["proposal"]["reviewContext"]["fields"]
+        ["proposed"] = json!({"type":"input","input":"target"});
+    let (fixture, id, package, identity) = carried_across(&source, &candidate).await;
+    assert_carried(
+        &fixture,
+        &id,
+        &package,
+        &identity,
+        "no Review is in progress",
+    )
+    .await;
+    fixture.finish().await;
+}

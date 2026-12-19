@@ -1889,6 +1889,84 @@ async fn a_reviewer_without_get_replies_between_rounds_from_the_thread_alone() {
     fixture.finish().await;
 }
 
+/// A submission recorded under another review context schema than the active
+/// one is not read through it: the reviewer's write and mark-read answer with
+/// the thread alone.
+#[tokio::test]
+async fn a_reviewer_gets_the_thread_alone_when_the_review_context_changed() {
+    let fixture = fixture().await;
+    let id = filed(
+        &fixture,
+        citizen(CITIZEN),
+        "apply-for-licence",
+        CITIZEN,
+        "context-changed",
+    )
+    .await;
+    let (status, _, asked) = write(
+        &fixture,
+        citizen(CITIZEN),
+        "citizen",
+        id,
+        "Is this enough?",
+        "context-changed-asks",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    let (status, context) =
+        review_context(&fixture, reviewer(), "reviewer", id, "&include=messages").await;
+    assert_eq!(status, StatusCode::OK, "{context}");
+    assert_eq!(
+        fixture
+            .database
+            .admin
+            .execute(
+                "UPDATE registry_internal.registry_proposal_submissions
+                    SET snapshot=jsonb_set(snapshot,'{contextSchemaRevision}',to_jsonb($2::text))
+                  WHERE proposal_id=$1 AND snapshot ? 'contextSchemaRevision'",
+                &[&id, &format!("sha256:{}", "c".repeat(64))],
+            )
+            .await
+            .unwrap(),
+        1
+    );
+    let (status, context) =
+        review_context(&fixture, reviewer(), "reviewer", id, "&include=messages").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{context}");
+
+    let thread = format!("/v1/proposals/{id}/messages?accessProfile=reviewer");
+    let (status, _, page) = request(
+        &fixture,
+        reviewer(),
+        "GET",
+        &thread,
+        None,
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let (status, _, replied) = request(
+        &fixture,
+        reviewer(),
+        "POST",
+        &thread,
+        page["links"]["message"]["ifMatch"].as_str(),
+        Some("context-changed-reply"),
+        json!({ "text": ANSWER }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{replied}");
+    assert_eq!(replied["items"][0]["text"], ANSWER, "{replied}");
+    assert!(replied.get("context").is_none(), "{replied}");
+    let question = page["items"][0]["id"].as_str().unwrap();
+    let (status, read) = mark_read(&fixture, reviewer(), "reviewer", id, question).await;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    assert_eq!(read["unread"], 0, "{read}");
+    assert!(read.get("context").is_none(), "{read}");
+    fixture.finish().await;
+}
+
 /// Office staff whose grant does not reach a Proposal learn nothing about
 /// it from a thread route, however malformed the request.
 #[tokio::test]
