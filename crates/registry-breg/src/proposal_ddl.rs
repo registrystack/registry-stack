@@ -432,6 +432,22 @@ pub(crate) fn caller_write_fields(
     fields
 }
 
+/// The condition that carry ledger row `c` binds the exact submission frozen
+/// in `frozen` under the Action revision `frozen_revision`.
+pub(crate) fn ledger_row_sql(frozen: &str, frozen_revision: &str) -> String {
+    format!(
+        "c.action_id={frozen}.action_id AND c.proposal_id={frozen}.proposal_id
+                AND c.submission_version={frozen}.submission_version AND c.effect_digest={frozen}.effect_digest
+                AND c.frozen_action_revision={frozen_revision}"
+    )
+}
+
+/// The condition that carry ledger row `c` is of the activation `active`, the
+/// `registry_state` row, names.
+pub(crate) const ACTIVE_LEDGER_ROW_SQL: &str =
+    "c.candidate_package_digest=active.active_package_digest
+                AND c.activation_id=active.active_activation_id";
+
 /// A frozen submission that is not blocked and that the active activation
 /// carried under the Action revision `current_revision` names: a ledger row
 /// binding the exact frozen submission to that revision. The row-level
@@ -443,15 +459,13 @@ pub(crate) fn carried_submission_sql(current_revision: &str, grant: &str) -> Str
         "(p_state.blocked_reason IS NULL AND EXISTS (
               SELECT 1 FROM registry_internal.registry_proposal_activation_compatibility c
               JOIN registry_internal.registry_state active ON active.singleton
-              WHERE c.action_id=p_frozen.action_id AND c.proposal_id=p_frozen.proposal_id
-                AND c.submission_version=p_frozen.submission_version AND c.effect_digest=p_frozen.effect_digest
-                AND c.frozen_action_revision=p_state.action_revision
+              WHERE {ledger_row}
                 AND c.current_action_revision={current_revision}
                 AND c.frozen_system_grant_revision IS NOT DISTINCT FROM (p_frozen.snapshot ->> 'systemGrantRevision')
                 AND ({grant})
-                AND c.candidate_package_digest=active.active_package_digest
-                AND c.activation_id=active.active_activation_id
-          ))"
+                AND {ACTIVE_LEDGER_ROW_SQL}
+          ))",
+        ledger_row = ledger_row_sql("p_frozen", "p_state.action_revision"),
     )
 }
 
