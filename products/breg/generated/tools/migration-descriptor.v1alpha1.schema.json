@@ -168,12 +168,12 @@
       "oneOf": [
         {
           "const": "continue",
-          "description": "Keep open Proposals and decide them under the new rule.",
+          "description": "Keep open Proposals and decide them under the rules they were\nsubmitted with. The new rule applies to new submissions.",
           "type": "string"
         },
         {
           "const": "resubmit",
-          "description": "Block open Proposals so none is decided under the new rule.",
+          "description": "Block open Proposals, so they are submitted again under the new rule.",
           "type": "string"
         },
         {

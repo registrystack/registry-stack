@@ -730,7 +730,7 @@ mod shape_package {
         )
     }
 
-    /// The review policy change keeps open Proposals under the new rule, so
+    /// `continue` keeps open Proposals across the review policy change, so
     /// each journey shows what the shape change alone blocks.
     fn open_work(
         change: &registry_breg::package::CompiledRegistryChange,

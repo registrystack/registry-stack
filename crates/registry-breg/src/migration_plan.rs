@@ -629,9 +629,10 @@ pub struct OpenWorkStatement {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum OpenWorkMode {
-    /// Keep open Proposals and decide them under the new rule.
+    /// Keep open Proposals and decide them under the rules they were
+    /// submitted with. The new rule applies to new submissions.
     Continue,
-    /// Block open Proposals so none is decided under the new rule.
+    /// Block open Proposals, so they are submitted again under the new rule.
     Resubmit,
     /// No mode chosen yet.
     ChooseContinueOrResubmit,
@@ -1744,8 +1745,9 @@ pub fn check_migration_descriptor(
                 "breg.migration.open-work-mode-unchosen",
                 &format!("/openWork/{index}/mode"),
                 "the `openWork` mode is the placeholder `bregctl migration draft` writes",
-                "Choose `continue` to keep open Proposals under the new rule, or `resubmit` to \
-                 block them so none is decided under the new rule.",
+                "Choose `continue` to keep open Proposals and decide them under the rules they \
+                 were submitted with, or `resubmit` to block them, so they are submitted again \
+                 under the new rule.",
             ));
         }
     }

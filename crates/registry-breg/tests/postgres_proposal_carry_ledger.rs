@@ -1906,8 +1906,8 @@ async fn an_application_mode_change_blocks_every_open_submission() {
     let mut candidate = source.clone();
     candidate["actions"]["correct-name"]["execution"]["proposal"]["application"] =
         json!({"mode":"automatic","maximumAttempts":3});
-    // The swap blocks even when the reviewed migration states `continue`.
-    let candidate = proposal_activation::stating(&candidate, "correct-name", "continue");
+    // A package that states `continue` across the swap is refused.
+    let candidate = proposal_activation::stating(&candidate, "correct-name", "resubmit");
     let (fixture, id, _, _) = carried_across(&source, &candidate).await;
     assert_blocked(&fixture, &id, "application-mode-changed").await;
     fixture.finish().await;

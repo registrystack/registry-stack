@@ -197,9 +197,9 @@ fn every_change_code_has_one_bucket() {
         "each code lands in exactly one bucket"
     );
     assert_eq!(buckets["ActionParts"], ["action-changed"]);
-    assert_eq!(buckets["ActionRemoved"], ["action-removed"]);
     assert_eq!(buckets["RecordTypeRemoved"], ["entity-removed"]);
     assert!(buckets["Carries"].contains(&"action-added".to_owned()));
+    assert!(buckets["Carries"].contains(&"action-removed".to_owned()));
     assert!(buckets["Carries"].contains(&"access-profile-changed".to_owned()));
 }
 
@@ -379,17 +379,116 @@ fn review_pin_changes_need_a_statement() {
 }
 
 #[test]
-fn application_mode_changes_need_a_statement() {
-    let base = source();
+fn an_application_policy_change_within_a_mode_needs_a_statement() {
+    let attempts = mutate(|s| {
+        s["actions"][ACTION]["execution"]["proposal"]["application"]["maximumAttempts"] = json!(5);
+    });
+    assert_needs_statement(
+        &source(),
+        &attempts,
+        &OpenWorkChange::Application,
+        "the automatic attempts",
+    );
+}
+
+/// A submission was accepted for one way of applying, so activation blocks
+/// every open one across a switch and `continue` cannot be stated.
+#[test]
+fn switching_between_manual_and_automatic_application_refuses_continue() {
+    let automatic = source();
     let manual = mutate(|s| {
         s["actions"][ACTION]["execution"]["proposal"]["application"] = json!({"mode": "manual"});
     });
-    assert_needs_statement(
-        &base,
-        &manual,
-        &OpenWorkChange::Application,
-        "an application mode",
-    );
+    for (before, after) in [(&automatic, &manual), (&manual, &automatic)] {
+        let OpenWorkDecision::Refused(refusal) =
+            decision(before, after, &[statement(OpenWorkMode::Continue)])
+        else {
+            panic!("`continue` across an application switch is refused");
+        };
+        assert_eq!(refusal.code(), "breg.migration.open-work-continue-refused");
+        let message = refusal.message(ACTION);
+        assert!(
+            message.contains("switches between manual and automatic application"),
+            "{message}"
+        );
+        let OpenWorkDecision::Refused(refusal) = decision(before, after, &[]) else {
+            panic!("an application switch needs a statement");
+        };
+        assert_eq!(
+            refusal.code(),
+            "breg.migration.open-work-statement-required"
+        );
+        let message = refusal.message(ACTION);
+        assert!(!message.contains("`openWork: continue`"), "{message}");
+        assert_eq!(
+            decision(before, after, &[statement(OpenWorkMode::Resubmit)]),
+            OpenWorkDecision::Resubmit { revisions: None }
+        );
+    }
+}
+
+/// `source` with the Action declared in the project, or in `module`. A
+/// Proposal grant names only the project's own Actions, so neither has one.
+fn compile_declared_in(module: Option<&str>) -> CompiledRegistry {
+    let mut project = source();
+    project["accessProfiles"]["operator"]["permissions"]
+        .as_object_mut()
+        .unwrap()
+        .remove("proposals");
+    let modules = module
+        .map(|id| {
+            let actions = project.as_object_mut().unwrap().remove("actions").unwrap();
+            let module = json!({
+                "apiVersion": "id.registrystack.org/formats/breg/module/v1",
+                "kind": "BRegModule", "id": id, "version": "1", "actions": actions,
+            });
+            crate::parse_module_json(&serde_json::to_vec(&module).unwrap()).unwrap()
+        })
+        .into_iter()
+        .collect::<Vec<_>>();
+    compile_project_with_assets(
+        &parse_project_json(&serde_json::to_vec(&project).unwrap()).unwrap(),
+        &modules,
+        &[],
+        CompileProfile::Authoring,
+    )
+    .unwrap()
+}
+
+/// Where an Action is declared is no part of its revision, so its open
+/// submissions stand under the same revision and there is nothing to state.
+#[test]
+fn moving_an_action_to_another_module_needs_no_statement() {
+    let project = compile_declared_in(None);
+    let module = compile_declared_in(Some("items-module"));
+    let other = compile_declared_in(Some("other-module"));
+    for (before, after) in [(&project, &module), (&module, &project), (&module, &other)] {
+        let revision = |registry| {
+            compiled_action(registry, ACTION)
+                .unwrap()
+                .definition_revision
+                .clone()
+        };
+        assert_eq!(revision(before), revision(after));
+        let changes = compiled_registry_change_set(before, after, "prior-package").changes;
+        assert!(
+            changes
+                .iter()
+                .any(|change| change.code == CompiledRegistryChangeCode::ActionChanged),
+            "the move is an Action change: {changes:?}"
+        );
+        let baseline = CompiledRegistryMigrationBaseline::from_compiled("prior-package", before);
+        assert_eq!(
+            classify_open_work(&baseline, after, &changes, &[]).get(ACTION),
+            Some(&OpenWorkDecision::NoStatementNeeded)
+        );
+        for mode in [OpenWorkMode::Continue, OpenWorkMode::Resubmit] {
+            assert_eq!(
+                classify_open_work(&baseline, after, &changes, &[statement(mode)]).get(ACTION),
+                Some(&OpenWorkDecision::Refused(OpenWorkRefusal::StatementUnused))
+            );
+        }
+    }
 }
 
 fn without_action(mut value: Value) -> Value {
@@ -401,48 +500,8 @@ fn without_action(mut value: Value) -> Value {
     value
 }
 
-#[test]
-fn action_removal_refuses_continue_and_passes_with_resubmit() {
-    let base = source();
-    let removed = without_action(source());
-    assert_eq!(
-        decision(&base, &removed, &[]),
-        OpenWorkDecision::Refused(OpenWorkRefusal::StatementRequired {
-            changes: vec![OpenWorkChange::ActionRemoved]
-        })
-    );
-    assert_eq!(
-        decision(&base, &removed, &[statement(OpenWorkMode::Continue)]),
-        OpenWorkDecision::Refused(OpenWorkRefusal::ContinueRefused {
-            change: OpenWorkChange::ActionRemoved
-        })
-    );
-    let revision = format!("sha256:{}", "a".repeat(64));
-    assert_eq!(
-        decision(
-            &base,
-            &removed,
-            &[OpenWorkStatement {
-                revisions: Some(vec![revision.clone()]),
-                ..statement(OpenWorkMode::Resubmit)
-            }]
-        ),
-        OpenWorkDecision::Resubmit {
-            revisions: Some(vec![revision])
-        }
-    );
-    let refusal = OpenWorkRefusal::StatementRequired {
-        changes: vec![OpenWorkChange::ActionRemoved],
-    };
-    let message = refusal.message(ACTION);
-    assert!(message.contains("`openWork: resubmit`"), "{message}");
-    assert!(!message.contains("`openWork: continue`"), "{message}");
-}
-
-#[test]
-fn leaving_proposal_mode_refuses_continue() {
-    let base = source();
-    let immediate = mutate(|s| {
+fn as_immediate() -> Value {
+    mutate(|s| {
         s["actions"][ACTION]["execution"] = json!({"mode": "immediate"});
         s["recordTypes"]["item"]
             .as_object_mut()
@@ -454,17 +513,37 @@ fn leaving_proposal_mode_refuses_continue() {
             .as_object_mut()
             .unwrap()
             .remove("proposals");
-    });
-    assert_eq!(
-        decision(&base, &immediate, &[statement(OpenWorkMode::Continue)]),
-        OpenWorkDecision::Refused(OpenWorkRefusal::ContinueRefused {
-            change: OpenWorkChange::ProposalModeRemoved
-        })
-    );
-    assert_eq!(
-        decision(&base, &immediate, &[statement(OpenWorkMode::Resubmit)]),
-        OpenWorkDecision::Resubmit { revisions: None }
-    );
+    })
+}
+
+/// Activation refuses to remove an Action, or take it out of Proposal mode,
+/// while any draft or submitted Proposal is open on it, so a statement has
+/// nothing to decide, also when the review authority goes with the Action.
+#[test]
+fn an_action_the_successor_no_longer_runs_as_a_proposal_takes_no_statement() {
+    let base = source();
+    let without_authority = {
+        let mut value = without_action(source());
+        value["reviewAuthorities"]
+            .as_object_mut()
+            .unwrap()
+            .remove("casework");
+        value
+    };
+    for (case, after) in [
+        ("removed", without_action(source())),
+        ("removed with its review authority", without_authority),
+        ("immediate", as_immediate()),
+    ] {
+        assert_eq!(classify_with(&base, &after, &[]), BTreeMap::new(), "{case}");
+        for mode in [OpenWorkMode::Continue, OpenWorkMode::Resubmit] {
+            assert_eq!(
+                decision(&base, &after, &[statement(mode)]),
+                OpenWorkDecision::Refused(OpenWorkRefusal::StatementUnused),
+                "{case}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -587,8 +666,8 @@ pub(crate) fn compiled_action<'a>(
 
 /// The per-Action function the activation classifier calls agrees with
 /// the change-list classification: an unchanged Action and a Plan or input
-/// change need no statement, a commit guard change does, and a removed
-/// Action or one that leaves Proposal mode accepts only `resubmit`.
+/// change need no statement, a commit guard change does, and an Action that
+/// leaves Proposal mode has none to make.
 /// Plan-time Evidence is part of the Plan, which open Proposals carry across
 /// with no statement. The compiler refuses it on a Proposal Action today, so
 /// the change is made on the compiled Action.
@@ -604,9 +683,9 @@ fn a_plan_evidence_change_needs_no_statement() {
         .clone();
     let mut after = before.clone();
     after.evidence = vec![capability];
-    assert!(open_work_changes(before, Some(&after)).is_empty());
+    assert!(open_work_changes(before, &after).is_empty());
     assert_eq!(
-        decide_open_work(&open_work_changes(before, Some(&after)), None),
+        decide_open_work(&open_work_changes(before, &after), None),
         OpenWorkDecision::NoStatementNeeded
     );
 }
@@ -615,14 +694,14 @@ fn a_plan_evidence_change_needs_no_statement() {
 fn open_work_changes_compares_one_action_pair() {
     let base = compile(&source());
     let before = compiled_action(&base, ACTION).expect("the Action compiles");
-    assert!(open_work_changes(before, Some(before)).is_empty());
+    assert!(open_work_changes(before, before).is_empty());
 
     let plan_only = compile(&mutate(|s| {
         s["actions"][ACTION]["plan"]["effects"][0]["id"] = json!("relabelled");
         s["accessProfiles"]["operator"]["permissions"]["actions"][0]["results"] =
             json!(["relabelled"]);
     }));
-    assert!(open_work_changes(before, compiled_action(&plan_only, ACTION)).is_empty());
+    assert!(open_work_changes(before, compiled_action(&plan_only, ACTION).unwrap()).is_empty());
 
     let guarded = compile(&mutate(|s| {
         s["actions"][ACTION]["commitGuards"] = json!({"targets": [{
@@ -630,40 +709,17 @@ fn open_work_changes_compares_one_action_pair() {
             "reason": "item-not-draft", "label": "Only draft items can be renamed."
         }]});
     }));
-    let changes = open_work_changes(before, compiled_action(&guarded, ACTION));
+    let changes = open_work_changes(before, compiled_action(&guarded, ACTION).unwrap());
     assert_eq!(
         changes.into_iter().collect::<Vec<_>>(),
         [OpenWorkChange::CommitGuards]
     );
 
-    let removed = open_work_changes(before, None);
-    assert_eq!(
-        removed.iter().collect::<Vec<_>>(),
-        [&OpenWorkChange::ActionRemoved]
-    );
-    assert!(!removed.iter().all(OpenWorkChange::allows_continue));
-
-    let immediate = compile(&mutate(|s| {
-        s["actions"][ACTION]["execution"] = json!({"mode": "immediate"});
-        s["recordTypes"]["item"]
-            .as_object_mut()
-            .unwrap()
-            .remove("mutationPolicy");
-        s["accessProfiles"]["operator"]["permissions"]["actions"][0]["operations"] =
-            json!(["invoke"]);
-        s["accessProfiles"]["operator"]["permissions"]
-            .as_object_mut()
-            .unwrap()
-            .remove("proposals");
-    }));
-    let left = open_work_changes(before, compiled_action(&immediate, ACTION));
-    assert_eq!(
-        left.iter().collect::<Vec<_>>(),
-        [&OpenWorkChange::ProposalModeRemoved]
-    );
+    let immediate = compile(&as_immediate());
+    let immediate = compiled_action(&immediate, ACTION).expect("the Action compiles");
+    assert!(open_work_changes(before, immediate).is_empty());
     // An Immediate predecessor has no open Proposals to state anything for.
-    let immediate_before = compiled_action(&immediate, ACTION).expect("the Action compiles");
-    assert!(open_work_changes(immediate_before, Some(before)).is_empty());
+    assert!(open_work_changes(immediate, before).is_empty());
 }
 
 /// `decide_open_work` turns one Action's changes and its stated value into
@@ -765,7 +821,7 @@ fn the_derived_executor_grant_is_no_application_change() {
     assert_eq!(
         open_work_changes(
             compiled_action(&before, ACTION).unwrap(),
-            compiled_action(&guarded, ACTION)
+            compiled_action(&guarded, ACTION).unwrap()
         )
         .into_iter()
         .collect::<Vec<_>>(),
