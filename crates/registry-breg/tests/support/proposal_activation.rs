@@ -9,9 +9,9 @@ use registry_breg::migration::{
 };
 use registry_breg::model::CompiledActionInventory;
 use registry_breg::package::{
-    load_package, load_predecessor_package, prepare_package, CompiledRegistryMigrationBaseline,
-    PackageBuildRequest, PackageLoadContext, PackageMigrationPlanInput, PackageSourceFile,
-    PreparedPackage, VerifiedPredecessorPackage,
+    load_package, load_predecessor_package, prepare_package, prepare_package_with_project_assets,
+    CompiledRegistryMigrationBaseline, PackageBuildRequest, PackageLoadContext,
+    PackageMigrationPlanInput, PackageSourceFile, PreparedPackage, VerifiedPredecessorPackage,
 };
 use registry_breg::postgres::{
     initialize_compiled_registry_state_for_test, install_compiled_schema,
@@ -38,19 +38,55 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 /// The project bytes a package captures and their Production compilation.
-fn production_source(source: &Value) -> (Vec<u8>, registry_breg::CompiledRegistry) {
+fn production_source(
+    source: &Value,
+) -> (
+    Vec<u8>,
+    Vec<PackageSourceFile>,
+    registry_breg::CompiledRegistry,
+) {
     let mut source = source.clone();
+    let scripts = take_scripts(&mut source);
     source["package"] = serde_json::json!({"sourceRevision":"0".repeat(40)});
     let source_bytes = serde_json::to_vec(&source).unwrap();
     let project =
         registry_breg::contract::parse_project_json(&source_bytes).expect("package source parses");
-    let compiled = registry_breg::compiler::compile_project(
+    let compiled = registry_breg::compiler::compile_project_with_assets(
         &project,
         &[],
+        &scripts
+            .iter()
+            .map(|script| registry_breg::contract::ModuleAssetSource {
+                module: None,
+                path: script.path.clone(),
+                bytes: script.bytes.clone(),
+            })
+            .collect::<Vec<_>>(),
         registry_breg::compiler::CompileProfile::Production,
     )
     .expect("package source satisfies production package requirements");
-    (source_bytes, compiled)
+    (source_bytes, scripts, compiled)
+}
+
+/// The fixture member that holds the planner scripts of a source, as text by
+/// path; [`production_source`] moves them into the package.
+const SCRIPTS: &str = "x-fixture-scripts";
+
+/// Take the planner scripts out of `source`.
+fn take_scripts(source: &mut Value) -> Vec<PackageSourceFile> {
+    let scripts = source
+        .as_object_mut()
+        .and_then(|members| members.remove(SCRIPTS))
+        .unwrap_or_default();
+    scripts
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(path, script)| PackageSourceFile {
+            path: path.clone(),
+            bytes: script.as_str().expect("a script is text").into(),
+        })
+        .collect()
 }
 
 fn fixture_journeys() -> PackageSourceFile {
@@ -95,7 +131,7 @@ fn prepare(
         .map(|statements| serde_json::from_value(statements).expect("open work statements"))
         .unwrap_or_default();
     let source = &source;
-    let (source_bytes, compiled) = production_source(source);
+    let (source_bytes, scripts, compiled) = production_source(source);
     let changes = registry_breg::package::compiled_registry_change_set_from_baseline(
         prior,
         &compiled,
@@ -178,18 +214,21 @@ fn prepare(
             }],
         }
     };
-    prepare_package(PackageBuildRequest {
-        from_package_digest: Some(current.package_digest.clone()),
-        compiler_source_revision: "0".repeat(40),
-        schema_fingerprint: fingerprint.into(),
-        project: PackageSourceFile {
-            path: "source/registry.yaml".into(),
-            bytes: source_bytes,
+    prepare_package_with_project_assets(
+        PackageBuildRequest {
+            from_package_digest: Some(current.package_digest.clone()),
+            compiler_source_revision: "0".repeat(40),
+            schema_fingerprint: fingerprint.into(),
+            project: PackageSourceFile {
+                path: "source/registry.yaml".into(),
+                bytes: source_bytes,
+            },
+            modules: vec![],
+            fixture_journeys: fixture_journeys(),
+            migration_plan,
         },
-        modules: vec![],
-        fixture_journeys: fixture_journeys(),
-        migration_plan,
-    })
+        scripts,
+    )
     .expect("canonical successor package prepares")
 }
 
@@ -299,7 +338,8 @@ pub async fn start_over_published_package(
     ) -> registry_breg::postgres::PostgresRecordMutationService,
     earlier: Option<Earlier<'_>>,
 ) -> (ClientFixture, PublishedPackage) {
-    let (source_bytes, registry) = production_source(source);
+    let (source_bytes, scripts, registry) = production_source(source);
+    assert!(scripts.is_empty(), "this fixture starts without a Function");
     // Grants and row policies name the Action revision too, so the runtime
     // and its catalog carry the earlier string wherever the model names it.
     let mut served = serde_json::to_string(&registry).unwrap();

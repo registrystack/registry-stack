@@ -25,7 +25,8 @@ use serde_json::{json, Map, Value};
 use super::ProposalRetentionError;
 use crate::contract::Operation;
 use crate::migration_plan::open_work::{
-    changed_inputs, decide_open_work, open_work_changes, OpenWorkDecision, OpenWorkRefusal,
+    changed_inputs, changed_promotions, decide_open_work, open_work_changes, OpenWorkDecision,
+    OpenWorkRefusal,
 };
 use crate::migration_plan::{OpenWorkStatement, ValidatedReviewedMigrationPlan};
 use crate::model::{
@@ -90,6 +91,10 @@ pub enum BlockDetail {
     EvidenceInputChanged,
     /// A field a frozen effect writes was removed or changed its contract.
     FieldChanged,
+    /// The submission holds a file in a Proposal slot whose promotions into
+    /// Record slots differ between the predecessor's Action and the
+    /// candidate's. Apply promotes as the active Action says.
+    PromotionChanged,
     ShapeChanged,
     OutsideCeiling,
     /// A record a frozen Patch targets moved past its frozen base revision,
@@ -98,7 +103,7 @@ pub enum BlockDetail {
 }
 
 impl BlockDetail {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::PredecessorUnverified,
         Self::ActionRemoved,
         Self::NotProposalMode,
@@ -111,6 +116,7 @@ impl BlockDetail {
         Self::ReviewContextChanged,
         Self::EvidenceInputChanged,
         Self::FieldChanged,
+        Self::PromotionChanged,
         Self::ShapeChanged,
         Self::OutsideCeiling,
         Self::TargetChanged,
@@ -130,6 +136,7 @@ impl BlockDetail {
             Self::ReviewContextChanged => "review-context-changed",
             Self::EvidenceInputChanged => "evidence-input-changed",
             Self::FieldChanged => "field-changed",
+            Self::PromotionChanged => "promotion-changed",
             Self::ShapeChanged => "shape-changed",
             Self::OutsideCeiling => "outside-ceiling",
             Self::TargetChanged => "target-changed",
@@ -259,6 +266,8 @@ struct SubmissionChecks {
     /// `{type:[field]}`: fields removed or changed in contract since the
     /// predecessor baseline.
     pub changed_fields: Value,
+    /// The Proposal slots whose promotions the candidate's Action changes.
+    pub changed_promotions: Vec<String>,
     /// The tables, by Record type, of the types the candidate's Action may
     /// write and the predecessor already stored under the same table.
     pub stored_tables: BTreeMap<String, String>,
@@ -392,6 +401,7 @@ impl<'a> ActivationCarry<'a> {
             review_pin: exact_review_pin(action),
             changed_inputs: changed_inputs(before, action),
             changed_fields: self.changed_fields.clone(),
+            changed_promotions: changed_promotions(before, action),
             stored_tables,
         }))
     }
@@ -547,7 +557,7 @@ fn operation_name(operation: Operation) -> &'static str {
 }
 
 /// The number of parameters `submission_block_detail_sql` binds.
-pub(crate) const SUBMISSION_CHECK_PARAMETERS: usize = 12;
+pub(crate) const SUBMISSION_CHECK_PARAMETERS: usize = 13;
 
 /// The SQL expression that answers, for one open submission `s` (the
 /// Proposal state row) and `p` (its frozen submission row), the detail code
@@ -561,8 +571,9 @@ pub(crate) const SUBMISSION_CHECK_PARAMETERS: usize = 12;
 /// the replaced activation's package digest and id, the changed shapes
 /// (text[]), the ceiling (jsonb), the declared review authorities (text[]),
 /// the changed inputs (text[]), the changed fields (jsonb), the exact
-/// review pin (jsonb, NULL when the Action names none) and the review context
-/// schema revision (text, NULL when the Action publishes none).
+/// review pin (jsonb, NULL when the Action names none), the review context
+/// schema revision (text, NULL when the Action publishes none) and the
+/// Proposal slots whose promotions changed (text[]).
 ///
 /// A changed review pin blocks only a submission whose review request was
 /// certainly never sent: no hand-off row, or one still pending with no
@@ -580,7 +591,7 @@ pub(crate) const SUBMISSION_CHECK_PARAMETERS: usize = 12;
 /// field must fall inside the read ceiling: the frozen preconditions name
 /// the guard field, the selector, and each target with the values it read.
 fn submission_block_detail_sql(first: usize, stored_tables: &BTreeMap<String, String>) -> String {
-    let [block, resubmit, archived, replaced_digest, replaced_activation, shapes, ceiling, authorities, inputs, fields, review_pin, context]: [String; SUBMISSION_CHECK_PARAMETERS] =
+    let [block, resubmit, archived, replaced_digest, replaced_activation, shapes, ceiling, authorities, inputs, fields, review_pin, context, promotions]: [String; SUBMISSION_CHECK_PARAMETERS] =
         std::array::from_fn(|index| format!("${}", first + index));
     let moved_targets = stored_tables
         .iter()
@@ -651,6 +662,8 @@ fn submission_block_detail_sql(first: usize, stored_tables: &BTreeMap<String, St
               CROSS JOIN LATERAL jsonb_array_elements(COALESCE(e->'fieldChanges','[]'::jsonb)) f
                WHERE COALESCE({fields}::jsonb->(e->'target'->>'entity_id') ? (f->>'field'),false))
             THEN 'field-changed'
+          WHEN COALESCE(p.snapshot->'attachments' ?| {promotions}::text[],false)
+            THEN 'promotion-changed'
           WHEN EXISTS (
               SELECT 1 FROM registry_internal.registry_proposal_targets t
                WHERE t.action_id=p.action_id AND t.proposal_id=p.proposal_id
@@ -705,6 +718,7 @@ pub(crate) struct BoundChecks {
     changed_fields: Value,
     review_pin: Option<Value>,
     context_schema_revision: Option<String>,
+    changed_promotions: Vec<String>,
     stored_tables: BTreeMap<String, String>,
 }
 
@@ -750,6 +764,7 @@ impl BoundChecks {
             &self.changed_fields,
             &self.review_pin,
             &self.context_schema_revision,
+            &self.changed_promotions,
         ]
     }
 }
@@ -770,6 +785,7 @@ impl ActionCarry {
                 changed_fields: json!({}),
                 review_pin: None,
                 context_schema_revision,
+                changed_promotions: Vec::new(),
                 stored_tables: BTreeMap::new(),
             },
             Self::Carry(checks) => BoundChecks {
@@ -783,6 +799,7 @@ impl ActionCarry {
                 changed_fields: checks.changed_fields,
                 review_pin: checks.review_pin,
                 context_schema_revision,
+                changed_promotions: checks.changed_promotions,
                 stored_tables: checks.stored_tables,
             },
         }

@@ -22,7 +22,9 @@ use serde_json::Value;
 
 use super::{OpenWorkMode, OpenWorkStatement};
 use crate::contract::FieldTypeSource;
-use crate::model::{CompiledAction, CompiledActionExecution, CompiledProposalReview};
+use crate::model::{
+    CompiledAction, CompiledActionExecution, CompiledAttachmentPromotion, CompiledProposalReview,
+};
 use crate::package::{
     CompiledRegistryChange, CompiledRegistryChangeCode, CompiledRegistryMigrationBaseline,
 };
@@ -575,6 +577,25 @@ pub(crate) fn changed_inputs(before: &CompiledAction, after: &CompiledAction) ->
         })
         .map(|input| input.id.clone())
         .collect()
+}
+
+/// The Proposal slots with a promotion in `before` or `after` that the other
+/// does not hold, whatever member differs.
+pub(crate) fn changed_promotions(before: &CompiledAction, after: &CompiledAction) -> Vec<String> {
+    let promotions = |action: &CompiledAction| match &action.execution {
+        CompiledActionExecution::Proposal { proposal } => proposal.promotions.clone(),
+        CompiledActionExecution::Immediate => Vec::new(),
+    };
+    let (before, after) = (promotions(before), promotions(after));
+    let only_in = |held: &[CompiledAttachmentPromotion], other: &[CompiledAttachmentPromotion]| {
+        held.iter()
+            .filter(|promotion| !other.contains(promotion))
+            .map(|promotion| promotion.from_attachment.clone())
+            .collect::<BTreeSet<_>>()
+    };
+    let mut changed = only_in(&before, &after);
+    changed.extend(only_in(&after, &before));
+    changed.into_iter().collect()
 }
 
 fn commit_guards(action: &CompiledAction) -> Vec<crate::model::CompiledCommitGuard> {

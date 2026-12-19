@@ -282,6 +282,46 @@ fn carried_and_stated_proposal_members_follow_the_rule() {
 }
 
 #[test]
+fn promotion_changes_need_a_statement() {
+    let with_slots = |promoted: bool, effect: &str| {
+        mutate(|s| {
+            s["recordTypes"]["item"]["attachments"] = json!([{
+                "id": "evidence", "maximumBytes": 64, "contentTypes": ["text/plain"],
+                "classification": "internal", "writeOnce": true}]);
+            let action = &mut s["actions"][ACTION];
+            action["execution"]["proposal"]["attachments"] = json!([{
+                "id": "document", "required": false, "maximumBytes": 64,
+                "contentTypes": ["text/plain"], "classification": "internal"}]);
+            let planned = &mut action["plan"]["effects"][0];
+            planned["id"] = json!(effect);
+            if promoted {
+                planned["attachments"] = json!({"evidence": {"fromAttachment": "document"}});
+            }
+            s["accessProfiles"]["operator"]["permissions"]["actions"][0]["results"] =
+                json!([effect]);
+        })
+    };
+    let promoting = with_slots(true, "renamed");
+    let plain = with_slots(false, "renamed");
+    for (case, before, after) in [
+        ("a removed promotion", &promoting, &plain),
+        ("an added promotion", &plain, &promoting),
+        (
+            "a renamed promoting effect",
+            &promoting,
+            &with_slots(true, "relabelled"),
+        ),
+    ] {
+        assert_needs_statement(
+            before,
+            after,
+            &OpenWorkChange::Other("execution.proposal.promotions".to_owned()),
+            case,
+        );
+    }
+}
+
+#[test]
 fn commit_guard_changes_need_a_statement() {
     let base = source();
     let guarded = mutate(|s| {
