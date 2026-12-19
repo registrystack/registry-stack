@@ -1,5 +1,6 @@
 use crate::*;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 const REVISION: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -212,12 +213,15 @@ fn statistical_metadata_exposes_typed_measures_and_optional_display() {
     );
     assert!(descriptor.measures.is_none());
     assert!(descriptor.display.is_none());
+    assert!(descriptor.dimensions[0].code_labels.is_empty());
 
     let dataset = &mut source["statisticalDatasets"][0];
     dataset["disclosure"] = json!({
         "method": "minimum-count-and-rounding",
         "contributor": { "type": "field", "field": "owner" }
     });
+    dataset["dimensions"][0]["codeLabels"] =
+        json!({"Registered": "Registered company", "other": "Other company"});
     dataset["display"] = json!({"description": "Registered companies"});
     dataset["measures"] = json!([
         {"id":"count","type":"count","display":{"label":"Companies"},"futureDetail":{"enabled":true}},
@@ -236,6 +240,13 @@ fn statistical_metadata_exposes_typed_measures_and_optional_display() {
                 field: "owner".to_owned(),
             },
         }
+    );
+    assert_eq!(
+        descriptor.dimensions[0].code_labels,
+        BTreeMap::from([
+            ("Registered".to_owned(), "Registered company".to_owned()),
+            ("other".to_owned(), "Other company".to_owned()),
+        ])
     );
     assert_eq!(
         descriptor.display.as_ref().unwrap().description.as_deref(),
@@ -389,6 +400,14 @@ fn statistical_dataset_metadata_validates_known_domains_and_periods() {
         ("empty codes", BRegMetadataErrorKind::Shape, |value| {
             value["statisticalDatasets"][0]["dimensions"][0]["codes"] = json!([]);
         }),
+        (
+            "code label not text",
+            BRegMetadataErrorKind::Shape,
+            |value| {
+                value["statisticalDatasets"][0]["dimensions"][0]["codeLabels"] =
+                    json!({"other": 1});
+            },
+        ),
         ("empty operations", BRegMetadataErrorKind::Shape, |value| {
             value["statisticalDatasets"][0]["operations"] = json!([]);
         }),

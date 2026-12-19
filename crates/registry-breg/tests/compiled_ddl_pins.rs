@@ -175,16 +175,15 @@
 //! artifact revisions only: with those statements removed, each DDL digest is
 //! the earlier pin. The membership fixture declares membership entries only and
 //! keeps its exact SQL, and Action definition fingerprints stay fixed.
-//! The statistical release refusal codes `code-removed-from-list` and
-//! `period-served-by-earlier-series` in the shared OpenAPI Problem schema
-//! likewise move artifact revisions only; DDL digests, membership inventory
-//! bytes, policies, and Action definition fingerprints stay fixed.
 //! The statistical release refusal codes `code-removed-from-list`,
 //! `period-served-by-earlier-series`, and `code-outside-period-list`, the
 //! `statistics.table-not-published` problem code, and the v2 `RegistryMetadata`
 //! statistical dataset schema in the shared OpenAPI document likewise move
 //! artifact revisions only; DDL digests, membership inventory bytes, policies,
 //! and Action definition fingerprints stay fixed.
+//! Statistical code labels in the dataset metadata schema likewise change only
+//! the generated OpenAPI document and artifact revisions. SQL and Action pins
+//! stay fixed.
 
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
@@ -218,7 +217,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/asset-registration-actions/modules/asset-registration-actions-core/module.yaml"
         )),
         ddl_sha256: "1686684e16ddb9356d96eb1c423198c12b86a62a7aad2a77aeca52c87721f777",
-        revision: "sha256:2fb24b407ffe0e8972ee4a093ab7654478fbe4d85d650db4a6e448b73bd3b11d",
+        revision: "sha256:9858a47c6f5de3e8a7927be950e1a21a67a1396ff1bfcd98ebb3709de3449c06",
     },
     Fixture {
         name: "facility-registry-actions",
@@ -229,7 +228,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
         ddl_sha256: "17ef9a0e4055b18060957ba9bc285251dda8b62192ee7c508aaa6b84bca8445d",
-        revision: "sha256:d519745a48592977d91cdeba3fba3aa3c1dd350d36502c97be90b8c4251dca81",
+        revision: "sha256:86e4bb43d1ed8a9bfa9f860566992c3bb133c5ca6c270cb6e64b7ef326a04d22",
     },
     Fixture {
         name: "household-contact-actions",
@@ -240,7 +239,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
         ddl_sha256: "b26399ef0490f27519a5779d4f0be202474978cd0d041fb53b73992498e8822d",
-        revision: "sha256:31904b4202e3601e101aafdc95c343318a17b4e9b22c7a6ea72627bb2af7975f",
+        revision: "sha256:7ed3dfe33969d39fffd173f7baf6534fbf2e6c86e257ee5be8bfd3d48db12760",
     },
 ];
 

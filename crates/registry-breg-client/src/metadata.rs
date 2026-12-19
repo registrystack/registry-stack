@@ -1287,10 +1287,16 @@ pub struct BRegStatisticalMeasureDescriptor {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BRegStatisticalDimensionDescriptor {
     pub field: String,
     pub vocabulary: String,
     pub codes: Vec<String>,
+    /// The current label of each vocabulary code. Empty for a boolean
+    /// dimension and for a server that does not send labels, and without an
+    /// entry for `_U`.
+    #[serde(default)]
+    pub code_labels: BTreeMap<String, String>,
 }
 
 /// Who stands behind a statistical cell under `minimum-count-and-rounding`.
@@ -2908,6 +2914,9 @@ fn parse_statistical_datasets(
                 .any(|code| code.starts_with('_') && code != "_U")
             {
                 vocabulary_is_supported = false;
+            }
+            if let Some(labels) = dimension.remove("codeLabels") {
+                parse_code_labels(labels)?;
             }
             finish(dimension)?;
         }

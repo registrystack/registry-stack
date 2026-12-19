@@ -26,7 +26,7 @@ test('registry metadata retains statistical datasets without entity authority', 
   const datasets = [{
     id: 'company-counts', unitType: 'company', periodKind: 'flow',
     granularity: 'month', firstPeriod: '2025-01',
-    dimensions: [{ field: 'category', vocabulary: 'company-category', codes: ['Registered', '_U'] }],
+    dimensions: [{ field: 'category', vocabulary: 'company-category', codes: ['Registered', '_U'], codeLabels: { Registered: 'Registered company' } }],
     disclosure: { method: 'minimum-count-and-rounding', contributor: { type: 'each-record' } },
     display: { description: "Registered companies" },
     measures: [{ id: "companies", type: "count", display: { label: "Companies" } }],

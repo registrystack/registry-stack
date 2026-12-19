@@ -192,6 +192,11 @@ export interface BRegStatisticalDimensionDescriptor {
   readonly field: string
   readonly vocabulary: string
   readonly codes: ReadonlyArray<string>
+  /**
+   * The current label of each code of a vocabulary dimension. A boolean
+   * dimension has none, and `_U` has no entry.
+   */
+  readonly codeLabels?: Readonly<Record<string, string>>
 }
 
 export interface BRegStatisticalDisplay {

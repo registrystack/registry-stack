@@ -85,6 +85,7 @@ class BRegStatisticalDimensionDescriptor(TypedDict):
     field: str
     vocabulary: str
     codes: Sequence[str]
+    codeLabels: NotRequired[dict[str, str]]
 
 class BRegStatisticalDisplay(TypedDict, total=False):
     label: str
