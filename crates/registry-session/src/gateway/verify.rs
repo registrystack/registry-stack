@@ -734,7 +734,11 @@ fn standalone_document(
                 "@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext",
                 "common_tls_context": {
                     "alpn_protocols": ["h2", "http/1.1"],
-                    "tls_params": {"tls_minimum_protocol_version": "TLSv1_2"},
+                    // Offer the hybrid post-quantum group first, with classical fallbacks.
+                    "tls_params": {
+                        "tls_minimum_protocol_version": "TLSv1_2",
+                        "ecdh_curves": ["X25519MLKEM768", "X25519", "P-256"],
+                    },
                     "tls_certificates": [{
                         "certificate_chain": {"filename": certificate},
                         "private_key": {"filename": key},

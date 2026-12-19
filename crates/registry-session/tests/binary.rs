@@ -390,6 +390,14 @@ fn gateway_inventory_requires_the_exact_verified_assembly() {
         )),
         Some(&json!("TLSv1_2"))
     );
+    // Browsers that support it get the hybrid post-quantum group first.
+    assert_eq!(
+        assembled.pointer(concat!(
+            "/static_resources/listeners/0/filter_chains/0/transport_socket/typed_config",
+            "/common_tls_context/tls_params/ecdh_curves"
+        )),
+        Some(&json!(["X25519MLKEM768", "X25519", "P-256"]))
+    );
     let (exit, _, stderr) = verify();
     assert_eq!(exit, 0, "{stderr}");
     let first = std::fs::read(&routes).expect("route inventory");
