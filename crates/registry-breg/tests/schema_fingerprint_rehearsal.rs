@@ -69,7 +69,7 @@ const SOURCE_REVISION: &str = "rehearsal-source-revision";
 // The statistical release header carries the code lists column and its
 // object check.
 const PORTABLE_SCHEMA_FINGERPRINT: &str =
-    "sha256:8721f36154cce861b0bf59c9d51f64683fb1866ccc40afd9dcb24820d4b40516";
+    "sha256:35311d1e7d0455d75d6b3a704e2761f573591360bbd6749edf7eb54c55dfe46a";
 const FIXTURE_JOURNEYS: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
 journeys: []

@@ -1164,7 +1164,11 @@
         "geojson": null,
         "hooks": {},
         "id": "directory-entry",
-        "indexes": {},
+        "indexes": {
+          "row-boundary:jurisdiction": [
+            "jurisdiction"
+          ]
+        },
         "label": "Directory entry",
         "lookups": {},
         "moduleOrigins": {},
@@ -1336,7 +1340,11 @@
         "geojson": null,
         "hooks": {},
         "id": "facility",
-        "indexes": {},
+        "indexes": {
+          "row-boundary:jurisdiction": [
+            "jurisdiction"
+          ]
+        },
         "label": "Facility",
         "lookups": {},
         "moduleOrigins": {},
@@ -1457,6 +1465,9 @@
           ],
           "by-operator": [
             "operator"
+          ],
+          "row-boundary:jurisdiction": [
+            "jurisdiction"
           ]
         },
         "label": "Facility assignment",
@@ -1579,7 +1590,11 @@
         "geojson": null,
         "hooks": {},
         "id": "operator",
-        "indexes": {},
+        "indexes": {
+          "row-boundary:jurisdiction": [
+            "jurisdiction"
+          ]
+        },
         "label": "Operator",
         "lookups": {},
         "moduleOrigins": {},
@@ -1616,13 +1631,13 @@
         "protocol": "id.registrystack.org/protocols/review/v1"
       }
     ],
-    "revision": "sha256:2ac5b82d4df8ced08435b41bb0e5e21952f3afab845167299d939382897e84d5",
+    "revision": "sha256:7992300ee6f35ad5a3f75fc82fe20e6fb86ffc48db86515abf4f99105867d0ef",
     "statisticalDatasets": []
   },
   "kind": "BRegCtlReport",
   "ok": true,
   "profile": "authoring",
-  "revision": "sha256:2ac5b82d4df8ced08435b41bb0e5e21952f3afab845167299d939382897e84d5",
+  "revision": "sha256:7992300ee6f35ad5a3f75fc82fe20e6fb86ffc48db86515abf4f99105867d0ef",
   "status": "complete",
   "version": "0.61.0-dev"
 }
