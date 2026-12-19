@@ -8732,8 +8732,9 @@ async fn a_release_reader_reads_the_labels_of_its_dataset_codes_only() {
 }
 
 /// Half the pool computes statistics at once. The next computation answers
-/// 503 at once while a stored release still reads, and the permits return
-/// when the computations end.
+/// 503 at once while a stored release still reads. An abandoned computation
+/// stops its statement before its permit returns, and the other permits return
+/// when their computations end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_busy_engine_refuses_the_next_computation_and_still_reads_releases() {
     let database = TestDatabase::create(4).await;
@@ -8804,45 +8805,47 @@ async fn a_busy_engine_refuses_the_next_computation_and_still_reads_releases() {
         "/v1/statistics/records-by-category:live?accessProfile=analyst-wide&from={prior}&to={prior}"
     );
     let deadline = || Some(tokio::time::Instant::now() + Duration::from_secs(25));
-    let computing = (0..2)
-        .map(|_| {
-            let app = app.clone();
-            let uri = live_uri.clone();
-            let deadline = deadline();
-            tokio::spawn(async move {
-                send_with_deadline(
-                    &app,
-                    Method::GET,
-                    &uri,
-                    Some(claims("analyst-wide", false)),
-                    &[],
-                    Vec::new(),
-                    deadline,
-                )
-                .await
-            })
+    let compute = || {
+        let app = app.clone();
+        let uri = live_uri.clone();
+        let deadline = deadline();
+        tokio::spawn(async move {
+            send_with_deadline(
+                &app,
+                Method::GET,
+                &uri,
+                Some(claims("analyst-wide", false)),
+                &[],
+                Vec::new(),
+                deadline,
+            )
+            .await
         })
-        .collect::<Vec<_>>();
+    };
+    // The backends whose computation waits for the locked table.
+    let waiting_backends = || async {
+        database
+            .admin
+            .query(
+                "SELECT DISTINCT pid FROM pg_catalog.pg_locks
+                  WHERE NOT granted AND relation = $1::text::regclass",
+                &[&table],
+            )
+            .await
+            .expect("lock waits read")
+            .iter()
+            .map(|row| row.get::<_, i32>(0))
+            .collect::<BTreeSet<_>>()
+    };
+    let mut computing = vec![compute(), compute()];
     tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let waiting: i64 = database
-                .admin
-                .query_one(
-                    "SELECT count(*) FROM pg_catalog.pg_locks
-                      WHERE NOT granted AND relation = $1::text::regclass",
-                    &[&table],
-                )
-                .await
-                .expect("lock waits read")
-                .get(0);
-            if waiting == 2 {
-                break;
-            }
+        while waiting_backends().await.len() != 2 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
     .expect("two computations hold the limit of a pool of four");
+    let first_backends = waiting_backends().await;
 
     let dry_run_uri = format!(
         "/v1/statistics/records-by-category/releases/{prior}/versions:dry-run?accessProfile=publisher"
@@ -8910,6 +8913,33 @@ async fn a_busy_engine_refuses_the_next_computation_and_still_reads_releases() {
     ] {
         get_json(&app, &uri, claims("reader", false)).await;
     }
+
+    // The caller of one computation goes away. Its statement stops while the
+    // table is still locked, and only then is the next computation admitted.
+    let abandoned = computing.remove(0);
+    abandoned.abort();
+    assert!(abandoned.await.unwrap_err().is_cancelled());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let replacement = compute();
+            while !replacement.is_finished() {
+                let waiting = waiting_backends().await;
+                assert!(waiting.len() <= 2, "{waiting:?} compute at once");
+                if waiting.len() == 2 && waiting != first_backends {
+                    computing.push(replacement);
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert_eq!(
+                replacement.await.unwrap().status(),
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the abandoned computation gives its place back");
 
     blocker_transaction
         .rollback()

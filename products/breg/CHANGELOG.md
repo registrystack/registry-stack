@@ -42,7 +42,9 @@
 - Changed: at most half of `database.pool.maximumConnections` (at least one)
   statistics computations run at once, so live reads, exact reads, publications
   and dry runs cannot take the connections record reads need. A computation over
-  the limit answers `503 source.unavailable` with `Retry-After: 1` at once.
+  the limit answers `503 source.unavailable` with `Retry-After: 1` at once. A
+  computation its caller abandons stops its statement and keeps its place until
+  the statement has stopped, or for at most four seconds.
   Stored releases and release lists are not limited. Refs #3359.
 
 - Changed: `breg.statistical-dataset.cells-exceeded` now states the cell-count

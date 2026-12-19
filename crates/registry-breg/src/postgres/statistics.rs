@@ -43,12 +43,13 @@ use crate::statistics::{
     WithdrawalReason, MAX_CELLS_PER_RESPONSE, STATISTICS_DOCUMENT_FORMAT_V2,
 };
 
+use super::cancellation::QueryCancellationGuard;
 use super::read::{
     install_statistics_evaluation_date, read_predicates, strict_claim_context, ReadRelations,
 };
 use super::{
-    begin_record_transaction, ExpectedRegistryIdentity, GuardedTransaction, RegistryLockKey,
-    RuntimePool,
+    begin_record_transaction, ClaimContext, ExpectedRegistryIdentity, GuardedTransaction,
+    RegistryLockKey, RuntimePool,
 };
 
 const CONTENT_TYPE_JSON: &[u8] = b"application/json";
@@ -860,33 +861,6 @@ impl PostgresStatisticsService {
             read_predicates(entity, &relations, filter.as_ref(), None).map_err(map_read_error)?;
         let claims = strict_claim_context(&self.registry, context, &dataset.unit_entity_id)
             .map_err(map_read_error)?;
-        // A full engine refuses before it queues for a connection that record
-        // reads need. The permit itself is taken once the connection is held,
-        // so a computation waiting for the pool never keeps one.
-        if self.computations.available_permits() == 0 {
-            return Err(StatisticsServiceError::Busy);
-        }
-        let mut client = self.pool.get().await.map_err(unavailable)?;
-        let _permit = self
-            .computations
-            .try_acquire()
-            .map_err(|_| StatisticsServiceError::Busy)?;
-        let transaction = begin_record_transaction(
-            &mut client,
-            self.lock_key,
-            self.lock_timeout.min(remaining_budget(deadline)?),
-            &self.expected,
-            &claims,
-        )
-        .await
-        .map_err(unavailable)?;
-        transaction
-            .set_statement_budget(remaining_budget(deadline)?)
-            .await
-            .map_err(unavailable)?;
-        install_statistics_evaluation_date(transaction.transaction(), &evaluation_date.to_string())
-            .await
-            .map_err(map_read_error)?;
         let sql = grouped_sql(
             dataset,
             entity,
@@ -901,13 +875,31 @@ impl PostgresStatisticsService {
             .iter()
             .map(BoundValue::as_parameter)
             .collect::<Vec<&(dyn ToSql + Sync)>>();
-        self.explain_computation_for_test(transaction.transaction(), &sql, &parameters)
-            .await?;
-        let rows = transaction
-            .transaction()
-            .query(&sql, &parameters)
-            .await
-            .map_err(map_statement_error)?;
+        // A full engine refuses before it queues for a connection that record
+        // reads need. The permit itself is taken once the connection is held,
+        // so a computation waiting for the pool never keeps one.
+        if self.computations.available_permits() == 0 {
+            return Err(StatisticsServiceError::Busy);
+        }
+        let client = self.pool.get().await.map_err(unavailable)?;
+        let permit = Arc::clone(&self.computations)
+            .try_acquire_owned()
+            .map_err(|_| StatisticsServiceError::Busy)?;
+        // A computation abandoned by its caller stops its statement, and its
+        // permit returns only once the session has stopped.
+        let mut session = QueryCancellationGuard::new(self.pool.clone(), client).holding(permit);
+        let rows = self
+            .computed_rows(
+                session.client(),
+                &claims,
+                evaluation_date,
+                deadline,
+                &sql,
+                &parameters,
+            )
+            .await;
+        session.disarm();
+        let rows = rows?;
         // The longest text each decimal measure can take; a longer value is a
         // fault.
         let field_type = |field: &str| {
@@ -1003,7 +995,6 @@ impl PostgresStatisticsService {
         if capture_history && history_head.is_none() {
             return Err(StatisticsServiceError::Unavailable);
         }
-        transaction.commit().await.map_err(unavailable)?;
         let cells = build_exact_cells(
             &dataset.id,
             periods,
@@ -1019,6 +1010,44 @@ impl PostgresStatisticsService {
             history_head,
             snapshot: snapshot.flatten(),
         })
+    }
+
+    /// Runs one computation statement in its own transaction, within the
+    /// request deadline.
+    async fn computed_rows(
+        &self,
+        client: &mut deadpool_postgres::Client,
+        claims: &ClaimContext,
+        evaluation_date: NaiveDate,
+        deadline: tokio::time::Instant,
+        sql: &str,
+        parameters: &[&(dyn ToSql + Sync)],
+    ) -> Result<Vec<tokio_postgres::Row>, StatisticsServiceError> {
+        let transaction = begin_record_transaction(
+            client,
+            self.lock_key,
+            self.lock_timeout.min(remaining_budget(deadline)?),
+            &self.expected,
+            claims,
+        )
+        .await
+        .map_err(unavailable)?;
+        transaction
+            .set_statement_budget(remaining_budget(deadline)?)
+            .await
+            .map_err(unavailable)?;
+        install_statistics_evaluation_date(transaction.transaction(), &evaluation_date.to_string())
+            .await
+            .map_err(map_read_error)?;
+        self.explain_computation_for_test(transaction.transaction(), sql, parameters)
+            .await?;
+        let rows = transaction
+            .transaction()
+            .query(sql, parameters)
+            .await
+            .map_err(map_statement_error)?;
+        transaction.commit().await.map_err(unavailable)?;
+        Ok(rows)
     }
 
     #[must_use]
