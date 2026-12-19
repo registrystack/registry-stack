@@ -2425,3 +2425,214 @@ async fn earlier_definition_release_below_the_minimum_count_floor_is_not_served(
 
     fixture.finish().await;
 }
+
+/// One administrative list of 300 areas through four months of change. An area
+/// is created, one is renamed, one is split, two are merged, and a unit moves.
+/// The list only grows, so the dataset stays one series: each release keeps the
+/// list it was published with, and a retired area shows as zero afterwards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_administrative_list_of_hundreds_of_codes_stays_one_series_through_reorganization() {
+    let area = |index: usize| format!("area-{index:03}");
+    let areas = |count: usize| (0..count).map(area).collect::<Vec<_>>();
+    let source = |count: usize, label: &str| {
+        let codes = areas(count);
+        let codes = codes.iter().map(String::as_str).collect::<Vec<_>>();
+        let mut source = registry_source(&codes, 5);
+        source["manifestProjection"] = json!({
+            "accessProfile": "publisher",
+            "classificationCeiling": "public",
+            "catalog": {
+                "baseUrl": "https://statistics-series.example.test",
+                "title": "Units",
+                "publisher": {"id": "statistics-office", "name": "Statistics office"}
+            },
+            "authorities": [{"id": "statistics-office", "name": "Statistics office"}],
+            "publicServices": [{"id": "unit-service", "title": "Units", "competentAuthority": "statistics-office"}],
+            "datasets": [{"id": "series", "title": "Units", "owner": "Statistics office", "status": "active"}],
+            "dataServices": [{"id": "unit-data-service", "title": "Units", "endpointUrl": "https://statistics-series.example.test", "servesDatasets": ["series"]}],
+            "vocabularies": [{
+                "id": "districts",
+                "schemeIri": "https://statistics-series.example.test/districts",
+                "concepts": [{"code": "area-001", "label": label}]
+            }]
+        });
+        source
+    };
+    let mut fixture = SeriesFixture::start(&["area-000"], 5).await;
+    let codes = areas(300);
+    let codes = codes.iter().map(String::as_str).collect::<Vec<_>>();
+    fixture
+        .switch_project(source(300, "Old Town"), &codes, None)
+        .await;
+    let digest = fixture.registry.statistical_datasets()[EXACT_DATASET]
+        .definition_digest
+        .clone();
+    for (code, index) in [
+        ("jan-renamed", 1),
+        ("jan-merged-a", 2),
+        ("jan-merged-b", 3),
+        ("jan-split-a", 4),
+        ("jan-split-b", 4),
+    ] {
+        fixture.create_unit(code, &area(index), "2025-01-10").await;
+    }
+    let moved = send(
+        &fixture.app,
+        Method::POST,
+        "/v1/records/units?accessProfile=operator",
+        claims("operator-1", "series:operate"),
+        &[
+            ("content-type", "application/json"),
+            ("idempotency-key", "create-unit-jan-moved"),
+        ],
+        serde_json::to_vec(&json!({"data": {
+            "code": "jan-moved", "district": area(5), "reportedOn": "2025-01-10"
+        }}))
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(moved.status(), StatusCode::CREATED);
+    let moved_etag = moved.headers()["etag"].to_str().unwrap().to_owned();
+    let moved_id = body_json(moved).await["data"]["recordId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // The list grows month by month. February creates area 300 and renames area
+    // 1. March splits area 4 into 301 and 302. April merges 2 and 3 into 303.
+    for (period, count, label, units) in [
+        ("2025-01", 300, "Old Town", vec![]),
+        ("2025-02", 301, "New Town", vec![300, 1]),
+        ("2025-03", 303, "New Town", vec![301, 302]),
+        ("2025-04", 304, "New Town", vec![303]),
+    ] {
+        let codes = areas(count);
+        let codes = codes.iter().map(String::as_str).collect::<Vec<_>>();
+        fixture
+            .switch_project(source(count, label), &codes, None)
+            .await;
+        for index in units {
+            fixture
+                .create_unit(
+                    &format!("{period}-{index}"),
+                    &area(index),
+                    &format!("{period}-10"),
+                )
+                .await;
+        }
+        let release = fixture
+            .publish(EXACT_DATASET, period, "final", &format!("{period}-v1"))
+            .await;
+        assert_eq!(release.status(), StatusCode::CREATED, "{period}");
+        assert_eq!(body_json(release).await["definitionDigest"], digest);
+
+        // The renamed area keeps its code, and its current label is what a
+        // release reader sees.
+        let metadata = body_json(fixture.get("/v1/registry?accessProfile=reader").await).await;
+        let dataset = metadata["statisticalDatasets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|dataset| dataset["id"] == EXACT_DATASET)
+            .unwrap();
+        assert_eq!(
+            dataset["dimensions"][0]["codeLabels"]["area-001"], label,
+            "{period}"
+        );
+    }
+
+    // A unit moved between areas after the January release. The correction
+    // counts it in its area of today, on the list January was published with.
+    let patched = send(
+        &fixture.app,
+        Method::PATCH,
+        &format!("/v1/records/units/{moved_id}?accessProfile=operator"),
+        claims("operator-1", "series:operate"),
+        &[
+            ("content-type", "application/json-patch+json"),
+            ("idempotency-key", "move-unit"),
+            ("if-match", &moved_etag),
+        ],
+        serde_json::to_vec(&json!([
+            {"op": "replace", "path": "/data/district", "value": area(6)}
+        ]))
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        patched.status(),
+        StatusCode::OK,
+        "{}",
+        body_text(patched).await
+    );
+    let correction = fixture
+        .publish(EXACT_DATASET, "2025-01", "final", "2025-01-v2")
+        .await;
+    assert_eq!(correction.status(), StatusCode::CREATED);
+    assert_eq!(body_json(correction).await["version"], 2);
+
+    // One read across every change. Each period has the cells of its own list.
+    let series = fixture
+        .get(&format!(
+            "/v1/statistics/{EXACT_DATASET}/releases:series?accessProfile=reader&from=2025-01&to=2025-04"
+        ))
+        .await;
+    assert_eq!(series.status(), StatusCode::OK);
+    let series = body_json(series).await;
+    assert_eq!(series["dataset"]["definitionDigest"], digest);
+    for (period, count, total, occupied) in [
+        (
+            "2025-01",
+            300,
+            6,
+            BTreeMap::from([(1, 1), (2, 1), (3, 1), (4, 2), (6, 1)]),
+        ),
+        ("2025-02", 301, 2, BTreeMap::from([(1, 1), (300, 1)])),
+        ("2025-03", 303, 2, BTreeMap::from([(301, 1), (302, 1)])),
+        ("2025-04", 304, 1, BTreeMap::from([(303, 1)])),
+    ] {
+        let cells = statistics_tables::table_cells(&series, "district")
+            .iter()
+            .filter(|cell| cell["period"] == period)
+            .map(|cell| {
+                (
+                    cell["dimensions"]["district"].as_str().unwrap().to_owned(),
+                    cell["value"].as_u64().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let expected = (0..count)
+            .map(|index| (area(index), occupied.get(&index).copied().unwrap_or(0)))
+            .collect::<Vec<_>>();
+        assert_eq!(cells, expected, "{period}");
+        assert_eq!(
+            statistics_tables::cell_in_table(&series, "_total", period, &[], "count")["value"],
+            total
+        );
+    }
+
+    // Withdrawing the first release leaves its correction served.
+    let withdrawal = fixture
+        .withdraw(EXACT_DATASET, "2025-01", 1, "2025-01-withdraw")
+        .await;
+    assert_eq!(withdrawal.status(), StatusCode::OK);
+    let first = fixture
+        .get(&format!(
+            "/v1/statistics/{EXACT_DATASET}/releases/2025-01/versions/1?accessProfile=reader"
+        ))
+        .await;
+    assert_eq!(first.status(), StatusCode::GONE);
+    let latest = fixture
+        .get(&format!(
+            "/v1/statistics/{EXACT_DATASET}/releases/2025-01?accessProfile=reader"
+        ))
+        .await;
+    assert_eq!(latest.status(), StatusCode::OK);
+    let latest = body_json(latest).await;
+    assert_eq!(
+        latest["dimensions"][0]["codes"].as_array().unwrap().len(),
+        300
+    );
+
+    fixture.finish().await;
+}
