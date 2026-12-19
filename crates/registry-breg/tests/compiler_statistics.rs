@@ -5097,3 +5097,168 @@ fn definition_digest_keeps_series_when_vocabulary_grows_and_changes_on_scheme_or
         "adding a vocabulary code must keep the digest for a derived dimension reading a vocabulary column"
     );
 }
+
+#[test]
+fn cells_exceeded_refusal_states_arithmetic_reasons_and_action() {
+    let add_vocab_dimension = |value: &mut Value, id: &str, count: usize, required: bool| {
+        let codes = (0..count)
+            .map(|index| format!("c{index:03}"))
+            .collect::<Vec<_>>();
+        value["vocabularies"]
+            .as_object_mut()
+            .unwrap()
+            .insert(id.to_owned(), json!({"values": codes}));
+        value["recordTypes"]["record"]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": id,
+                "type": "vocabulary-code",
+                "vocabulary": id,
+                "required": required,
+                "classification": "internal"
+            }));
+        for profile in [ANALYST, PUBLISHER] {
+            for member in ["readableFields", "filterableFields"] {
+                value["accessProfiles"][profile]["permissions"]["records"][0][member]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!(id));
+            }
+        }
+    };
+
+    let add_owner_reference = |value: &mut Value| {
+        value["recordTypes"]["record"]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "owner",
+                "type": "reference",
+                "target": "record",
+                "classification": "internal"
+            }));
+        for profile in [ANALYST, PUBLISHER] {
+            for member in ["readableFields", "filterableFields"] {
+                value["accessProfiles"][profile]["permissions"]["records"][0][member]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!("owner"));
+            }
+        }
+    };
+
+    // Exact bound (2 measures * 50 * 100 = 10_000) compiles.
+    let mut at_bound = source();
+    add_owner_reference(&mut at_bound);
+    at_bound["statisticalDatasets"]["records-by-category"]["measures"] = json!({
+        "records": {"type": "count"},
+        "distinct-owners": {"type": "distinct-count", "field": "owner"}
+    });
+    add_vocab_dimension(&mut at_bound, "small-dim", 49, true); // 49 + 1 = 50
+    add_vocab_dimension(&mut at_bound, "large-dim", 98, false); // 98 + _U + 1 = 100
+    at_bound["statisticalDatasets"]["records-by-category"]["dimensions"] =
+        json!(["small-dim", "large-dim"]);
+    compile(&at_bound).expect("exact 10_000-cell bound compiles");
+
+    // Exceeding the bound (2 measures * 50 * 101 = 10_100) fails compilation
+    // so no compiled registry or release row can be produced or stored.
+    let mut over_bound = source();
+    add_owner_reference(&mut over_bound);
+    over_bound["statisticalDatasets"]["records-by-category"]["measures"] = json!({
+        "records": {"type": "count"},
+        "distinct-owners": {"type": "distinct-count", "field": "owner"}
+    });
+    add_vocab_dimension(&mut over_bound, "small-dim", 49, true); // 49 + 1 = 50
+    add_vocab_dimension(&mut over_bound, "large-dim", 99, false); // 99 + _U + 1 = 101
+    over_bound["statisticalDatasets"]["records-by-category"]["dimensions"] =
+        json!(["small-dim", "large-dim"]);
+
+    let failure = compile(&over_bound)
+        .expect_err("a dataset over 10_000 cells must never compile and therefore stores nothing");
+    let diagnostic = errors(&failure)
+        .into_iter()
+        .find(|diagnostic| diagnostic.code == "breg.statistical-dataset.cells-exceeded")
+        .unwrap_or_else(|| panic!("expected cells-exceeded, got {failure:?}"));
+    assert_eq!(
+        diagnostic.path,
+        "statisticalDatasets[id=records-by-category].dimensions"
+    );
+    let message = &diagnostic.message;
+    assert!(message.contains("2 measures"), "{message}");
+    assert!(message.contains("10100"), "{message}");
+    assert!(message.contains("10000"), "{message}");
+    assert!(
+        message.contains("large-dim (101: 99 codes + _U + 1 for tables without it)"),
+        "{message}"
+    );
+    assert!(
+        message.contains("small-dim (50: 49 codes + 1 for tables without it)"),
+        "{message}"
+    );
+    let large_pos = message.find("large-dim").unwrap();
+    let small_pos = message.find("small-dim").unwrap();
+    assert!(
+        large_pos < small_pos,
+        "dimensions must be listed largest first: {message}"
+    );
+    assert!(
+        message.contains(
+            "A release is one stored document of bounded size, and more cells over the same population means more small cells to protect."
+        ),
+        "{message}"
+    );
+    assert!(
+        message.contains("Remove a dimension, split the dataset, or use a coarser list."),
+        "{message}"
+    );
+    let arithmetic_part = message.split(". A release").next().unwrap();
+    assert!(
+        !arithmetic_part.contains(" more"),
+        "two dimensions should not carry an 'and N more' suffix: {message}"
+    );
+
+    // Seven dimensions: list the five largest in descending order, then "and 2 more".
+    let mut seven_dims = source();
+    let specs = [
+        ("dim-tiny", 1, true),     // factor 2
+        ("dim-small", 2, true),    // factor 3
+        ("dim-mid-a", 3, true),    // factor 4
+        ("dim-mid-b", 4, true),    // factor 5
+        ("dim-big", 5, true),      // factor 6
+        ("dim-huge", 7, false),    // factor 9 (7 + _U + 1)
+        ("dim-biggest", 10, true), // factor 11
+    ];
+    for (id, count, required) in specs {
+        add_vocab_dimension(&mut seven_dims, id, count, required);
+    }
+    seven_dims["statisticalDatasets"]["records-by-category"]["dimensions"] =
+        json!(specs.iter().map(|(id, _, _)| *id).collect::<Vec<_>>());
+    // Product = 1 * 11 * 9 * 6 * 5 * 4 * 3 * 2 = 71280.
+    let failure = compile(&seven_dims).expect_err("seven dimensions over 10_000 cells must fail");
+    let diagnostic = errors(&failure)
+        .into_iter()
+        .find(|diagnostic| diagnostic.code == "breg.statistical-dataset.cells-exceeded")
+        .unwrap_or_else(|| panic!("expected cells-exceeded, got {failure:?}"));
+    let message = &diagnostic.message;
+    assert!(message.contains("1 measure"), "{message}");
+    assert!(message.contains("71280"), "{message}");
+    assert!(message.contains("and 2 more"), "{message}");
+    let ordered = [
+        "dim-biggest (11: 10 codes + 1 for tables without it)",
+        "dim-huge (9: 7 codes + _U + 1 for tables without it)",
+        "dim-big (6: 5 codes + 1 for tables without it)",
+        "dim-mid-b (5: 4 codes + 1 for tables without it)",
+        "dim-mid-a (4: 3 codes + 1 for tables without it)",
+    ];
+    let mut last_pos = 0;
+    for part in ordered {
+        let pos = message
+            .find(part)
+            .unwrap_or_else(|| panic!("missing `{part}` in: {message}"));
+        assert!(pos >= last_pos, "wrong order around `{part}` in: {message}");
+        last_pos = pos;
+    }
+    assert!(!message.contains("dim-small"), "{message}");
+    assert!(!message.contains("dim-tiny"), "{message}");
+}

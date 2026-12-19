@@ -435,20 +435,18 @@ pub(super) fn compile(
                 ),
             ));
         }
+        let measure_count = measures.len().max(1);
         let cell_count = dimensions
             .iter()
-            .try_fold(measures.len().max(1), |cells, dimension| {
+            .try_fold(measure_count, |cells, dimension| {
                 cells
                     .checked_mul(dimension.codes.len() + usize::from(dimension.include_unknown) + 1)
             });
         if cell_count.is_none_or(|cells| cells > MAX_STATISTICAL_CELLS_PER_PERIOD) {
-            errors.push(error(
+            errors.push(Diagnostic::error(
                 "breg.statistical-dataset.cells-exceeded",
-                &format!("{root}.dimensions"),
-                &source.id,
-                &format!(
-                    "reduce dimensions or codes to at most {MAX_STATISTICAL_CELLS_PER_PERIOD} cells per period"
-                ),
+                format!("{root}.dimensions"),
+                &cells_exceeded_message(&source.id, measure_count, &dimensions),
             ));
         }
 
@@ -2434,6 +2432,69 @@ pub(super) fn mutable_dimension_findings(
         }
     }
     findings
+}
+
+fn cells_exceeded_message(
+    dataset: &str,
+    measure_count: usize,
+    dimensions: &[CompiledStatisticalDimension],
+) -> String {
+    const MAX_LISTED_DIMENSIONS: usize = 5;
+    let mut factors: Vec<(&str, usize, usize, bool)> = dimensions
+        .iter()
+        .map(|dimension| {
+            let codes = dimension.codes.len();
+            let factor = codes + usize::from(dimension.include_unknown) + 1;
+            (
+                dimension.field.as_str(),
+                factor,
+                codes,
+                dimension.include_unknown,
+            )
+        })
+        .collect();
+    factors.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(right.0)));
+
+    let product = factors
+        .iter()
+        .try_fold(measure_count as u128, |acc, (_, factor, _, _)| {
+            acc.checked_mul(*factor as u128)
+        });
+    let measure_word = if measure_count == 1 {
+        "measure"
+    } else {
+        "measures"
+    };
+    let mut parts = vec![format!("{measure_count} {measure_word}")];
+    for (field, factor, codes, include_unknown) in factors.iter().take(MAX_LISTED_DIMENSIONS) {
+        let code_word = if *codes == 1 { "code" } else { "codes" };
+        if *include_unknown {
+            parts.push(format!(
+                "{field} ({factor}: {codes} {code_word} + _U + 1 for tables without it)"
+            ));
+        } else {
+            parts.push(format!(
+                "{field} ({factor}: {codes} {code_word} + 1 for tables without it)"
+            ));
+        }
+    }
+    let mut arithmetic = parts.join(" * ");
+    if factors.len() > MAX_LISTED_DIMENSIONS {
+        let extra = factors.len() - MAX_LISTED_DIMENSIONS;
+        arithmetic.push_str(&format!(" and {extra} more"));
+    }
+
+    let head = match product {
+        Some(total) => format!(
+            "statistical dataset `{dataset}` would produce {total} cells per period (limit {MAX_STATISTICAL_CELLS_PER_PERIOD}): {arithmetic} = {total}."
+        ),
+        None => format!(
+            "statistical dataset `{dataset}` would produce more than {MAX_STATISTICAL_CELLS_PER_PERIOD} cells per period (limit {MAX_STATISTICAL_CELLS_PER_PERIOD}): {arithmetic}."
+        ),
+    };
+    format!(
+        "{head} A release is one stored document of bounded size, and more cells over the same population means more small cells to protect. Remove a dimension, split the dataset, or use a coarser list."
+    )
 }
 
 fn error(code: &str, path: &str, dataset: &str, fix: &str) -> Diagnostic {
