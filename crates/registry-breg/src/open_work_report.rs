@@ -59,7 +59,8 @@ pub struct DroppedTarget {
 
 /// Report every Proposal Action of the candidate whose revision differs from
 /// the verified `predecessor`'s, and any other with a submission frozen under
-/// another revision than the candidate's or a dropped recovery target. `replaced` is the activation the
+/// another revision than the candidate's, one the candidate's review context
+/// schema blocks, or a dropped recovery target. `replaced` is the activation the
 /// candidate replaces.
 ///
 /// The counts are read before the reviewed migrations run, so a submission
@@ -153,8 +154,7 @@ async fn carried_evidence(
     let replaced_activation = Uuid::parse_str(&replaced.activation_id)
         .map_err(|_| ProposalRetentionError::Unavailable)?;
     let checks = carries
-        .classify(action, statements.get(&action.id))
-        .bound()
+        .checks(action, statements.get(&action.id))?
         .without_record_reads();
     client
         .query(

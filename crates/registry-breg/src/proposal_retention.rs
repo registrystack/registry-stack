@@ -1102,11 +1102,10 @@ pub struct UnrecoverableProposals {
 /// whatever the migration states.
 ///
 /// Activation leaves a Proposal blocked when it is blocked already, or when
-/// it is a submission not frozen under the candidate's revision that the
-/// carry classification blocks: the same classification and per-submission
-/// predicate activation runs, against the verified `predecessor` and the
-/// activation the candidate replaces, with the reviewed migration's
-/// `statements`. Drafts are never blocked.
+/// it is a submission the carry classification blocks: the same
+/// classification and per-submission predicate activation runs, against the
+/// verified `predecessor` and the activation the candidate replaces, with the
+/// reviewed migration's `statements`. Drafts are never blocked.
 ///
 /// Activation records a `blocked` event for each Proposal it newly blocks,
 /// including one whose application block a package change replaces.
@@ -1244,8 +1243,7 @@ impl<'a> OpenWorkChecks<'a> {
     ) -> Result<Vec<tokio_postgres::Row>> {
         let checks = self
             .carries
-            .classify(action, self.statements.get(&action.id))
-            .bound()
+            .checks(action, self.statements.get(&action.id))?
             .without_record_reads();
         client
             .query(
@@ -1295,7 +1293,6 @@ impl<'a> OpenWorkChecks<'a> {
                                  JOIN registry_internal.registry_proposal_submissions p
                                    USING(action_id,proposal_id,submission_version)
                                 WHERE s.action_id=$1 AND s.state='submitted'
-                                  AND s.action_revision<>$2
                                   AND s.blocked_reason IS DISTINCT FROM 'package-changed') d
                              WHERE detail IS NOT NULL GROUP BY detail"
                         )
@@ -1354,8 +1351,7 @@ impl<'a> OpenWorkChecks<'a> {
                            USING(action_id,proposal_id,submission_version)
                         WHERE s.action_id=$1 AND s.state IN ('draft','submitted')
                           AND (s.blocked_reason IS NOT NULL
-                               OR (s.state='submitted' AND s.action_revision<>$2
-                                   AND ({detail}) IS NOT NULL))) b
+                               OR (s.state='submitted' AND ({detail}) IS NOT NULL))) b
                      GROUP BY record_types,action_revision"
                 )
             })
@@ -1697,22 +1693,22 @@ pub(crate) async fn mark_incompatible_proposals(
         .transpose()
         .map_err(|_| ProposalRetentionError::Unavailable)?;
     let carries = ActivationCarry::new(candidate, predecessor);
-    // Record tables force row-level security on the migration role; lift it
-    // for this transaction on the tables `target-changed` reads, as an
-    // existing-data migration does, and restore it before commit.
-    let tables = candidate
+    let checks = candidate
         .actions()
         .actions
         .iter()
         .filter(|action| action.execution.is_proposal())
-        .flat_map(|action| {
-            carries
-                .classify(action, statements.get(&action.id))
-                .bound()
-                .tables()
-                .cloned()
-                .collect::<Vec<_>>()
+        .map(|action| {
+            let checks = carries.checks(action, statements.get(&action.id))?;
+            Ok((action.id.as_str(), checks))
         })
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    // Record tables force row-level security on the migration role; lift it
+    // for this transaction on the tables `target-changed` reads, as an
+    // existing-data migration does, and restore it before commit.
+    let tables = checks
+        .values()
+        .flat_map(|checks| checks.tables().cloned())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
@@ -1733,9 +1729,10 @@ pub(crate) async fn mark_incompatible_proposals(
             )
             .await
             .map_err(map_retention_error)?;
-        let carry = carries.classify(action, statements.get(&action.id));
-        let checks = carry.bound();
-        if let (carry::ActionCarry::Carry(_), Some(predecessor)) = (&carry, predecessor) {
+        let checks = checks
+            .get(action.id.as_str())
+            .ok_or(ProposalRetentionError::Unavailable)?;
+        if let Some(predecessor) = predecessor {
             let current_grant = proposal
                 .system_apply_grant
                 .as_ref()
@@ -1776,16 +1773,17 @@ pub(crate) async fn mark_incompatible_proposals(
         }
         let rows = transaction.query(&format!("WITH compatibility AS (
             SELECT s.action_id,s.proposal_id,s.blocked_reason AS prior_reason,
-                (s.action_revision=$2 OR EXISTS (
+                ((s.action_revision=$2 AND d.detail IS NULL) OR EXISTS (
                     SELECT 1 FROM registry_internal.registry_proposal_activation_compatibility c
                     WHERE c.action_id=s.action_id AND c.proposal_id=s.proposal_id
                       AND c.submission_version=s.submission_version
                       AND c.frozen_action_revision=s.action_revision
                       AND c.current_action_revision=$2 AND c.candidate_package_digest=$3 AND c.activation_id=$4
                       AND c.effect_digest=p.snapshot->>'effectDigest' AND p.erased_at IS NULL)) AS compatible,
-                ({}) AS detail
+                d.detail
             FROM registry_internal.registry_proposal_state s
             JOIN registry_internal.registry_proposal_submissions p USING(action_id,proposal_id,submission_version)
+            CROSS JOIN LATERAL (SELECT ({}) AS detail) d
             WHERE s.action_id=$1 AND s.state='submitted'
             FOR UPDATE OF s)
             UPDATE registry_internal.registry_proposal_state s

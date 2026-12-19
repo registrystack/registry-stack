@@ -71,7 +71,7 @@ impl MutationTransaction {
         };
         // Between review rounds, or after the Action changed, no review
         // context is readable: the reviewer is answered with the thread.
-        if !review_context_readable(tx, action, document).await? {
+        if !review_context_readable(tx, registry, action, document).await? {
             return self
                 .proposal_messages_member(tx, action, document, input.authority, true)
                 .await;
@@ -329,11 +329,12 @@ impl MutationTransaction {
     pub(crate) async fn proposal_thread_view(
         &self,
         tx: &Transaction<'_>,
+        registry: &CompiledRegistry,
         action: &CompiledAction,
         document: &ProposalDocument,
         authority: &ProposalAuthority,
     ) -> Result<Option<Value>, MutationError> {
-        if review_context_readable(tx, action, document).await? {
+        if review_context_readable(tx, registry, action, document).await? {
             return Ok(None);
         }
         self.proposal_messages_member(tx, action, document, authority, true)
@@ -490,9 +491,11 @@ pub(crate) fn thread_of(action: &CompiledAction) -> Option<crate::model::Compile
 }
 
 /// Whether a review context can be read for this Proposal now: it has a
-/// frozen submission, and the Action has not changed since it was written.
+/// frozen submission, and neither the Action nor its review context schema has
+/// changed since it was written.
 pub(crate) async fn review_context_readable(
     tx: &Transaction<'_>,
+    registry: &CompiledRegistry,
     action: &CompiledAction,
     document: &ProposalDocument,
 ) -> Result<bool, MutationError> {
@@ -501,7 +504,12 @@ pub(crate) async fn review_context_readable(
     }
     let workflow =
         proposal_store::load(tx, &document.action_id, document.proposal_id, false).await?;
-    Ok(workflow.current_proposal().is_some())
+    let Some(frozen) = workflow.current_proposal() else {
+        return Ok(false);
+    };
+    let contract = crate::compiler::review_context::compile_schema(registry, action)
+        .map_err(|_| MutationError::Unavailable)?;
+    Ok(super::context_schema_current(frozen, contract.as_ref()))
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]

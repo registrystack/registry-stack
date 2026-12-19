@@ -232,8 +232,9 @@ Only `plan` gives this answer, and `apply` does not compute it again. A Proposal
 
 ### Read what a plan does to open Proposals
 
-`plan` and `apply` list in `openProposals` each changed Proposal Action, and each whose recovery
-grants drop a Record type that open Proposals store:
+`plan` and `apply` list each changed Proposal Action in `openProposals`, any other whose open
+Proposals the activation carries or blocks, and any whose recovery grants drop a Record type that
+open Proposals store:
 
 - `carried` and `blocked` count its open submitted Proposals by the rule activation applies (see
   [what an activation carries](../../configure/breg-proposals/#package-activation-blocks-and-apply-authority)),
