@@ -1334,6 +1334,11 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
 class CaseworkUpgradeTest(unittest.TestCase):
     DIGEST = "sha256:" + "a" * 64
 
+    @staticmethod
+    def audit_entry(event, **fields):
+        record = {"event": f"casework.{event}", "reviewRequestPseudonym": "request", **fields}
+        return json.dumps({"phase": "response", "record": record}) + "\n"
+
     def test_refuses_a_changed_request_even_when_result_and_task_are_retained(self) -> None:
         old, new = unittest.mock.Mock(), unittest.mock.Mock()
         old.run_json.side_effect = [
@@ -1383,10 +1388,11 @@ class CaseworkUpgradeTest(unittest.TestCase):
                 patch(MODULE, "Service", side_effect=serve), \
                 patch(MODULE, "http", side_effect=http), \
                 self.assertRaisesRegex(Error, "retained Review request"):
+            (Path(temporary) / "casework-audit.jsonl").write_text(self.audit_entry("request-created"))
             MODULE.rehearse_casework(Path(temporary), keys, postgres, old, new, {})
         self.assertEqual(request_reads, [old, new])
 
-    def test_a_current_predecessor_plans_without_apply_and_keeps_the_review(self) -> None:
+    def rehearse_current(self, *, change_prefix=False, unfinished=False, result_change=None):
         active = {"activationId": "before", "packageDigest": self.DIGEST}
         before = {"active": active, "history": [active], "schemaVersion": 203,
                   "roleMode": "split"}
@@ -1407,29 +1413,52 @@ class CaseworkUpgradeTest(unittest.TestCase):
         postgres.row_counts.return_value = {"public.review_requests": 1}
         project = {"trustedProducers": {"requester": {"issuer": "https://example.test",
                                                       "subject": "requester"}}}
-        request = {"requestId": "request-1", "lifecycle": "reviewing"}
+        binding = {"requestId": "request-1", "policy": {"id": "decision"},
+                   "subject": {"id": "batch"}, "submissionDigest": self.DIGEST}
+        request = {**binding, "lifecycle": "reviewing"}
         task = {"taskId": "task-1", "requestId": "request-1", "revision": 1, "state": "open"}
         request_path = f"/v1/review-requests/{request['requestId']}"
+        task_path = f"/v1/review-tasks/{task['taskId']}"
+        result = {**binding, "status": "answered", "outcome": "confirmed", **(result_change or {})}
         responses = {
             ("POST", "/v1/directory/bootstrap"): (200, {}, {}),
             ("POST", "/v1/review-requests"): (201, {}, {"requestId": request["requestId"]}),
             ("GET", request_path): (200, {}, request),
             ("GET", request_path + "/result"): (202, {}, None),
             ("GET", "/v1/review-tasks"): (200, {}, {"items": [task]}),
-            ("GET", f"/v1/review-tasks/{task['taskId']}"): (200, {}, task),
+            ("GET", task_path): (200, {}, task),
         }
         running = None
-        reads: list[tuple[Any, str]] = []
+        calls = []
 
         def serve(side, *_args):
             nonlocal running
             running = side
             return unittest.mock.Mock()
 
-        def http(method, url, **_kwargs):
+        def http(method, url, *, headers, body):
             route = (method, urlsplit(url).path)
-            if method == "GET":
-                reads.append((running, route[1]))
+            if running is new:
+                calls.append(route[1])
+            if route == ("POST", task_path + "/claim"):
+                self.assertIs(running, new)
+                self.assertEqual(headers["If-Match"], '"1"')
+                self.assertTrue(headers["Idempotency-Key"])
+                if change_prefix:
+                    audit.write_text(self.audit_entry("request-created", changed=True))
+                with audit.open("a") as stream:
+                    stream.write(self.audit_entry("task-claimed", reviewTaskPseudonym="task"))
+                return 200, {}, {**task, "revision": 3, "state": {"held": {"holder": {}}}}
+            if route == ("POST", task_path + "/decisions"):
+                self.assertIs(running, new)
+                self.assertEqual(headers["If-Match"], '"3"')
+                self.assertTrue(headers["Idempotency-Key"])
+                self.assertEqual(body, {"decision": {"type": "answer", "outcome": "confirmed"}})
+                with audit.open("a") as stream:
+                    stream.write(self.audit_entry("review-decided", reviewTaskPseudonym="task",
+                                                  **({"outcome": "unfinished"} if unfinished else {})))
+                responses[("GET", request_path + "/result")] = (200, {}, result)
+                return 204, {}, None
             return responses[route]
 
         report: dict[str, Any] = {}
@@ -1438,16 +1467,45 @@ class CaseworkUpgradeTest(unittest.TestCase):
                 patch(MODULE, "load_yaml", return_value=project), \
                 patch(MODULE, "Service", side_effect=serve), \
                 patch(MODULE, "http", side_effect=http):
+            audit = Path(temporary) / "casework-audit.jsonl"
+            audit.write_text(self.audit_entry("request-created"))
             MODULE.rehearse_casework(Path(temporary), keys, postgres, old, new, report)
+        return new, calls, report
+
+    def test_a_current_predecessor_plans_without_apply_and_keeps_the_review(self) -> None:
+        new, calls, report = self.rehearse_current()
         self.assertEqual([call.args[3] for call in new.run_json.call_args_list], ["plan", "status"])
         new.run.assert_not_called()
-        retained = [request_path, request_path + "/result", f"/v1/review-tasks/{task['taskId']}"]
-        self.assertEqual([path for side, path in reads if side is new], retained)
+        request = "/v1/review-requests/request-1"
+        task = "/v1/review-tasks/task-1"
+        self.assertEqual(calls, [request, request + "/result", task,
+                                 task + "/claim", task + "/decisions", request + "/result"])
         self.assertEqual(report["casework"], {
             "predecessorSchemaVersion": 203, "schemaVersion": 203, "schemaVersionsApplied": [],
             "activePackageDigest": self.DIGEST, "activationCount": 1,
-            "reviewRequestsRetained": 1, "tables": 1,
+            "reviewRequestsRetained": 1, "tables": 1, "reviewsCompleted": 1,
+            "auditRecordsBefore": 1, "auditRecordsAfter": 3,
         })
+
+    def test_refuses_a_rewritten_audit_or_unfinished_decision(self) -> None:
+        for change in ({"change_prefix": True}, {"unfinished": True}):
+            with self.subTest(change=change), self.assertRaisesRegex(Error, "Casework audit"):
+                self.rehearse_current(**change)
+
+    def test_refuses_reordered_or_unrelated_audit_events(self) -> None:
+        before = self.audit_entry("request-created")
+        claim = self.audit_entry("task-claimed", reviewTaskPseudonym="task")
+        decision = self.audit_entry("review-decided", reviewTaskPseudonym="task")
+        other = self.audit_entry("review-decided", reviewTaskPseudonym="other")
+        for suffix in (decision + claim, claim + other):
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(Error, "Casework audit"):
+                MODULE.check_casework_audit(before.encode(), (before + suffix).encode())
+
+    def test_refuses_an_unrelated_or_wrong_result(self) -> None:
+        for change in ({"requestId": "other"}, {"submissionDigest": "other"},
+                       {"status": "cancelled"}, {"outcome": "rejected"}):
+            with self.subTest(change=change), self.assertRaisesRegex(Error, "Casework result"):
+                self.rehearse_current(result_change=change)
 
     def test_the_v053_fixture_requires_checksum_provenance(self) -> None:
         candidate = MODULE.Side("to", Path("/private/bin"), Path("/private/ca.pem"))
