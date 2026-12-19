@@ -24,7 +24,7 @@ use crate::migration_plan::{
     read_backup_binding_document, ExternalBackupBinding, ReviewedMigrationStepDescriptor,
     ValidatedReviewedMigrationPlan,
 };
-use crate::open_work_report::{open_proposal_impacts, OpenProposalImpact};
+use crate::open_work_report::{open_proposal_impacts_reading, OpenProposalImpact};
 use crate::package::{
     CompiledRegistryChangeClass, CompiledRegistryChangeCode, CompiledRegistryMigrationBaseline,
     PackageFileRole, VerifiedPackage, VerifiedPredecessorPackage,
@@ -38,6 +38,7 @@ use crate::postgres::{
     ReviewedPackageExecutionRequest, RoleMode, SqlIdentifier, SuccessorCatalogCheck,
     VerifiedPackageApplyConnection,
 };
+use crate::proposal_retention::RecordReads;
 use crate::timer_activation_preview::{
     timer_activation_preview_definitions, TimerActivationPreview,
 };
@@ -2025,15 +2026,10 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
         }
     };
     let mut open_proposals = Vec::new();
-    // A role change keeps the compiled model, so no Proposal needs a rebase.
-    if let Some(current) = current.filter(|_| !role_change) {
-        match guard_open_proposals(
-            connection.client_for_activation_inspection(),
-            &request,
-            current,
-        )
-        .await
-        {
+    // A role change keeps the compiled model, but activation reads the targets
+    // of carried submissions again, so the guard runs for it too.
+    if let Some(current) = current {
+        match guard_open_proposals_reading_targets(&mut connection, &request, current).await {
             Ok(impacts) => open_proposals = impacts,
             Err(error) => {
                 let refused = guard_refusal(error);
@@ -2337,6 +2333,7 @@ async fn rehearse_begin(
             connection.client_for_activation_inspection(),
             request,
             current,
+            RecordReads::LeftOut,
         )
         .await
         .map_err(guard_refusal)?
@@ -2354,28 +2351,64 @@ async fn rehearse_begin(
     Ok(open_proposals)
 }
 
-/// Run the Proposal activation guard, then count what the activation does to
-/// the open submitted Proposals it lets through.
-async fn guard_open_proposals(
-    client: &tokio_postgres::Client,
+/// Run [`guard_open_proposals`] with the target records activation reads, in
+/// a transaction that is rolled back. Reading them locks the record tables,
+/// which costs no caller anything here: apply already holds the registry lock.
+async fn guard_open_proposals_reading_targets(
+    connection: &mut VerifiedPackageApplyConnection,
     request: &ApplyVerifiedPackageRequest<'_>,
     current: &ExpectedRegistryIdentity,
 ) -> crate::proposal_retention::Result<Vec<OpenProposalImpact>> {
+    use crate::proposal_retention::ProposalRetentionError;
+    let transaction = connection
+        .activation_guard_transaction()
+        .await
+        .map_err(|_| ProposalRetentionError::Unavailable)?;
+    let guarded = guard_open_proposals(&transaction, request, current, RecordReads::Included).await;
+    transaction
+        .rollback()
+        .await
+        .map_err(|_| ProposalRetentionError::Unavailable)?;
+    guarded
+}
+
+/// Run the Proposal activation guard, then count what the activation does to
+/// the open submitted Proposals it lets through.
+async fn guard_open_proposals(
+    client: &impl tokio_postgres::GenericClient,
+    request: &ApplyVerifiedPackageRequest<'_>,
+    current: &ExpectedRegistryIdentity,
+    reads: RecordReads,
+) -> crate::proposal_retention::Result<Vec<OpenProposalImpact>> {
+    use crate::proposal_retention::{
+        guard_open_work, lift_target_row_security, open_work_statements, same_package_predecessor,
+        OpenWorkStatements,
+    };
     let candidate = request.package.registry();
-    let predecessor = request.verified_predecessor_baseline();
-    let statements = crate::proposal_retention::open_work_statements(
-        request.package.reviewed_migration_plan(),
-        candidate,
-    );
-    crate::proposal_retention::guard_successor_activation(
+    // Activation classifies a role change against the package itself and
+    // states nothing for it, so the guard does the same.
+    let same_package =
+        same_package_predecessor(candidate, Some(current), request.package.package_digest());
+    let (predecessor, statements) = match &same_package {
+        Some(package) => (Some(package), OpenWorkStatements::new()),
+        None => (
+            request.verified_predecessor_baseline(),
+            open_work_statements(request.package.reviewed_migration_plan(), candidate),
+        ),
+    };
+    if reads == RecordReads::Included {
+        lift_target_row_security(client, candidate, predecessor, &statements).await?;
+    }
+    guard_open_work(
         client,
         candidate,
         predecessor,
         request.event_destinations,
         &statements,
+        reads,
     )
     .await?;
-    open_proposal_impacts(client, candidate, predecessor, current, &statements).await
+    open_proposal_impacts_reading(client, candidate, predecessor, current, &statements, reads).await
 }
 
 /// The named refusal of the Proposal activation guard.

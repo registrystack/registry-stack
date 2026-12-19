@@ -18,8 +18,8 @@ use crate::model::{CompiledAction, CompiledCommitEvidence, CompiledRegistry};
 use crate::package::CompiledRegistryMigrationBaseline;
 use crate::postgres::ExpectedRegistryIdentity;
 use crate::proposal_retention::{
-    count_dropped_recovery_targets, count_open_work_blocks, count_unsettled_review_requests,
-    ActivationCarry, OpenWorkStatements, ProposalRetentionError, Result,
+    count_blocks_reading, count_dropped_recovery_targets, count_unsettled_reading, ActivationCarry,
+    OpenWorkStatements, ProposalRetentionError, RecordReads, Result,
 };
 
 /// The open submitted Proposals of one changed Proposal Action, as one
@@ -63,15 +63,38 @@ pub struct DroppedTarget {
 /// schema blocks, or a dropped recovery target. `replaced` is the activation the
 /// candidate replaces.
 ///
-/// The counts are read before the reviewed migrations run, so a submission
-/// activation blocks `target-changed` counts as carried here. A Proposal
-/// already blocked `package-changed` is in no count.
+/// This reads no target record, so a submission activation blocks
+/// `target-changed` counts as carried. A Proposal already blocked
+/// `package-changed` is in no count.
 pub async fn open_proposal_impacts(
     client: &impl GenericClient,
     candidate: &CompiledRegistry,
     predecessor: Option<&CompiledRegistryMigrationBaseline>,
     replaced: &ExpectedRegistryIdentity,
     statements: &OpenWorkStatements,
+) -> Result<Vec<OpenProposalImpact>> {
+    open_proposal_impacts_reading(
+        client,
+        candidate,
+        predecessor,
+        replaced,
+        statements,
+        RecordReads::LeftOut,
+    )
+    .await
+}
+
+/// See [`open_proposal_impacts`]. With [`RecordReads::Included`] the caller
+/// passes a transaction whose record tables the migration role can read, and
+/// a submission whose target moved before the reviewed migrations counts as
+/// blocked.
+pub(crate) async fn open_proposal_impacts_reading(
+    client: &impl GenericClient,
+    candidate: &CompiledRegistry,
+    predecessor: Option<&CompiledRegistryMigrationBaseline>,
+    replaced: &ExpectedRegistryIdentity,
+    statements: &OpenWorkStatements,
+    reads: RecordReads,
 ) -> Result<Vec<OpenProposalImpact>> {
     let installed: bool = client
         .query_one(
@@ -84,9 +107,10 @@ pub async fn open_proposal_impacts(
     if !installed {
         return Ok(Vec::new());
     }
-    let mut blocks = count_open_work_blocks(client, candidate, predecessor, statements).await?;
+    let mut blocks =
+        count_blocks_reading(client, candidate, predecessor, statements, reads).await?;
     let mut unsettled =
-        count_unsettled_review_requests(client, candidate, predecessor, statements).await?;
+        count_unsettled_reading(client, candidate, predecessor, statements, reads).await?;
     let mut dropped = BTreeMap::<String, Vec<DroppedTarget>>::new();
     if let Some(predecessor) = predecessor {
         for target in count_dropped_recovery_targets(client, candidate, predecessor).await? {
@@ -106,7 +130,8 @@ pub async fn open_proposal_impacts(
         if !action.execution.is_proposal() {
             continue;
         }
-        let carried = carried_evidence(client, &carries, action, statements, replaced).await?;
+        let carried =
+            carried_evidence(client, &carries, action, statements, replaced, reads).await?;
         let blocked_by_detail = blocks.remove(&action.id).unwrap_or_default();
         let impact = OpenProposalImpact {
             action_id: action.id.clone(),
@@ -150,12 +175,13 @@ async fn carried_evidence(
     action: &CompiledAction,
     statements: &OpenWorkStatements,
     replaced: &ExpectedRegistryIdentity,
+    reads: RecordReads,
 ) -> Result<Vec<(u64, Vec<CompiledCommitEvidence>)>> {
     let replaced_activation = Uuid::parse_str(&replaced.activation_id)
         .map_err(|_| ProposalRetentionError::Unavailable)?;
     let checks = carries
         .checks(action, statements.get(&action.id))?
-        .without_record_reads();
+        .reading(reads);
     client
         .query(
             &format!(

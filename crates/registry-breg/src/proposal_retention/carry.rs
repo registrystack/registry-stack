@@ -702,13 +702,24 @@ fn submission_block_detail_sql(first: usize, stored_tables: &BTreeMap<String, St
     )
 }
 
+/// Whether the checks read the records a frozen Patch targets, which
+/// `target-changed` needs. Record tables force row-level security on the
+/// migration role, and lifting that force locks them, so only a transaction
+/// that lifted it for [`SubmissionChecks::tables`] reads them: activation and
+/// the guard `apply` runs under the registry lock. `bregctl plan`, which runs
+/// on a live registry, leaves that check out.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RecordReads {
+    Included,
+    LeftOut,
+}
+
 impl SubmissionChecks {
-    /// The checks without the record reads `target-changed` needs. Record
-    /// tables force row-level security on the migration role, so only the
-    /// activation transaction, which lifts that force for [`Self::tables`],
-    /// reads them; the guard and `bregctl plan` leave that check out.
-    pub(crate) fn without_record_reads(mut self) -> Self {
-        self.stored_tables.clear();
+    /// The checks with `target-changed` only when `reads` includes it.
+    pub(crate) fn reading(mut self, reads: RecordReads) -> Self {
+        if reads == RecordReads::LeftOut {
+            self.stored_tables.clear();
+        }
         self
     }
 

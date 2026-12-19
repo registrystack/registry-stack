@@ -7,7 +7,7 @@ mod activation;
 #[path = "proposal_retention/carry.rs"]
 mod carry;
 pub(crate) use activation::{submission_admission, SubmissionAdmission};
-pub(crate) use carry::{open_work_statements, ActivationCarry};
+pub(crate) use carry::{open_work_statements, ActivationCarry, RecordReads};
 pub use carry::{BlockDetail, OpenWorkStatements};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1111,12 +1111,36 @@ pub struct UnrecoverableProposals {
 /// the target runtime's `destinations` must bind that hook's destination;
 /// otherwise activation is refused here, before maintenance, rather than
 /// failing inside the activation transaction.
+///
+/// This reads no target record, so it cannot see a submission activation
+/// blocks `target-changed`. `apply` runs [`guard_open_work`] with those reads.
 pub async fn guard_successor_activation(
     client: &impl GenericClient,
     candidate: &CompiledRegistry,
     predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
     destinations: Option<&crate::event_destination::ActivatedEventDestinationRegistry>,
     statements: &OpenWorkStatements,
+) -> Result<()> {
+    guard_open_work(
+        client,
+        candidate,
+        predecessor,
+        destinations,
+        statements,
+        RecordReads::LeftOut,
+    )
+    .await
+}
+
+/// See [`guard_successor_activation`]. With [`RecordReads::Included`] the
+/// caller passes a transaction prepared by [`lift_target_row_security`].
+pub(crate) async fn guard_open_work(
+    client: &impl GenericClient,
+    candidate: &CompiledRegistry,
+    predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
+    destinations: Option<&crate::event_destination::ActivatedEventDestinationRegistry>,
+    statements: &OpenWorkStatements,
+    reads: RecordReads,
 ) -> Result<()> {
     if !proposal_tables_exist(client).await? {
         return Ok(());
@@ -1133,7 +1157,7 @@ pub async fn guard_successor_activation(
         )
         .await
         .map_err(map_retention_error)?;
-    let checks = OpenWorkChecks::load(client, candidate, predecessor, statements).await?;
+    let checks = OpenWorkChecks::load(client, candidate, predecessor, statements, reads).await?;
     let blocks = checks.count_blocks(client).await?;
     let mut stranded: Vec<UnrecoverableProposals> = Vec::new();
     let mut unbound: Vec<String> = Vec::new();
@@ -1199,6 +1223,7 @@ struct OpenWorkChecks<'a> {
     candidate: &'a CompiledRegistry,
     predecessor: Option<&'a crate::package::CompiledRegistryMigrationBaseline>,
     statements: &'a OpenWorkStatements,
+    reads: RecordReads,
     carries: ActivationCarry<'a>,
     replaced_digest: Option<String>,
     replaced_activation: Option<Uuid>,
@@ -1211,6 +1236,7 @@ impl<'a> OpenWorkChecks<'a> {
         candidate: &'a CompiledRegistry,
         predecessor: Option<&'a crate::package::CompiledRegistryMigrationBaseline>,
         statements: &'a OpenWorkStatements,
+        reads: RecordReads,
     ) -> Result<Self> {
         let replaced = client
             .query_opt(
@@ -1224,6 +1250,7 @@ impl<'a> OpenWorkChecks<'a> {
             candidate,
             predecessor,
             statements,
+            reads,
             carries: ActivationCarry::new(candidate, predecessor),
             replaced_digest: replaced.as_ref().and_then(|row| row.get(0)),
             replaced_activation: replaced.as_ref().and_then(|row| row.get(1)),
@@ -1242,7 +1269,7 @@ impl<'a> OpenWorkChecks<'a> {
         let checks = self
             .carries
             .checks(action, self.statements.get(&action.id))?
-            .without_record_reads();
+            .reading(self.reads);
         client
             .query(
                 &sql(&checks.detail_sql(3)),
@@ -1540,11 +1567,30 @@ pub async fn count_unsettled_review_requests(
     predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
     statements: &OpenWorkStatements,
 ) -> Result<BTreeMap<String, u64>> {
+    count_unsettled_reading(
+        client,
+        candidate,
+        predecessor,
+        statements,
+        RecordReads::LeftOut,
+    )
+    .await
+}
+
+/// See [`count_unsettled_review_requests`]. With [`RecordReads::Included`]
+/// the caller passes a transaction prepared by [`lift_target_row_security`].
+pub(crate) async fn count_unsettled_reading(
+    client: &impl GenericClient,
+    candidate: &CompiledRegistry,
+    predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
+    statements: &OpenWorkStatements,
+    reads: RecordReads,
+) -> Result<BTreeMap<String, u64>> {
     let mut counts = BTreeMap::new();
     if !proposal_tables_exist(client).await? {
         return Ok(counts);
     }
-    let checks = OpenWorkChecks::load(client, candidate, predecessor, statements).await?;
+    let checks = OpenWorkChecks::load(client, candidate, predecessor, statements, reads).await?;
     for action in &candidate.actions().actions {
         let Some(pin) = carry::exact_review_pin(action) else {
             continue;
@@ -1588,8 +1634,7 @@ fn stored_count(row: &tokio_postgres::Row, index: usize) -> Result<u64> {
 /// How many open submitted Proposals the candidate would newly block, by
 /// Action and detail code, read from the live database with the predicate
 /// activation applies. A Proposal already blocked `package-changed` is not
-/// counted. Only activation, after the reviewed migrations, reads the
-/// records a frozen Patch targets, so `target-changed` is never counted here.
+/// counted. This reads no target record, so `target-changed` is never counted.
 /// An Action with nothing to block is absent.
 pub async fn count_open_work_blocks(
     client: &impl GenericClient,
@@ -1597,10 +1642,29 @@ pub async fn count_open_work_blocks(
     predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
     statements: &OpenWorkStatements,
 ) -> Result<BTreeMap<String, BTreeMap<String, u64>>> {
+    count_blocks_reading(
+        client,
+        candidate,
+        predecessor,
+        statements,
+        RecordReads::LeftOut,
+    )
+    .await
+}
+
+/// See [`count_open_work_blocks`]. With [`RecordReads::Included`] the caller
+/// passes a transaction prepared by [`lift_target_row_security`].
+pub(crate) async fn count_blocks_reading(
+    client: &impl GenericClient,
+    candidate: &CompiledRegistry,
+    predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
+    statements: &OpenWorkStatements,
+    reads: RecordReads,
+) -> Result<BTreeMap<String, BTreeMap<String, u64>>> {
     if !proposal_tables_exist(client).await? {
         return Ok(BTreeMap::new());
     }
-    OpenWorkChecks::load(client, candidate, predecessor, statements)
+    OpenWorkChecks::load(client, candidate, predecessor, statements, reads)
         .await?
         .count_blocks(client)
         .await
@@ -1622,6 +1686,78 @@ fn blocked_event_destinations_bound(
         .filter_map(|hook| hook.destination_id.as_deref())
         .all(|destination| {
             destinations.is_some_and(|destinations| destinations.lookup(destination).is_some())
+        })
+}
+
+/// The checks of every candidate Proposal Action, by Action.
+fn proposal_checks<'a>(
+    candidate: &'a CompiledRegistry,
+    carries: &ActivationCarry<'_>,
+    statements: &OpenWorkStatements,
+) -> Result<BTreeMap<&'a str, carry::SubmissionChecks>> {
+    candidate
+        .actions()
+        .actions
+        .iter()
+        .filter(|action| action.execution.is_proposal())
+        .map(|action| {
+            let checks = carries.checks(action, statements.get(&action.id))?;
+            Ok((action.id.as_str(), checks))
+        })
+        .collect()
+}
+
+/// Lift forced row-level security, for this transaction, on the record tables
+/// `target-changed` reads, and answer them. It locks each table, so only a
+/// session that holds the registry lock calls it.
+async fn lift_row_security(
+    transaction: &impl GenericClient,
+    checks: &BTreeMap<&str, carry::SubmissionChecks>,
+) -> Result<Vec<String>> {
+    let tables = checks
+        .values()
+        .flat_map(|checks| checks.tables().cloned())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    crate::postgres::set_force_row_security(transaction, &tables, false)
+        .await
+        .map_err(|_| ProposalRetentionError::Unavailable)?;
+    Ok(tables)
+}
+
+/// Prepare `transaction` for a guard that reads target records. The caller
+/// rolls it back, which restores the forced row-level security.
+pub(crate) async fn lift_target_row_security(
+    transaction: &impl GenericClient,
+    candidate: &CompiledRegistry,
+    predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
+    statements: &OpenWorkStatements,
+) -> Result<()> {
+    if !proposal_tables_exist(transaction).await? {
+        return Ok(());
+    }
+    let carries = ActivationCarry::new(candidate, predecessor);
+    let checks = proposal_checks(candidate, &carries, statements)?;
+    lift_row_security(transaction, &checks).await?;
+    Ok(())
+}
+
+/// The predecessor of an activation of the active package again, as a role
+/// change is. It changes no Action: the database names the package, so the
+/// package is its own verified predecessor.
+pub(crate) fn same_package_predecessor(
+    candidate: &CompiledRegistry,
+    current: Option<&ExpectedRegistryIdentity>,
+    target_digest: &str,
+) -> Option<crate::package::CompiledRegistryMigrationBaseline> {
+    current
+        .filter(|current| current.package_digest == target_digest)
+        .map(|_| {
+            crate::package::CompiledRegistryMigrationBaseline::from_compiled(
+                target_digest,
+                candidate,
+            )
         })
 }
 
@@ -1675,28 +1811,11 @@ pub(crate) async fn mark_incompatible_proposals(
         .transpose()
         .map_err(|_| ProposalRetentionError::Unavailable)?;
     let carries = ActivationCarry::new(candidate, predecessor);
-    let checks = candidate
-        .actions()
-        .actions
-        .iter()
-        .filter(|action| action.execution.is_proposal())
-        .map(|action| {
-            let checks = carries.checks(action, statements.get(&action.id))?;
-            Ok((action.id.as_str(), checks))
-        })
-        .collect::<Result<BTreeMap<_, _>>>()?;
+    let checks = proposal_checks(candidate, &carries, statements)?;
     // Record tables force row-level security on the migration role; lift it
     // for this transaction on the tables `target-changed` reads, as an
     // existing-data migration does, and restore it before commit.
-    let tables = checks
-        .values()
-        .flat_map(|checks| checks.tables().cloned())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
-    crate::postgres::set_force_row_security(transaction, &tables, false)
-        .await
-        .map_err(|_| ProposalRetentionError::Unavailable)?;
+    let tables = lift_row_security(transaction, &checks).await?;
     for action in &candidate.actions().actions {
         let CompiledActionExecution::Proposal { proposal } = &action.execution else {
             continue;
