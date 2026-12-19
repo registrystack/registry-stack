@@ -21,8 +21,8 @@ BReg keeps Records inside each access profile's row and field boundaries, refuse
 
 | Party | Trusted for | Not defended against |
 | --- | --- | --- |
-| Migration credential holder | Applying reviewed packages and running operator commands (`apply`, `adopt`, `hook discard`, erasure). | Applying any valid successor (packages are unsigned, `BREG-SEC-02`). |
-| Runtime credential holder | Serving reads and writes under row-level security. | In split-role mode, only granted powers (`BREG-SEC-04`, `BREG-SEC-118`, `BREG-SEC-119`, `BREG-SEC-307`), including setting transaction context to read any row and non-delete hook-table writes. In single-role mode, rewriting the ledger or deleting hook rows (`BREG-RES-02`). |
+| Migration credential holder | Applying reviewed packages and running operator commands (`apply`, `adopt`, erasure). | Applying any valid successor (packages are unsigned, `BREG-SEC-02`). |
+| Runtime credential holder | Serving reads and writes under row-level security, and the `hook discard` operator command. | In split-role mode, only granted powers (`BREG-SEC-04`, `BREG-SEC-118`, `BREG-SEC-119`, `BREG-SEC-307`), including setting transaction context to read any row and non-delete hook-table writes. In single-role mode, rewriting the ledger or deleting hook rows (`BREG-RES-02`). |
 | Database superuser | Nothing withheld. | Editing the ledger, instance claim, or rows (rely on off-host activation audit, obligation 2). |
 | Runtime file operator | Naming issuers, JWKS, listeners, secrets, and destinations. | Naming private-network or development HTTP issuers. |
 | Token issuer | Authenticating callers and signing claims. | Signing wrong claims. |
