@@ -526,7 +526,7 @@ cross_cutting:
     negative_test: sec-status-extract-no-values-retained
   status_extract_stale_revision:
     threat: An old extract undoes a newer hook, or an extract that repeats the revision already applied changes an entry again.
-    enforcement: A record changes an entry only when its revision is strictly newer than the latest observation under the registered mapping version; an older or equal revision records nothing and is counted. No run suspension applies to an entry whose own source read is later than the extract's publishedAt plus the clock-skew allowance, and an entry with no record in the extract is not absent when its credential was issued later than publishedAt less that allowance, so an extract older than an issuance never suspends it as absent.
+    enforcement: A record changes an entry only when its revision is strictly newer than the latest observation under the registered mapping version; an older or equal revision records nothing and is counted. No run suspension applies to an entry whose own source read is later than the extract's publishedAt plus the clock-skew allowance, and an entry with no record in the extract is not absent when both its issuance and the end of its evaluation's source read hour are later than publishedAt less that allowance, so an extract older than the data behind a credential never suspends it as absent, while a credential issued late from older data still is.
     negative_test: sec-status-extract-stale-revision-ignored
   status_extract_duplicate_entry:
     threat: Two lines of one extract name the same ledger entry with different statuses, and file order decides its status.
