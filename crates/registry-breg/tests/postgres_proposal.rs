@@ -2261,6 +2261,18 @@ async fn manual_apply_unique_conflict_and_stale_revision_offer_party_recovery() 
     assert_eq!(rebased.state(), BRegProposalState::Draft);
     assert!(rebased.application_status().is_none());
     assert!(rebased.blocked_reason().is_none());
+    let detail: Option<String> = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT blocked_detail FROM registry_internal.registry_proposal_state
+              WHERE proposal_id=$1",
+            &[&uuid::Uuid::parse_str(rebased.id()).unwrap()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(detail, None, "Rebase clears why activation blocked it");
 
     let stale_record = client
         .create_record(

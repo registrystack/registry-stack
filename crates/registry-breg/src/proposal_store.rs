@@ -691,7 +691,7 @@ pub(crate) async fn clear_rebase_block(
     let changed = transaction
         .execute(
             "UPDATE registry_internal.registry_proposal_state
-        SET blocked_reason=NULL, party_refusal_binding=NULL WHERE action_id=$1 AND proposal_id=$2 AND state='draft'
+        SET blocked_reason=NULL, blocked_detail=NULL, party_refusal_binding=NULL WHERE action_id=$1 AND proposal_id=$2 AND state='draft'
         AND detail_erased_at IS NULL",
             &[&action_id, &proposal_id],
         )
