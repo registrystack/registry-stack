@@ -227,6 +227,50 @@ mod tests {
         }
     }
 
+    /// A submission keeps its frozen guards across releases, so each guard
+    /// must keep deciding what it decided in the release that froze it. A
+    /// change that moves an outcome here raises the submission's evaluation
+    /// contract and adds a fixture; it never edits this one. The revision
+    /// guard compares revisions in the controller and has no outcome here.
+    #[test]
+    fn guards_frozen_by_v061_keep_their_outcomes() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/proposal-snapshot-v061.json"
+        ))
+        .unwrap();
+        let frozen = &fixture["snapshot"]["applicationPreconditions"];
+        let inputs = frozen["inputValues"].as_object().unwrap();
+        let guards: Vec<CompiledCommitGuard> =
+            serde_json::from_value(frozen["contract"].clone()).unwrap();
+        let guards = guards
+            .iter()
+            .filter(|guard| !guard.revision_unchanged)
+            .collect::<Vec<_>>();
+        let timestamps = fixture["timestampFields"].as_array().unwrap();
+        for outcome in fixture["outcomes"].as_array().unwrap() {
+            let registry = registry(outcome["timezone"].as_str());
+            let now = time::OffsetDateTime::parse(
+                outcome["now"].as_str().unwrap(),
+                &time::format_description::well_known::Rfc3339,
+            )
+            .unwrap();
+            let matches = guards
+                .iter()
+                .map(|guard| {
+                    guard_matches(
+                        guard,
+                        inputs,
+                        outcome["current"].as_object().unwrap(),
+                        &registry,
+                        now,
+                        timestamps.contains(&json!(guard.field)),
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(json!(matches), outcome["matches"], "{}", outcome["case"]);
+        }
+    }
+
     #[test]
     fn the_offset_date_stays_within_years_1_to_9999() {
         let registry = registry(Some("UTC"));
