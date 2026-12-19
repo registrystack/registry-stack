@@ -1049,8 +1049,8 @@ pub enum ProposalRecoveryGap {
     ActionRemoved,
     /// The candidate's Action no longer runs in Proposal mode.
     NotProposalMode,
-    /// Activation leaves these Proposals blocked, and no profile holds both
-    /// Get and Cancel on the Action.
+    /// Activation leaves these Proposals blocked, and no profile holds Get,
+    /// or none holds Cancel with Get or List, on the Action.
     NoRecoveryGrant,
     /// Activation leaves these Proposals blocked, and their stored input
     /// targets name a Record type the recovery grants of `profiles` leave
