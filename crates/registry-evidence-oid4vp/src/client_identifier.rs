@@ -144,7 +144,8 @@ enum Signing {
     },
     /// EdDSA with a `kid` a wallet resolves the public key by.
     Ed25519 {
-        signer: LocalJwkSigner,
+        /// Boxed: the local signer is far larger than the certified variant.
+        signer: Box<LocalJwkSigner>,
         /// The DID document, for a `did:web` identifier.
         did_document: Option<Value>,
     },
@@ -328,7 +329,7 @@ impl RequestIdentity {
             id: id.to_owned(),
             client_id: client_id.to_owned(),
             signing: Signing::Ed25519 {
-                signer,
+                signer: Box::new(signer),
                 did_document,
             },
         })))
@@ -351,7 +352,7 @@ impl RequestIdentity {
     pub fn signer(&self) -> &dyn SigningProvider {
         match &self.0.signing {
             Signing::Certified { signer, .. } => signer.signer().as_ref(),
-            Signing::Ed25519 { signer, .. } => signer,
+            Signing::Ed25519 { signer, .. } => signer.as_ref(),
         }
     }
 
