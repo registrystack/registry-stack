@@ -154,8 +154,23 @@ tests use a DHIS2 double and a BReg double. `publish-host.test.mjs` builds the
 function with the client package's preview build and runs it through a call
 pass, so it reads releases with `ctx.asService` as `rstack dev` does.
 
+With the same installation, Node 24 and Docker, run the real target check
+on a trusted workstation or isolated runner:
+
+```sh
+node --test live/publish.mjs
+```
+
+It starts digest-pinned DHIS2 2.42.7.1 on a random loopback port and a
+private PostGIS 18 database. It creates a synthetic hierarchy, data set,
+publisher and clerk. The built function uses the test call pass, in-memory
+store and BReg double. A local observer interrupts an import response and
+the following read to test recovery. It also changes access after a dry
+run and lets the clerk edit a cell during a correction. The clerk checks
+the results independently. The test removes its containers and database
+on exit. It needs no deployment secrets.
+
 ## Not in this example
 
 - The restricted `read-exact` configuration for ended periods.
 - Signed release notifications as a trigger (#3362, #2998).
-- A run against a real DHIS2 instance.
