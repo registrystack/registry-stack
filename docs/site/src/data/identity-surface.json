@@ -559,7 +559,7 @@
       "source": "crates/registry-rstack-dev/src/plan.rs",
       "constant": "reserved_claim",
       "section": "reserved-lists",
-      "purpose": "Claims a local development plan may not declare, beyond the protocol and issuer-owned claims.",
+      "purpose": "Claims a local development plan may not declare, beyond the protocol and issuer-owned claims. A plan may give a person `identity`.",
       "applies_to": "`rstack dev` plans",
       "value": [
         "registry_principal"
