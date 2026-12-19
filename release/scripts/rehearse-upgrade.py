@@ -12,7 +12,7 @@ signed disclosure in a separate production deployment. Messaging continues its
 database and both audit streams and checks that retained views still agree and
 no table lost a row. BReg applies a tested successor to the active sealed
 predecessor and reads a Record written before the upgrade. Casework checks the
-active package, a retained pending Review request and its reviewer task.
+active package, completes a retained review and checks audit continuity.
 Scheduling activates a successor package with the same policy over the
 predecessor's ledger, reapplies its supply records, and checks that a retained
 appointment and the availability view still agree and no table lost a row.
@@ -1453,8 +1453,9 @@ def rehearse_messaging(work: Path, keys: Keys, postgres: Postgres, old: Side, ne
         "tables": len(before_counts),
         "auditRecordsBefore": records_before,
         "auditRecordsAfter": records_after,
-        "viewDifferences": differences,
-        "rowLosses": losses,
+        # A view difference can name a message. Keep diagnostics out of the artifact.
+        "viewDifferences": len(differences),
+        "rowLosses": len(losses),
     }
     if differences or losses:
         raise RehearsalError("Messaging state did not survive the upgrade: "
@@ -1974,7 +1975,7 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
 
 
 # ---------------------------------------------------------------------------
-# Casework: activate a package, upgrade its ledger, and read a retained review.
+# Casework: activate a package, upgrade its ledger, and finish a retained review.
 # ---------------------------------------------------------------------------
 
 
@@ -2019,6 +2020,35 @@ def advance_casework_schema(new: Side, runtime: list[str], before: dict[str, Any
             "activePackageDigest": digest, "activationCount": len(status["history"])}
 
 
+def check_casework_audit(before: bytes, after: bytes) -> None:
+    if not before.endswith(b"\n") or not after.startswith(before):
+        raise RehearsalError("Casework audit lost or changed predecessor entries")
+
+    def committed(data: bytes, events: tuple[str, ...]) -> list[dict[str, Any]]:
+        records = []
+        for line in data.splitlines():
+            try:
+                entry = json.loads(line)
+                record = entry["record"]
+                if (entry["phase"] == "response" and record["event"] in events
+                        and "outcome" not in record):
+                    records.append(record)
+            except (ValueError, KeyError, TypeError) as exc:
+                raise RehearsalError("Casework audit contains an invalid entry") from exc
+        if [record["event"] for record in records] != list(events):
+            raise RehearsalError("Casework audit lacks the committed events in order: "
+                                 + ", ".join(events))
+        return records
+
+    created, = committed(before, ("casework.request-created",))
+    claimed, decided = committed(after[len(before):], ("casework.task-claimed", "casework.review-decided"))
+    request = created.get("reviewRequestPseudonym")
+    task = claimed.get("reviewTaskPseudonym")
+    if (not request or not task or decided.get("reviewTaskPseudonym") != task
+            or any(record.get("reviewRequestPseudonym") != request for record in (claimed, decided))):
+        raise RehearsalError("Casework audit did not continue the same review and task")
+
+
 def rehearse_casework(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Side,
                       report: dict[str, Any], *, require_203: bool = False) -> None:
     private_directory(work)
@@ -2044,6 +2074,7 @@ def rehearse_casework(work: Path, keys: Keys, postgres: Postgres, old: Side, new
     port = free_port()
     origin = f"http://127.0.0.1:{port}"
     runtime_path = work / "runtime.yaml"
+    audit = work / "casework-audit.jsonl"
     dump_yaml(runtime_path, {
         "apiVersion": "id.registrystack.org/formats/casework/runtime/v1",
         "kind": "CaseworkRuntimeConfig",
@@ -2054,7 +2085,7 @@ def rehearse_casework(work: Path, keys: Keys, postgres: Postgres, old: Side, new
         "database": {"runtimeUrlRef": "secret:file/runtime-database-url",
                      "migrationUrlRef": "secret:file/migration-database-url",
                      "caBundleRef": "secret:file/postgres-ca.pem"},
-        "audit": {"path": str(work / "casework-audit.jsonl"),
+        "audit": {"path": str(audit),
                   "hashKeyRef": "secret:file/audit-key"},
         "authentication": {"oidc": {"issuers": {"main": {
             "issuer": issuer, "audience": audience,
@@ -2119,6 +2150,7 @@ def rehearse_casework(work: Path, keys: Keys, postgres: Postgres, old: Side, new
         before_view = retained(request_id, task_id)
     finally:
         service.stop()
+    before_audit = audit.read_bytes()
     before_counts = postgres.row_counts(database)
     upgraded = advance_casework_schema(new, runtime, before, require_203=require_203)
     losses = row_count_losses(before_counts, postgres.row_counts(database))
@@ -2128,9 +2160,29 @@ def rehearse_casework(work: Path, keys: Keys, postgres: Postgres, old: Side, new
     try:
         if retained(request_id, task_id) != before_view:
             raise RehearsalError("Casework did not serve the retained Review request and task unchanged")
+        request, _, task = before_view
+        path = f"/v1/review-tasks/{task_id}"
+        claimed = call("POST", path + "/claim", "staff", "casework:staff", 200,
+                       headers={"If-Match": f'"{task["revision"]}"', "Idempotency-Key": "rehearsal-claim"})
+        if claimed["taskId"] != task_id or claimed["requestId"] != request_id:
+            raise RehearsalError("Casework claimed a different task")
+        call("POST", path + "/decisions", "staff", "casework:staff", 204,
+             headers={"If-Match": f'"{claimed["revision"]}"', "Idempotency-Key": "rehearsal-decision"},
+             body={"decision": {"type": "answer", "outcome": "confirmed"}})
+        result = call("GET", f"/v1/review-requests/{request_id}/result",
+                      "requester", "casework:request", 200)
+        if (result["status"] != "answered" or result.get("outcome") != "confirmed"
+                or any(result[key] != request[key]
+                       for key in ("requestId", "subject", "policy", "submissionDigest"))):
+            raise RehearsalError("Casework result did not confirm the retained Review request")
     finally:
         service.stop()
-    report["casework"] = {**upgraded, "reviewRequestsRetained": 1, "tables": len(before_counts)}
+    after_audit = audit.read_bytes()
+    check_casework_audit(before_audit, after_audit)
+    report["casework"] = {
+        **upgraded, "reviewRequestsRetained": 1, "reviewsCompleted": 1, "tables": len(before_counts),
+        "auditRecordsBefore": len(before_audit.splitlines()), "auditRecordsAfter": len(after_audit.splitlines()),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -2994,9 +3046,13 @@ def check_binaries(side: Side, expected_version: str | None,
         if not (side.bin_dir / binary).is_file():
             raise RehearsalError(f"{side.label} binaries lack {binary} in {side.bin_dir}")
         output = side.run(binary, "--version").stdout.strip()
-        if expected_version is not None and not output.endswith(" " + expected_version):
-            raise RehearsalError(f"{side.label} {binary} reports {output!r}, "
-                                 f"expected version {expected_version}")
+        # Only the binary name and build version belong in the report.
+        name, _, version = output.partition(" ")
+        if name != binary or not re.fullmatch(
+                r"[0-9]+\.[0-9]+\.[0-9]+(?:-dev|-nightly\.[0-9]{8}\.[0-9a-f]{40})?", version):
+            raise RehearsalError(f"{side.label} {binary} returned invalid version output")
+        if expected_version is not None and version != expected_version:
+            raise RehearsalError(f"{side.label} {binary} reports {version}, expected version {expected_version}")
         versions[binary] = output
     return versions
 
@@ -3038,6 +3094,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
+    report: dict[str, Any] = {"platform": args.platform}
+    legs: dict[str, str] = {}
+    if not args.fetch_only:
+        report["legs"] = legs
+    status = 0
     try:
         version = workspace_version(ROOT)
         check_floor_is_current(released_versions(ROOT), version)
@@ -3059,8 +3120,11 @@ def main(argv: list[str]) -> int:
             raise RehearsalError(f"{args.work_dir} already exists")
         work = private_directory(args.work_dir.resolve())
         tls = work / "tls"
-        report: dict[str, Any] = {"from": from_tag, "toWorkspaceVersion": version,
-                                  "platform": args.platform, "omitted": omitted}
+        report.update({"from": from_tag, "toWorkspaceVersion": version, "omitted": omitted})
+        if not args.fetch_only:
+            legs.update(dict.fromkeys(products, "not run"))
+            if args.casework_v053_migration:
+                legs["casework-v053-migration"] = "not run"
         for product, reason in omitted.items():
             print(f"omitting {product}: {reason}", flush=True)
         binaries = product_binaries(products)
@@ -3094,7 +3158,6 @@ def main(argv: list[str]) -> int:
                 Postgres._make_certificates(tls)
             # A leg is marked failed while it runs, so a report written after a
             # failure names it and the legs that never ran.
-            legs = report["legs"] = dict.fromkeys(products, "not run")
             for product in products:
                 legs[product] = "failed"
                 print(f"rehearsing {product}: {from_tag} -> workspace {version}", flush=True)
@@ -3126,13 +3189,19 @@ def main(argv: list[str]) -> int:
         finally:
             if postgres is not None:
                 postgres.remove()
-            if args.report:
-                args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     except (RehearsalError, subprocess.SubprocessError, OSError, KeyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
-        return 1
-    print(json.dumps(report, indent=2, sort_keys=True))
-    return 0
+        status = 1
+    finally:
+        if args.report and not args.fetch_only:
+            try:
+                args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+            except OSError as exc:
+                print(f"error: cannot write upgrade report: {exc}", file=sys.stderr)
+                status = 1
+    if status == 0:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    return status
 
 
 if __name__ == "__main__":

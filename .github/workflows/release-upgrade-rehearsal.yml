@@ -77,6 +77,7 @@ jobs:
             -p registry-breg -p registry-bregctl --features registry-breg/runtime --bins
 
       - name: Rehearse the upgrade from verified release assets
+        id: upgrade
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -96,4 +97,31 @@ jobs:
             --work-dir "${RUNNER_TEMP}/upgrade-rehearsal" \
             --container-name registry-upgrade-rehearsal-postgres \
             --report "${RUNNER_TEMP}/upgrade-rehearsal-report.json"
-          cat "${RUNNER_TEMP}/upgrade-rehearsal-report.json"
+
+      - name: Check the upgrade report
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Keep the release requirements independent of the script's selection.
+          jq -e '
+            (.from | test("^v[0-9]+[.][0-9]+[.][0-9]+$")) and
+            .fromProvenance == "cosign and SHA256SUMS verified" and
+            .omitted == {} and
+            .legs == {
+              evidence: "passed", messaging: "passed", breg: "passed",
+              casework: "passed", scheduling: "passed", "casework-v053-migration": "passed"
+            } and
+            ([.evidence, .messaging, .breg, .casework, .scheduling] |
+              all(type == "object" and length > 0)) and
+            .caseworkV053Migration.from == "v0.53.0" and
+            .caseworkV053Migration.fromProvenance == "cosign, checksum provenance, and SHA256SUMS verified"
+          ' "${RUNNER_TEMP}/upgrade-rehearsal-report.json"
+
+      - name: Retain the upgrade report
+        if: always() && steps.upgrade.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upgrade-rehearsal-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/upgrade-rehearsal-report.json
+          if-no-files-found: error
+          retention-days: 8

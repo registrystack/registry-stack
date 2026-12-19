@@ -3094,6 +3094,50 @@ class MirrorBuildkitWorkflowStructureTest(unittest.TestCase):
 
 
 class SupportingWorkflowStructureTest(unittest.TestCase):
+    def test_upgrade_rehearsal_retains_only_the_report_even_on_failure(self) -> None:
+        _, document = workflow("release-upgrade-rehearsal.yml")
+        steps = document["jobs"]["rehearse"]["steps"]
+        upload = steps[-1]
+        self.assertRegex(upload.get("uses", ""), r"^actions/upload-artifact@[0-9a-f]{40}$")
+        self.assertEqual(upload["if"], "always() && steps.upgrade.outcome != 'skipped'")
+        self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/upgrade-rehearsal-report.json")
+        self.assertEqual(upload["with"]["if-no-files-found"], "error")
+        self.assertEqual(upload["with"]["retention-days"], 8)
+        run = next(step["run"] for step in steps if step.get("id") == "upgrade")
+        self.assertIn('--report "${RUNNER_TEMP}/upgrade-rehearsal-report.json"', run)
+
+    def test_upgrade_report_check_requires_every_verified_leg(self) -> None:
+        _, document = workflow("release-upgrade-rehearsal.yml")
+        check = step_run(document, "rehearse", "Check the upgrade report")
+        products = ("evidence", "messaging", "breg", "casework", "scheduling")
+        legs = dict.fromkeys((*products, "casework-v053-migration"), "passed")
+        report = {
+            "from": "v0.60.0", "fromProvenance": "cosign and SHA256SUMS verified",
+            "legs": legs, "omitted": {},
+            **{product: {"checked": True} for product in products},
+            "caseworkV053Migration": {
+                "from": "v0.53.0", "schemaVersionsApplied": [203],
+                "fromProvenance": "cosign, checksum provenance, and SHA256SUMS verified",
+            },
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "upgrade-rehearsal-report.json"
+            for change in (
+                {}, {"legs": {k: v for k, v in legs.items() if k != "scheduling"}},
+                {"legs": {**legs, "casework-v053-migration": "not run"}},
+                {"legs": {**legs, "messaging": "failed"}}, {"legs": {**legs, "extra": "passed"}},
+                {"casework": None}, {"caseworkV053Migration": None},
+                {"caseworkV053Migration": {"from": "v0.53.0"}},
+                {"fromProvenance": "UNVERIFIED local override"}, {"from": None},
+            ):
+                with self.subTest(change=change):
+                    path.write_text(json.dumps({**report, **change}))
+                    result = subprocess.run(
+                        ["bash", "-c", check], env={**os.environ, "RUNNER_TEMP": directory},
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode == 0, not change, result.stderr)
+
     def test_release_manifest_ci_uses_the_event_comparison_source(self) -> None:
         _, document = workflow("ci.yml")
         step = next(

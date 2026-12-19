@@ -1213,11 +1213,23 @@ The current binary reads the same authority history and appends a verified
 disclosure while retaining the existing audit. Messaging continues the same
 ledger and both audit streams, with a disposable loopback PostgreSQL container.
 It fails when captured views differ, retained tables lose rows, or either audit
-stream is short. A run that finds no published predecessor at or above the
-floor, or selects no leg, fails. The report
-names the predecessor tag in `from`, how its binaries were verified in
-`fromProvenance`, and each leg's result in `legs`. Require the full run to
-succeed before merging the release PR.
+stream is short.
+
+The workflow checks the finished report against the required legs. Evidence,
+Messaging, BReg, Casework, Scheduling and the separate Casework v0.53.0
+migration must all pass. The workflow checks the predecessor tag and
+verification details and requires a summary for each product. Wait for the
+full run to succeed before merging the release PR.
+
+After a successful or failed rehearsal, download
+`upgrade-rehearsal-report-<run-id>-<attempt>` from the workflow run. GitHub
+keeps it for eight days. Only `upgrade-rehearsal-report.json` is uploaded.
+Check `from` for the predecessor tag and `fromProvenance` for how the binaries
+were verified. In `legs`, look for `failed` and check which later legs say
+`not run`. If `legs` is empty, check the setup steps in the workflow log.
+The report keeps counts and verification details. It excludes credentials,
+record values, audit entries and logs.
+
 To rehearse without a release PR, dispatch it by hand:
 
 ```sh
@@ -1252,13 +1264,9 @@ baseline and refuse a pre-1.0 ledger. The earlier `v0.40.0` fresh-install bounda
 the newest release manifest recorded as `status: released` below the first
 release of the
 workspace version's minor line, or newer than the workspace version.
-While no release from the floor onward is published there is no predecessor to
-download. A run that names neither `--from-tag` nor `--from-bin-dir` then says
-so and rehearses every leg with the binaries under test on both sides, so the
-legs stay exercised; `--fetch-only` says so, writes a `--report` that names no
-predecessor, and stops. Once the floor's release
-is published the same run downloads it, with no change to the script or the
-workflow.
+The workflow fails if it cannot find a published predecessor at or above
+the floor or if it selects no leg. The script also refuses `--fetch-only`
+when there is no eligible release to download.
 
 `v0.44.0` starts Casework and Scheduling at a fresh baseline: each installs
 schema version 200 and refuses a ledger below 200 as a pre-1.0 schema at plan,
@@ -1282,7 +1290,12 @@ the same package and role-bound database. It applies the package only if the
 plan has pending schema migrations. The rehearsal checks the activation
 history and compares the Review request view before and after the upgrade. It
 checks that the result endpoint returns HTTP 202 while the review is pending
-and compares the pending task's identity, revision and state.
+and compares the pending task's identity, revision and state. Only then does
+the reviewer claim that task and use the revision returned by the claim to
+record a `confirmed` answer. The requester must receive HTTP 200 and an
+`answered` result with that outcome for the same request, subject, policy and
+submission digest. The runtime audit must keep every earlier byte and append
+the committed claim and decision in order for the same review and task.
 
 Scheduling joins the default rehearsal from `v0.60.0`. The starting release
 initializes the `standalone-exact-time` starter, activates its package,
