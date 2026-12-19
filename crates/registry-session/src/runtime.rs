@@ -222,7 +222,6 @@ pub fn write_call_context_key(
     output: &std::path::Path,
 ) -> Result<String, RuntimeError> {
     use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
 
     let refuse = |reason: &str| RuntimeError::KeyFile(format!("{}: {reason}", output.display()));
     let key = generate_private_jwk(algorithm.generated())
@@ -233,6 +232,25 @@ pub fn write_call_context_key(
         .ok_or_else(|| refuse("the key has no kid"))?;
     let document =
         private_jwk_document(&key).ok_or_else(|| refuse("the key could not be serialized"))?;
+    write_new_owner_only(output, document.as_bytes(), |file, bytes| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    })?;
+    Ok(kid)
+}
+
+/// Create `output` exclusively and owner-only (0600), then fill it with
+/// `write`. A path that already exists, including a symbolic link, is
+/// refused. If `write` fails, the file this call created is removed, so a
+/// partial key never blocks a retry, and the write error is reported.
+fn write_new_owner_only(
+    output: &std::path::Path,
+    bytes: &[u8],
+    write: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+) -> Result<(), RuntimeError> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let refuse = |reason: &str| RuntimeError::KeyFile(format!("{}: {reason}", output.display()));
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -244,10 +262,19 @@ pub fn write_call_context_key(
             }
             _ => refuse(&format!("could not be created: {error}")),
         })?;
-    file.write_all(document.as_bytes())
-        .and_then(|()| file.sync_all())
-        .map_err(|error| refuse(&format!("could not be written: {error}")))?;
-    Ok(kid)
+    if let Err(error) = write(&mut file, bytes) {
+        drop(file);
+        let reason = format!("could not be written: {error}");
+        // This call created the file exclusively, so removing it removes
+        // nothing that existed before.
+        return Err(match std::fs::remove_file(output) {
+            Ok(()) => refuse(&reason),
+            Err(_) => refuse(&format!(
+                "{reason}; remove the partial file before trying again"
+            )),
+        });
+    }
+    Ok(())
 }
 
 /// The private JWK as JSON ending with a newline: its public members, then the
@@ -1228,6 +1255,48 @@ mod tests {
                 "{alg}: the existing key is unchanged"
             );
         }
+    }
+
+    /// A symbolic link at the output path is refused like any existing path,
+    /// and the file it points to is never created.
+    #[test]
+    fn a_symbolic_link_at_the_key_output_is_refused_and_its_target_not_created() {
+        let directory = tempfile::tempdir().expect("directory");
+        let target = directory.path().join("target-key");
+        let output = directory.path().join("call-context-key");
+        std::os::unix::fs::symlink(&target, &output).expect("symbolic link");
+
+        let error = write_call_context_key(CallContextKeyAlgorithm::Es256, &output)
+            .expect_err("a symbolic link is refused")
+            .to_string();
+        assert!(error.contains("already exists"), "{error}");
+        assert!(!target.exists(), "the link target is never created");
+        assert!(std::fs::symlink_metadata(&output)
+            .expect("the link stays")
+            .file_type()
+            .is_symlink());
+    }
+
+    /// A write that fails after the file was created removes the partial
+    /// file, so a retry at the same path can succeed, and reports the write
+    /// error.
+    #[test]
+    fn a_failed_key_write_removes_the_partial_file_so_a_retry_succeeds() {
+        use std::io::Write as _;
+
+        let directory = tempfile::tempdir().expect("directory");
+        let output = directory.path().join("call-context-key");
+        let error = write_new_owner_only(&output, b"{\"kty\":\"EC\"}\n", |file, bytes| {
+            file.write_all(&bytes[..4])?;
+            Err(std::io::Error::other("disk full"))
+        })
+        .expect_err("the failed write is reported")
+        .to_string();
+        assert!(error.contains("could not be written: disk full"), "{error}");
+        assert!(!output.exists(), "the partial file is removed");
+
+        write_call_context_key(CallContextKeyAlgorithm::Es256, &output)
+            .expect("a retry at the same path succeeds");
     }
 
     #[test]
