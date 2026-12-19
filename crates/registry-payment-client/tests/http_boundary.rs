@@ -106,6 +106,10 @@ async fn serve_fixture(
             get(answer),
         )
         .route(
+            "/adapter/v1/payments/bill-payments/collections/{collection_id}/checkout",
+            post(answer),
+        )
+        .route(
             "/adapter/v1/payments/bill-payments/collections/{collection_id}/record-receipt",
             post(answer),
         )
@@ -143,6 +147,66 @@ fn code_problem(code: PaymentProblemCode) -> serde_json::Value {
 
 fn token() -> BearerToken {
     BearerToken::new("synthetic-payment-token").expect("fixture token")
+}
+
+#[tokio::test]
+async fn checkout_is_one_bill_bound_read_and_rejects_misdirected_answers() {
+    let id = Uuid::new_v4();
+    let bill = RequestCollection {
+        bill_id: Uuid::new_v4(),
+        bill_version: 3,
+    };
+    let origin = Url::parse("http://127.0.0.1:8099/").unwrap();
+    let destination = format!("{origin}pay/{}", Uuid::new_v4());
+    let body = json!({"collectionId":id, "billId":bill.bill_id, "billVersion":3, "destination":destination});
+    let (client, fixture) = serve(StatusCode::OK, body.clone()).await;
+    let answer = client
+        .collection_checkout(&token(), id, &bill, &origin)
+        .await
+        .unwrap();
+    assert_eq!(answer.value.destination.as_ref(), Some(&destination));
+    assert!(!format!("{answer:?}").contains(&destination));
+    {
+        let calls = fixture.observations.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, Method::POST);
+        assert_eq!(
+            calls[0].uri.path(),
+            format!("/adapter/v1/payments/bill-payments/collections/{id}/checkout")
+        );
+        assert!(!calls[0].headers.contains_key("idempotency-key"));
+        assert_eq!(
+            serde_json::from_slice::<RequestCollection>(&calls[0].body).unwrap(),
+            bill
+        );
+    }
+    for (field, value) in [
+        ("billId", json!(Uuid::new_v4())),
+        ("billVersion", json!(4)),
+        ("collectionId", json!(Uuid::new_v4())),
+        ("destination", json!(destination.replace("8099/", "8088/"))),
+        (
+            "destination",
+            json!(destination.replace("127.0.0.1", "other.example.test")),
+        ),
+        (
+            "destination",
+            json!(format!("{destination}?returnUrl=elsewhere")),
+        ),
+        ("destination", json!(format!("{origin}pay/../other"))),
+        (
+            "destination",
+            json!(destination.replace("http://", "http://user@")),
+        ),
+    ] {
+        let mut bad = body.clone();
+        bad[field] = value;
+        let (client, _) = serve(StatusCode::OK, bad).await;
+        assert!(client
+            .collection_checkout(&token(), id, &bill, &origin)
+            .await
+            .is_err());
+    }
 }
 
 #[tokio::test]

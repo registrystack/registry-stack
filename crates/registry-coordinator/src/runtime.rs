@@ -319,6 +319,14 @@ pub struct PaymentConnectionConfig {
     #[serde(deserialize_with = "local")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub payment_connection: String,
+    /// Opt in to owner-only checkout for an active simulator collection.
+    #[serde(
+        default,
+        deserialize_with = "checkout_base_url",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::Url"))]
+    pub checkout_base_url: Option<Url>,
     pub authorization: AuthorizationConfig,
     /// Spacing between authoritative payment status observations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -900,6 +908,15 @@ impl RuntimeConfig {
                 ));
             }
             let field = format!("connections.{name}");
+            if let ConnectionConfig::Payments(payment) = binding {
+                if payment
+                    .checkout_base_url
+                    .as_ref()
+                    .is_some_and(|url| !registry_payment_client::valid_checkout_origin(url))
+                {
+                    errors.push(config_error(&format!("{field}.checkoutBaseUrl"), "use the simulator HTTP origin on numeric loopback without a path, credentials, query or fragment"));
+                }
+            }
             if let Some(template) = binding.casework_link_template() {
                 if let Err(error) =
                     check_casework_request_link(template, &format!("{field}.requestLink"))
@@ -1554,6 +1571,11 @@ impl RuntimeConfig {
             }
             if binding.product == Product::Payments {
                 identity["paymentConnection"] = json!(binding.payment_connection);
+                if let ConnectionConfig::Payments(payment) = &self.connections[name] {
+                    if let Some(origin) = &payment.checkout_base_url {
+                        identity["checkoutBaseUrl"] = json!(origin);
+                    }
+                }
             }
             identities.insert(name, identity);
         }
@@ -1787,6 +1809,12 @@ pub fn runtime_schema() -> Result<String> {
         .map_err(|_| config_error("/", "restore the runtime schema generator"))?;
     text.push('\n');
     Ok(text)
+}
+
+fn checkout_base_url<'de, D: Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Url>, D::Error> {
+    endpoint(d).map(Some)
 }
 
 fn endpoint<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Url, D::Error> {
@@ -2113,6 +2141,38 @@ mod loopback_tests {
             .unwrap()
             .config;
         config.validate().unwrap();
+    }
+
+    #[test]
+    fn checkout_is_opt_in_pinned_and_confined_to_the_simulator() {
+        let example =
+            include_str!("../../../products/coordinator/examples/payment-collections/runtime.yaml");
+        let mut config = RuntimeConfig::loader()
+            .parse_str::<RuntimeConfig>(example, |_| None)
+            .unwrap()
+            .config;
+        let digest = config.binding_digest().unwrap();
+        let ConnectionConfig::Payments(payment) =
+            config.connections.get_mut("licence-fees").unwrap()
+        else {
+            panic!("payment fixture")
+        };
+        assert!(payment.checkout_base_url.is_none());
+        payment.checkout_base_url = Some(Url::parse("http://127.0.0.1:8099").unwrap());
+        assert_ne!(config.binding_digest().unwrap(), digest);
+        for bad in [
+            "https://other.example.test",
+            "http://127.0.0.1/redirect",
+            "http://127.0.0.1/?url=other",
+        ] {
+            let ConnectionConfig::Payments(payment) =
+                config.connections.get_mut("licence-fees").unwrap()
+            else {
+                panic!("payment fixture")
+            };
+            payment.checkout_base_url = Some(Url::parse(bad).unwrap());
+            assert!(config.validate().is_err());
+        }
     }
 
     #[test]

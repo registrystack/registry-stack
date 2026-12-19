@@ -74,6 +74,20 @@ pub struct SimulatorConnection {
 }
 
 impl SimulatorConnection {
+    /// Resolve only the page for a retained interactive simulator request.
+    pub fn checkout_destination(&self, transfer: &str) -> Result<Option<String>, ConnectorError> {
+        if self.return_url.is_none() {
+            return Ok(None);
+        }
+        self.validate()?;
+        if !registry_payment_protocol::valid_checkout_id(transfer) {
+            return Err(ConnectorError::Protocol);
+        }
+        let mut url = Url::parse(&self.base_url).map_err(|_| ConnectorError::Configuration)?;
+        url.set_path(&format!("/pay/{transfer}"));
+        Ok(Some(url.into()))
+    }
+
     pub fn validate(&self) -> Result<(), ConnectorError> {
         registry_platform_yaml::Url::new(self.base_url.clone())
             .map_err(|_| ConnectorError::Configuration)?;

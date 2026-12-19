@@ -226,8 +226,11 @@ GovStack profile or the generated OpenAPI, and they need no bearer token.
   the return URL and changes nothing, so a double click or a replayed POST never
   creates a second payment reference. A wrong token is still `403`.
 - **Waiting.** A request created with a return URL is not advanced by the worker
-  or `advance`: it stays `PND/PENDING` until the payer decides, unless a payer rule
-  settled it at creation. A request without
+  or `advance`. Unless a payer rule settled it at creation, it stays
+  `PND/PENDING` until the payer decides or 30 minutes elapse from acceptance.
+  Status and page reads and form submissions enforce that deadline in the
+  same transaction as the decision. Expired requests settle to `EXP/EXPIRED`
+  with `request-expired`. A replay never extends the deadline. A request without
   a return URL advances as before and can also be decided at the page until it
   is final.
 
@@ -243,8 +246,8 @@ uv run payment-simulator collection-scenario --database .state/payments.sqlite \
 Outcomes are `paid` (default), `failed`, `expired` or `cancelled`. Automatic
 mode advances them in two worker steps. With `serve --manual`, `advance --steps 1` exposes
 the intermediate state, and a second step produces the terminal result. The
-paid scenario deliberately exposes `COM/PENDING` before `COM/PAID`. Expiry is
-an injected fixture outcome, not proof that a configured real-time TTL passed.
+paid scenario deliberately exposes `COM/PENDING` before `COM/PAID`. Scenario
+expiry is independent of the hosted page's 30-minute deadline.
 
 Map one payer to an outcome with `payer-outcome` (`--remove` deletes the rule):
 

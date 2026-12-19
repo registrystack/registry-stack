@@ -121,6 +121,17 @@ Every connection `authorization` and `observationAuthorization` requires explici
 
 ### `COORDINATOR-INV-16`: payment completion requires exact authoritative evidence
 
+Enabling [simulator checkout](../../reference/coordinator-configuration/#payment-connections) trusts the workflow's requesting services to check the citizen's or representative's current authority over the exact bill on every visit.
+Only the run owner with current start permission can ask while the run waits for that collection.
+An operator's inspection rights give no checkout access.
+Coordinator checks the bill against the saved acceptance, uses its own payment identity and checks the returned destination against the pinned origin.
+The link stays out of workflow results and does not settle the wait.
+
+{/* Evidence: crates/registry-coordinator/src/http.rs collection_checkout;
+    crates/registry-coordinator/src/store/recovery.rs collection_checkout;
+    crates/registry-coordinator/src/adapters.rs collection_checkout;
+    products/adapter/scripts/test-payment-native.mjs. */}
+
 Payment operations accept only exact authoritative IDs (`billId`/`billVersion`, `collectionId`, `instructionRecordId`/`instructionVersion`, `disbursementId`), never workflow-supplied amounts, destinations, or paid states. Unresolved/malformed replies stay uncertain. `payments.request-disbursement/v1` sets `hold-after-dispatch` (no `retry-same`, read-only `reconcile` only), while confirmation reporting permits keyed `retry-same`. Waits settle only on Adapter-verified terminal `confirmed`/`provider-confirmed` or `failed`. Coordinator holds no BReg bill/instruction grants.
 
 ### `COORDINATOR-INV-17`: a service function call holds no credential the runtime file gives a product

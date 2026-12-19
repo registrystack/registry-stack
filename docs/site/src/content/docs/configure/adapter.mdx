@@ -334,7 +334,7 @@ The optional payment module in `registry-adapter` mounts collection, disbursemen
 - Disbursement: binds the approved BReg instruction before dispatch. Uncertain submissions stay held for read-only `reconcile` lookup (no `retry-same`). Pass every pinned provider pack via `--payment-provider-pack` on `adapter serve` (and `--provider-pack` on `adapterctl payments check`).
 - Mifos Payment Hub EE (`mifos-legacy-signature`): create the request-signing key non-exportable inside Transit and import only the provider's public key for response verification (both SPKI-pinned). Enable bearer authorisation on Payment Hub EE channel and operations apps (shipped disabled by default) before relying on the Operations credential, and drain all `Bound` attempts before raising Transit's `min_encryption_version`. Run a sandbox disbursement before enabling live transfers.
 - Registry identities: `registry.credentialRef` and `credentialIdentity` read bills, and act for the binding and receipt Actions unless `bindCredential` or `receiptCredential` gives that Action its own pair. Once both have their own pairs, narrow the shared credential to bill reads.
-- Simulator return URL: an optional `returnUrl` in the simulator connection is sent as `X-Return-URL`, so the simulator holds the collection pending until the payer decides at its hosted page. It has no query, and a retry sends the URL the attempt started with. Opening checkout from the typed payment API is not available yet.
+- Simulator return URL: set `returnUrl` to an HTTPS address without a query and allow that exact address with the simulator's `--return-url`. The Adapter sends it as `X-Return-URL` and keeps the original value across retries. Omit it for automatic simulation.
 - Custody: retained attempts keep their original provider bindings and pinned pack (keep older packs loaded until retained work settles). Payment attempts never expire automatically and are untouched by facade response-retention sweeps: protect their PostgreSQL storage and backups accordingly.
 
 {/* Evidence: crates/registry-adapter/src/payments/config.rs COLLECTION_SIMULATION_ONLY;
@@ -344,6 +344,26 @@ The optional payment module in `registry-adapter` mounts collection, disbursemen
     crates/registry-adapter/src/payments/config.rs RegistryBinding::credential;
     crates/registry-payment-simulator-connector/tests/profile.rs the_configured_return_url_is_sent_as_x_return_url_and_omitted_otherwise;
     products/adapter/scripts/check_dependency_direction.py. */}
+
+### Resume a pending payment
+
+Before each visit, the portal backend must verify that the signed-in citizen or their representative may pay this application's current bill.
+Load the bill ID, version and collection ID from the application record.
+If the backend lost the acceptance, recover it with the original request and key through `POST /v1/payments/{connection}/collections/receipt`.
+
+The service that requested the collection can send `POST /v1/payments/{connection}/collections/{collectionId}/checkout` with a JSON object containing `billId` and `billVersion`.
+The Rust client's `collection_checkout` also takes the trusted simulator origin and checks the answer against it.
+If Coordinator requested collection, use [the run owner's checkout route](../../reference/coordinator-configuration/#payment-connections) instead.
+
+Send the browser to `destination` only when present.
+The simulator allows the payer to leave and return for 30 minutes from acceptance.
+A missing destination or a return from the browser tells you nothing about payment success.
+Read the collection or workflow status on the server and require a recorded receipt before issuing the service.
+
+{/* Evidence: crates/registry-adapter/src/payments/service.rs checkout, refresh;
+    crates/registry-payment-client/src/client.rs collection_checkout;
+    tools/payment-simulator/src/payment_simulator/store.py checkout_row;
+    products/adapter/scripts/test-payment-native.mjs. */}
 
 ### Trace a payment request
 

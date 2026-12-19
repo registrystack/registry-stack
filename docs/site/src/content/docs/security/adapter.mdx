@@ -84,7 +84,19 @@ Review the separate PostgreSQL stores for retained payloads. The
 configured retention window. The optional [payment store](../../configure/adapter/#typed-payment-hosting)
 holds bounded payment facts for recovery.
 
-A collection connection reaches Base Registry Engine (BReg) as the identities you configure for it.
+For [simulator checkout](../../configure/adapter/#resume-a-pending-payment), the Adapter checks the original issuer, client, subject, connection, institution, service and bill version.
+It checks the current Base Registry Engine (BReg) binding and asks the original provider for the outcome before releasing a pending checkout.
+The portal must check the person's current authority over the bill each time.
+The page URL itself lets anyone holding a copy make the payment choice until settlement or expiry.
+Use only synthetic data on a machine where the browser reaches the same loopback simulator.
+Keep the URL out of access logs, analytics and caches. Set `Referrer-Policy: no-referrer` and `Cache-Control: no-store` on the portal handoff.
+Never pass provider credentials to the browser or record a receipt from redirect parameters.
+
+{/* Evidence: crates/registry-adapter/src/payments/service.rs authorize, refresh, checkout;
+    crates/registry-adapter/src/payments/http.rs checkout, finish;
+    tools/payment-simulator/src/payment_simulator/store.py hosted_page. */}
+
+A collection connection reaches BReg as the identities you configure for it.
 Give attempt binding and receipt reporting their own pair (`bindCredential`, `receiptCredential`),
 then narrow the shared credential to bill reads, so no one client holds every right. A retained
 attempt acts as the credential it started with, never one configured later, and never falls back

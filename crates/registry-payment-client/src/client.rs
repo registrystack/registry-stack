@@ -4,9 +4,10 @@ use crate::PeerPolicy;
 use std::fmt;
 
 use registry_payment_protocol::{
-    CollectionAccepted, CollectionStatus, DisbursementAccepted, DisbursementStatus, PaymentProblem,
-    ProviderConfirmation, ReadCollection, ReadDisbursement, RecordProviderConfirmation,
-    RecordReceipt, RegistryReceipt, RequestCollection, RequestDisbursement,
+    CollectionAccepted, CollectionCheckout, CollectionStatus, DisbursementAccepted,
+    DisbursementStatus, PaymentProblem, ProviderConfirmation, ReadCollection, ReadDisbursement,
+    RecordProviderConfirmation, RecordReceipt, RegistryReceipt, RequestCollection,
+    RequestDisbursement,
 };
 use registry_platform_httpsec::{response_trace_id, TraceContext};
 use registry_platform_httputil::client::{
@@ -172,6 +173,48 @@ impl PaymentClient {
             .map_err(|_| body_protocol(StatusCode::OK, Some(answer.trace_id.clone())))?;
         if answer.value.collection_id != request.collection_id {
             return Err(correlation_protocol(StatusCode::OK, Some(answer.trace_id)));
+        }
+        Ok(answer)
+    }
+
+    /// Ask once for the current browser action. The operator's simulator
+    /// origin is a local allowlist, never a request parameter or redirect.
+    pub async fn collection_checkout(
+        &self,
+        token: &BearerToken,
+        collection_id: Uuid,
+        bill: &RequestCollection,
+        origin: &Url,
+    ) -> Result<PaymentComplete<CollectionCheckout>, PaymentClientError> {
+        validate_collection_id(collection_id)?;
+        bill.validate()
+            .map_err(|_| PaymentClientError::invalid_request("the bill identity is invalid"))?;
+        if !valid_checkout_origin(origin) {
+            return Err(PaymentClientError::invalid_request(
+                "checkout requires a loopback simulator origin",
+            ));
+        }
+        let builder = self
+            .http
+            .post(self.path_url(&["collections", &collection_id.to_string(), "checkout"])?)
+            .header(AUTHORIZATION, token.authorization_header_value())
+            .header(ACCEPT, JSON_MEDIA_TYPE)
+            .header(CONTENT_TYPE, JSON_MEDIA_TYPE)
+            .json(bill);
+        let answer: PaymentComplete<CollectionCheckout> =
+            self.json_answer(builder, StatusCode::OK).await?;
+        let value = &answer.value;
+        if value.bill_id != bill.bill_id
+            || value.bill_version != bill.bill_version
+            || value.collection_id != collection_id
+        {
+            return Err(correlation_protocol(StatusCode::OK, Some(answer.trace_id)));
+        }
+        if let Some(destination) = &value.destination {
+            let transfer = destination.strip_prefix(&format!("{origin}pay/"));
+            if !transfer.is_some_and(registry_payment_protocol::valid_checkout_id) {
+                return Err(body_protocol(StatusCode::OK, Some(answer.trace_id)));
+            }
         }
         Ok(answer)
     }
@@ -482,6 +525,22 @@ fn validate_disbursement_acceptance(
         return Err(correlation_protocol(status, Some(trace_id.to_owned())));
     }
     Ok(())
+}
+
+/// The synthetic provider accepts only plain HTTP on numeric loopback.
+pub fn valid_checkout_origin(origin: &Url) -> bool {
+    use registry_platform_httputil::loopback::loopback_address;
+    origin.scheme() == "http"
+        && origin.path() == "/"
+        && origin.username().is_empty()
+        && origin.password().is_none()
+        && origin.query().is_none()
+        && origin.fragment().is_none()
+        && match origin.host() {
+            Some(url::Host::Ipv4(ip)) => loopback_address(ip.into()),
+            Some(url::Host::Ipv6(ip)) => loopback_address(ip.into()),
+            _ => false,
+        }
 }
 
 fn validate_collection_id(value: Uuid) -> Result<(), PaymentClientError> {

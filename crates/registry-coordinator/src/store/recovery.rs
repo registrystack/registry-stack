@@ -570,6 +570,98 @@ impl Store {
         })
         .await
     }
+    /// Resolve only the accepted call behind the requester's current payment
+    /// wait. Never trust a collection ID or a connection from the requester.
+    pub(crate) async fn collection_checkout(
+        &self,
+        status: &RunStatus,
+        actor: &Actor,
+        bill: &registry_payment_client::RequestCollection,
+        runtime: &RuntimeConfig,
+        adapters: &dyn AdapterSet,
+    ) -> Result<registry_payment_client::CollectionCheckout> {
+        let run = status.run_id;
+        self.audited("collection-checkout", actor, Some(run), None, async {
+            let hidden = || refused("run-absent", "checkout was not found");
+            if actor.operator || status.state != "running" {
+                return Err(hidden());
+            }
+            let definition = self.definition_owned(run, actor).await?;
+            let Some(Step::WaitFor { wait_for, .. }) = definition.workflow.steps.get(&status.step)
+            else {
+                return Err(hidden());
+            };
+            let Some(Step::Call { call, .. }) = definition.workflow.steps.get(&wait_for.step)
+            else {
+                return Err(hidden());
+            };
+            if call.operation != crate::protocol::Operation::RequestCollection
+                || !matches!(
+                    definition.completion(wait_for)?.kind,
+                    CompletionKind::PaymentCollection {}
+                )
+                || runtime.binding_digest_for(&definition.workflow)? != status.binding_digest
+            {
+                return Err(hidden());
+            }
+            let Some(ConnectionConfig::Payments(payment)) =
+                runtime.connections.get(&call.connection)
+            else {
+                return Err(hidden());
+            };
+            let origin = payment.checkout_base_url.as_ref().ok_or_else(hidden)?;
+            let mut client = self.client().await.map_err(unavailable)?;
+            let tx = client
+                .build_transaction()
+                .read_only(true)
+                .start()
+                .await
+                .map_err(unavailable)?;
+            self.verify_transaction(&tx).await.map_err(unavailable)?;
+            let row = tx
+                .query_opt(
+                    &format!(
+                        "SELECT r.outputs FROM {0}.runs r
+                 JOIN {0}.completion_waits w USING (run_id,step)
+                 JOIN {0}.jobs j USING (run_id,step)
+                 WHERE r.run_id=$1 AND r.step=$2 AND r.owner_hash=$3 AND r.binding_digest=$4
+                   AND j.state IN ('pending','leased') AND w.timeout_at>transaction_timestamp()
+                   AND r.deadline_at>transaction_timestamp() AND NOT r.cancel_requested
+                   AND NOT r.authored_cancel_requested AND NOT r.restore_review_required
+                   AND (SELECT NOT restore_hold FROM {0}.control WHERE id)",
+                        self.namespace
+                    ),
+                    &[
+                        &run,
+                        &status.step,
+                        &self.owner(actor)?,
+                        &status.binding_digest,
+                    ],
+                )
+                .await
+                .map_err(unavailable)?
+                .ok_or_else(hidden)?;
+            let mut outputs: BTreeMap<String, Value> =
+                self.open_value(run, "outputs", "", &row.get::<_, Value>(0))?;
+            tx.commit().await.map_err(unavailable)?;
+            drop(client);
+            let accepted: registry_payment_client::CollectionAccepted =
+                serde_json::from_value(outputs.remove(&wait_for.step).ok_or_else(hidden)?)
+                    .map_err(|_| hidden())?;
+            if accepted.validate().is_err()
+                || !accepted.simulation
+                || accepted.bill_id != bill.bill_id
+                || accepted.bill_version != bill.bill_version
+            {
+                return Err(hidden());
+            }
+            adapters
+                .collection_checkout(&call.connection, &accepted, origin)
+                .await
+        })
+        .await
+    }
+
     pub async fn definition_owned(&self, run: Uuid, actor: &Actor) -> Result<Arc<Definition>> {
         self.audited("definition-read", actor, Some(run), None, async {
             let mut client = self.client().await.map_err(unavailable)?;

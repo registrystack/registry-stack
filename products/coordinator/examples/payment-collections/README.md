@@ -33,6 +33,32 @@ bill bound to that attempt: the Adapter permits one attempt per bill version.
 To let the payer try again, the service issues a new bill version and starts a
 run for it.
 
+## Open checkout while the run waits
+
+For an interactive simulation, set the Adapter's `returnUrl` to the exact
+HTTPS address allowed by the simulator's `--return-url`. Before starting
+the run, set `connections.licence-fees.checkoutBaseUrl` in the Coordinator
+runtime to the same numeric loopback origin as the simulator connection,
+for example `http://127.0.0.1:8099/`. The origin is pinned for the run.
+Leave both settings absent for automatic simulation.
+
+1. Save the run ID against the service application. On every visit the
+   portal backend must verify the signed-in citizen's access or a current
+   representative mandate for this application and exact bill version.
+2. As the service that started the run, send
+   `POST /v1/runs/{runId}/collection-checkout` with the original
+   `billId` and `billVersion` as a JSON object. Coordinator uses the
+   accepted collection behind `await-collection` and its own Adapter
+   identity. Operators cannot open checkout. A held request needs
+   reconciliation before checkout is available.
+3. If the answer has a `destination`, send the browser there with
+   `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. Never log
+   the destination or give the browser a service credential. Repeat the
+   read to resume the same checkout within 30 minutes of acceptance.
+4. On return, read the run. Only `receipt-recorded` authorises issuance.
+   The redirect cannot settle the wait. If checkout is unavailable, check
+   run status before retrying. Do not start a replacement collection.
+
 ## Check and package
 
 From the repository root, use binaries built from this checkout:

@@ -160,6 +160,7 @@ async fn fixture() -> Fixture {
         ConnectionConfig::Payments(PaymentConnectionConfig {
             base_url: payment.uri().parse().unwrap(),
             payment_connection: "service-fees".into(),
+            checkout_base_url: None,
             authorization,
             result_check_seconds: None,
         }),
@@ -182,6 +183,41 @@ async fn fixture() -> Fixture {
         _token: token,
         _root: root,
     }
+}
+
+#[tokio::test]
+async fn checkout_uses_the_workflow_payment_client_without_creating_a_workflow_result() {
+    let fixture = fixture().await;
+    let collection_id = Uuid::new_v4();
+    let bill_id = Uuid::new_v4();
+    let origin = "http://127.0.0.1:8099/".parse().unwrap();
+    let destination = format!("{origin}pay/{}", Uuid::new_v4());
+    let acceptance = serde_json::from_value(accepted(collection_id, bill_id)).unwrap();
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "/v1/payments/service-fees/collections/{collection_id}/checkout"
+        )))
+        .and(header("authorization", "Bearer fixture-token"))
+        .and(body_json(json!({"billId": bill_id, "billVersion": 3})))
+        .respond_with(json_answer(
+            200,
+            json!({"collectionId":collection_id, "billId":bill_id,
+            "billVersion":3, "destination":destination}),
+        ))
+        .expect(1)
+        .mount(&fixture.payment)
+        .await;
+    let answer = fixture
+        .adapters
+        .collection_checkout("payments", &acceptance, &origin)
+        .await
+        .unwrap();
+    assert_eq!(answer.destination, Some(destination));
+    assert!(fixture
+        .adapters
+        .collection_checkout("other", &acceptance, &origin)
+        .await
+        .is_err());
 }
 
 #[tokio::test]

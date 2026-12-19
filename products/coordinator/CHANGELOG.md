@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Set `checkoutBaseUrl` on a payment connection to let the exact run owner
+  reopen a pending simulator checkout through
+  `POST /v1/runs/{runId}/collection-checkout`. The origin is pinned for the
+  run. The destination stays out of workflow results and status reads.
+
 - The serving runtime pool now opens at most
   `database.pool.maximumConnections` PostgreSQL connections (`2` to `128`,
   default `10`, was a fixed `32`) and its sessions carry a 30-second `statement_timeout` and

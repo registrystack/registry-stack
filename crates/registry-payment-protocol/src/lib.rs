@@ -566,6 +566,43 @@ impl CollectionAccepted {
     }
 }
 
+/// Owner-only read. The destination grants access to the simulator page.
+/// Keep it out of logs and workflow results.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CollectionCheckout {
+    #[cfg_attr(feature = "schema", schemars(schema_with = "non_nil_uuid_schema"))]
+    pub collection_id: Uuid,
+    #[cfg_attr(feature = "schema", schemars(schema_with = "non_nil_uuid_schema"))]
+    pub bill_id: Uuid,
+    #[cfg_attr(
+        feature = "schema",
+        schemars(range(min = 1, max = 9_007_199_254_740_991_u64))
+    )]
+    pub bill_version: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 256)))]
+    pub destination: Option<String>,
+}
+
+/// The hosted checkout profile uses a single canonical UUIDv4 path segment.
+pub fn valid_checkout_id(id: &str) -> bool {
+    Uuid::parse_str(id).is_ok_and(|uuid| {
+        uuid.get_version_num() == 4
+            && uuid.get_variant() == uuid::Variant::RFC4122
+            && uuid.to_string() == id
+    })
+}
+
+impl std::fmt::Debug for CollectionCheckout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CollectionCheckout")
+            .field("available", &self.destination.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 /// Provider state. Unknown is unresolved and never authorizes a replacement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

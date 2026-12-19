@@ -14,6 +14,8 @@ connections:
     type: payments
     baseUrl: http://127.0.0.1:8098
     paymentConnection: licence-fees
+    # For interactive simulation only, pin the Adapter's simulator origin.
+    # checkoutBaseUrl: http://127.0.0.1:8099/
     authorization:
       tokenEndpoint: http://127.0.0.1:8090/token
       clientAssertionAudience: http://127.0.0.1:8090

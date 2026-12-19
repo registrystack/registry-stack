@@ -170,7 +170,18 @@ A `payments` connection binds `baseUrl` and one Adapter-owned `paymentConnection
 - An unresolved original-request lookup requires inspection and never licenses a new attempt.
 - `payments.request-disbursement/v1` forbids `retry-same` after uncertainty (reconcile via its read-only lookup). `payments.record-provider-confirmation/v1` permits `retry-same`.
 
+For interactive simulation, set `checkoutBaseUrl` to the simulator's numeric loopback HTTP origin, for example `http://127.0.0.1:8099/`.
+Set it before starting the run because the run pins that origin.
+Omit it to disable checkout through Coordinator.
+
+While the run waits for its requested collection, the backend that started it can send `POST /v1/runs/{runId}/collection-checkout` with the original `billId` and `billVersion` in a JSON object.
+Check the citizen's or representative's authority over this bill on each visit.
+Coordinator selects the saved collection and calls the Adapter under its own service identity.
+Only a payable collection returns a `destination`.
+Keep it out of caches and logs. See [Resume a pending payment](../../configure/adapter/#resume-a-pending-payment).
+
 {/* Evidence: crates/registry-coordinator/src/runtime.rs PaymentConnectionConfig;
+    crates/registry-coordinator/src/store/recovery.rs collection_checkout;
     crates/registry-coordinator/tests/payment_adapter.rs. */}
 
 ### Evaluation connections

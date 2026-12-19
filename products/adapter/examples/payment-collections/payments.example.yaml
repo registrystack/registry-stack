@@ -25,7 +25,7 @@ connections:
           billerName: Ministry
           callbackUrl: https://programme.example.test/callback
           # With a return URL the simulator holds each collection pending
-          # until the payer chooses Pay, Decline or Cancel at its hosted page,
+          # for up to 30 minutes. The payer chooses Pay, Decline or Cancel at its hosted page,
           # then returns the browser here. Start the simulator with the same
           # value in --return-url. The outcome still comes only from the
           # provider status the Adapter reads.
