@@ -35,6 +35,7 @@ pub(crate) struct QueryCancellationGuard {
     pool: RuntimePool,
     client: Option<deadpool_postgres::Client>,
     cancel_token: tokio_postgres::CancelToken,
+    permit: Option<OwnedSemaphorePermit>,
     armed: bool,
 }
 
@@ -45,8 +46,16 @@ impl QueryCancellationGuard {
             pool,
             client: Some(client),
             cancel_token,
+            permit: None,
             armed: true,
         }
+    }
+
+    /// Hold `permit` for as long as the session is in use. An abandoned
+    /// session gives it up only once it has stopped.
+    pub(crate) fn holding(mut self, permit: OwnedSemaphorePermit) -> Self {
+        self.permit = Some(permit);
+        self
     }
 
     pub(crate) fn client(&mut self) -> &mut deadpool_postgres::Client {
@@ -67,9 +76,12 @@ impl QueryCancellationGuard {
     pub(crate) async fn cancel_and_discard(&mut self) {
         self.armed = false;
         if let Some(client) = self.client.take() {
-            if let Some(stopping) =
-                stop_in_background(self.pool.clone(), self.cancel_token.clone(), client)
-            {
+            if let Some(stopping) = stop_in_background(
+                self.pool.clone(),
+                self.cancel_token.clone(),
+                client,
+                self.permit.take(),
+            ) {
                 let _ = stopping.await;
             }
         }
@@ -82,7 +94,12 @@ impl Drop for QueryCancellationGuard {
             return;
         }
         if let Some(client) = self.client.take() {
-            let _ = stop_in_background(self.pool.clone(), self.cancel_token.clone(), client);
+            let _ = stop_in_background(
+                self.pool.clone(),
+                self.cancel_token.clone(),
+                client,
+                self.permit.take(),
+            );
         }
     }
 }
@@ -94,10 +111,12 @@ fn stop_in_background(
     pool: RuntimePool,
     token: tokio_postgres::CancelToken,
     client: deadpool_postgres::Client,
+    permit: Option<OwnedSemaphorePermit>,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let session = Discarded {
         pool,
         client: Some(client),
+        _permit: permit,
     };
     let runtime = tokio::runtime::Handle::try_current().ok()?;
     Some(runtime.spawn(stop_and_discard(session, token)))
@@ -105,11 +124,12 @@ fn stop_in_background(
 
 /// A session on its way out of the pool. However the task holding it ends,
 /// finished, cancelled at runtime shutdown, or panicking, dropping it
-/// discards the session, so its pool slot is released only then and the
-/// session is never reused.
+/// discards the session, so its pool slot and its permit are released only
+/// then and the session is never reused.
 struct Discarded {
     pool: RuntimePool,
     client: Option<deadpool_postgres::Client>,
+    _permit: Option<OwnedSemaphorePermit>,
 }
 
 impl Drop for Discarded {
