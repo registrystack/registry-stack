@@ -112,7 +112,13 @@ pub(crate) async fn deliver_one(
     };
     let delay = i64::try_from(feed_backoff_delay(attempts as u32).as_secs())
         .map_err(|_| MutationError::Unavailable)?;
-    tx.execute("UPDATE registry_internal.registry_proposal_review_ask_answers SET delivery_state=$5,last_error_code=$6,claim_token=NULL,lease_until=NULL,next_attempt_at=transaction_timestamp()+($7::bigint*interval '1 second'),delivered_at=CASE WHEN $5='delivered' THEN transaction_timestamp() ELSE delivered_at END WHERE authority=$1 AND review_request_id=$2 AND ask_id=$3 AND claim_token=$4",&[&authority.authority,&request,&ask,&claim,&state,&code,&delay]).await.map_err(|_| MutationError::Unavailable)?;
+    let updated = tx.execute("UPDATE registry_internal.registry_proposal_review_ask_answers SET delivery_state=$5,last_error_code=$6,claim_token=NULL,lease_until=NULL,next_attempt_at=transaction_timestamp()+($7::bigint*interval '1 second'),delivered_at=CASE WHEN $5='delivered' THEN transaction_timestamp() ELSE delivered_at END WHERE authority=$1 AND review_request_id=$2 AND ask_id=$3 AND claim_token=$4",&[&authority.authority,&request,&ask,&claim,&state,&code,&delay]).await.map_err(|_| MutationError::Unavailable)?;
+    if updated == 0 {
+        tx.rollback()
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
+        return Ok(false);
+    }
     if let Some(remote) = remote {
         let incoming =
             serde_json::to_value(remote.state).map_err(|_| MutationError::Unavailable)?;

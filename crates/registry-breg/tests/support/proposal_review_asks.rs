@@ -1426,6 +1426,131 @@ async fn answer_delivery_allows_record_reads_during_post_and_follow_up() {
     fixture.finish().await;
 }
 
+async fn last_answer_after_lease(replace_claim: bool) {
+    let mut authority = Authority::start(false, true).await;
+    let client = authority
+        .worker_client(AUTHORITY, Arc::new(Token(authority.state.clone())))
+        .with_lease_seconds_for_test(1);
+    authority.registry = Arc::new(
+        ReviewAuthorityRegistry::new(BTreeMap::from([(AUTHORITY.into(), Arc::new(client))]))
+            .unwrap(),
+    );
+    let (fixture, _, ask) = committed_answer(&authority, "late-answer").await;
+    let admin = &fixture.database.admin;
+    admin.execute("UPDATE registry_internal.registry_proposal_review_ask_answers SET attempt_count=999 WHERE ask_id=$1", &[&ask]).await.unwrap();
+    // Arm the token gate after the feeds, so it blocks the answer's token.
+    authority.state.asks.lock().unwrap().pause_feed = true;
+    let task = run_worker(&fixture, &authority);
+    let gate = &authority.state.gates[0];
+    gate.reached().await;
+    authority.state.pause_token.store(true, Ordering::SeqCst);
+    gate.release.notify_one();
+    authority.state.token_gate.reached().await;
+    let remaining: f64 = admin
+        .query_one(
+            "SELECT extract(epoch FROM lease_until-clock_timestamp())::float8
+           FROM registry_internal.registry_proposal_review_ask_answers
+          WHERE ask_id=$1 AND attempt_count=1000",
+            &[&ask],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    tokio::time::sleep(Duration::from_secs_f64(remaining.max(0.0)) + Duration::from_millis(10))
+        .await;
+    authority.state.asks.lock().unwrap().pause_answer = true;
+    authority.state.token_gate.release.notify_one();
+    gate.reached().await;
+    let replacement = Uuid::new_v4();
+    if replace_claim {
+        assert_eq!(
+            admin
+                .execute(
+                    "UPDATE registry_internal.registry_proposal_review_ask_answers
+                SET claim_token=$2,lease_until=clock_timestamp()+interval '1 hour'
+              WHERE ask_id=$1 AND lease_until<clock_timestamp()",
+                    &[&ask, &replacement]
+                )
+                .await
+                .unwrap(),
+            1
+        );
+    }
+    gate.release.notify_one();
+    task.await.unwrap().unwrap();
+    let row = admin.query_one(
+        "SELECT delivery_state,claim_token,state,attempt_count
+           FROM registry_internal.registry_proposal_review_ask_answers
+           JOIN registry_internal.registry_proposal_review_asks USING(authority,review_request_id,ask_id)
+          WHERE ask_id=$1", &[&ask]
+    ).await.unwrap();
+    assert_eq!(row.get::<_, i32>(3), 1000);
+    if replace_claim {
+        assert_eq!(row.get::<_, String>(0), "pending");
+        assert_eq!(row.get::<_, Uuid>(1), replacement);
+        assert_eq!(row.get::<_, String>(2), "open");
+    } else {
+        assert_eq!(row.get::<_, String>(0), "delivered");
+        assert_eq!(row.get::<_, Option<Uuid>>(1), None);
+        assert_eq!(row.get::<_, String>(2), "answered");
+    }
+    assert_eq!(authority.state.asks.lock().unwrap().deliveries.len(), 1);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn last_answer_after_lease_records_the_successful_delivery() {
+    last_answer_after_lease(false).await;
+}
+
+#[tokio::test]
+async fn last_answer_after_lease_preserves_a_replacement_claim() {
+    last_answer_after_lease(true).await;
+}
+
+#[tokio::test]
+async fn answer_claim_replaced_during_settlement_leaves_the_mirror_open() {
+    let authority = Authority::start(false, true).await;
+    let (fixture, _, ask) = committed_answer(&authority, "answer-race").await;
+    authority.state.asks.lock().unwrap().pause_answer = true;
+    let task = run_worker(&fixture, &authority);
+    authority.state.gates[0].reached().await;
+    let admin = &fixture.database.admin;
+    let replacement = Uuid::new_v4();
+    // The worker can still see its original token until this transaction
+    // commits. Wait for its conditional UPDATE to block behind our row lock.
+    admin.batch_execute("BEGIN").await.unwrap();
+    admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_review_ask_answers
+            SET claim_token=$2,lease_until=clock_timestamp()+interval '1 hour'
+          WHERE ask_id=$1",
+            &[&ask, &replacement],
+        )
+        .await
+        .unwrap();
+    authority.state.gates[0].release.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let waiting:bool = admin.query_one(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                   WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))
+                     AND query LIKE 'UPDATE registry_internal.registry_proposal_review_ask_answers%')", &[]
+            ).await.unwrap().get(0);
+            if waiting { break; }
+            admin.batch_execute("SELECT pg_stat_clear_snapshot()").await.unwrap();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("answer update waits for the replacement claim");
+    admin.batch_execute("COMMIT").await.unwrap();
+    task.await.unwrap().unwrap();
+    let row = admin.query_one("SELECT delivery_state, claim_token, state FROM registry_internal.registry_proposal_review_ask_answers JOIN registry_internal.registry_proposal_review_asks USING(authority,review_request_id,ask_id) WHERE ask_id=$1", &[&ask]).await.unwrap();
+    assert_eq!(row.get::<_, String>(0), "pending");
+    assert_eq!(row.get::<_, Uuid>(1), replacement);
+    assert_eq!(row.get::<_, String>(2), "open");
+    fixture.finish().await;
+}
+
 #[tokio::test]
 async fn a_lost_answer_lease_cannot_settle_the_replacement_claim() {
     let authority = Arc::new(Authority::start(false, true).await);

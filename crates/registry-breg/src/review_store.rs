@@ -3,8 +3,9 @@
 //! Durable source-owned review submission, completion, and application state.
 //!
 //! The review worker returns its database connection before network calls.
-//! A claimed job is committed before I/O and every response is written through
-//! an exact proposal and submission-digest comparison.
+//! Submission, cancellation and result polling check the stored lease when
+//! recording a reply. Answer delivery checks its claim token. Reconciliation
+//! compares the result's subject and submission digest with the accepted request.
 
 pub(crate) mod asks;
 
@@ -483,6 +484,13 @@ pub struct ReviewAuthorityClient {
 }
 
 impl ReviewAuthorityClient {
+    #[cfg(feature = "postgres-test")]
+    #[doc(hidden)]
+    pub fn with_lease_seconds_for_test(mut self, lease_seconds: i64) -> Self {
+        self.lease_seconds = lease_seconds;
+        self
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         authority: String,
@@ -2676,8 +2684,9 @@ async fn review_connection(pool: &RuntimePool) -> Result<deadpool_postgres::Clie
     pool.get().await.map_err(|_| MutationError::Unavailable)
 }
 
-// Bound checkout retries by the claim, even when the pool wait exceeds the
-// remaining lease. Measure from before the claim to avoid database clock skew.
+// Always try one full checkout, even after a slow exchange. The stored
+// lease or claim token decides who can record the reply. Bound further
+// attempts by elapsed time since the claim began to avoid clock skew.
 async fn settlement_connection(
     pool: &RuntimePool,
     started: tokio::time::Instant,
@@ -2688,16 +2697,19 @@ async fn settlement_connection(
             .try_into()
             .map_err(|_| MutationError::Unavailable)?,
     );
+    if let Ok(client) = pool.get().await {
+        return Ok(client);
+    }
     let remaining = lease
         .checked_sub(started.elapsed())
         .ok_or(MutationError::Unavailable)?;
     tokio::time::timeout(remaining, async {
         loop {
+            // A failed connection attempt may return without waiting.
+            tokio::time::sleep(Duration::from_millis(50)).await;
             if let Ok(client) = pool.get().await {
                 return client;
             }
-            // A failed connection attempt may return without waiting.
-            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
     .await
