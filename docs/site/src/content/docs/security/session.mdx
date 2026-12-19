@@ -226,7 +226,7 @@ Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `m
 7. **Apply per-client rate limiting, body caps, timeouts, and bot/DoS controls at ingress** because `globalSignIn` and `globalPublic` do not distinguish client IPs. For streams, disable buffering, set the read timeout above `idleSeconds` and allow at least `maximumSeconds` in total. All visitors to a public stream share `concurrency.perCaller`.
 8. **Use a top-level form POST to `/session/sign-out`** and treat local and IdP sign-out as separate outcomes.
 9. **Keep Envoy access logs free of credentials and queries**: use literal + stream-stat formats, disable router logs and tracing on managers serving public routes, and exclude public request details from function logs.
-10. **Run function hosts outside the Session/Envoy network namespace**: `passCheckListener` must stay loopback (unreachable by function hosts), and `gateway.internalDoors.functions` must be a non-loopback Unix socket or isolated network shared only with function hosts. Function code runs in the function host's process and is not sandboxed, so deploy only function code you have reviewed.
+10. **Run function hosts outside the Session/Envoy network namespace**: `passCheckListener` must stay loopback (unreachable by function hosts), and `gateway.internalDoors.functions` must be a non-loopback Unix socket or isolated network shared only with function hosts. In a deployed function host, function code runs in the host's process and is not sandboxed, so deploy only function code you have reviewed.
 
 {/* Evidence: crates/registry-session/src/config.rs RuntimeConfig, SESSION_COOKIE, DEVELOPMENT_LOOPBACK;
     crates/registry-session/src/gateway/verify.rs verify_assembled, verify_chain, credential_logs,
