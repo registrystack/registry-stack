@@ -521,8 +521,8 @@
   every live Record of one type from one snapshot, under one export-enabled
   service profile, and writes each Record's `--field` key fields, its
   `--status-field` field, and its revision, keyed by compiled field id as a
-  Record hook carries them. It refuses encrypted fields, a profile that could
-  leave a Record out, and a local package that differs from the one BReg
+  Record hook carries them. It refuses encrypted fields, a key field that is
+  not required, a profile that could leave a Record out, and a local package that differs from the one BReg
   serves, and a refused or interrupted run leaves no file. Refs #3380.
 - Fixed: a Record mutation, Batch, or immediate Action whose caller is canceled
   after its COMMIT was sent, as when a deadline passes during a deferred

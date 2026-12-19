@@ -1241,7 +1241,7 @@ fn plan_diagnostic(error: StatusExtractPlanError) -> crate::ToolDiagnostic {
         P::UnknownField { .. } => ("field.unknown", "field"),
         P::FieldNotReadable(_) => ("field.not-readable", "field"),
         P::EncryptedField(_) => ("field.encrypted", "field"),
-        P::NotAUniqueKey => ("field.not-unique-key", "field"),
+        P::NotAUniqueKey | P::OptionalSelectorField(_) => ("field.not-unique-key", "field"),
     };
     tool_diagnostic(
         diagnostic(&format!("{PREFIX}.{code}"), path, &error.to_string()),
@@ -1738,14 +1738,22 @@ mod tests {
         assert!(report.diagnostics[0].message.contains("secret"));
     }
 
+    /// The project with `region` required, so a selector set naming it is
+    /// refused only for not being a declared unique key.
+    fn required_region() -> Value {
+        let mut project = project();
+        project["recordTypes"][ENTITY]["fields"][1]["required"] = Value::Bool(true);
+        project
+    }
+
     #[test]
     fn selectors_must_be_exactly_one_declared_unique_key() {
         assert_eq!(
-            refused(&project(), &["region"]),
+            refused(&required_region(), &["region"]),
             [StatusExtractPlanError::NotAUniqueKey]
         );
         assert_eq!(
-            refused(&project(), &["code", "region"]),
+            refused(&required_region(), &["code", "region"]),
             [StatusExtractPlanError::NotAUniqueKey]
         );
 
@@ -1759,6 +1767,31 @@ mod tests {
             [StatusExtractPlanError::NotAUniqueKey],
             "a key that holds only for some records does not key every line"
         );
+    }
+
+    #[test]
+    fn a_key_with_an_optional_field_is_refused_and_names_it() {
+        let mut composite = project();
+        composite["recordTypes"][ENTITY]["constraints"] = serde_json::json!([{
+            "type": "unique", "id": "code-region-key", "fields": ["code", "region"]
+        }]);
+        assert_eq!(
+            refused(&composite, &["code", "region"]),
+            [StatusExtractPlanError::OptionalSelectorField(
+                "region".to_owned()
+            )],
+            "a record without a region would be written with no key"
+        );
+        let Refusal::Tool(report) = refusal(vec![StatusExtractError::Plan(
+            StatusExtractPlanError::OptionalSelectorField("region".to_owned()),
+        )]) else {
+            panic!("a plan refusal is the command's own report");
+        };
+        assert_eq!(
+            report.diagnostics[0].code,
+            "data.status-extract.field.not-unique-key"
+        );
+        assert!(report.diagnostics[0].message.contains("region"));
     }
 
     #[test]
@@ -1818,7 +1851,7 @@ mod tests {
     #[test]
     fn plan_refusals_name_the_profile_or_binding_part() {
         let Refusal::Tool(report) = refusal(
-            refused(&project(), &["region"])
+            refused(&required_region(), &["region"])
                 .into_iter()
                 .chain([StatusExtractPlanError::ExportNotAllowed])
                 .map(StatusExtractError::Plan)
