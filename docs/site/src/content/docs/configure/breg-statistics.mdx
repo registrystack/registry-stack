@@ -39,7 +39,7 @@ declare statistical datasets). Each dataset declares:
   or at most 4 when the dataset includes a non-additive measure (`distinct-count` or `percentile`,
   `breg.statistical-dataset.non-additive-dimensions`), releases a sum, or releases under a
   contributor field. Encrypted fields,
-  consent-gated sources, vocabulary codes starting with `_` (`_T` = total, `_U` = null), and
+  consent-gated sources, vocabulary codes starting with `_` (reserved: `_U` is no value), and
   dimension IDs `period`, `measure`, `value`, or `status` are refused.
 - `measures`: optional map keyed by measure ID (defaults to one `count` measure).
 - `disclosure`: either `type: minimum-count-and-rounding` (`minimumCount >= 3`, `roundingBase >= 2`,
@@ -100,17 +100,22 @@ refused once a `final` exists. Each release carries a definition digest covering
 population, period, each dimension's field and code list (its identity, not its member codes),
 measures (IDs, order, parameters), referenced field/derived SQL inputs, publisher visibility, and
 disclosure settings except `dominancePercent` (other profiles' grants, `exactReads`, `firstPeriod`,
-and labels do not change it). Changing what a dataset computes starts a new release series and hides
-versions from prior definitions until that definition is active again. A publisher can still
-withdraw a hidden version. When upgrading legacy projects (`unit` -> `recordType`, list measures ->
-map), `bregctl plan` previews any series-hiding digest change under `statisticalReleaseImpacts`.
+and labels do not change it). Changing what a dataset computes starts a new release series. Reads
+serve the active definition unless the reader names another:
+`GET /v1/statistics/<dataset>/releases:definitions` lists every definition that has stored
+releases, and `definitionDigest=<digest>` on the release list and the release reads serves that
+definition's releases. `firstPeriod` bounds the active definition only. A publisher can withdraw
+any stored release, whatever the active definition or `firstPeriod`. When upgrading legacy projects
+(`unit` -> `recordType`, list measures -> map), `bregctl plan` previews any digest change that
+starts a new series under `statisticalReleaseImpacts`.
 
 Adding a code to a dimension's list keeps the series. Each release records the lists it used, and a
 withdrawal keeps them. A period keeps the list of its first release: a correction is computed on
-that list, so a code approved later cannot enter a period already released, and a retired code stays
+that list, so a code approved later cannot enter a period already released (a Record of that period
+carrying one refuses the correction with `code-outside-period-list`), and a retired code stays
 in the list and shows as zero. Publication is refused (`code-removed-from-list`) when the list lacks
 a code that a stored release of the series carries. A code keeps its meaning: a facility that
-reopens keeps its code, and a different entity takes a new one. The product cannot check that.
+reopens keeps its code, and a different facility takes a new one. The product cannot check that.
 History recomputed on a new geography is a separate, labelled dataset and a disclosure decision of
 the owner, because old areas can be compared with new ones unless every new area is a union of whole
 old areas.
@@ -157,7 +162,8 @@ Rules applied in order:
    field over the same unit (preventing grand-total differencing).
 
 See [`BREG-RES-26`](../../security/breg/#breg-res-26-released-sums-keep-inference-paths-the-rules-do-not-close)
-for open inference paths. Because releases are immutable, publishers can preview suppressions and
+for open inference paths. Because releases are immutable, publishers can preview suppressions
+(each named by `table` and `cell`, its position in that table) and
 reasons (`minimum-count`, `minimum-contributors`, `dominance`, `contains-suppressed-sum`) via
 `POST /v1/statistics/<dataset>/releases/<period>/versions:dry-run` (no `Idempotency-Key`, stores
 nothing, writes audit entries, clients may need a response limit above 8 MiB near the cell cap).
@@ -265,8 +271,9 @@ Author-owned limits:
   contributor field.
 - A suppressed cell holds `1 .. minimumCount - 1`. The compiler refuses a `minimumCount` below 3
   (`breg.statistical-dataset.disclosure-minimum-count`): at 2, a suppressed cell would always be 1.
-  Changing `minimumCount` or `roundingBase` starts a new release series and stops serving releases
-  under the old definition. To publish a period again, first withdraw its releases under the old
+  Changing `minimumCount` or `roundingBase` starts a new release series. Releases under the old
+  definition are then read only by naming its `definitionDigest`, and a release stored under a
+  `minimumCount` below 3 is never served. To publish a period again, first withdraw its releases under the old
   definition (`period-served-by-earlier-series`), so one period is never served under two settings.
 - Counts between `minimumCount` and `roundingBase / 2` publish as `0` with status `rounded`. The
   compiler reports `breg.statistical-dataset.disclosure-rounding-hides-counts` when `roundingBase`
@@ -305,12 +312,13 @@ bregctl statistics publish \
   --idempotency-key monthly-discharge-reports-2025-01-final-1
 ```
 
-Read series in JSON or RFC 4180 CSV (`period,periodStart,periodEnd,<dimensions...>,measure,value,status`),
+Read a series in JSON, or one table of it in RFC 4180 CSV
+(`period,periodStart,periodEnd,<the table's dimensions...>,measure,value,status`),
 keeping `status` so blank suppressed/not-applicable cells are never read as zero:
 
 ```sh test-skip="needs a live registry"
 bregctl api \
-  '/v1/statistics/monthly-discharge-reports/releases:series?accessProfile=statistics-reader&from=2025-01&to=2025-03&status=final' \
+  '/v1/statistics/monthly-discharge-reports/releases:series?accessProfile=statistics-reader&from=2025-01&to=2025-03&status=final&table=administrative-boundary' \
   --url "$BREG_URL" --token-file "$READER_TOKEN_FILE" --accept text/csv
 ```
 
@@ -445,27 +453,38 @@ and `.../versions/1` returns version 1 at any later time (synthetic values, shor
 
 ```json
 {
-  "dataset": {"id": "residents-by-district", "unit": "residence", "measures": [{"id": "residents", "type": "count"}],
+  "format": "id.registrystack.org/formats/breg/statistics/v2",
+  "dataset": {"id": "residents-by-district", "unitType": "residence", "measures": [{"id": "residents", "type": "count"}],
               "periodKind": "stock", "granularity": "month", "population": "person ne null", "definitionDigest": "sha256:<...>"},
   "periods": [
     {"code": "2026-02", "start": "2026-02-01", "end": "2026-03-01", "referenceDate": "2026-02-28", "ended": true}
   ],
   "dimensions": [
-    {"field": "district", "vocabulary": "district", "codes": ["north", "central", "south", "east", "_T"]}
+    {"field": "district", "vocabulary": "district", "codes": ["north", "central", "south", "east"]}
   ],
-  "cells": [
-    {"period": "2026-02", "dimensions": {"district": "north"}, "measure": "residents", "value": 20, "status": "rounded"},
-    {"period": "2026-02", "dimensions": {"district": "central"}, "measure": "residents", "value": 0, "status": "rounded"},
-    {"period": "2026-02", "dimensions": {"district": "south"}, "measure": "residents", "value": null, "status": "suppressed"},
-    {"period": "2026-02", "dimensions": {"district": "east"}, "measure": "residents", "value": 0, "status": "exact"},
-    {"period": "2026-02", "dimensions": {"district": "_T"}, "measure": "residents", "value": 30, "status": "rounded"}
+  "tables": [
+    {"id": "district", "dimensions": ["district"], "cells": [
+      {"period": "2026-02", "dimensions": {"district": "north"}, "measure": "residents", "value": 20, "status": "rounded"},
+      {"period": "2026-02", "dimensions": {"district": "central"}, "measure": "residents", "value": 0, "status": "rounded"},
+      {"period": "2026-02", "dimensions": {"district": "south"}, "measure": "residents", "value": null, "status": "suppressed"},
+      {"period": "2026-02", "dimensions": {"district": "east"}, "measure": "residents", "value": 0, "status": "exact"}
+    ]},
+    {"id": "_total", "dimensions": [], "cells": [
+      {"period": "2026-02", "dimensions": {}, "measure": "residents", "value": 30, "status": "rounded"}
+    ]}
   ],
   "release": {"period": "2026-02", "version": 1, "status": "final", "snapshot": "<opaque>",
               "computedAt": "2026-02-28T19:00:04.218331+00:00", "packageDigest": "sha256:<...>"},
   "disclosure": {"method": "minimum-count-and-rounding", "minimumCount": 3, "roundingBase": 10,
-                 "roundingRule": "nearest-multiple-halves-up", "totals": "rounded-independently"}
+                 "roundingRule": "nearest-multiple-halves-up", "totals": "rounded-independently",
+                 "contributor": {"type": "each-record"}}
 }
 ```
+
+- `tables` holds one table for each combination of dimensions, named by its dimension ids joined
+  with `.`. The table `_total` has no dimension and holds the total over the whole population. No
+  cell is a total of other cells of its own table. A release stored before tables existed is served
+  in this form.
 
 - `periods[0]` gives the period bounds as `[start, end)` and the `referenceDate` a stock is
   counted on, the period's last day once it has ended. A stock is a count on that one day, not
@@ -473,8 +492,9 @@ and `.../versions/1` returns version 1 at any later time (synthetic values, shor
 - `dataset.population` is the filter every value counts within. The metadata entry omits it, so
   read it from a release.
 - `definitionDigest` identifies what the dataset computes. Changing the population or `minimumCount`
-  starts a new series, and releases under the old digest are then no longer served. Adding a district
-  code keeps the series, so read each period's codes from its own release. Labels do not change it.
+  starts a new series, and releases under the old digest are then served only to a reader that names
+  it. Adding a district code keeps the series, so read each period's codes from its own release.
+  Labels do not change it.
 - `contentDigest` identifies the exact bytes. It appears in the release listing and in a series
   period's `version`, never inside the document, and a direct read carries `Repr-Digest` over the
   same bytes. To pin a release, keep the dataset id, period, version, `definitionDigest`, and
@@ -493,7 +513,7 @@ with the registry owner.
 
 A `releases:series` read returns one entry in `periods` for every requested period, and cells only
 for the periods that have a release. A period without `version` has no readable release under the
-current definition. It may be unpublished, withdrawn, released under an older `definitionDigest`,
+definition you read. It may be unpublished, withdrawn, released under another `definitionDigest`,
 excluded by the `status` filter, or not yet ended. Treat it as unavailable, never as zero.
 
 | Cell | `value` | `status` | Meaning |
@@ -502,7 +522,7 @@ excluded by the `status` filter, or not yet ended. Treat it as unavailable, neve
 | central | `0` | `rounded` | A rounded zero: at least `minimumCount` and below half of `roundingBase` (here 3 or 4). |
 | south | `null` | `suppressed` | Withheld: between 1 and `minimumCount - 1` (here 1 or 2). |
 | north | `20` | `rounded` | Somewhere from 15 to 24. |
-| `_T` | `30` | `rounded` | Rounded on its own, so it need not equal the sum of visible cells. |
+| `_total` table | `30` | `rounded` | Rounded on its own, so it need not equal the sum of the district cells. |
 
 A mean, ratio, or percentile with nothing to compute over has `value: null` and
 `status: not-applicable`. In CSV every such value is a blank field, so always read `status`.
@@ -518,7 +538,7 @@ move as an effective-dated change: `valid-to: 2026-02-15` on her north residence
 residence from `2026-02-15`. The figures in brackets are the exact counts a release does not
 disclose:
 
-| Read | Taken on | Amaya counted in | North | Central | `_T` |
+| Read | Taken on | Amaya counted in | North | Central | `_total` |
 | --- | --- | --- | --- | --- | --- |
 | February release, version 1 | 1 March, local | north | 20 (23) | 0 (4) | 30 (29) |
 | Live read of 2026-02 | 10 March | central | 22, exact | 5, exact | 29, exact |
@@ -549,7 +569,7 @@ maintained: ask the registry owner.
 | Can flows be added across periods? | Each Record falls in one `[start, end)` period by one `date` field | That the date field records the event you report |
 | Can stocks be added across periods? | Each stock is a count on its `referenceDate` | Nothing: never add stocks through time |
 | Is each unit in one cell? | One Record counts in one code of each dimension, or `_U` when it has no value | Whether one person or organisation can have several Records, such as two residences |
-| Do the codes cover the area? | The codes, including `_U` and `_T`, and that `_T` counts every Record in the population | That the codes are separate areas at one level and together cover the area you report |
+| Do the codes cover the area? | The codes, including `_U`, and that the `_total` table counts every Record in the population | That the codes are separate areas at one level and together cover the area you report |
 | Is a breakdown complete? | `status` of every cell | Nothing: a `suppressed` cell or a non-zero `_U` leaves the breakdown incomplete |
 
 Then combine only as follows:
@@ -558,10 +578,11 @@ Then combine only as follows:
   release under the same `definitionDigest` and no added cell is suppressed. A list can grow
   between periods, so compare each period's codes. Each rounded cell
   can be off by up to half of `roundingBase`, and the error grows with each period you add.
-- **Geographic totals.** Use the released `_T` at its own grain. Add district cells into a region
+- **Geographic totals.** Use the released total at its own grain: the `_total` table, or the table
+  without the dimension you would add over. Add district cells into a region
   only when no added cell is suppressed and a local binding confirms the codes are exactly that
-  region's areas. Independently rounded cells need not add up to `_T`: report `_T` as
-  published and never rescale cells to fit it.
+  region's areas. Independently rounded cells need not add up to a released total: report the total
+  as published and never rescale cells to fit it.
 - **Withheld cells.** Never derive a suppressed cell by subtracting other cells, totals, earlier
   versions, or another dataset.
 
@@ -569,13 +590,13 @@ Then combine only as follows:
 | --- | --- |
 | `count` | Add across disjoint cells and flow periods as above |
 | `sum` | From live, exact, or `exact-public-values` reads, add across disjoint cells only (see [Release sums](#release-sums)) |
-| `distinct-count` | Never add: `_T` is computed over the Records |
+| `distinct-count` | Never add: every table is computed over the Records |
 | `mean` | Never average means, see [Means and missing values](#means-and-missing-values) |
 | `ratio` | Never average ratios. Add the numerator and denominator of the cells and divide, only when both are a `count` or a `sum` |
 | `percentile` | Never combine: a national median is not a function of district medians, so read the cell at the grain you need |
 
-A `distinct-count` over `person` counts a person with Records in two districts once in `_T` and
-once in each district. With one shared person, district values of 2 and 2 give a `_T` of 3.
+A `distinct-count` over `person` counts a person with Records in two districts once in `_total` and
+once in each district. With one shared person, district values of 2 and 2 give a total of 3.
 
 ### Means and missing values
 
@@ -583,7 +604,7 @@ A `mean` divides the sum by the number of Records that have a value, while `coun
 Record. Take values 1.00, 2.00, and 6.00 and one Record without a value. The mean is 3.00, but sum
 divided by count gives 9.00 / 4 = 2.25. Divide a sum by `count` only when the field is required.
 Otherwise use a denominator the publisher declares, such as the `count` of a dataset whose
-population adds `<field> ne null`. Never average means: BReg computes each `_T` from the Records.
+population adds `<field> ne null`. Never average means: BReg computes every table from the Records.
 
 {/* Evidence: crates/registry-breg/src/statistics.rs Measure, is_additive;
     crates/registry-breg/src/compiler/statistics.rs breg.statistical-dataset.sum-release-held;
@@ -596,8 +617,8 @@ population adds `<field> ne null`. Never average means: BReg computes each `_T` 
 
 ### Bind codes to your own geography and organisations
 
-Two codes are reserved: `_T` is the total over every value, and `_U` holds Records with no value.
-`_U` appears only when the field is optional or derived, and its Records count in `_T`. A reader
+One code is reserved: `_U` holds Records with no value. It appears only when the field is optional
+or derived, and its Records count in every table without that dimension. A reader
 with `read-releases` only sees each dimension's field id, vocabulary id, and codes. It cannot see
 code labels, what a code stands for, the administrative level of a dimension, or which identifier
 scheme organisation codes follow.
@@ -617,7 +638,8 @@ owner, for each dimension it uses:
 Never infer a binding from a familiar code or label, and never ask for Record access to work one
 out. The binding is a fact the registry owner states, not one you derive from Records.
 
-{/* Evidence: crates/registry-breg/src/statistics.rs TOTAL_CODE, UNKNOWN_CODE, DimensionDomain;
+{/* Evidence: crates/registry-breg/src/statistics.rs TOTAL_TABLE_ID, UNKNOWN_CODE, DimensionDomain,
+    group_cube_cells;
     crates/registry-breg/src/compiler/statistics.rs include_unknown;
     crates/registry-breg/src/statistical_artifacts.rs statistical_dataset_metadata_entry;
     crates/registry-breg/src/manifest_adapter.rs project_codelists;
@@ -625,12 +647,13 @@ out. The binding is a fact the registry owner states, not one you derive from Re
 
 ## Select cells and read several datasets
 
-Add `measure=` and `dimension.<field>=` to any document read to keep only the cells you need. A
-dimension you do not name keeps every code, `_T` included, and a suppressed cell stays suppressed:
+Add `table=`, `measure=` and `dimension.<field>=` to any document read to keep only the cells you
+need. `table` names one table, and `dimension.<field>=` then keeps some codes of one of its
+dimensions. A suppressed cell stays suppressed. This reads the total of one measure:
 
 ```sh test-skip="needs a live registry"
 bregctl api \
-  '/v1/statistics/monthly-discharge-reports/releases:series?accessProfile=statistics-reader&from=2025-01&to=2025-03&measure=count&dimension.administrative-boundary=_T' \
+  '/v1/statistics/monthly-discharge-reports/releases:series?accessProfile=statistics-reader&from=2025-01&to=2025-03&table=_total&measure=count' \
   --url "$BREG_URL" --token-file "$READER_TOKEN_FILE"
 ```
 
@@ -644,8 +667,7 @@ cells. It is also refused when it carries `Registry-Acting-For`: statistics are 
 party's behalf.
 
 Cell selection and the batch request and response are shapes of an
-[experimental surface](../../reference/api-stability/#experimental-surfaces) and are expected to
-change in the next version.
+[experimental surface](../../reference/api-stability/#experimental-surfaces).
 
 {/* Evidence: crates/registry-breg/src/api/statistics.rs, batch_read(), serve();
     crates/registry-breg/src/statistics.rs, CellFilter;
