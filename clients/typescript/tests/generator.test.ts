@@ -429,6 +429,31 @@ test('generates a correlation key for an optional Idempotency-Key header', () =>
   assert.doesNotMatch(output, /"Idempotency-Key"\?:/u)
 })
 
+test('only the Coordinator collection checkout POST is an unkeyed read among these routes', () => {
+  const source = readFileSync(new URL('../../../products/coordinator/generated/openapi/coordinator.openapi.json', import.meta.url), 'utf8')
+  const definitions = definitionsOf(generate(source))
+  assert.equal(definitions.collectionCheckout!.keyed, false)
+  assert.equal(definitions.collectionCheckout!.mutating, false)
+  assert.equal(definitions.startRun!.mutating, true)
+  assert.equal(definitions.retrySame!.mutating, true)
+
+  const path = '/v1/runs/{runId}/collection-checkout'
+  const title = 'Registry Coordinator'
+  const operation = { operationId: 'collectionCheckout', responses: success }
+  const fixture = (product: string, route: string, method: string, keyed = false) => JSON.stringify({
+    ...document({ type: 'string' }), info: { title: product },
+    paths: { [route]: { [method]: { ...operation, parameters: keyed ? [keyHeader] : [] } } },
+  })
+  assert.throws(() => generate(fixture(title, path, 'post', true)), /keyed read/u)
+  for (const other of [
+    fixture('Other product', path, 'post'),
+    fixture(title, path + '/confirm', 'post'),
+    fixture(title, path, 'put'),
+  ]) {
+    assert.equal(definitionsOf(generate(other)).collectionCheckout!.mutating, true)
+  }
+})
+
 test('treats Discovery exact resolution as a read despite its POST method', () => {
   const source = {
     ...document({ type: 'string' }), info: { title: 'Registry Discovery' },
