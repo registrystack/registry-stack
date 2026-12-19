@@ -25,7 +25,8 @@ async function destination(t) {
 test('the built publisher reads releases through its service pass and delivers and withdraws in DHIS2', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'dhis2-publisher-host-')))
   t.after(() => rm(root, { recursive: true }))
-  const { built, manifest } = await buildBundle(root)
+  const bundle = await buildBundle(root)
+  const { manifest } = bundle
   assert.deepEqual(manifest.functionServiceProducts, { 'publish-dhis2': { role, products: ['births'] } })
   assert.deepEqual(manifest.machineFunctions, ['publish-dhis2'])
 
@@ -34,7 +35,7 @@ test('the built publisher reads releases through its service pass and delivers a
   const { server, dhis2 } = await destination(t)
   const dhis2Origin = server.origin
 
-  const { call, logs, module } = await publisherHost(t, breg, dhis2Origin, 'synthetic-token', { built, manifest })
+  const { call, logs, module } = await publisherHost(t, breg, dhis2Origin, 'synthetic-token', bundle)
 
   // The committed mapping pins an https recipient, so the built module refuses the
   // loopback double before any network call.
@@ -107,6 +108,9 @@ test('the restricted bundle uses only the exact reader, never a release fallback
   const mapping = testMapping(m => m, server.origin)
   mapping.disclosure = { method: 'restricted-exact' }
   const bundle = await buildBundle(root, mapping, 'exact', exactApproval())
+  const wrong = structuredClone(bundle)
+  wrong.manifest.functionServiceProducts['publish-dhis2'].role = role
+  await assert.rejects(publisherHost(t, breg, server.origin, 'synthetic-token', wrong), assert.AssertionError)
   const { call } = await publisherHost(t, breg, server.origin, 'synthetic-token', bundle)
   assert.equal((await call(undefined, role)).status, 403)
   assert.deepEqual(calls, [])

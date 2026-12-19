@@ -19,6 +19,7 @@ import { definitionDigest, latestFinal, releaseDefinitions, releaseDocument, rel
 const example = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
 const clientPackage = dirname(dirname(fileURLToPath(import.meta.resolve('@registrystack/client/core'))))
 export const role = 'dhis2-publisher'
+const exactRole = 'dhis2-exact'
 export const profile = 'births-release-reader'
 export const credential = 'Bearer service.' + role
 
@@ -120,9 +121,9 @@ export async function buildBundle(root, mapping, mode, approval) {
   const declaration = config.functions[name]
   const webhook = declaration.callers.webhook
   if (mode === 'exact') {
-    assert.deepEqual(declaration.callers, { machine: { roles: ['dhis2-exact'] } })
-    assert.deepEqual(declaration.asService, { role: 'dhis2-exact', products: ['births'] })
-    assert.deepEqual(config.roles['dhis2-exact'].accessProfiles.breg, ['births-exact-reader'])
+    assert.deepEqual(declaration.callers, { machine: { roles: [exactRole] } })
+    assert.deepEqual(declaration.asService, { role: exactRole, products: ['births'] })
+    assert.deepEqual(config.roles[exactRole].accessProfiles.breg, ['births-exact-reader'])
     const registry = parse(await readFile(join(project, 'project/registry.yaml'), 'utf8'))
     assert.equal(registry.statisticalDatasets.births.hooks, undefined)
     assert.deepEqual(registry.statisticalDatasets.births.exactReads, { accessProfile: 'statistics-officer' })
@@ -161,7 +162,7 @@ export async function buildBundle(root, mapping, mode, approval) {
       else process.env[variable] = value
     }
   }
-  return { built, manifest: JSON.parse(await readFile(join(built, 'manifest.json'), 'utf8')) }
+  return { built, exact: mode === 'exact', manifest: JSON.parse(await readFile(join(built, 'manifest.json'), 'utf8')) }
 }
 
 export async function listen(handler) {
@@ -233,9 +234,9 @@ export async function statisticsBreg() {
   }
 }
 
-export async function publisherHost(t, breg, dhis2Origin, token, { built, manifest }) {
-  const serviceRole = manifest.functionServiceProducts['publish-dhis2'].role
-  const exact = serviceRole === 'dhis2-exact'
+export async function publisherHost(t, breg, dhis2Origin, token, { built, manifest, exact }) {
+  const serviceRole = exact ? exactRole : role
+  assert.equal(manifest.functionServiceProducts['publish-dhis2'].role, serviceRole)
   const wire = await import(pathToFileURL(join(clientPackage, 'preview', 'call-pass.mjs')).href)
   const passes = wire.createCallPasses({ limit: 8 })
   const door = await wire.startCallListener({ passes, log: () => {} })
