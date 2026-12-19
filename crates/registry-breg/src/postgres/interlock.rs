@@ -337,6 +337,14 @@ impl DedicatedApplyConnection {
         &self.client
     }
 
+    /// A transaction for the activation guard, which rolls it back.
+    pub(crate) async fn activation_guard_transaction(
+        &mut self,
+    ) -> Result<tokio_postgres::Transaction<'_>> {
+        ensure_verified_package_session(self.locked, self.verified_migration_role)?;
+        Ok(self.client.transaction().await?)
+    }
+
     async fn acquire_inner(
         config: &ConnectionConfig,
         lock_key: RegistryLockKey,
@@ -2900,17 +2908,11 @@ async fn finish_proposal_activation_in(
     current: Option<&ExpectedRegistryIdentity>,
     target: &ExpectedRegistryIdentity,
 ) -> Result<()> {
-    // Activating the active package again, as a role change does, changes no
-    // Action: the database names the package, so it is its own verified
-    // predecessor.
-    let same_package = current
-        .filter(|current| current.package_digest == target.package_digest)
-        .map(|_| {
-            crate::package::CompiledRegistryMigrationBaseline::from_compiled(
-                &target.package_digest,
-                registry,
-            )
-        });
+    let same_package = crate::proposal_retention::same_package_predecessor(
+        registry,
+        current,
+        &target.package_digest,
+    );
     // The checks run after the reviewed migrations, so a record a frozen
     // Patch targets is read as they left it.
     crate::proposal_retention::mark_incompatible_proposals(

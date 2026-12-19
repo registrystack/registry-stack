@@ -2385,3 +2385,199 @@ async fn a_changed_review_context_carries_a_submission_that_needs_no_review() {
     .await;
     fixture.finish().await;
 }
+
+/// `source` whose `correct-name` sends its `blocked` events to a url
+/// destination, which no activation in this suite binds.
+fn notifying(source: &Value) -> Value {
+    let mut source = source.clone();
+    source["actions"]["correct-name"]["execution"]["proposal"]["hooks"] = json!([{
+        "id":"notify-blocked","transitions":["blocked"],
+        "handler":{"type":"url","destinationId":"observer"}
+    }]);
+    source
+}
+
+/// Change `record` through another Proposal, so a submission frozen against
+/// its earlier revision no longer stands on it.
+async fn edit_target(
+    http: &client_http::ClientHttp,
+    service: Arc<registry_breg::api::HttpService>,
+    record: &str,
+) {
+    let draft = start(http, "correct-note", record, "edit").await;
+    let edit = submit(http, &draft, "edit").await;
+    let (status, answer) = http_apply(service, edit.id(), "edit-apply").await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["state"], "applied");
+}
+
+/// What a refused activation must leave as it was: the activation ledger and
+/// the forced row security of the edited record table.
+async fn activation_footprint(fixture: &client_http::ClientFixture) -> (Vec<String>, bool) {
+    let admin = &fixture.database.admin;
+    let activations = admin
+        .query(
+            "SELECT to_jsonb(m)::text FROM registry_internal.registry_migrations m ORDER BY 1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let forced = admin
+        .query_one(
+            "SELECT relforcerowsecurity FROM pg_class WHERE oid=to_regclass($1)",
+            &[&format!(
+                "registry_data.\"{}\"",
+                fixture.registry.entities()["target"].physical_table
+            )],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    (activations, forced)
+}
+
+/// A submission in a class the successor carries is blocked when its target
+/// was edited after Submit. That block needs the event destination and the
+/// recovery grants every other block needs, so apply refuses without them
+/// before it changes anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn apply_refuses_before_maintenance_to_block_a_submission_whose_target_was_edited() {
+    use registry_breg::migration::MigrationError;
+    use registry_breg::proposal_retention::{ProposalRecoveryGap, UnrecoverableProposals};
+    let source = notifying(&registry_source(false));
+    let mut unrecoverable = changed_action(&registry_source(false), "correct-name");
+    unrecoverable["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["operations"] =
+        json!(["get", "list", "edit", "submit", "apply"]);
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let (record, edited) = submitted(&fixture.http, "correct-name", "edited").await;
+    edit_target(&fixture.http, fixture.service(), &record).await;
+    let archive = published.predecessor();
+    for (candidate, expected) in [
+        (
+            changed_action(&source, "correct-name"),
+            MigrationError::BlockedProposalEventDestinationUnavailable(vec![
+                "correct-name".to_owned()
+            ]),
+        ),
+        (
+            unrecoverable,
+            MigrationError::ActiveProposalRecoveryUnavailable(vec![UnrecoverableProposals {
+                action_id: "correct-name".to_owned(),
+                open: 1,
+                gap: ProposalRecoveryGap::NoRecoveryGrant,
+            }]),
+        ),
+    ] {
+        let (package, _published) = proposal_activation::publish_successor(
+            &fixture,
+            &fixture.registry,
+            &fixture.identity,
+            archive.migration_baseline(),
+            &candidate,
+        )
+        .await;
+        let before = activation_footprint(&fixture).await;
+        assert_eq!(
+            registry_breg::migration::apply_verified_package(apply_request(
+                &fixture, &package, &archive
+            ))
+            .await,
+            Err(expected)
+        );
+        assert_eq!(active_identity(&fixture).await, fixture.identity);
+        assert_eq!(activation_footprint(&fixture).await, before);
+        assert_eq!(block(&fixture, edited.id()).await, (None, None));
+    }
+    fixture.finish().await;
+}
+
+/// Activating the active package again reads the same targets, so a role
+/// change that would block a carried submission is refused the same way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_change_refuses_to_block_a_carried_submission_whose_target_was_edited() {
+    let source = notifying(&registry_source(false));
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let (record, carried) = submitted(&fixture.http, "correct-name", "carried").await;
+    let (package, active) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &changed_action(&source, "correct-name"),
+    )
+    .await;
+    assert_carried(&fixture, carried.id(), &package, &active, "nothing moved").await;
+    let service = successor_service(&fixture, package.registry(), &active);
+    let http =
+        client_http::ClientHttp::start(registry_breg::api::router(service.clone()), claims()).await;
+    edit_target(&http, service, &record).await;
+    drop(http);
+    let before = activation_footprint(&fixture).await;
+    assert_eq!(
+        proposal_activation::try_reactivate_for_role_change(&fixture, &package, &active).await,
+        Err(
+            registry_breg::migration::MigrationError::BlockedProposalEventDestinationUnavailable(
+                vec!["correct-name".to_owned()]
+            )
+        )
+    );
+    assert_eq!(active_identity(&fixture).await, active);
+    assert_eq!(activation_footprint(&fixture).await, before);
+    assert_eq!(block(&fixture, carried.id()).await, (None, None));
+    fixture.finish().await;
+}
+
+/// The apply report counts the block activation makes for an edited target.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_apply_report_counts_a_submission_whose_target_was_edited_as_blocked() {
+    let source = registry_source(false);
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let (record, edited) = submitted(&fixture.http, "correct-name", "edited").await;
+    edit_target(&fixture.http, fixture.service(), &record).await;
+    let (_, untouched) = submitted(&fixture.http, "correct-name", "untouched").await;
+    let archive = published.predecessor();
+    let (package, _published) = proposal_activation::publish_successor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        archive.migration_baseline(),
+        &changed_action(&source, "correct-name"),
+    )
+    .await;
+    let applied = registry_breg::migration::apply_verified_package_with_report(apply_request(
+        &fixture, &package, &archive,
+    ))
+    .await
+    .expect("the successor activates");
+    assert_blocked(&fixture, edited.id(), "target-changed").await;
+    assert_eq!(block(&fixture, untouched.id()).await, (None, None));
+    let report = &applied.open_proposals[0];
+    assert_eq!(report.action_id, "correct-name");
+    assert_eq!((report.carried, report.blocked), (1, 1));
+    assert_eq!(
+        report.blocked_by_detail,
+        std::collections::BTreeMap::from([("target-changed".to_owned(), 1)])
+    );
+    fixture.finish().await;
+}
