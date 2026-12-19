@@ -915,6 +915,8 @@ rstack dev stop RUN_ID --recover
 ```
 
 Recovery waits for process guards to finish.
+If PostgreSQL refuses to terminate a process, recovery retries the database drop within its 30-second cleanup budget.
+If the process stays connected, check which session still uses the database and retry `--recover` after it ends.
 If a managed container is already gone, recovery lists remaining rehearsal objects under `recovered.notDropped`.
 
 An abrupt machine reboot can stop a process guard before it writes its cleanup receipt.
@@ -923,12 +925,15 @@ Verify ownership and clean up manually in this exact order:
 
 1. Verify which product processes belong to the run using the run's configuration paths, then stop those process groups.
 2. Connect to the original PostgreSQL cluster as administrator and run `DROP DATABASE IF EXISTS "NAME" WITH (FORCE)` for each listed database.
+   If PostgreSQL reports `permission denied to terminate process`, a background worker such as autovacuum may still be connected.
+   Wait for it to finish and retry the drop. Continue only after all listed databases are gone.
 3. Run `DROP ROLE IF EXISTS "NAME"` for each listed role (including any spatial `breg_bbox_*` role).
 4. Delete the run directory (it holds `field-key` if `recovery.field_encryption_key` is listed).
 
 {/* Evidence: crates/registry-rstack-dev/src/lib.rs CLEANUP_BUDGET, lost-supervisor, stopped_process_groups, registry.rstack.error.v1, field_encryption_key, POSTGRES_IDENTITY, run_dir;
     crates/registry-rstack-dev/src/database.rs RECOVERY_IDENTITY_QUERY, require_recovery_identity;
     crates/registry-rstack-dev/src/recovery.rs;
+    crates/registry-rstack-dev/src/database.rs CLEANUP_ATTEMPT_TIMEOUT, drop_database, cleanup_outlasts_a_session_it_may_not_signal;
     crates/registry-rstack/tests/dev_run.rs a_second_start_in_one_project_ends_with_the_stop_and_ask_again_line;
     products/platform/schemas/rstack-dev-error.v1.schema.json. */}
 
