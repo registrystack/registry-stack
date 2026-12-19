@@ -2249,6 +2249,107 @@ async fn earlier_definition_selection_and_batch_read_validate_against_stored_doc
         "350"
     );
 
+    // A batch predicts no cells for an earlier definition, so the cell cap
+    // counts what its items return. A stored release of 1,202 cells answers
+    // eight times in one batch and not nine times.
+    let stored: Vec<u8> = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT document FROM registry_internal.registry_statistical_release_contents
+              WHERE dataset_id = $1 AND period_code = '2025-01' AND release_version = 1",
+            &[&EXACT_DATASET],
+        )
+        .await
+        .expect("stored release reads")
+        .get(0);
+    let mut large: Value = serde_json::from_slice(&stored).expect("stored release parses");
+    let codes = (0..600).map(|n| format!("d{n}")).collect::<Vec<_>>();
+    large["release"]["version"] = json!(2);
+    large["dimensions"][0]["codes"] = json!(codes);
+    large["tables"][0]["cells"] = codes
+        .iter()
+        .flat_map(|code| {
+            [("count", json!(1)), ("total-amount", json!("1"))].map(|(measure, value)| {
+                json!({
+                    "period": "2025-01",
+                    "dimensions": {"district": code},
+                    "measure": measure,
+                    "value": value,
+                    "status": "exact",
+                })
+            })
+        })
+        .collect();
+    let large = registry_platform_canonical_json::canonicalize_json(&large)
+        .expect("large release canonicalizes");
+    let large_digest = format!("sha256:{}", registry_breg::statistics::sha256_hex(&large));
+    fixture
+        .database
+        .admin
+        .execute(
+            "INSERT INTO registry_internal.registry_statistical_release_versions
+                 (dataset_id, period_code, release_version, release_status,
+                  history_head_position, snapshot_reference, computed_at,
+                  package_digest, definition_digest, content_digest, code_lists)
+             SELECT dataset_id, period_code, 2, release_status,
+                    history_head_position, snapshot_reference, computed_at,
+                    package_digest, definition_digest, $2, NULL
+               FROM registry_internal.registry_statistical_release_versions
+              WHERE dataset_id = $1 AND period_code = '2025-01' AND release_version = 1",
+            &[&EXACT_DATASET, &large_digest],
+        )
+        .await
+        .expect("large header inserts");
+    fixture
+        .database
+        .admin
+        .execute(
+            "INSERT INTO registry_internal.registry_statistical_release_contents
+                 (dataset_id, period_code, release_version, document)
+             VALUES ($1, '2025-01', 2, $2)",
+            &[&EXACT_DATASET, &large],
+        )
+        .await
+        .expect("large content inserts");
+    for (items, expected) in [(8, StatusCode::OK), (9, StatusCode::BAD_REQUEST)] {
+        let reads = vec![
+            json!({
+                "dataset": EXACT_DATASET,
+                "operation": "read-release-version",
+                "accessProfile": "reader",
+                "definitionDigest": d1_digest,
+                "period": "2025-01",
+                "version": 2
+            });
+            items
+        ];
+        let response = send(
+            &fixture.app,
+            Method::POST,
+            "/v1/statistics:batch-read",
+            claims("reader-1", "series:read"),
+            &[("content-type", "application/json")],
+            serde_json::to_vec(&json!({ "reads": reads })).unwrap(),
+        )
+        .await;
+        assert_eq!(response.status(), expected, "{items} items");
+        let body = body_json(response).await;
+        if expected == StatusCode::OK {
+            let results = body["results"].as_array().expect("batch results");
+            assert_eq!(results.len(), items);
+            for result in results {
+                assert_eq!(result["status"], 200);
+                assert_eq!(
+                    statistics_tables::table_cells(&result["document"], "district").len(),
+                    1_200
+                );
+            }
+        } else {
+            assert_eq!(body["code"], "query.invalid");
+        }
+    }
+
     // Batch read rejects definitionDigest on read-live and read-exact.
     for op in ["read-live", "read-exact"] {
         let bad_batch = send(
