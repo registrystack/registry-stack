@@ -1350,8 +1350,13 @@ async fn a_submit_leaves_the_async_thread_free_while_its_handler_computes() {
     let request = submit_request(&fixture, &draft, "entry-submit").await;
     let mut app = router(fixture.service());
     let started = tokio::time::Instant::now();
+    let response = app.call(request);
+    tokio::pin!(response);
+    tokio::select! {
+        answered = &mut response => panic!("the Submit answered first: {answered:?}"),
+        () = handler_started("propose-entry") => {}
+    }
     let read = async {
-        handler_started("propose-entry").await;
         let listed = registry_platform_httputil::reqwest_client()
             .get(format!("{}/v1/records/entries", fixture.http.base_url))
             .send()
@@ -1360,7 +1365,7 @@ async fn a_submit_leaves_the_async_thread_free_while_its_handler_computes() {
         assert_eq!(listed.status().as_u16(), 200);
         started.elapsed()
     };
-    let (expired, read_after) = tokio::join!(app.call(request), read);
+    let (expired, read_after) = tokio::join!(response, read);
     assert!(
         read_after < timeout,
         "a Record read answers while a Submit on the same thread still computes: {read_after:?}"
