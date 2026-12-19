@@ -6,6 +6,27 @@ use registry_casework_core::{
 use serde_json::{json, Value};
 
 #[test]
+fn redelivery_accepts_a_reason_code_only_and_keeps_recovery_separate() {
+    use registry_casework_core::CompletionRedeliveryRequest;
+    assert_eq!(json!(CaseworkActsAs::Recovery), "recovery");
+    for code in ["incident", "receiver-recovered", "response-lost"] {
+        let body = json!({"reasonCode":code});
+        let parsed: CompletionRedeliveryRequest = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(parsed.reason_code.as_str(), code);
+        assert_eq!(json!(parsed), body);
+    }
+    for body in [
+        json!({}),
+        json!(["incident"]),
+        json!({"reasonCode":{"incident":null}}),
+        json!({"reasonCode":"private text"}),
+        json!({"reasonCode":"incident","destination":"other"}),
+    ] {
+        assert!(serde_json::from_value::<CompletionRedeliveryRequest>(body).is_err());
+    }
+}
+
+#[test]
 fn operator_contract_is_closed_and_omits_absent_metadata() {
     assert_eq!(json!(CaseworkActsAs::Operator), "operator");
     assert_eq!(OperatorReviewState::Closed.as_str(), "closed");

@@ -101,6 +101,54 @@ pub struct CompletionDelivery {
     pub last_failure_class: Option<CompletionFailureClass>,
     pub completed_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// Only on an eligible detail read. Send this generation as the quoted If-Match value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "i64", range(min = 1)))]
+    pub redelivery_generation: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum CompletionRedeliveryReason {
+    ReceiverRecovered,
+    ResponseLost,
+    Incident,
+}
+
+impl CompletionRedeliveryReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReceiverRecovered => "receiver-recovered",
+            Self::ResponseLost => "response-lost",
+            Self::Incident => "incident",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CompletionRedeliveryRequest {
+    pub reason_code: CompletionRedeliveryReason,
+}
+
+// Derived struct and enum decoders also accept positional arrays and
+// externally tagged objects. This command takes one named string only.
+impl<'de> Deserialize<'de> for CompletionRedeliveryRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, IntoDeserializer};
+        let fields = serde_json::Map::deserialize(deserializer)?;
+        let Some(code) = fields.get("reasonCode").and_then(serde_json::Value::as_str) else {
+            return Err(D::Error::custom("expected a string reasonCode"));
+        };
+        if fields.len() != 1 {
+            return Err(D::Error::custom("expected only reasonCode"));
+        }
+        Ok(Self {
+            reason_code: CompletionRedeliveryReason::deserialize(code.into_deserializer())?,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

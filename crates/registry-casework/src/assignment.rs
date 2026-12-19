@@ -138,7 +138,7 @@ impl PostgresStore {
                     CaseworkActsAs::Supervisor => {
                         can_assign_queue(&transaction, actor, queue).await?
                     }
-                    CaseworkActsAs::Administrator | CaseworkActsAs::Requester | CaseworkActsAs::Operator => false,
+                    CaseworkActsAs::Administrator | CaseworkActsAs::Requester | CaseworkActsAs::Operator | CaseworkActsAs::Recovery => false,
                 };
                 if !authorized {
                     return Err(StoreError::Forbidden(FailedCheck::Operation));
@@ -175,7 +175,7 @@ impl PostgresStore {
                         )
                         .await?
                 }
-                CaseworkActsAs::Operator | CaseworkActsAs::Requester => return Err(StoreError::Forbidden(FailedCheck::Operation)),
+                CaseworkActsAs::Operator | CaseworkActsAs::Recovery | CaseworkActsAs::Requester => return Err(StoreError::Forbidden(FailedCheck::Operation)),
             },
             DirectoryTargetPurpose::AbsenceCover => {
                 let person = person.ok_or(StoreError::Invalid)?;
@@ -947,6 +947,7 @@ fn role_name(role: CaseworkActsAs) -> &'static str {
         CaseworkActsAs::Administrator => "administrator",
         CaseworkActsAs::Requester => "requester",
         CaseworkActsAs::Operator => "operator",
+        CaseworkActsAs::Recovery => "recovery",
     }
 }
 

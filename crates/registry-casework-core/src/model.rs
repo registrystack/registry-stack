@@ -75,6 +75,7 @@ mod directory_member_tests {
 #[serde(rename_all = "kebab-case")]
 pub enum CaseworkActsAs {
     Operator,
+    Recovery,
     Staff,
     Supervisor,
     Administrator,

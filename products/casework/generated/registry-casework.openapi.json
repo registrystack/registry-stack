@@ -253,6 +253,7 @@
       "CaseworkActsAs": {
         "enum": [
           "operator",
+          "recovery",
           "staff",
           "supervisor",
           "administrator",
@@ -436,6 +437,12 @@
               }
             ]
           },
+          "redeliveryGeneration": {
+            "description": "Only on an eligible detail read. Send this generation as the quoted If-Match value.",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
           "requestId": {
             "format": "uuid",
             "type": "string"
@@ -505,6 +512,18 @@
           "other"
         ],
         "type": "string"
+      },
+      "CompletionRedeliveryRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "reasonCode": {
+            "$ref": "#/components/schemas/InputCompletionRedeliveryReason"
+          }
+        },
+        "required": [
+          "reasonCode"
+        ],
+        "type": "object"
       },
       "ContentDigest": {
         "maxLength": 71,
@@ -1089,6 +1108,14 @@
           "pageDeadlineMilliseconds"
         ],
         "type": "object"
+      },
+      "InputCompletionRedeliveryReason": {
+        "enum": [
+          "receiver-recovered",
+          "response-lost",
+          "incident"
+        ],
+        "type": "string"
       },
       "InputContentDigest": {
         "maxLength": 71,
@@ -14020,6 +14047,336 @@
           }
         ],
         "summary": "Get completion delivery"
+      }
+    },
+    "/v1/operator/completion-deliveries/{eventId}/redeliver": {
+      "post": {
+        "description": "Use a separate human recovery profile and the quoted redeliveryGeneration from the exact delivery read. A 204 confirms that Casework accepted the request to queue the original wake. It does not confirm delivery or producer action. Recovery repeats the exact request and caller-supplied idempotency key. Clients do not retry mutations implicitly.",
+        "operationId": "redeliverCompletion",
+        "parameters": [
+          {
+            "description": "",
+            "in": "header",
+            "name": "traceparent",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional governed access profile selector. When omitted, Casework selects the sole admitting profile for this route, or the route's default profile when several admit.",
+            "in": "query",
+            "name": "accessProfile",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:-]+$",
+              "type": "string",
+              "x-maximum-utf8-bytes": 128
+            }
+          },
+          {
+            "description": "",
+            "in": "path",
+            "name": "eventId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Quoted current revision.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "pattern": "^\"[1-9][0-9]*\"$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Retain this exact key and request bytes for explicit recovery.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[!-~]+$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompletionRedeliveryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Success",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemAccessProfileAmbiguous"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemCallContextInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestInvalid"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceProfileNotApplicable"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, request.invalid, source-profile.not-applicable",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemAuthenticationRefused"
+                }
+              }
+            },
+            "description": "Problem: authentication.refused",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "const": "Bearer"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemActingForUnsupported"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemProfileNotAuthorized"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemProfileNotHuman"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Problem: acting-for.unsupported, profile.not-authorized, profile.not-human",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestNotFound"
+                }
+              }
+            },
+            "description": "Problem: request.not-found",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
+                }
+              }
+            },
+            "description": "Problem: idempotency.key-reused",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "410": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemIdempotencyExpired"
+                }
+              }
+            },
+            "description": "Problem: idempotency.expired",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "412": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemPreconditionFailed"
+                }
+              }
+            },
+            "description": "Problem: precondition.failed",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestBodyTooLarge"
+                }
+              }
+            },
+            "description": "Problem: request.body-too-large",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "415": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestUnsupportedMediaType"
+                }
+              }
+            },
+            "description": "Problem: request.unsupported-media-type",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRequestUnprocessable"
+                }
+              }
+            },
+            "description": "Problem: request.unprocessable",
+            "headers": {
+              "Registry-Casework-Validation-Path": {
+                "description": "Bounded value-free JSON path of the member the request type refused; present together with the validation reason.",
+                "schema": {
+                  "maxLength": 256,
+                  "type": "string"
+                }
+              },
+              "Registry-Casework-Validation-Reason": {
+                "description": "Closed value-free validation category, always schema-mismatch for a request shape refusal; present together with the validation path.",
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewValidationReason"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "428": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemPreconditionRequired"
+                }
+              }
+            },
+            "description": "Problem: precondition.required",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemRuntimeFailure"
+                }
+              }
+            },
+            "description": "Problem: runtime.failure",
+            "headers": {
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                }
+              }
+            },
+            "description": "Problem: service.unavailable",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "traceparent": {
+                "$ref": "#/components/headers/TraceparentHeader"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Redeliver completion"
       }
     },
     "/v1/operator/review-requests": {

@@ -138,6 +138,52 @@ async fn operator_reads_preserve_filters_and_leave_pagination_to_the_caller() {
 }
 
 #[tokio::test]
+async fn redelivery_generation_is_only_available_on_exact_dead_letter_details() {
+    let token = BearerToken::new("fixture").unwrap();
+    let auth = || CaseworkAuth::new(&token, "recovery");
+    for (state, generation, valid) in [
+        ("dead-lettered", json!(7), true),
+        ("dead-lettered", json!(0), false),
+        ("dead-lettered", json!(-1), false),
+        ("dead-lettered", Value::Null, false),
+        ("delivered", json!(7), false),
+    ] {
+        let server = MockServer::start().await;
+        let mut detail = delivery();
+        detail["state"] = json!(state);
+        detail["redeliveryGeneration"] = generation;
+        respond(
+            &server,
+            &format!("completion-deliveries/{EVENT}"),
+            detail.clone(),
+        )
+        .await;
+        let result = client(&server).completion_delivery(auth(), EVENT).await;
+        if valid {
+            assert_eq!(result.unwrap().value.redelivery_generation, Some(7));
+            respond(&server, "completion-deliveries", json!({"items": [detail]})).await;
+            assert!(matches!(
+                client(&server)
+                    .completion_deliveries(auth(), &Default::default())
+                    .await,
+                Err(CaseworkClientError::Protocol {
+                    failure: CaseworkProtocolFailure::Body,
+                    ..
+                })
+            ));
+        } else {
+            assert!(matches!(
+                result,
+                Err(CaseworkClientError::Protocol {
+                    failure: CaseworkProtocolFailure::Body,
+                    ..
+                })
+            ));
+        }
+    }
+}
+
+#[tokio::test]
 async fn operator_reads_reject_source_credentials_and_invalid_pages_before_io() {
     let server = MockServer::start().await;
     let client = client(&server);

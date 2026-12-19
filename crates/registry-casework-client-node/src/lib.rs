@@ -11,13 +11,13 @@ use napi_derive::napi;
 use registry_casework_client::{
     AbsenceInput, AbsencesQuery, AssignmentRequest, BootstrapDirectoryRequest, CaseworkAuth,
     CaseworkClient as CoreClient, CaseworkClientConfig as CoreConfig, CaseworkClientError,
-    CaseworkProblemCode, CompletionDeliveryQuery, DelegateRequest, DirectoryTargetsQuery,
-    HolidaySetRevisionInput, OperatorReviewRequestQuery, OwnReviewDecisionQuery,
-    ReviewCancelRequest, ReviewCaseloadApplyRequest, ReviewCaseloadMoveRequest,
-    ReviewClockRecomputeApplyRequest, ReviewClockRecomputeRequest, ReviewCreateRequest,
-    ReviewNoteRequest, ReviewPageQuery, ReviewRequestAccepted, ReviewResultResponse,
-    ReviewStaffingQuery, ReviewTaskAskRequest, ReviewTaskDecisionRequest, ReviewTaskDraftInput,
-    SubmissionDigest, SupervisoryReviewTaskQuery,
+    CaseworkProblemCode, CompletionDeliveryQuery, CompletionRedeliveryRequest, DelegateRequest,
+    DirectoryTargetsQuery, HolidaySetRevisionInput, OperatorReviewRequestQuery,
+    OwnReviewDecisionQuery, ReviewCancelRequest, ReviewCaseloadApplyRequest,
+    ReviewCaseloadMoveRequest, ReviewClockRecomputeApplyRequest, ReviewClockRecomputeRequest,
+    ReviewCreateRequest, ReviewNoteRequest, ReviewPageQuery, ReviewRequestAccepted,
+    ReviewResultResponse, ReviewStaffingQuery, ReviewTaskAskRequest, ReviewTaskDecisionRequest,
+    ReviewTaskDraftInput, SubmissionDigest, SupervisoryReviewTaskQuery,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -50,6 +50,7 @@ pub struct CaseworkClientConfig {
     pub trusted_root_certificates: Option<String>,
     /// How many times a keyed mutation whose outcome is unknown is resent under
     /// the same idempotency key: 0 to 2, default 2, and 0 disables the resend.
+    /// Completion redelivery always sends once.
     pub maximum_mutation_retries: Option<f64>,
 }
 
@@ -297,6 +298,28 @@ impl CaseworkClient {
         let event_id = uuid(&event_id)?;
         let auth = CaseworkAuth::with_optional_profile(&token, profile.as_deref());
         outcome(self.inner.completion_delivery(auth, event_id).await)
+    }
+
+    #[napi]
+    pub async fn redeliver_completion(
+        &self,
+        token: String,
+        profile: Option<String>,
+        event_id: String,
+        generation: Value,
+        idempotency_key: String,
+        request: Value,
+    ) -> Result<CaseworkOutcome> {
+        let token = bearer(token)?;
+        let event_id = uuid(&event_id)?;
+        let generation: i64 = input(generation)?;
+        let request: CompletionRedeliveryRequest = input(request)?;
+        let auth = CaseworkAuth::with_optional_profile(&token, profile.as_deref());
+        outcome(
+            self.inner
+                .redeliver_completion(auth, event_id, generation, &idempotency_key, &request)
+                .await,
+        )
     }
 
     #[napi]

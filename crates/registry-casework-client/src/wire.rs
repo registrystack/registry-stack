@@ -517,6 +517,10 @@ response_wire!(OperatorReviewRequestPageWire => registry_casework_core::Operator
     next_cursor: Option<uuid::Uuid>,
 });
 
+fn present_generation<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
+    i64::deserialize(deserializer).map(Some)
+}
+
 response_wire!(CompletionDeliveryWire => registry_casework_core::CompletionDelivery {
     event_id: uuid::Uuid,
     request_id: uuid::Uuid,
@@ -525,6 +529,8 @@ response_wire!(CompletionDeliveryWire => registry_casework_core::CompletionDeliv
     attempts: u16,
     #[serde(default, deserialize_with = "deserialize_optional_string_enum", skip_serializing_if = "Option::is_none")]
     last_failure_class: Option<registry_casework_core::CompletionFailureClass>,
+    #[serde(default, deserialize_with = "present_generation", skip_serializing_if = "Option::is_none")]
+    redelivery_generation: Option<i64>,
     completed_at: chrono::DateTime<chrono::Utc>,
     updated_at: chrono::DateTime<chrono::Utc>,
 });

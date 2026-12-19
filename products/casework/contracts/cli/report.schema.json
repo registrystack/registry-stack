@@ -372,6 +372,7 @@
     "CaseworkActsAs": {
       "enum": [
         "operator",
+        "recovery",
         "staff",
         "supervisor",
         "administrator",

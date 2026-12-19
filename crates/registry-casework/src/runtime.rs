@@ -762,20 +762,17 @@ pub async fn serve_from_path(
             )
         })
         .transpose()?;
+    let targets = review_completion_targets(&config.destinations.hooks, &secrets, peer_policy)
+        .map_err(|errors| {
+            errors
+                .into_iter()
+                .next()
+                .expect("completion target refusal")
+        })?;
     let service = CaseworkService::new(store.clone(), project.clone(), providers)?
-        .with_task_authority(task_authority);
-    let completion_worker = review_completion_worker(
-        store.clone(),
-        review_completion_targets(&config.destinations.hooks, &secrets, peer_policy).map_err(
-            |errors| {
-                errors
-                    .into_iter()
-                    .next()
-                    .expect("completion target refusal")
-            },
-        )?,
-    )
-    .await?;
+        .with_task_authority(task_authority)
+        .with_completion_destinations(targets.keys().cloned());
+    let completion_worker = review_completion_worker(store.clone(), targets).await?;
 
     let (worker_stopped, worker_stops) = mpsc::channel(WORKER_STOP_CAPACITY);
     let mut workers = Vec::new();

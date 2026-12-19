@@ -12,13 +12,13 @@ use casework_client_sdk::{
     AbsenceInput, AbsencesQuery, AssignmentRequest, BearerToken, BootstrapDirectoryRequest,
     CaseworkAuth, CaseworkClient as RustClient, CaseworkClientConfig,
     CaseworkClientError as RustClientError, CaseworkComplete, CaseworkProblemCode,
-    CaseworkProtocolFailure, CompletionDeliveryQuery, DelegateRequest, DirectoryTargetsQuery,
-    DirectoryTeamUpdateRequest, HolidaySetRevisionInput, OperatorReviewRequestQuery,
-    OwnReviewDecisionQuery, ReviewCancelRequest, ReviewCaseloadApplyRequest,
-    ReviewCaseloadMoveRequest, ReviewClockRecomputeApplyRequest, ReviewClockRecomputeRequest,
-    ReviewCreateRequest, ReviewNoteRequest, ReviewPageQuery, ReviewRequestAccepted,
-    ReviewResultResponse, ReviewStaffingQuery, ReviewTaskAskRequest, ReviewTaskDecisionRequest,
-    ReviewTaskDraftInput, SubmissionDigest, SupervisoryReviewTaskQuery,
+    CaseworkProtocolFailure, CompletionDeliveryQuery, CompletionRedeliveryRequest, DelegateRequest,
+    DirectoryTargetsQuery, DirectoryTeamUpdateRequest, HolidaySetRevisionInput,
+    OperatorReviewRequestQuery, OwnReviewDecisionQuery, ReviewCancelRequest,
+    ReviewCaseloadApplyRequest, ReviewCaseloadMoveRequest, ReviewClockRecomputeApplyRequest,
+    ReviewClockRecomputeRequest, ReviewCreateRequest, ReviewNoteRequest, ReviewPageQuery,
+    ReviewRequestAccepted, ReviewResultResponse, ReviewStaffingQuery, ReviewTaskAskRequest,
+    ReviewTaskDecisionRequest, ReviewTaskDraftInput, SubmissionDigest, SupervisoryReviewTaskQuery,
 };
 use pyo3::{
     exceptions::{PyException, PyRuntimeError},
@@ -767,6 +767,35 @@ impl CaseworkClient {
                     self.inner
                         .completion_delivery(auth(&token, profile, None, None), event_id),
                 )
+            }),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn redeliver_completion<'py>(
+        &self,
+        py: Python<'py>,
+        token: &str,
+        profile: Option<&str>,
+        event_id: &str,
+        generation: &Bound<'_, PyAny>,
+        idempotency_key: &str,
+        request: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let token = bearer(py, token)?;
+        let event_id = uuid(py, event_id)?;
+        let generation: i64 = input(py, generation)?;
+        let request: CompletionRedeliveryRequest = input(py, request)?;
+        complete(
+            py,
+            py.detach(|| {
+                self.runtime.block_on(self.inner.redeliver_completion(
+                    auth(&token, profile, None, None),
+                    event_id,
+                    generation,
+                    idempotency_key,
+                    &request,
+                ))
             }),
         )
     }

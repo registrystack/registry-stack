@@ -156,6 +156,13 @@ void client.operatorReviewRequests(token, 'operator', { state: 'reviewing', minA
 void client.operatorReviewRequest(token, 'operator', id)
 void client.completionDeliveries(token, 'operator', { requestId: id, state: 'dead-lettered', cursor: id })
 void client.completionDelivery(token, 'operator', id)
+void client.completionDelivery(token, 'recovery', id).then(({ value }) => {
+  if (value.redeliveryGeneration !== undefined) {
+    void client.redeliverCompletion(token, 'recovery', id, value.redeliveryGeneration, 'wake', { reasonCode: 'incident' })
+  }
+})
+// @ts-expect-error the redelivery reason is a closed code
+void client.redeliverCompletion(token, 'recovery', id, 7, 'wake', { reasonCode: 'free-text' })
 // @ts-expect-error delivery states cannot select review requests
 void client.operatorReviewRequests(token, 'operator', { state: 'pending' })
 // @ts-expect-error operator reads take no source profile

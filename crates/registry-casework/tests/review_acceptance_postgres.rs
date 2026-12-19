@@ -65,6 +65,7 @@ fn actor(subject: &str, role: CaseworkActsAs) -> ActorContext {
             CaseworkActsAs::Administrator => "administrator",
             CaseworkActsAs::Requester => "producer",
             CaseworkActsAs::Operator => "operator",
+            CaseworkActsAs::Recovery => "recovery",
         }
         .into(),
         role,

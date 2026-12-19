@@ -73,7 +73,7 @@ class _Scripted(BaseHTTPRequestHandler):
         status, content_type, document = (
             self.answers.pop(0) if self.answers else (418, "application/json", {})
         )
-        payload = json.dumps(document).encode("utf-8")
+        payload = b"" if status == 204 else json.dumps(document).encode("utf-8")
         self.send_response(status)
         self.send_header("content-type", content_type)
         self.send_header("traceparent", TRACEPARENT)
@@ -103,6 +103,40 @@ class MutationRetryTests(unittest.TestCase):
     def script(self, *answers: tuple[int, str, object]) -> None:
         _Scripted.answers[:] = list(answers)
         _Scripted.observations.clear()
+
+    def test_redelivery_is_explicit_and_uses_the_displayed_generation(self) -> None:
+        self.script(UNAVAILABLE, (204, "application/json", None))
+        client = CaseworkClient(self.base_url)
+        event = "00000000-0000-4000-8000-000000000002"
+        body = {"reasonCode": "incident"}
+
+        def send(generation, request):
+            return client.redeliver_completion("fixture", "recovery", event, generation, "wake", request)
+
+        for generation in (0, -1, True, 1.5, 2**63):
+            with self.assertRaises(CaseworkClientError) as raised:
+                send(generation, body)
+            self.assertEqual(raised.exception.kind, "invalid-request")
+        for request in (
+            {"reasonCode": "free-text"}, {**body, "url": "unexpected"},
+            ["incident"], {"reasonCode": {"incident": None}},
+        ):
+            with self.assertRaises(CaseworkClientError) as raised:
+                send(7, request)
+            self.assertEqual(raised.exception.kind, "invalid-request")
+        self.assertEqual(_Scripted.observations, [])
+        with self.assertRaises(CaseworkClientError) as raised:
+            send(7, body)
+        self.assertEqual(raised.exception.status, 503)
+        self.assertTrue(raised.exception.outcome_unknown)
+        self.assertEqual(len(_Scripted.observations), 1)
+        self.assertIsNone(send(7, body)["value"])
+        first, second = _Scripted.observations
+        self.assertEqual(first, second)
+        self.assertEqual(first["path"], f"/tenant/v1/operator/completion-deliveries/{event}/redeliver?accessProfile=recovery")
+        self.assertEqual(first["idempotency_key"], "wake")
+        self.assertEqual(first["if_match"], '"7"')
+        self.assertEqual(json.loads(first["body"]), body)
 
     def test_a_503_is_resent_once_under_the_same_key_and_succeeds(self) -> None:
         self.script(UNAVAILABLE, CREATED)

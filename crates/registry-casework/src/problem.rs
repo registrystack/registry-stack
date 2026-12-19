@@ -393,6 +393,23 @@ pub const FRAMEWORK_PROBLEMS: &[ProblemCode] = &[
     ProblemCode::RequestUnsupportedMediaType,
     ProblemCode::RequestBodyTooLarge,
 ];
+const REDELIVERY: &[ProblemCode] = &[
+    ProblemCode::AccessProfileAmbiguous,
+    ProblemCode::ActingForUnsupported,
+    ProblemCode::AuthenticationRefused,
+    ProblemCode::CallContextInvalid,
+    ProblemCode::ProfileNotAuthorized,
+    ProblemCode::ProfileNotHuman,
+    ProblemCode::RequestInvalid,
+    ProblemCode::RequestNotFound,
+    ProblemCode::PreconditionRequired,
+    ProblemCode::PreconditionFailed,
+    ProblemCode::IdempotencyExpired,
+    ProblemCode::IdempotencyKeyReused,
+    ProblemCode::SourceProfileNotApplicable,
+    ProblemCode::ServiceUnavailable,
+    ProblemCode::RuntimeFailure,
+];
 const OPERATOR_READ: &[ProblemCode] = &[
     ProblemCode::AccessProfileAmbiguous,
     ProblemCode::ActingForUnsupported,
@@ -697,6 +714,15 @@ pub const OPERATION_CONTRACTS: &[OperationContract] = &[
         extracts_query: false,
         accepts_json: false,
         problems: OPERATOR_READ,
+    },
+    OperationContract {
+        method: "POST",
+        path: "/v1/operator/completion-deliveries/{event_id}/redeliver",
+        success_statuses: &[204],
+        extracts_path: true,
+        extracts_query: false,
+        accepts_json: true,
+        problems: REDELIVERY,
     },
     OperationContract {
         method: "GET",
