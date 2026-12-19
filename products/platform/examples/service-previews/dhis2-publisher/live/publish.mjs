@@ -67,6 +67,18 @@ test('machine delivery to an empty DHIS2 with separate publisher and clerk accou
       if (real && fault === 'edit') await edit('202605', ids.element, ids.south, ids.male, '71943')
       const answer = await send
       const bytes = await answer.text()
+      if (real && url.searchParams.get('importStrategy') === 'DELETE') {
+        const message = JSON.parse(bytes)
+        assert.equal((message.response ?? message).importCount.deleted, posts.at(-1).count)
+      }
+      if (real && fault === 'partial') {
+        const message = JSON.parse(bytes)
+        const summary = message.response ?? message
+        assert.ok(summary.conflicts.some(conflict => conflict.errorCode === 'E7613'))
+        assert.equal(summary.importCount.imported, 3)
+        assert.equal(summary.importCount.ignored, 3)
+        t.diagnostic('Partial import returned HTTP ' + answer.status)
+      }
       if (real && fault === 'crash') {
         fault = 'offline'
         return response.destroy()
@@ -138,6 +150,7 @@ test('machine delivery to an empty DHIS2 with separate publisher and clerk accou
   const corrected = await read('202603')
   assert.ok(cell(corrected, ids.north, ids.female)?.value === '20')
   assert.ok(cell(corrected, ids.south, ids.male)?.deleted)
+  assert.ok(cell(corrected, ids.south, ids.male)?.value === null)
   assert.deepEqual(posts.at(-1), { real: true, count: 1, strategy: 'DELETE' })
   breg.withdraw('2026-03', 2)
   await run(200, 'withdrawn')

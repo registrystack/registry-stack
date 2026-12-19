@@ -3,7 +3,7 @@
 import type { FunctionContext } from '../../generated/server.js'
 import { approvedOrigin, checkMapping, contentDigest, desiredValues, object, PublishRefusal, statisticsFormat,
   type Mapping, type StatisticsDocument } from './mapping.ts'
-import { connect, Delivery, leaseSeconds, type Dependencies } from './delivery.ts'
+import { connect, Delivery, leaseSeconds, readReceipt, receiptPrefix, type Dependencies } from './delivery.ts'
 
 type Context = FunctionContext<'publish-dhis2'>
 type Approval = {
@@ -75,7 +75,10 @@ export async function publishExact(request: Request, ctx: Context, dependencies:
     if (origin !== mapping.recipient.origin) return refuse('destination-not-approved')
     const { period, batch, evaluatedAt, action, ...policy } = approval
     const expiresAt = Date.parse(approval.retainUntil)
-    const binding = await contentDigest({ mapping, policy, period })
+    // The pinned server version is checked on connection. A patch upgrade
+    // does not change the recipient or the owner's authority to remove data.
+    const { version: _version, ...recipient } = mapping.recipient
+    const binding = await contentDigest({ mapping: { ...mapping, recipient }, policy, period })
     const key = 'exact|' + period
     const saved = await runs.get(key)
     const prior = saved?.value as Batch | undefined
@@ -92,14 +95,19 @@ export async function publishExact(request: Request, ctx: Context, dependencies:
       const written = await runs.put(key, value, options)
       if (!written) throw new PublishRefusal('receipt-conflict', 'Could not save the batch.')
     }
+    const { receipt, version } = await readReceipt(ctx.store.receipts, receiptPrefix(mapping, true), period)
+    // Every send is preceded by a receipt. A refused dry run can leave
+    // only the batch binding, with nothing at the destination to remove.
+    if (revoke && !receipt) {
+      await save({ batch, state: 'revoked' })
+      return complete()
+    }
     // Stop all deliveries as soon as the owner orders removal, even when
     // the destination is unavailable. A retry can only finish the removal.
     if (revoke && prior) await save({ ...prior, state: 'revoking' })
     const { client, user } = await connect(ctx, mapping, dependencies.fetch, origin, ctx.secrets['exact-token'] ?? '')
     const run = new Delivery(ctx, mapping, client, user, expiresAt)
-    const { receipt, version } = await run.receipt(period)
-    if (revoke) {
-      if (!receipt) return refuse('ownership-uncertain')
+    if (revoke && receipt) {
       await run.guarded(period, batch, () => run.withdraw(period, receipt, version, batch))
       if (run.needsOwner) return refuse(run.outcomes[0].code ?? 'ownership-uncertain')
       await save({ batch, state: 'revoked' })

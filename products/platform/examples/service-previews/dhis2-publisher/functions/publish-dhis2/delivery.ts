@@ -50,6 +50,16 @@ function ownedValues(receipt: Receipt | null): Record<string, string>[] {
   return [receipt.values, receipt.pending?.values ?? {}, receipt.pending?.carried ?? {}]
 }
 
+// Receipts are keyed by source, destination, mapping revision and period.
+export function receiptPrefix({ source, recipient, revision }: Mapping, exact = false): string {
+  return (exact ? 'exact|' : '') + [source.dataset, recipient.origin, recipient.dataSet, revision, ''].join('|')
+}
+
+export async function readReceipt(store: Store, prefix: string, period: string) {
+  const entry = await store.get(prefix + period)
+  return { receipt: (entry?.value as Receipt | undefined) ?? null, version: entry?.version ?? null }
+}
+
 export class Delivery {
   readonly outcomes: PeriodOutcome[] = []
   // Periods this run already acted on or reported, so the scan does not repeat a recheck.
@@ -61,7 +71,7 @@ export class Delivery {
   readonly #client: Dhis2Client
   readonly #user: string
   protected readonly receipts: Store
-  readonly #prefix: string
+  protected readonly prefix: string
   readonly #expiresAt?: number
 
   constructor(ctx: Context, mapping: Mapping, client: Dhis2Client, user: string, expiresAt?: number) {
@@ -71,13 +81,7 @@ export class Delivery {
     this.#client = client
     this.#user = user
     this.receipts = ctx.store.receipts
-    const { source, recipient, revision } = mapping
-    // Receipts are keyed by source, destination, mapping revision and period.
-    this.#prefix = (expiresAt ? 'exact|' : '') + [source.dataset, recipient.origin, recipient.dataSet, revision, ''].join('|')
-  }
-
-  get prefix(): string {
-    return this.#prefix
+    this.prefix = receiptPrefix(mapping, expiresAt !== undefined)
   }
 
   record(period: string, version: number, outcome: string, attention?: Attention) {
@@ -91,16 +95,11 @@ export class Delivery {
     else this.ctx.log.info(line)
   }
 
-  async receipt(period: string): Promise<{ receipt: Receipt | null; version: string | null }> {
-    const entry = await this.receipts.get(this.#prefix + period)
-    return { receipt: (entry?.value as Receipt | undefined) ?? null, version: entry?.version ?? null }
-  }
-
   async #write(period: string, receipt: Receipt, version: string | null): Promise<string> {
     if (utf8.encode(JSON.stringify(receipt)).length > storeEntryBytes) throw new Attention('receipt-too-large')
     const ttl = this.#expiresAt === undefined ? undefined : Math.floor((this.#expiresAt - Date.now()) / 1000)
     if (ttl !== undefined && ttl < 1) throw new Attention('retention-expired')
-    const written = await this.receipts.put(this.#prefix + period, receipt, {
+    const written = await this.receipts.put(this.prefix + period, receipt, {
       ...(version === null ? { ifAbsent: true } : { ifVersion: version }), ...(ttl && { ttl }),
     })
     // Only one run holds the lease, so a lost condition means the store changed under it.

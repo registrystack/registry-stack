@@ -14,7 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { memoryStore } from '@registrystack/client/functions/testing'
 import { configure } from '../../configure.mjs'
 import { parse } from 'yaml'
-import { latestFinal, releaseDocument, releaseHeader, releasePage } from './doubles.mjs'
+import { definitionDigest, latestFinal, releaseDocument, releaseHeader, releasePage } from './doubles.mjs'
 
 const example = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
 const clientPackage = dirname(dirname(fileURLToPath(import.meta.resolve('@registrystack/client/core'))))
@@ -45,6 +45,7 @@ function statisticsContract(exact) {
     release: { type: 'object' }, disclosure: { type: 'object' }, exact: { type: 'object' },
   } }
   const accessProfile = { in: 'query', name: 'accessProfile', required: false, schema: { type: 'string', maxLength: 128 } }
+  const definition = { in: 'query', name: 'definitionDigest', required: false, schema: sha }
   const operation = (name, parameters, responses) => ({ get: {
     operationId: 'statistics.births.' + name, parameters: [accessProfile, ...parameters], responses,
     'x-registry-statisticalDataset': 'births', 'x-registry-statisticalOperation': name,
@@ -56,6 +57,7 @@ function statisticsContract(exact) {
         ({ in: 'query', name, required: true, schema: { type: 'string' } })),
       { 200: { description: 'Exact counts', content: { 'application/json': { schema: document } } }, ...refusals }) }),
       '/v1/statistics/births/releases': operation('list-releases', [
+        definition,
         { in: 'query', name: 'limit', required: false, schema: { type: 'integer', minimum: 1, maximum: 100, default: 50 } },
         { in: 'query', name: 'cursor', required: false, schema: { type: 'string' } },
       ], { 200: { description: 'Release headers', content: { 'application/json': { schema: {
@@ -65,10 +67,12 @@ function statisticsContract(exact) {
             properties: { hasMore: { type: 'boolean' }, nextCursor: { type: ['string', 'null'] } } },
         } } } } }, ...refusals }),
       '/v1/statistics/births/releases/{period}': operation('read-latest-release', [
+        definition,
         { in: 'path', name: 'period', required: true, schema: { type: 'string', maxLength: 10 } },
         { in: 'query', name: 'status', required: false, schema: { type: 'string', enum: ['final'] } },
       ], { 200: { description: 'Latest released version', content: { 'application/json': { schema: document } } }, ...refusals }),
       '/v1/statistics/births/releases/{period}/versions/{version}': operation('read-release-version', [
+        definition,
         { in: 'path', name: 'period', required: true, schema: { type: 'string', maxLength: 10 } },
         { in: 'path', name: 'version', required: true, schema: { type: 'integer', format: 'int64', minimum: 1 } },
       ], { 200: { description: 'Released version', content: { 'application/json': { schema: document } } }, ...refusals }),
@@ -168,6 +172,7 @@ export async function listen(handler) {
 // BReg's statistics routes for births: each read is admitted only under the
 // profile that holds read-releases and the publisher role's credential.
 export async function statisticsBreg() {
+  let activeDefinition = definitionDigest
   const releases = new Map()
   const calls = []
   const base = '/v1/statistics/births'
@@ -180,12 +185,14 @@ export async function statisticsBreg() {
       problem(403, 'profile.not-authorized')
       return
     }
+    const selected = (url.searchParams.get('definitionDigest') ?? activeDefinition) === definitionDigest
     if (url.pathname === base + '/releases') {
-      const page = releasePage(releases, Number(url.searchParams.get('limit') ?? 50), url.searchParams.get('cursor'))
+      const page = releasePage(selected ? releases : new Map(), Number(url.searchParams.get('limit') ?? 50), url.searchParams.get('cursor'))
       response.writeHead(200, { 'content-type': 'application/json' })
         .end(JSON.stringify({ items: page.items, pageInfo: { hasMore: page.nextCursor !== null, nextCursor: page.nextCursor } }))
       return
     }
+    if (!selected) return problem(404, 'resource.not-found')
     const latest = /^\/v1\/statistics\/births\/releases\/([0-9-]+)$/u.exec(url.pathname)
     if (latest) {
       const entry = url.searchParams.get('status') === 'final' ? latestFinal(releases, latest[1]) : undefined
@@ -201,6 +208,7 @@ export async function statisticsBreg() {
   })
   return {
     ...server, calls,
+    changeDefinition() { activeDefinition = 'sha256:' + 'f'.repeat(64) },
     publish(period, version, options) {
       releases.set(period + '/' + version, { header: releaseHeader(period, version, options), document: releaseDocument(period, version, options) })
     },

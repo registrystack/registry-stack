@@ -124,6 +124,43 @@ function failNextDelete(dhis2) {
 const stored = (dhis2, period) => [...dhis2.values].filter(([k, value]) => k.includes('|' + period + '|') && !value.deleted).length
 const prefix = ['births', origin, ids.dataSet, 'births-to-dhis2-1', ''].join('|')
 
+test('a pending suppression finishes even when the cron cursor has passed the newer final', async () => {
+  const { breg, dhis2, store, run } = deployment()
+  const cell = key('2026-03', 'north', 'female')
+  breg.release.publish('2026-03', 1)
+  await run()
+  breg.release.publish('2026-03', 2, { cells: { 'north,female': 'suppressed' } })
+  failNextDelete(dhis2)
+  assert.equal((await run()).status, 422)
+  assert.equal(dhis2.current(cell), '10')
+  breg.release.publish('2026-03', 3, { cells: { 'north,female': 'suppressed', 'north,male': 15 } })
+  breg.release.publish('2026-02', 1)
+  const { nextCursor } = await breg.client.statistics_births_list_releasesPage({ query: { limit: 3 } })
+  assert.ok(nextCursor)
+  await store.put('runs', 'progress', JSON.stringify({ cursor: nextCursor }), {})
+  assert.deepEqual(outcomes((await run()).body), [['2026-03', 2, 'corrected'], ['2026-02', 1, 'delivered']])
+  assert.equal(dhis2.current(cell), undefined)
+  assert.deepEqual(outcomes((await run()).body), [['2026-03', 3, 'corrected']])
+})
+
+test('a pending withdrawal beats an older final in both the receipt recheck and the header scan', async () => {
+  for (const skipRecheck of [false, true]) {
+    const { breg, dhis2, store, run } = deployment()
+    breg.release.publish('2026-03', 1)
+    breg.release.publish('2026-03', 2, { cells: { 'north,female': 15 } })
+    const restore = loseNextOutcome(dhis2)
+    await assert.rejects(run(), { code: 'function.publish-unavailable' })
+    restore()
+    assert.equal(stored(dhis2, '202603'), 6)
+    breg.release.withdraw('2026-03', 2)
+    if (skipRecheck) await store.put('runs', 'recheck', JSON.stringify({ after: prefix + '2026-03' }), {})
+    assert.deepEqual(outcomes((await run()).body), [['2026-03', 2, 'withdrawn']])
+    assert.equal(stored(dhis2, '202603'), 0)
+    assert.deepEqual(outcomes((await run()).body), [['2026-03', 1, 'older-than-delivered']])
+    assert.deepEqual(imports(dhis2).slice(2), [['DELETE', 'true', 6], ['DELETE', 'false', 6]])
+  }
+})
+
 test('a withdrawal over an unconfirmed delivery still removes the values that delivery stored', async () => {
   const { breg, dhis2, run } = deployment()
   breg.release.publish('2026-03', 1)
@@ -582,7 +619,7 @@ test('a pending older send cannot delay or overwrite the newest correction', asy
   await assert.rejects(run(), { code: 'function.publish-unavailable' })
   restore()
   breg.release.publish('2026-03', 2, { cells: { 'north,female': 30 } })
-  assert.deepEqual(outcomes((await run()).body), [['2026-03', 2, 'delivered']])
+  assert.deepEqual(outcomes((await run()).body), [['2026-03', 1, 'confirmed'], ['2026-03', 2, 'corrected']])
   assert.equal(dhis2.current(key('2026-03', 'north', 'female')), '30')
 })
 
