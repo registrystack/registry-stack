@@ -86,11 +86,18 @@
   `render_audit_write_failures_total`. Clients that read the old field, and
   dashboards or alerts on the old metric, need the new names. MCP and the
   TypeScript client read the new field.
-- Migration: add `audit.hashKeyRef` and `audit.path` (or
-  `audit.destination: stdout`) to each runtime file. A `retentionDays` value
-  now sets how long a rotated audit file is kept. Remove the `database` block
-  from a read-only facade if you want it to run without PostgreSQL. The
-  runtime role needs no journal grant. New databases no longer get the
+- BREAKING: Replace `audit: {retentionDays: 90}` in each runtime file, including
+  payment-only deployments. For standard output, use
+  `audit: {destination: stdout, hashKeyRef: secret:file/adapter-audit-key}`.
+  Omit `path`, `rotateBytes` and `retentionDays`. For `file`, supply the
+  key reference and an absolute `path`. Retention then applies to rotated
+  files. `audit.hashKeyCustody` defaults to `operator-provisioned`.
+  Reserve `development-generated` for development.
+  Check a facade with `adapterctl check PROJECT --runtime-config FILE`,
+  adding `--payments-config` with the payment file when applicable.
+  Remove the `database` block from a read-only facade if you want it to
+  run without PostgreSQL. The runtime role needs no journal grant.
+  New databases no longer get the
   `adapter_journal_events` and `adapter_schema_migrations` tables. In an
   existing database the Adapter leaves them untouched: export
   `adapter_journal_events` if you must keep its history, then drop both

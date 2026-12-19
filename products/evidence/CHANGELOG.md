@@ -14,7 +14,7 @@
   block with the status ledger's PostgreSQL database and two key rings. Such
   a requirement offers only SD-JWT VC representations. Every SD-JWT VC it issues carries a
   random entry in a status list that Evidence signs and serves at
-  `GET /status/v1/lists/{list-id}`. The entry is written in the signing
+  `GET /status/v1/lists/{list_id}`. The entry is written in the signing
   transaction, and a ledger failure answers 503 with nothing released.
   Startup creates the `evidence_status` schema with the migration URL and
   grants the runtime URL's login what it needs on its tables. A
@@ -55,6 +55,10 @@
   `--operator-reference`, `--case-reference` and `--reason`. The ledger and
   audit keep only keyed references. `pending` lists suspended entries whose
   source now says valid, and `reinstate` approves them.
+- Collect the separate audit stream for status changes and reconciliation
+  commands. With file audit, ship `evidence.credential-status.jsonl` beside
+  `evidence.jsonl`. With `stdout`, collect the commands' standard error.
+  A second writer to the same file exits 3. `pending` opens no audit file.
 - The same pending list, suspend, revoke and reinstate are served under
   `/v1/operator/credential-status/` when the runtime file lists clients in
   `credentialStatus.operatorClients`. Only a person through a listed client
@@ -63,13 +67,31 @@
   and a repeat within 24 hours gets the first answer.
   `check` refuses a listed client no issuer declares human with
   `evidence.runtime.status-operator-not-human`.
+- Under `/v1/operator/credential-status/` use `GET pending` to list entries
+  and `POST suspensions`, `POST revocations` or `POST reinstatements` to
+  change one. Handle both HTTP 409 responses.
+  `idempotency.key-reused` means the same caller used the key for another
+  body on that action. `credential-status.transition-refused` means the
+  entry's current status prevents the change.
+- Rust and Python clients add `pending_reinstatements`, `suspend_status_entry`,
+  `revoke_status_entry` and `reinstate_status_entry`. Node.js exposes
+  `pendingReinstatements`, `suspendStatusEntry`, `revokeStatusEntry` and
+  `reinstateStatusEntry`. The TypeScript operations are `listPendingReinstatements`,
+  `suspendCredentialStatus`, `revokeCredentialStatus` and `reinstateCredentialStatus`.
+  Progressive verification results expose `credential_status()` in Rust,
+  `credential_status` in Python and `credentialStatus` in Node.js. An assertion
+  or a credential without a status reference has no status value
+  (`None` in Rust and Python, `null` in Node.js). A verified
+  credential with a reference reports `valid` or, if policy allows it,
+  `unavailable`.
 - `evidence credential-status reconcile` compares one requirement's entries
   with a complete source extract
   (`products/evidence/contracts/status-reconciliation-extract.yaml`). A run
   only suspends, stops with exit 4 when it would suspend more than the
   mapping's `maximumChangePercent` until a person reruns it with
-  `--accept-guard <count>`, an upper bound for that one run, removes the
-  extract when a run ends and writes one run audit record.
+  `--accept-guard <count>`, an upper bound for that one run. Evidence
+  tries to remove the extract even on an early exit, including exit 4.
+  Prepare a fresh extract for a retry. Each run writes a run audit record.
   `confirm-revoked-run` and `reinstate-run` record a person's decision on
   what a run suspended. The report counts credentials whose data may be
   newer than the extract, which a run leaves as they are, and lists by entry
@@ -82,18 +104,26 @@
 - The staleness clock of a requirement that declares `sourceChanges` starts
   when the serving process registers its mapping, so a deployment whose
   reconciliation never completes reports `credentialStatus: stale` once
-  `stalenessBoundHours` passes.
+  `stalenessBoundHours` passes. Evidence stops signing fresh lists until
+  reconciliation brings every mapped source up to date.
 - Once an hour, the serving process deletes a subject's source observations
   once the subject holds no live credential and
-  `credentialStatus.observationRetentionDays` has passed, 30 days by default,
-  and request idempotency claims after 24 hours. After a pseudonym key
+  `credentialStatus.observationRetentionDays` has passed. The default is the longer
+  of 30 days and the minimum the extracts need. The same cleanup removes
+  request idempotency claims older than 24 hours. After a pseudonym key
   rotation, observations are kept until the credentials under the earlier key
   have expired. Startup and `check` refuse a
   retention below what the deployment's extracts need with
   `evidence.runtime.observation-retention-below-floor`.
-- The deployment target takes an optional `credentialStatus` block, which
-  `evidencectl package` projects unchanged into the runtime file, so a
-  requirement that declares status packages from its target.
+- To enable `credentialStatus` on the deployment target, choose the
+  PostgreSQL database and separate `pseudonymKeys` and `holderDigestKeys`.
+  Choose the publishers to accept in `hookSources` and any human operator
+  clients in `operatorClients`. Review the defaults for opening a fresh list
+  (`listMaximumAgeDays`, 30), publication (`publicationIntervalSeconds`, 300),
+  list lifetime (`listLifetimeSeconds`, 86400) and source freshness
+  (`stalenessBoundHours`, 36). `evidencectl package` copies the block into
+  the runtime file. Check it with
+  `evidence check --runtime-config FILE --require-runtime-dependencies`.
 - BREAKING: `principalClaim`, `requesterTagsClaim`, `evidenceAudienceClaim`
   and `actorClaim` refuse a protocol claim (such as `azp`, `act`, `scope`,
   `nonce`, `scp` or `sid`) and an issuer-owned claim (`identity`,

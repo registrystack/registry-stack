@@ -9,15 +9,13 @@
   eight worker lanes) instead of on every claim tick, removing repeated expiry
   scans from the claim hot path while still expiring due messages past their
   `expiresAt` inline before sending.
-- Retention reads the payloads it still has to erase from the payloads not
-  yet erased, through a partial index that schema version 103 adds, instead of
-  walking past every payload already erased on each batch. `messagingctl apply`
-  builds the index under a 5 second lock wait, and every pending migration now
-  waits at most 5 seconds for a table lock. The 5 second `lock_timeout` bounds
-  the wait for each lock, not the upgrade. Writes to these tables wait while
-  the index builds, so apply in a quiet window. On upgrade, run
-  `messagingctl apply` before starting the new binary: the runtime is not ready
-  without schema version 103.
+- BREAKING: Apply schema version 103 before restarting Messaging.
+  Its partial index lets retention skip erased payloads. Each pending
+  migration waits up to 5 seconds per lock. Index builds can take longer
+  and hold up writes, so use a quiet window. Run
+  `messagingctl apply --runtime-config FILE` even if the package digest
+  is unchanged. Confirm schema version `103` with
+  `messagingctl status --runtime-config FILE` before restarting.
 - The runtime request pool opens at most 10 PostgreSQL connections by default
   instead of 32, sized by `database.pool.maximumConnections` (2 to 128,
   default 10), and its sessions carry a 30 second statement timeout and a 30

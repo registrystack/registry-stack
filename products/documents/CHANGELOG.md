@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Additive schema migration `0104_verification_job_part.sql` records each
+- BREAKING: Drain Document Store and apply migrations 103 and 104 together.
+  Migration `0104_verification_job_part.sql` records each
   finalized version's current verification job part on
   `documents_versions.current_verification_part` (backfilled from the existing
   binding), so `/metrics` scrapes, operator verification job pages, and the
@@ -11,9 +12,9 @@
   updates every finalized `documents_versions` row inside the
   `documentsctl apply` transaction. While this apply runs, the runtime refuses
   writes and every read of a document waits until apply commits. Stop or drain
-  the runtime first. On upgrade, run `documentsctl apply` even if the package
-  digest is unchanged and confirm schema version `104` with
-  `documentsctl status` before restarting.
+  the runtime first. Run `documentsctl apply --runtime-config FILE` even
+  if the package digest is unchanged. Confirm schema
+  version `104` with `documentsctl status --runtime-config FILE` before restarting.
 - The startup verifier binding sweep re-arms and cancels verification jobs in a
   single batched statement each instead of two statements per version.
 - The runtime PostgreSQL pool opens at most 10 connections by default, down
