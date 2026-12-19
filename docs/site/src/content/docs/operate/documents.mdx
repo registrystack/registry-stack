@@ -394,6 +394,7 @@ Keep one declared deployment posture across `plan`, `apply`, and `serve`. Existi
 read as production, and switching postures requires a fresh database. `documentsctl status` reports
 any mismatch alongside the ledger.
 
+`documentsctl package my-documents --dry-run` checks the project and prints the digest without writing a package.
 Use the installed package and the runtime file you checked.
 The plan reads the database without changing it.
 
@@ -403,6 +404,13 @@ documentsctl --format json plan --runtime-config /etc/registry-documents/runtime
 
 Compare `packageDigest` with the digest of the package you installed.
 Review the migrations in `pendingSchemaVersions` and resolve any `refusals` before applying.
+
+Drain the service before upgrading from v0.60.x. One `apply` builds the index in migration 103
+and fills in the verification job part for existing finalised versions in migration 104.
+
+{/* Evidence: crates/registry-documents/src/store.rs, migrate_in,
+    crates/registry-documents/migrations/0104_verification_job_part.sql. */}
+
 Replace `<change-reference>` with your ticket ID and `<snapshot-id>` with your backup identifier. Omit either flag if it does not apply.
 
 ```sh

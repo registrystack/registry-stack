@@ -385,6 +385,7 @@ To try a shipped preview (`medical-renewal` or `business-registration`), install
 rstack dev start ./medical-renewal
 ```
 
+For scripts, read `signInAs` in the run report. Use a separate private window for each person.
 Open the loopback application URL printed by `start`, select a synthetic person on the sign-in page, and stop with `rstack dev stop RUN_ID` (`--clean` deletes retained data permanently).
 
 :::caution[Loopback previews are for trusted workstations and synthetic data]
@@ -411,6 +412,7 @@ To generate typed application clients separately, install `@registrystack/client
 For an already-built Node 24 host outside the built-in preview, declare `application` in `dev.yaml` and pass `--application-root DIRECTORY`.
 
 {/* Evidence: products/platform/examples/service-previews/README.md;
+    crates/registry-rstack-dev/src/lib.rs, signInAs,
     crates/registry-rstack-dev/src/products.rs start_dev_ui, build_preview, PreparedApplication;
     crates/registry-rstack-dev/src/preview.rs serve_functions, check_session_ui_pages;
     crates/registry-rstack-dev/src/reload.rs Watcher;
@@ -725,9 +727,15 @@ A failure after reading `ctx.connections` reports `outcomeUnknown: true` unless 
 
 Set `migrations: migrations/ledger` on a `postgres` connection, relative to `service.yaml`.
 Use regular SQL files such as `0001_init.sql` with unique four-digit prefixes, each at most 1 MiB (1,048,576 bytes). Run `rstack service check` to validate the folder.
-The preview build refuses a larger file and names it. Split it into smaller numbered files.
+The preview build refuses a larger file and names it.
+Split it into smaller numbered files only if no deployment has applied it.
+If any deployment has, keep building the service with the earlier release.
+Splitting an applied file can run its statements again.
 Before serving requests, both hosts check the full history against `public.registry_migrations` under a lock and run new files in order, one transaction per file. Leave transaction control to the runner.
-If startup reports a missing or changed migration, restore the exact filename and bytes. Put corrections in a new file above the highest applied version.
+Remove transaction control such as `BEGIN` and `COMMIT` before building.
+If a database already applied the file, [update its recorded digest](https://github.com/registrystack/registry-stack/blob/main/deploy/examples/business-registration/README.md#recover-an-applied-file-the-preview-build-refuses) only when that edit removes transaction control and changes nothing else.
+Re-export the bundle and check the edited file's digest before updating the row. Restart the host and verify the applied versions in `public.registry_migrations`.
+For any other missing or changed migration, restore the exact filename and bytes. Put corrections in a new file above the highest applied version.
 
 In a preview, migrations apply once, when the run starts.
 After you add, change or remove a file in a declared migrations folder, `rstack dev status` reports `restart needed: migration files changed` and rebuilding pauses: later function and page edits are not built.
@@ -746,6 +754,7 @@ Save any data you need before stopping, then start again to apply all files to f
 ### Keep state in the service store
 
 For a shared cursor or lease, declare `store: { collections: [leases] }` at the top of `service.yaml` and add `store: [leases]` to each function that needs it.
+Declare at least one collection if you use `store`. Flatten values with more than 100 levels of nested arrays and objects.
 Functions share one service trust boundary. Review their code together, even when they list different collections.
 The preview keeps state in memory across function reloads and starts empty on the next run. The deployed reference host requires a PostgreSQL store per service.
 

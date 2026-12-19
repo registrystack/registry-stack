@@ -269,6 +269,7 @@ audit:
 ```
 
 - `hashKeyRef` names the secret that keys caller references. It is required, and the key is at least 32 bytes.
+- `hashKeyCustody` defaults to `operator-provisioned`. Reserve `development-generated` for keys generated during development.
 - `destination` is `file`, the default, or `stdout`.
 - `path` is the absolute path of the active file. It is required with `file` and refused with `stdout`. The runtime creates a missing audit directory, owner-only.
 - `rotateBytes` and `retentionDays` default to 100 MiB and 90 days, and are refused with `stdout`. [Audit retention](../../operate/retention-and-persistent-state/#audit-retention) covers rotation, expiry and a stalled `stdout` collector.
@@ -288,7 +289,8 @@ A write commits its stored response, acceptance or recovery state in PostgreSQL 
 
 Each entry names the operation, the caller as a keyed `hmac-sha256:` reference, the declared posture, and per event the kind, route ID and instant. No request bodies, response bodies, field values, filled query strings, tokens or secrets are ever written.
 
-{/* Evidence: crates/registry-adapter/src/audit.rs tests, an_exchange_at_the_largest_upstream_budget_fits_every_response_part;
+{/* Evidence: crates/registry-platform-config/src/blocks.rs, hashKeyCustody,
+    crates/registry-adapter/src/audit.rs tests, an_exchange_at_the_largest_upstream_budget_fits_every_response_part;
     crates/registry-adapter-core/src/checks.rs runtime_refuses_an_audit_destination_serve_would_refuse;
     crates/registry-adapter/tests/read_only_audit_served.rs a_read_only_project_answers_without_a_database_and_pairs_its_audit_entries, an_unwritable_audit_destination_refuses_the_call_before_any_source_io;
     crates/registry-adapter/tests/postgres_served_write.rs an_audit_failure_after_custody_commits_is_replayed_after_restart_without_a_fresh_send, a_custody_commit_failure_records_no_false_completion_and_never_reexecutes;

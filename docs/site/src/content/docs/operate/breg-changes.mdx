@@ -137,8 +137,9 @@ or application policy, add `"openWork": [{"action": "<action id>", "mode": "cont
 new rule applies to new submissions. State `"mode": "resubmit"` to block them, so they are submitted
 again under the new rule (`revisions` limits that to Proposals submitted under those Action
 revisions). If you add a check to close a gap and want it to hold for open Proposals too, state
-`resubmit`. A switch between manual and automatic application accepts only `resubmit`. When a reference
-input moves to another Record type or is removed, `"resubmit"` is accepted but not required.
+`resubmit`. A switch between manual and automatic application or removal of a Record type the Action's
+inputs or targets name allows only `resubmit`. If only a reference input moves to another
+Record type or disappears, `resubmit` is optional.
 `bregctl test` and
 `bregctl package` refuse a missing or unneeded statement and name the Action and the change, and
 `bregctl migration draft` writes `choose-continue-or-resubmit` for you to replace.
@@ -175,19 +176,20 @@ fingerprint, rolls back, and runs journeys. Because the rehearsal uses empty tab
 data-modifying migrations on a restored copy of production. Recreate the disposable database before
 every rerun, then run `bregctl package` with the same baseline, migration directory, and receipt.
 
-{/* Evidence: crates/registry-bregctl/src/lib.rs; crates/registry-breg/src/postgres/rehearsal.rs;
+```sh test-skip="needs the receipt and reviewed migrations from the preceding test"
+bregctl package ./directory \
+  --baseline-package /srv/registry/build-1/package \
+  --reviewed-migrations /srv/registry/reviewed-migrations \
+  --test-receipt /srv/registry/build-2/schema-test-receipt.json \
+  --output /srv/registry/build-2
+```
+
+{/* Evidence: crates/registry-bregctl/src/package_lifecycle.rs,
+    crates/registry-bregctl/src/lib.rs; crates/registry-breg/src/postgres/rehearsal.rs;
     crates/registry-breg/tests/postgres_migration.rs;
     crates/registry-bregctl/tests/cli/reviewed_migrations.rs. */}
 
 ## Activate the successor
-
-Keep `runtime.yaml` pointing at the active package while running `plan` and `apply --package`:
-
-```sh test-skip="needs the reader's production database"
-bregctl plan --runtime-config /etc/breg/runtime.yaml --package /srv/registry/build-2/package
-bregctl apply --runtime-config /etc/breg/runtime.yaml --package /srv/registry/build-2/package \
-  --expected-digest <plan-digest> --operator-reference change-2026-014
-```
 
 Run `plan` in a quiet window. It holds the registry's exclusive lock while it checks and rehearses,
 even when the package is already active. A request that waits longer than
@@ -197,8 +199,24 @@ even when the package is already active. A request that waits longer than
     crates/registry-breg/src/postgres/context.rs, ACQUIRE_REGISTRY_LOCK;
     crates/registry-breg/src/runtime_config.rs, DEFAULT_RECORD_LOCK_MILLISECONDS. */}
 
-Then update `package.root` in `runtime.yaml`, run `bregctl verify`, and restart `breg` (running
-servers return `503` on `/ready` and reads once the database moves forward).
+Keep `runtime.yaml` pointing at the active package through `plan` and `apply`.
+Replace `<package-digest>` with the digest printed by `bregctl package` for the successor in
+`build-2/package`. The rehearsal's `planDigest` identifies only the migration plan.
+Review [the impact on open Proposals](#read-what-a-plan-does-to-open-proposals) before applying.
+
+```sh test-skip="needs the reader's production database"
+bregctl plan --runtime-config /etc/breg/runtime.yaml --package /srv/registry/build-2/package \
+  --expected-digest "<package-digest>"
+bregctl apply --runtime-config /etc/breg/runtime.yaml --package /srv/registry/build-2/package \
+  --expected-digest "<package-digest>" --operator-reference change-2026-014
+```
+
+Then update `package.root` and `package.expectedDigest` in `runtime.yaml`,
+run `bregctl verify --runtime-config /etc/breg/runtime.yaml` and restart `breg`.
+Running servers on the predecessor return `503` on `/ready` and reads once the database moves forward.
+
+{/* Evidence: crates/registry-bregctl/src/apply_lifecycle.rs, PackageDigestMismatch,
+    crates/registry-breg/src/runtime_config.rs, crates/registry-bregctl/src/package_lifecycle.rs. */}
 
 `--operator-reference` is optional on `bregctl apply` and must follow the shared identifier grammar
 in [operator references across BReg commands](../breg/#operator-references-across-breg-commands).
@@ -280,10 +298,17 @@ Check the remaining fields before deciding whether to proceed.
 - `droppedRecoveryTargets` names each access profile and Record type the package leaves out of one
   of that profile's Get or Cancel grants, for one party or with the grant removed altogether, with
   the number of open Proposals that store such a target. The number includes drafts and blocked
-  Proposals. Requesters under that grant can no longer read or cancel them, and nothing is refused.
+  Proposals. Requesters under that grant can lose access. The warning alone does not stop activation.
   Keep the Record type in the grant's `targets` until they are closed.
 - An Evidence change that BReg has not exported again is invisible to `plan`, and new work fails
   too in that window.
+
+Before activating a successor, check both existing and possible new blocks.
+Keep a profile with Get and a profile with Cancel plus Get or List on each affected Action.
+The same profile can hold both. Cover the Record types of all stored input targets in those grants.
+`openWork` with `mode: resubmit` waives only this target coverage for the revisions it names.
+Bind every URL destination for new `blocked` events.
+Finish or cancel drafts naming a Record type you remove and all open Proposals on Actions you remove or take out of Proposal mode.
 
 After activation, watch the [drained gauges](../breg-monitor/#watch-the-background-workers).
 
