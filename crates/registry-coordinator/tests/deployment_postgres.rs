@@ -3798,7 +3798,7 @@ async fn checkout_requires_a_current_owner_and_wait_without_spending_observation
     )
     .await;
     assert_eq!(code, 200);
-    let run = admitted["runId"].as_str().unwrap();
+    let run = Uuid::parse_str(admitted["runId"].as_str().unwrap()).unwrap();
     let worker = registry_coordinator::worker::Worker::new(state.store.clone(), payments.clone());
     for _ in 0..5 {
         if !worker.tick().await.unwrap() {
@@ -3811,11 +3811,26 @@ async fn checkout_requires_a_current_owner_and_wait_without_spending_observation
             .json(&json!({"billId":bill,"billVersion":version}))
     };
     let wait = async || -> Value {
-        f.admin.query_one(&format!(
-            "SELECT jsonb_build_array(timeout_at, observations, not_before, recheck_at) FROM {}.completion_waits",
-            f.namespace), &[]).await.unwrap().get(0)
+        f.admin
+            .query_one(
+                &format!(
+                    "SELECT jsonb_build_object(
+                         'timeout', w.timeout_at, 'observations', w.observations,
+                         'notBefore', w.not_before, 'recheck', w.recheck_at,
+                         'state', j.state, 'nextAttempt', j.next_attempt_at)
+                     FROM {0}.completion_waits w JOIN {0}.jobs j USING (run_id, step)
+                     WHERE w.run_id=$1 AND w.step='await-collection'",
+                    f.namespace
+                ),
+                &[&run],
+            )
+            .await
+            .unwrap()
+            .get(0)
     };
     let before = wait().await;
+    assert_eq!(before["state"], "pending");
+    assert!(before["nextAttempt"].is_string());
     let first = checkout(&origin, 1)
         .header(
             "traceparent",
