@@ -586,6 +586,31 @@ async fn a_dropped_grant_target_is_counted_and_not_refused() {
             open: 1,
         }]
     );
+    assert_eq!(
+        registry_breg::open_work_report::open_proposal_impacts(
+            &fixture.database.admin,
+            &after,
+            Some(&baseline),
+            &fixture.identity,
+            &registry_breg::proposal_retention::OpenWorkStatements::new(),
+        )
+        .await
+        .unwrap(),
+        [registry_breg::open_work_report::OpenProposalImpact {
+            action_id: "correct-name".into(),
+            carried: 0,
+            blocked: 0,
+            blocked_by_detail: Default::default(),
+            evidence_revision_changed: 0,
+            review_requests_unsettled: 0,
+            dropped_recovery_targets: vec![registry_breg::open_work_report::DroppedTarget {
+                profile_id: "clerk".into(),
+                record_type: "target".into(),
+                open: 1,
+            }],
+        }],
+        "the report names an Action whose revision the dropped grant left unchanged"
+    );
     assert!(
         registry_breg::proposal_retention::count_dropped_recovery_targets(
             &fixture.database.admin,

@@ -3786,10 +3786,29 @@ async fn repinned_counts(
     let mut unsettled = count_unsettled_review_requests(admin, &candidate, baseline, &statements)
         .await
         .unwrap();
-    (
+    let counts = (
         blocks.remove("correct-name").unwrap_or_default(),
         unsettled.remove("correct-name").unwrap_or_default(),
+    );
+    let impacts = registry_breg::open_work_report::open_proposal_impacts(
+        admin,
+        &candidate,
+        baseline,
+        &fixture.identity,
+        &statements,
     )
+    .await
+    .unwrap();
+    assert_eq!(impacts.len(), 1, "{impacts:?}");
+    assert_eq!(
+        (
+            impacts[0].blocked_by_detail.clone(),
+            impacts[0].review_requests_unsettled
+        ),
+        counts,
+        "plan and apply report the same counts"
+    );
+    counts
 }
 
 async fn activate_repinned(

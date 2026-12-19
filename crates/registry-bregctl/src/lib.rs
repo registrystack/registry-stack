@@ -7794,12 +7794,13 @@ fn evidence_revision_findings(impacts: &[OpenProposalImpact]) -> Vec<ToolDiagnos
         .collect()
 }
 
-/// The open submitted Proposals of each changed Action, one line per Action.
+/// The open Proposals of each reported Action: one line of submission counts,
+/// then one for each thing the counts do not say.
 fn push_open_proposals(impacts: &[OpenProposalImpact], lines: &mut report::Lines) {
     if impacts.is_empty() {
         return;
     }
-    lines.heading("Open submitted Proposals of changed Actions:");
+    lines.heading("Open submitted Proposals by Action:");
     for impact in impacts {
         let mut line = format!(
             "{}: {} carried, {} blocked",
@@ -7814,6 +7815,24 @@ fn push_open_proposals(impacts: &[OpenProposalImpact], lines: &mut report::Lines
             line.push_str(&format!(" ({})", details.join(", ")));
         }
         lines.bullet(&line);
+        if impact.review_requests_unsettled > 0 {
+            lines.listed(
+                2,
+                &format!(
+                    "{} carried review request(s) may have been sent under the replaced review pin, outcome not known yet",
+                    impact.review_requests_unsettled
+                ),
+            );
+        }
+        for target in &impact.dropped_recovery_targets {
+            lines.listed(
+                2,
+                &format!(
+                    "`{}` can no longer read or cancel {} open Proposal(s), drafts included, that name a `{}` Record",
+                    target.profile_id, target.open, target.record_type
+                ),
+            );
+        }
     }
 }
 
@@ -24892,6 +24911,12 @@ fn open_proposals_are_reported_by_action_with_one_evidence_finding() {
             ]
             .into(),
             evidence_revision_changed: 2,
+            review_requests_unsettled: 1,
+            dropped_recovery_targets: vec![registry_breg::open_work_report::DroppedTarget {
+                profile_id: "clerk".to_owned(),
+                record_type: "target".to_owned(),
+                open: 4,
+            }],
         },
         OpenProposalImpact {
             action_id: "register-contact".to_owned(),
@@ -24899,6 +24924,8 @@ fn open_proposals_are_reported_by_action_with_one_evidence_finding() {
             blocked: 0,
             blocked_by_detail: Default::default(),
             evidence_revision_changed: 0,
+            review_requests_unsettled: 0,
+            dropped_recovery_targets: Vec::new(),
         },
     ];
     let mut lines = report::Lines::new();
@@ -24909,9 +24936,16 @@ fn open_proposals_are_reported_by_action_with_one_evidence_finding() {
         "{text}"
     );
     assert!(
-        text.contains("register-contact: 1 carried, 0 blocked\n"),
-        "{text}"
+        text.ends_with("register-contact: 1 carried, 0 blocked\n"),
+        "an Action with nothing more to say has one line: {text}"
     );
+    let unwrapped = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for line in [
+        "1 carried review request(s) may have been sent under the replaced review pin, outcome not known yet",
+        "`clerk` can no longer read or cancel 4 open Proposal(s), drafts included, that name a `target` Record",
+    ] {
+        assert!(unwrapped.contains(line), "{text}");
+    }
     assert_eq!(
         serde_json::to_value(&impacts[0]).unwrap(),
         json!({
@@ -24920,6 +24954,8 @@ fn open_proposals_are_reported_by_action_with_one_evidence_finding() {
             "blocked": 3,
             "blockedByDetail": {"outside-ceiling": 1, "shape-changed": 2},
             "evidenceRevisionChanged": 2,
+            "reviewRequestsUnsettled": 1,
+            "droppedRecoveryTargets": [{"profileId": "clerk", "recordType": "target", "open": 4}],
         })
     );
 

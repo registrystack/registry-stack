@@ -4,7 +4,8 @@
 //!
 //! The report adds no rule of its own: the blocks come from the count the
 //! activation guard uses, and the carried submissions are the ones the same
-//! per-submission predicate does not block.
+//! per-submission predicate does not block. The unsettled review requests and
+//! the dropped recovery targets come from the counts kept beside it.
 
 use std::collections::BTreeMap;
 
@@ -17,7 +18,8 @@ use crate::model::{CompiledAction, CompiledCommitEvidence, CompiledRegistry};
 use crate::package::CompiledRegistryMigrationBaseline;
 use crate::postgres::ExpectedRegistryIdentity;
 use crate::proposal_retention::{
-    count_open_work_blocks, ActivationCarry, OpenWorkStatements, ProposalRetentionError, Result,
+    count_dropped_recovery_targets, count_open_work_blocks, count_unsettled_review_requests,
+    ActivationCarry, OpenWorkStatements, ProposalRetentionError, Result,
 };
 
 /// The open submitted Proposals of one changed Proposal Action, as one
@@ -36,11 +38,28 @@ pub struct OpenProposalImpact {
     /// Carried submissions whose frozen Evidence rule names another
     /// configuration revision than the candidate's for the same capability.
     pub evidence_revision_changed: u64,
+    /// Carried submissions under an exact review pin the candidate replaces,
+    /// whose review request may have been sent with no outcome known yet.
+    pub review_requests_unsettled: u64,
+    /// Record types the candidate leaves out of a recovery grant on the
+    /// Action that open Proposals still store as an input target.
+    pub dropped_recovery_targets: Vec<DroppedTarget>,
+}
+
+/// One Record type a profile's Get and Cancel grants on an Action no longer
+/// name.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DroppedTarget {
+    pub profile_id: String,
+    pub record_type: String,
+    /// Drafts and submissions, blocked ones included, that store it.
+    pub open: u64,
 }
 
 /// Report every Proposal Action of the candidate whose revision differs from
 /// the verified `predecessor`'s, and any other with a submission frozen under
-/// another revision than the candidate's. `replaced` is the activation the
+/// another revision than the candidate's or a dropped recovery target. `replaced` is the activation the
 /// candidate replaces.
 ///
 /// The counts are read before the reviewed migrations run, so a submission
@@ -65,6 +84,21 @@ pub async fn open_proposal_impacts(
         return Ok(Vec::new());
     }
     let mut blocks = count_open_work_blocks(client, candidate, predecessor, statements).await?;
+    let mut unsettled =
+        count_unsettled_review_requests(client, candidate, predecessor, statements).await?;
+    let mut dropped = BTreeMap::<String, Vec<DroppedTarget>>::new();
+    if let Some(predecessor) = predecessor {
+        for target in count_dropped_recovery_targets(client, candidate, predecessor).await? {
+            dropped
+                .entry(target.action_id)
+                .or_default()
+                .push(DroppedTarget {
+                    profile_id: target.profile_id,
+                    record_type: target.record_type,
+                    open: target.open,
+                });
+        }
+    }
     let carries = ActivationCarry::new(candidate, predecessor);
     let mut impacts = Vec::new();
     for action in &candidate.actions().actions {
@@ -88,13 +122,19 @@ pub async fn open_proposal_impacts(
                 })
                 .map(|(count, _)| count)
                 .sum(),
+            review_requests_unsettled: unsettled.remove(&action.id).unwrap_or_default(),
+            dropped_recovery_targets: dropped.remove(&action.id).unwrap_or_default(),
         };
         let changed = predecessor.is_some_and(|predecessor| {
             predecessor.actions.actions.iter().any(|before| {
                 before.id == action.id && before.definition_revision != action.definition_revision
             })
         });
-        if changed || impact.carried > 0 || impact.blocked > 0 {
+        if changed
+            || impact.carried > 0
+            || impact.blocked > 0
+            || !impact.dropped_recovery_targets.is_empty()
+        {
             impacts.push(impact);
         }
     }

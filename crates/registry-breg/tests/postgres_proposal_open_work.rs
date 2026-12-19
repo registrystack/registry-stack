@@ -408,6 +408,8 @@ async fn the_open_proposal_report_counts_carried_and_blocked_submissions() {
             .map(|(detail, count)| ((*detail).to_owned(), *count))
             .collect(),
         evidence_revision_changed: 0,
+        review_requests_unsettled: 0,
+        dropped_recovery_targets: Vec::new(),
     };
     let state = |mode| BTreeMap::from([("correct-name".to_owned(), stated(mode, None))]);
     assert_eq!(

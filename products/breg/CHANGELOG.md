@@ -164,7 +164,10 @@
   counts use the rule activation applies, before the reviewed migrations
   run. A warning, `apply.proposals.evidence-revision-changed`, names an
   Action whose carried submissions froze another Evidence configuration
-  revision than the package names; it refuses nothing.
+  revision than the package names; it refuses nothing. The report also
+  counts the carried submissions whose review request may have been sent
+  under an exact review pin the package replaces, and names each Record type
+  a profile's recovery grant drops while open Proposals store it.
 - Changed: `breg.unattended.frozen-proposals-affected` follows those counts.
   `bregctl plan` raises it, at path `openProposals`, only when apply would
   block at least one open submitted Proposal. It no longer stands for a
