@@ -68,7 +68,10 @@ A member of a promised SDK namespace that calls an [experimental surface](#exper
 
 ## Experimental surfaces
 
-These surfaces stay outside the 1.0 promise, keep `v1alpha1` format identifiers where versioned, and may change or be removed in any minor release without deprecation (Beta surfaces ship in numbered releases and follow the pre-1.0 rule in [Versioning](#versioning): a `BREAKING:` note and, from `v0.60.0`, a breaking entry in the release manifest, nothing further):
+These surfaces stay outside the 1.0 promise and may change or disappear in any minor release without deprecation.
+Beta surfaces in numbered releases follow the [pre-1.0 versioning rules](#versioning).
+Check the [format identifier for each file](../configuration-files/#formats-by-product).
+For example, the Document Store uses `v1alpha2` for [projects](../../operate/documents/#migrate-a-v1alpha1-project-to-v1alpha2) and `v1alpha1` for [runtime configuration](../documents-configuration/#runtime-keys).
 
 - **Products and services**: Registry Scheduling, Registry Messaging, Registry Render (client packages held out of releases), Registry Document Store (Beta from `v0.57.0`), `registry-session` (binary from `v0.51.0`, image from `v0.52.0`, including its `PlatformSessionRuntimeConfig` runtime file, `PlatformSessionRouteInventory` route inventory, and check routes), `breg-mcp`, `breg-review`, and `evidence-oid4vci`.
   - Registry Adapter: the `adapter` facade, `adapterctl` CLI, `adapter-job` ingestion-job host, optional payment host, their HTTP contracts, and the Adapter configuration and contract formats (project, profile, pack, mapping, preview expectations, fixture, runtime, effective contract, ingestion job and job runtime, and payment connection, provider pack, and provider fixture files).
@@ -86,6 +89,7 @@ These surfaces stay outside the 1.0 promise, keep `v1alpha1` format identifiers 
 Follow the [stable format migration](../../operate/advanced/upgrade-and-retire/#move-to-stable-format-identifiers) when upgrading from earlier `v1alpha1` formats. Historical `registry-discovery-v1alpha1` profile resources stay available for offline validation.
 
 {/* Evidence: crates/registry-breg/src/api/statistics.rs; crates/registry-breg/src/api/gis.rs;
+    crates/registry-documents-core/src/naming.rs;
     crates/registry-breg/src/odrl_export.rs, COVERAGE_API_VERSION;
     products/platform/config-formats.yaml, rstack/service, rstack/dev, rstack/journeys,
     rstack/access-report, rstack/function-caller, platform/connections,
@@ -162,7 +166,10 @@ Removed configuration keys become refusals, never silently ignored. Pre-`1.0.0` 
 
 Upgrades are forward-only and usually one release at a time: each release reads the state its immediate predecessor wrote (the last release of the previous minor line, or the previous patch on the same line), except at fresh-install baselines. **`v1.0.0` is a fresh install with no upgrade from `v0.x`.** To roll back an in-place migration, restore the pre-upgrade backup and run the previous release ([Roll back](../../operate/advanced/upgrade-and-retire/#roll-back)).
 
-- **Stateless products**: Evidence, Discovery, and Manifest carry no migrated database state (Evidence authority/audit files continue forward from `v0.49.0`).
+- **Discovery and Manifest** carry no migrated database state.
+- **Evidence** keeps authority and audit files across releases from `v0.49.0`.
+  With credential status enabled, you must also preserve the PostgreSQL status ledger and the keys needed to use it.
+  Follow [Restore Evidence](../../operate/advanced/back-up-and-restore/#restore-evidence) before resuming issuance.
 - **PostgreSQL-backed products**: BReg, Casework, Scheduling, Messaging, and Coordinator each migrate via `<product>ctl apply` (BReg skips rebuild/apply on releases that rebuild its sealed package to the same bytes and change no engine tables, checked by `bregctl plan` and `bregctl doctor`). Experimental surfaces keep a forward state path while shipped.
 - **Pre-1.0 fresh-install baselines (retain prior database and audit for reconciliation, deploy to a fresh database)**:
   - `v0.40.0`: stack-wide fresh baseline from `v0.39.0`.
@@ -187,6 +194,8 @@ See [Upgrade and retire](../../operate/advanced/upgrade-and-retire/#upgrade-in-t
 - **Release manifests**: from `v0.60.0`, `registry-release validate` checks structured `warnings` entries in the release manifest. Each breaking entry names its affected products, surface, migration steps, confirmation commands, and a `###` heading under `## Compatibility and upgrade` in the release note. Configuration entries also require a before-and-after example. For each product changelog, validation checks the matching version section when present, or `Unreleased` when that section is absent. If any selected section carries a `- BREAKING:` line, validation refuses a manifest with no breaking entry. The check does not match every changelog line or release-note heading one-to-one.
 
 {/* Evidence: CONTRIBUTING.md, predecessor readability and the v0.40.0 exception;
+    products/evidence/OPERATOR-CONTRACT.md, status ledger;
+    crates/registry-evidence/src/runtime.rs, credential_status;
     crates/registry-breg/src/package.rs, validate_predecessor_compiler_release;
     crates/registry-breg/src/package/tests/predecessor_sources.rs, marked_predecessors_follow_the_forward_release_policy;
     .github/workflows/release-upgrade-rehearsal.yml;

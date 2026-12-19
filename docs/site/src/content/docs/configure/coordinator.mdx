@@ -193,6 +193,9 @@ Valid runtime configuration
 ## Routing, deadlines, and Transforms
 
 - `choose`: routes on a mapped string (all possible values covered) or a `compare` (`all` or `any` of 1 to 16 conditions using `equals`, `oneOf`, `less`, `greater`, or `present`, yielding `matched`/`unmatched`). Guard optional values with `present: true` first because missing or mistyped values fail with `choice-invalid`. Optional `expected` metadata names the everyday case for diagram tools without changing `workflowRevision`.
+  Coordinator treats `4` and `4.0` as equal in a `compare` condition.
+  A Casework routing predicate that matches the JSON integer `4` will miss `4.0`.
+  Use the same number format in both products when you share a rule.
 - `onFailure` (on `read` or `evaluation` calls only, never mutations): routes to a fallback step once automatic retries exhaust definite availability failures (never on authentication, authorisation, credential configuration, preparation, binding, validation, or protocol errors, or uncertain outcomes), receiving no call output. For a missing mandate, use [the party call's refusal route](#handle-a-missing-mandate).
 - `workflow.serviceDeadlineSeconds` + `workflow.onDeadline`: routes a run still waiting at that offset (shorter than hard `workflow.deadlineSeconds`) into a disjoint cleanup graph without carrying output from the interrupted wait. Operator `cancel` takes precedence over the service deadline.
 
@@ -206,6 +209,7 @@ Trigonometric, exponential, and logarithmic functions are omitted.
 - Run `coordinatorctl explain transforms` to print the exact helper list, ABI, and execution limits.
 
 {/* Evidence: crates/registry-coordinator/src/compare.rs numbers_equal;
+    crates/registry-casework-core/src/routing.rs predicate_values;
     crates/registry-coordinator/src/authoring.rs on_failure, service_deadline_seconds, on_deadline, expected;
     crates/registry-coordinator/src/functions.rs PURE_PROFILE, INTERPRETER_ABI, pow_int, pow_float, holds_non_finite, explain. */}
 
@@ -472,11 +476,21 @@ A mandate lost during a [Proposal wait](#wait-for-a-result) holds the run:
   Other `401`, `403`, or `404` responses, including refused metadata, hold the run with `proposal-unreadable`.
 - `403 acting-for.not-held` on the read puts the run in `attention` with the hold `mandate-not-held` and stops polling. The wait never takes `onDeclaredRefusal`.
   Inspection shows the last successful read in `lastObservation`, and `check-now` cannot resume a held wait.
-- The Proposal may still be decided. While the mandate is absent, the run cannot read or cancel the Proposal, even through `onCancel`, because the service's own profile is not its owner.
-  Cancelling the run leaves the Proposal in BReg, where authorised staff can still apply or reject a submitted Proposal. BReg does not recheck the submitter's mandate when a reviewer or the system applies it.
-- When the mandate is restored, [`retry-same`](../../operate/coordinator/#recover-a-run) reads again with the original pair, never the operator's identity, and the wait keeps its completion, read floor, budget, and timeout.
-  If BReg refuses the mandate again, the wait holds again. Otherwise, cancel the run.
 - If the wait settles first, a later party call follows its own refusal route.
+
+When the mandate is restored, use [`retry-same`](../../operate/coordinator/#waits).
+Coordinator reads again as the original actor for the same party.
+The wait keeps its completion, minimum interval between reads, budget and timeout.
+Inspect the run after the next read.
+If `lastObservation` advances and the wait resumes, let it continue.
+The run can also move straight to the next step if the Proposal has been decided.
+If BReg refuses the mandate again, the wait goes back on hold.
+
+Cancel the run only if you intend to abandon the work.
+While the mandate is absent, Coordinator cannot read or cancel the Proposal, even through `onCancel`.
+Cancelling the run then leaves the Proposal in BReg.
+Authorised staff can still apply or reject a submitted Proposal.
+BReg does not recheck the submitter's mandate when a reviewer or the system applies it.
 
 For `breg.submit-proposal/v1`, the refusal route receives the same `mandate-not-held` output whether BReg refused Start or Submit, and an earlier uncertain attempt still prevents routing.
 If BReg accepted Start but refused Submit, inspection still shows an accepted effect, and the draft stays in BReg whether the refusal takes `onDeclaredRefusal` or fails the run.

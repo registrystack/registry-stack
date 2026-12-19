@@ -17,11 +17,10 @@
 # change here at all. If you find yourself adding an array of strings a page
 # must contain, stop: that is the pinning this file deliberately does not do.
 #
-# This gate builds `messagingctl` from the checked-out source unless
-# MESSAGINGCTL_BIN selects exact candidate or released bytes, then replays each
-# registered tutorial's own shell fences from an empty reader directory, the
-# way a reader starts after putting the binary on PATH. What CI runs is what a
-# reader copies.
+# The gate builds rstack, messagingctl and messaging unless the caller
+# supplies all three binaries. It exposes rstack on PATH and replays the
+# registered shell fences from an empty reader directory, as a reader
+# would after a managed install.
 #
 # Usage:
 #   scripts/check-messaging-tutorial.sh              replay every registered tutorial
@@ -371,23 +370,9 @@ prepare_toolset() {
 		fi
 	done
 
-	# The tutorial calls the binary by name, so serve it from a shim
-	# directory. Where the build recorded a runtime library directory, the
-	# shim is a wrapper that sets it: macOS strips DYLD_* variables when it
-	# runs a protected executable such as /usr/bin/env, so an inherited value
-	# would not survive the journey's own shell.
-	mkdir -p "$SHIM_DIR"
-	if [[ -n "${REGISTRY_CARGO_RUNTIME_LIBRARY_PATH:-}" ]]; then
-		printf '#!/bin/sh\nDYLD_FALLBACK_LIBRARY_PATH=%q\nexport DYLD_FALLBACK_LIBRARY_PATH\nexec %q "$@"\n' \
-			"$REGISTRY_CARGO_RUNTIME_LIBRARY_PATH" "$MESSAGINGCTL_BIN" >"$SHIM_DIR/messagingctl"
-		printf '#!/bin/sh\nDYLD_FALLBACK_LIBRARY_PATH=%q\nexport DYLD_FALLBACK_LIBRARY_PATH\nexec %q "$@"\n' \
-			"$REGISTRY_CARGO_RUNTIME_LIBRARY_PATH" "$MESSAGING_BIN" >"$SHIM_DIR/messaging"
-		chmod 755 "$SHIM_DIR/messagingctl"
-		chmod 755 "$SHIM_DIR/messaging"
-	else
-		ln -s "$MESSAGINGCTL_BIN" "$SHIM_DIR/messagingctl"
-		ln -s "$MESSAGING_BIN" "$SHIM_DIR/messaging"
-	fi
+	# A managed install exposes only rstack. Its wrappers carry the runtime
+	# library directory because macOS strips DYLD_* variables when it runs
+	# a protected executable such as /usr/bin/env.
 	local managed_args=(
 		"$SITE_ROOT/scripts/managed-rstack.mjs"
 		--repo-root "$REPO_ROOT"

@@ -50,7 +50,7 @@ Pin the image digest, mount the package, runtime file, and secret root read-only
 
 ## Write the runtime file
 
-Keep the runtime file separate from the authored policy:
+Save the runtime file separately from the authored policy at `/etc/registry-casework/runtime.yaml`.
 
 ```yaml
 apiVersion: id.registrystack.org/formats/casework/runtime/v1
@@ -152,14 +152,14 @@ Database URLs follow `database.transport`: `verified-tls` (default) accepts omit
 With both product URLs in their secret files and the package verified, provision a fresh database once using a role with `CREATEROLE` and `CREATEDB` (superuser is not required):
 
 ```sh
-caseworkctl provision --runtime-config runtime.yaml --admin-url-file admin-url
+caseworkctl provision --runtime-config /etc/registry-casework/runtime.yaml --admin-url-file admin-url
 ```
 
 Use `--admin-url-env NAME` instead of `--admin-url-file`, or add `--print-sql` (with no admin flag) to print a password-free `psql` script with interactive `\password` prompts for a DBA.
 The admin URL must target the same host and port (`platform.provision.target-mismatch` otherwise), connect to a different database such as `postgres` (`platform.provision.target-invalid` otherwise), and follow `database.transport`.
 `provision` is idempotent, creates the `LOGIN`-only roles and database, revokes `PUBLIC` access and `CREATE` on `public`, grants `CONNECT` to both roles, `USAGE`/`CREATE` on `public` to migration, and `USAGE` on `public` to runtime, and refuses an existing role with altered attributes.
 
-Keep the migration credential off the serving host (only `apply` uses it).
+Keep the migration credential on the operator host for `provision` and `apply`.
 `apply` grants serving privileges while keeping the activation ledger read-only to the runtime role.
 If `apply` reports `casework.activation.role-mode-weakened`, fix the named privilege, ownership, or trigger rather than granting ledger writes.
 Using one role for both URLs records single-role mode.
@@ -188,7 +188,9 @@ To clear the refusal:
 
 ## Plan, apply, and serve
 
-From the operator host, plan with the runtime credential, apply with the migration credential, and confirm status:
+From the operator host, plan with the runtime credential, apply with the migration credential, then confirm status.
+Use a [ticket ID](../breg/#operator-references-across-breg-commands) for the optional `--operator-reference`.
+Use snapshot IDs without personal data for `--backup-reference`. The ledger and status reports store them in clear text.
 
 ```sh
 caseworkctl plan --runtime-config /etc/registry-casework/runtime.yaml
@@ -203,21 +205,13 @@ To change posture, apply to a fresh database.
 
 `plan` writes nothing and reports `appliesUnattended`: only an already-current activation (`casework.activation.already-active`) sets `appliesUnattended: true`, while any package, schema, task-template, or role-mode change lists `unattendedReasons` requiring a human operator (note `plan` does not inspect the migration credential itself, so confirm the migration credential still connects as ledger owner before unattended deploys).
 
-`--operator-reference` is optional on `caseworkctl apply` and identifies the change or approval record behind the activation.
-Values must be 1 to 64 ASCII characters starting with an ASCII letter or digit, followed only by ASCII letters, digits, `.`, `_`, `:`, `/`, `#`, or `-`, with no spaces, control characters, or trimming.
-A value outside that grammar exits `2` during argument parsing without repeating the rejected value, before loading the runtime file or connecting to PostgreSQL.
-If a script passed a spaced value such as `--operator-reference "change 1234"`, replace it with `--operator-reference CHANGE-1234` and keep any description in your change record.
+Invalid ticket IDs cause exit `2` before Casework reads the runtime file.
+Keep the original ID in your change record.
+The activation ledger, activation and `status` reports and `casework-activation-audit/v1` journal record a keyed hash specific to this activation in `operatorReferenceHash`, or `null` if you omit the ID.
 
-Casework stores a supplied `--operator-reference` only as an activation-scoped keyed hash (`operatorReferenceHash`) in the activation ledger, `caseworkctl` activation and `status` history reports, and the `casework-activation-audit/v1` journal.
-Each activation keys the hash with the audit key and scopes it by `activationId`, so the same reference produces a different hash on each activation.
-Omitting the flag records `null`.
-The ledger, reports, and audit journal never store the original text, so read the original reference from your external change, ticket, or approval record.
-Existing activation ledger rows and audit entries remain intact and readable.
-
-`--backup-reference` stays separate from `--operator-reference`.
-Repeat it up to 16 times per activation, with each value 1 to 512 bytes and free of control characters.
-Spaces are allowed.
-Casework stores backup references as clear text in the ledger and `status` reports (`backupReferences`), so use snapshot identifiers without personal data.
+You can give up to 16 `--backup-reference` values per activation.
+Each can contain 1 to 512 bytes including spaces, with no control characters.
+Find them in `backupReferences`.
 
 {/* Evidence: crates/registry-platform-audit/src/operator_reason.rs, OPERATOR_REFERENCE_PATTERN,
     MAXIMUM_OPERATOR_REFERENCE_CHARS, and OperatorReference::parse;

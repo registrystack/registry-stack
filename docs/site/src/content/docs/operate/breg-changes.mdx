@@ -246,22 +246,31 @@ Only `plan` gives this answer, and `apply` does not compute it again. A Proposal
 
 ### Read what a plan does to open Proposals
 
-`plan` and `apply` list each changed Proposal Action in `openProposals`, any other whose open
-Proposals the activation carries or blocks, and any whose recovery grants drop a Record type that
-open Proposals store:
+Before you activate the package, review `openProposals` in the `plan` report.
+It lists changed Proposal Actions and any others with affected submissions or recovery grants.
+For each Action, `carried` counts submissions that can continue and `blocked` counts those that would stop.
+`blockedByDetail` groups them by [reason for the block](../../configure/breg-proposals/#package-activation-blocks-and-apply-authority).
+Neither count includes Proposals an earlier activation already blocked.
 
-- `carried` and `blocked` count its open submitted Proposals by the rule activation applies (see
-  [what an activation carries](../../configure/breg-proposals/#package-activation-blocks-and-apply-authority)),
-  and `blockedByDetail` splits the blocked ones by detail code. A Proposal an earlier activation already blocked is in neither.
-- Both commands count before the reviewed migrations run. `plan` does not read target Records, so a
-  Proposal whose target was edited after Submit counts as carried. `apply` reads them, counts it
-  as `target-changed`, and can refuse where `plan` did not. Neither runs the reviewed migrations, so
-  both count as carried a Proposal that activation blocks as `target-changed` because a migration
-  rewrote its target. For the recovery and event destination checks, both count as blocked every
-  open submitted Proposal on a changed Action that patches a Record type a reviewed data step
-  rewrites, so they refuse with `apply.proposals.recovery-required` when the package leaves that
-  Action without a recovery grant. Activating the same package again for a role change blocks no
-  open Proposal. Apply later refuses a carried one whose target was edited.
+The counts are preliminary. BReg checks the targets of submitted Patches in stages.
+
+1. **When you run `plan`**, BReg does not read target Records.
+   An edit since Submit does not affect the count.
+2. **When you run `apply`**, BReg reads the targets before running reviewed migrations.
+   It can count a previously unseen change as `target-changed` and refuse a package that passed `plan`.
+3. **During activation**, BReg runs the reviewed migrations and checks the resulting Records.
+   If a migration rewrites the target, BReg can block a submission as `target-changed` even if both reports counted it as carried.
+   If activation blocks a submission, [help the requester recover the Proposal](#recover-a-blocked-proposal).
+
+For recovery grants and event destinations, both commands allow for a possible rewrite before it happens.
+On a changed Action, they treat every submitted Patch targeting a Record type a reviewed data step rewrites as potentially blocked.
+Without a recovery grant, both refuse with `apply.proposals.recovery-required`.
+
+Reactivating the same package for a role change blocks no open Proposals.
+If a target has changed, BReg can still refuse the later Apply of the Proposal.
+
+Check the remaining fields before deciding whether to proceed.
+
 - `evidenceRevisionChanged` counts carried Proposals submitted under another Evidence configuration
   revision than the package names. The warning `apply.proposals.evidence-revision-changed` says they
   cannot continue under this change. `openWork: resubmit` tells their applicants now.
@@ -279,14 +288,14 @@ open Proposals store:
 After activation, watch the [drained gauges](../breg-monitor/#watch-the-background-workers).
 
 {/* Evidence: crates/registry-breg/src/migration.rs; crates/registry-breg/src/unattended.rs;
-    crates/registry-breg/src/open_work_report.rs, open_proposal_impacts;
+    crates/registry-breg/src/open_work_report.rs, open_proposal_impacts, open_proposal_impacts_reading;
     crates/registry-breg/tests/postgres_proposal_open_work.rs;
     crates/registry-breg/tests/postgres_proposal_guard_failure.rs;
     crates/registry-breg/src/tooling.rs; crates/registry-breg/src/package.rs;
-    crates/registry-breg/src/proposal_retention.rs;
+    crates/registry-breg/src/proposal_retention.rs guard_open_work;
     crates/registry-breg/tests/postgres_proposal_shape_activation.rs;
     crates/registry-breg/src/import_authority.rs;
-    crates/registry-breg/src/postgres/interlock.rs;
+    crates/registry-breg/src/postgres/interlock.rs finish_proposal_activation_in;
     products/breg/scripts/test-backup-restore.sh. */}
 
 ## Recover a failed activation

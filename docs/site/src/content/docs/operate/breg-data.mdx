@@ -173,7 +173,9 @@ See [Monitor and recover](../breg-monitor/) for diagnostic codes.
 `data status-extract` writes one Record type's selector fields, status field and record revision as a status reconciliation extract.
 Evidence reads this file to keep the status of the credentials it issued from that register current.
 The command reads every current record of the type from one snapshot through the `:snapshot` route, so the whole file describes one committed position.
-Tombstoned records are left out, and Evidence suspends, never revokes, the credentials of a record missing from a complete extract.
+Tombstoned records are left out.
+An absent record can lead Evidence to suspend credentials during reconciliation.
+Reconciliation never revokes them.
 
 The file is UTF-8 JSON Lines (`application/vnd.registrystack.evidence.status-extract+jsonl`), with a header, one line for each record, and a trailer:
 
@@ -191,11 +193,9 @@ An extract holds at most 10,000,000 records and 2 GiB.
 
 :::caution
 The file holds the selector and status values of every current record of the type, so it is as sensitive as the register it is read from.
-Keep it on a memory-backed volume and remove it after the run, once Evidence has read it.
+Keep it on a memory-backed volume that only the writer and the Evidence reconciliation process can read.
+Check that the file is gone after each run.
 :::
-
-{/* TODO[evidence]: name the shipped extract job here once it exists; no job
-    in this repository writes or removes the file yet. */}
 
 ### Set up the service client and profile once
 
@@ -225,6 +225,19 @@ Declare it under `clients` in `identity-deployment.yaml` with its public key fil
 
 ### Run the extract
 
+Match the [Evidence requirement](../../reference/evidence-configuration/#credential-status) before you run the command.
+Use its handle for `--mapping` (here `licence-status`), and its `credentialStatus.sourceChanges.publisher` for `--publisher`.
+The handle differs from the requirement URI and the mapping version.
+Use the Record type and field IDs from the same mapping.
+
+Choose how the job gets a token.
+
+- To request one with private-key JWT, use the six options from `--token-endpoint` through `--client-key-file` below.
+- To use a token another process supplies, pass `--access-token-file` with its path.
+  Omit `--token-endpoint`, `--client-id`, `--issuer`, `--resource`, `--scope` and `--client-key-file`.
+
+In either case the token or key file must be an owner-only regular file with a single link.
+
 ```sh test-skip="needs an active registry, its package directory, and a registered service client"
 bregctl data status-extract \
   --package /srv/registry/build-1/package \
@@ -243,7 +256,6 @@ bregctl data status-extract \
   --output /srv/registry/export/licence-status.jsonl
 ```
 
-Use `--access-token-file` instead of the five private-key JWT settings when another process supplies a token. The token file and the client key file must each be an owner-only, single-link regular file.
 `--field` (repeat it for each selector field) and `--status-field` take a field id as the registry project declares it, not its Record API name.
 
 `--package` must be the package BReg has activated, because the command's profile checks must describe the profile BReg enforces.
@@ -259,6 +271,13 @@ A failed or interrupted run leaves no output.
 A run killed with `SIGKILL` may leave a `.bregctl-data-<pid>-<n>.tmp` file behind: remove it by hand.
 The report gives the record count and the file's SHA-256 digest, and no record values.
 A transport failure or an unavailable BReg exits with code 3 and a diagnostic code ending in `.unavailable`: retry once the cause is fixed.
+
+On success, [pass the completed file to Evidence](../evidence-credential-status/#reconcile-with-the-source).
+The [scheduled Job](../evidence-credential-status/#schedule-the-run) runs the writer first and uses the same requirement handle for both commands.
+
+{/* Evidence: crates/registry-bregctl/src/lib.rs, status-extract;
+    products/evidence/contracts/status-reconciliation-extract.yaml, header and who_may_read;
+    deploy/helm/registry-stack/templates/evidence-status-reconcile-cronjob.yaml. */}
 
 ### After a history erasure
 

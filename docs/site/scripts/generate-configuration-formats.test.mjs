@@ -147,9 +147,21 @@ test('links each product to pages that exist', () => {
   }
 });
 
-test('names a check page for every product, and the page exists', () => {
-  for (const product of PRODUCTS) {
-    assert.ok(product.checkPage, `${product.id} names no check page`);
+test('links to the owner of each check or leaves the command for local help', async () => {
+  const { products } = await buildConfigurationFormats();
+  for (const product of products) {
+    if (!product.checkPage) {
+      const checks = product.formats.filter((format) => format.check);
+      const binaries = new Set(checks.map((format) => format.check.split(' ')[0]));
+      assert.ok(binaries.size > 1, `${product.id} needs a check page for its single CLI`);
+      continue;
+    }
+    if (product.checkPage.startsWith('reference/cli/')) {
+      const binary = product.checkPage.split('/')[2];
+      for (const format of product.formats) {
+        if (format.check) assert.equal(binary, format.check.split(' ')[0], format.id);
+      }
+    }
     // Product pages under products/ are copied from the product source by npm run generate.
     if (product.checkPage.startsWith('products/') || product.checkPage.startsWith('reference/cli/')) continue;
     const candidates = [`${product.checkPage}.mdx`, `${product.checkPage}.md`];
@@ -179,7 +191,7 @@ test('lists the check command of every authored and operator format on its check
   const document = await buildConfigurationFormats();
   for (const product of document.products) {
     const page = product.checkPage;
-    if (page.startsWith('products/') || page.startsWith('reference/cli/')) continue;
+    if (!page || page.startsWith('products/') || page.startsWith('reference/cli/')) continue;
     const text = readFileSync(new URL(`${page}.mdx`, contentRoot), 'utf8');
     assert.match(
       text,

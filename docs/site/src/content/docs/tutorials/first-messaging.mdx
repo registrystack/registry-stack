@@ -65,6 +65,8 @@ created: tutorial-work/notices
 next: Run messagingctl check DIRECTORY, then rstack dev start DIRECTORY to run it locally against PostgreSQL and Mailpit containers.
 ```
 
+With a managed installation, use `rstack messaging` wherever the starter output names `messagingctl`.
+
 The project places `dev.yaml` and `service.yaml` beside `messaging.yaml`. The starter declares two sender profiles: `transactional` sends email through an SMTP provider, and
 `reminders-sms` sends SMS through an HTTP gateway. One access profile lets the caller
 `case-system` send an appointment reminder through either.
@@ -286,6 +288,6 @@ See [how to discard retained data](../../configure/run-a-project-with-rstack-dev
 - The [Registry Messaging overview](../../start/messaging/) explains what you defined, what ran,
   and who owns each answer.
 - [Author a Messaging package](../../configure/messaging/) continues in this project: add a French
-  SMS and package it.
+  SMS and package it. Stay in the directory containing `tutorial-work` and use Registry Messaging 0.60 or later for those commands.
 - [Registry Messaging API](../../reference/apis/registry-messaging/) for every route, status, and
   problem code.

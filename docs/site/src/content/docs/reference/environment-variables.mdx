@@ -12,7 +12,7 @@ locale: en
 standards_referenced: []
 ---
 
-This page lists every fixed environment variable read by Registry Stack runtimes, CLIs, and installers, plus the secret reference grammar for operator-named variables.
+Use this page to set deployment posture, name secrets and find common runtime, CLI and installer settings.
 For `${NAME}` string substitution in `runtime.yaml` (and why authored files and `*Ref` keys refuse it), see [Values from the environment](../configuration-files/#values-from-the-environment).
 
 ## Deployment posture
@@ -50,6 +50,8 @@ The closed JSON log variables (`BREG_LOG`, `CASEWORK_LOG`<DocsetProduct product=
 | `evidence-oid4vci`, `scheduling` | `RUST_LOG` | Tracing filter (default `info`) |
 | `breg` | `BREG_LOG` | Closed enum (`error`, `warn`, `info`) for JSON logs on stdout |
 | `casework` | `CASEWORK_LOG` | Closed enum (`error`, `warn`, `info`) for JSON logs on stdout (covers Casework and its Base Registry Engine (BReg) provider) |
+| `registry-session` | `REGISTRY_SESSION_LOG` | Override the configured log level with `error`, `warn` or `info`. An invalid value stops startup with exit code `2`. |
+| `rstack dev` | `RSTACK_DEV_DATABASE_URL` | Use [a PostgreSQL server you run](../../configure/run-a-project-with-rstack-dev/#use-a-postgresql-server-you-run) in place of the managed database. |
 
 <DocsetProduct product="registry-messaging">
 
@@ -82,18 +84,24 @@ The closed JSON log variables (`BREG_LOG`, `CASEWORK_LOG`<DocsetProduct product=
 `bregctl`, `caseworkctl`, and `documentsctl` read no fixed path or logging variables (commands accepting `--runtime-config` expand `${NAME}` expressions in that file from the CLI process environment).
 
 {/* Evidence: crates/registry-evidence/src/cli.rs, environment;
+    crates/registry-session/src/main.rs, LOG_VARIABLE, operational_log_level;
+    crates/registry-rstack-dev/src/lib.rs, RSTACK_DEV_DATABASE_URL;
     crates/registry-breg/src/main.rs;
     crates/registry-casework/src/main.rs; crates/registry-casework/src/runtime.rs, operational_log_level();
     crates/registry-caseworkctl/src/lib.rs. */}
 
 ## Installer scripts
 
-Installer scripts read these variables during installation (installed binaries do not).
-Both scripts verify downloaded binaries against `SHA256SUMS` and swap the toolset atomically, but do not authenticate `SHA256SUMS`: follow `release/VERIFY.md` at the tag you install when authenticity matters.
+The following examples apply during installation only.
+Use your installer script's `--help` for the variables it accepts.
+These scripts check downloaded binaries against `SHA256SUMS` and install the toolset together.
+To authenticate `SHA256SUMS`, follow `release/VERIFY.md` at the tag you install.
 
 | Installer | Variables | Defaults and notes |
 | --- | --- | --- |
 | Registry Evidence (`evidence`, `evidencectl`, `evidence-oid4vci`) | `EVIDENCECTL_VERSION`, `EVIDENCECTL_INSTALL_DIR`, `EVIDENCECTL_ASSET_DIR` | Version defaults to pinned tag, install dir defaults to `~/.local/bin`, plus optional offline asset directory |
 | Base Registry Engine (`breg`, `bregctl`) | `BREG_VERSION`, `BREG_INSTALL_DIR`, `BREG_ASSET_DIR` | Published installer embeds its tag and refuses mismatched `BREG_VERSION`, install dir defaults to `~/.local/bin`, plus optional offline asset directory |
+| Registry Scheduling (`scheduling`, `schedulingctl`) | `SCHEDULING_VERSION`, `SCHEDULING_INSTALL_DIR`, `SCHEDULING_ASSET_DIR` | The published installer pins the tag. The install directory defaults to `~/.local/bin`. Set the asset directory for offline installation. |
 
-{/* Evidence: crates/registry-breg/install.sh. */}
+{/* Evidence: crates/registry-breg/install.sh; crates/registry-evidencectl/install.sh;
+    crates/registry-scheduling/install.sh. */}

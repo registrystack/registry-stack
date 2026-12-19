@@ -27,6 +27,75 @@ The service process receives no Vault or OpenBao token.
 - The release's production example from `https://github.com/registrystack/registry-stack/archive/refs/tags/v<version>.tar.gz` (matching `rstack evidence --version`). Copy `products/evidence/reference/deployment-targets/environments/production/` to `production/` beside your project. It holds the Transit policy, proxy configuration and target (`<target>` is `production/evidence`).
 - The `evidence` component installed for `rstack`, and [`jq`](https://jqlang.org/).
 
+## Match the target to your project
+
+Keep the reviewed project files from [Test and deploy an Evidence project](../build-and-deploy-evidence-project/).
+Work from the directory containing `age-check` and `production`. Use `age-check` for `<project>` and a new directory such as `production-candidate` for `<candidate>`.
+Build a new candidate. Leave the local package unchanged.
+
+The production example targets `example-evidence`. Both files need the `project.id` from `age-check/evidence.yaml`, which is `standalone-evidence`.
+Replace the following fields in `target.yaml`. Keep the other fields, including `id: production` and `authority: authority.yaml`.
+
+```yaml title="production/evidence/target.yaml"
+project: standalone-evidence
+connections:
+  synthetic-register:
+    endpoints:
+      register:
+        origin: https://register.example.org
+        authentication:
+          type: static-authorization
+          tokenRef: secret:file/synthetic-source-token
+responseFormats: [signed-jws]
+```
+
+In `authority.yaml`, replace `project` and the **whole** `accessProfiles` mapping. Keep `target: production` to match the target ID.
+This grant lets the age checker request only the age answer.
+
+```yaml title="production/evidence/authority.yaml"
+project: standalone-evidence
+accessProfiles:
+  age-checker-service:
+    authority: organizational
+    actorKind: service
+    requesterTags: [age-checker-service]
+    grants:
+      - definition: adult-status
+        purpose: age-check
+        audienceFrom: authenticated-requester
+        representations: [signed-jws]
+        subjectBinding: audience-scoped
+        subjects:
+          - role: subject
+            lookup: record-by-id
+            valueOrigin: request
+```
+
+Check the project and its grant offline before you create a key.
+
+```sh
+rstack evidence target explain production/evidence/target.yaml age-check
+```
+
+Confirm the `production` target names `standalone-evidence` and has one access profile.
+If the grant fails, compare its purpose, subject role and lookup with `adult-status` in `age-check/evidence.yaml`.
+
+These values illustrate the synthetic project. Before deployment, replace the example service, publication, issuer and register addresses with reviewed settings.
+The sample issuer has `allowedClients: unrestricted`.
+The production check reports this setting but still passes.
+Restrict the issuer's clients and required scopes to those you approve before serving callers.
+Check the requester tag and audience against what your issuer supplies.
+Review each grant against its definition's `grantCeiling` and bind every Source connection or extract your project uses.
+Provision the referenced credentials separately on the target host.
+
+{/* Evidence: products/evidence/reference/deployment-targets/README.md;
+    products/evidence/examples/standalone/evidence.yaml;
+    products/evidence/examples/standalone/local-target.yaml;
+    products/evidence/examples/standalone/dev-authority.yaml;
+    crates/registry-evidencectl/src/build.rs, prepare_candidate;
+    crates/registry-evidencectl/src/target.rs, explain;
+    crates/registry-evidence-authoring/src/target.rs. */}
+
 ## Create the Transit key and its policy
 
 :::caution
@@ -157,15 +226,13 @@ Put no provider token or private key in the target.
 
 {/* Evidence: crates/registry-evidence-authoring/src/target_binding.rs, TargetSigner; products/evidence/reference/deployment-targets/environments/production/evidence/target.yaml */}
 
-## Check, package, and activate
+## Check and package the candidate
 
 Declare production before running these commands, including doctor and serve.
 
 ```sh
 export REGISTRY_STACK_POSTURE=production
 ```
-
-A successful `/ready` response includes `posture: production` and an empty `developmentSettings` array.
 
 Check the project against the target for production:
 
@@ -193,15 +260,60 @@ Runtime: <candidate>/runtime.yaml
 Authority: <candidate>/compiled-authority.yaml
 ```
 
-The public JWK file goes into the bundle, and the socket, mount, key name, and key version go into
-the candidate's `runtime.yaml`. Install the bundle and activate the target authority as in
-[Build and deploy a Registry Evidence project](../build-and-deploy-evidence-project/).
+Record the approved package digest. The public JWK goes into the bundle.
+The candidate's `runtime.yaml` names the socket, mount, key and version.
 
 {/* Evidence: crates/registry-evidencectl/src/build.rs, prepare_candidate, run_bundle_check_report, run_bundle_fixture */}
 
+## Install and activate on the production host
+
+Transfer the reviewed candidate to the host. From here, use its **absolute path on the host** for `<candidate>`, for example `/srv/registry-evidence/production`.
+Install the unchanged `bundle/` at the runtime's `package.root` (`/srv/registry-evidence/production/bundle` in the example).
+Keep `runtime.yaml` and `compiled-authority.yaml` beside `bundle/`.
+
+The generated `authority.root` points to `.generated/authority` on the machine that built the candidate.
+In the deployed `runtime.yaml`, replace that path with a persistent directory outside the package.
+Keep `authority.target` equal to the target ID.
+
+```yaml title="<candidate>/runtime.yaml"
+authority:
+  root: /var/lib/registry-evidence/production/authority
+  target: production
+```
+
+Use the same store and target across upgrades to retain activation history.
+The service user must own the directory and be able to write it during activation. Give no group or other user write access.
+Mount the bundle and runtime file read-only or remove all their write bits.
+Use a path to `runtime.yaml` without symbolic links. Root or the service user must own the file and each parent directory.
+
+Provision every secret reference in the package report under `secretProviders.file.root` (`/run/registry-evidence/secrets` here).
+The example uses `evidence-subject-binding` and `evidence-audit-hmac`. The register operator supplies the source credential.
+Activation needs the audit key and a writable, service-owned [audit directory](../../operate/evidence-audit/#choose-and-preflight-the-audit-destination).
+
+As the service user, set the production posture on this host and activate the candidate's compiled authority.
+
+```sh
+export REGISTRY_STACK_POSTURE=production
+rstack evidence runtime authority activate --runtime-config "<candidate>/runtime.yaml" \
+  --document "<candidate>/compiled-authority.yaml"
+```
+
+Record the revision, digest and sequence reported by `ACTIVATED`.
+If activation reports an unfinished commit, inspect the history with `rstack evidence runtime authority history --runtime-config "<candidate>/runtime.yaml"` and retry the same document.
+If the retry reports that this revision is already active for the package, continue with the checks.
+A running service takes up the new authority on restart.
+
+{/* Evidence: crates/registry-evidencectl/src/normalized.rs, read_target_documents;
+    crates/registry-evidence/src/authority.rs, check_root, activate_with_sync;
+    crates/registry-evidence/src/bundle.rs, bind_target_authority, validate_read_only;
+    crates/registry-platform-config/src/loader.rs, require_trusted_runtime_path;
+    crates/registry-evidence/src/main.rs, activate_target_authority;
+    products/evidence/OPERATOR-CONTRACT.md; products/evidence/reference/deployment-targets/README.md;
+    products/evidence/reference/deployment-targets/environments/production/evidence/target.yaml. */}
+
 ## Run doctor, then serve
 
-Start the proxy first. Then, on the target host, run doctor:
+Start the proxy. In the same shell, run the dependency checks against the installed runtime.
 
 ```sh
 rstack evidence doctor --runtime-config "<candidate>/runtime.yaml"
@@ -215,12 +327,16 @@ error[evidence.deployment.signing-unavailable] <candidate>/runtime.yaml
   runtime signing initialization failed: the Transit provider did not answer on the configured Unix socket (missing socket, refused connection, or timeout)
 ```
 
-When doctor passes, start the service with
-[`rstack evidence runtime serve`](../../reference/cli/evidence/serve/) and route traffic only
-after `/ready` reports
-ready. If the provider becomes unreachable later, signing fails closed and readiness reports the
-signer unavailable until a self-test succeeds. See
-`rstack evidence doctor --help`.
+Doctor runs the runtime's `check --require-runtime-dependencies`.
+When it passes, compare the reported package digest with the one you approved. Start the [service](../../reference/cli/evidence/serve/) only if they match.
+
+```sh
+rstack evidence runtime serve --runtime-config "<candidate>/runtime.yaml"
+```
+
+Route traffic only after `/ready` reports ready with `posture: production` and an empty `developmentSettings` array.
+If the provider becomes unreachable later, signing fails closed and readiness reports the signer unavailable until a self-test succeeds.
+See `rstack evidence doctor --help`.
 
 {/* Evidence: crates/registry-evidence/src/runtime.rs; crates/registry-platform-crypto/src/lib.rs, validate_transit_public_key; crates/registry-evidencectl/src/runtime.rs */}
 

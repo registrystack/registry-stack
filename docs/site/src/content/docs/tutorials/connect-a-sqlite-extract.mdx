@@ -131,8 +131,7 @@ semantics:
   requirement: urn:example:requirement:record-status:v1
 ```
 
-Replace every `urn:example:` identifier, the `purpose`, and the `question` with your institution's
-reviewed ones, keeping one boolean output from one Source. [How Evidence
+Leave the starter unchanged for the first run. [How Evidence
 works](../../explanation/how-evidence-works/#what-do-i-define) explains each part.
 
 ## Prove the starter
@@ -162,11 +161,15 @@ Any error or warning names the file and key to fix.
 
 Update these files together, then rerun `rstack evidence test . --target local-target.yaml --deny-warnings`:
 
-1. In `adapter-packs/starter-source/queries/record-status.sql`, select only the facts the assertion needs and keep every caller value in a named parameter.
-2. In the pack, update columns, parameters, route bindings, schemas and the extraction script together. Keep finite limits including `maximumExtractAgeSeconds`, refresh changed asset digests, and keep `evidence.yaml` Source inputs aligned.
-3. In `functions/derive-record-status.rhai`, update the derivation for the private facts the pack returns.
-4. In `dev-authority.yaml`, update the grant for any renamed identifier.
-5. In `fixtures/record-status.yaml`, replace rows with synthetic data and keep applicable refusal cases.
+1. In `evidence.yaml`, replace the `urn:example:` identifiers, `purpose` and `question` with your institution's reviewed values. Keep one boolean output from one Source.
+2. In `adapter-packs/starter-source/queries/record-status.sql`, select only the facts the assertion needs and keep every caller value in a named parameter.
+3. In the pack, update columns, parameters, route bindings, schemas and the extraction script together. Keep finite limits including `maximumExtractAgeSeconds`, refresh changed asset digests, and keep `evidence.yaml` Source inputs aligned.
+4. In `functions/derive-record-status.rhai`, update the derivation for the private facts the pack returns.
+5. In `dev-authority.yaml`, match the grant's `purpose` and `definition` to the updated assertion.
+6. In `fixtures/record-status.yaml`, update `privacyExpectation.evidenceContains` to match the new output concept, replace rows with synthetic data and keep applicable refusal cases.
+
+{/* Evidence: crates/registry-evidence-authoring/src/target.rs;
+    crates/registry-evidencectl/templates/sqlite-extract/fixtures/record-status.yaml. */}
 
 ## Bind an extract file
 

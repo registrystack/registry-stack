@@ -84,46 +84,13 @@ and [Known limitations](../../explanation/known-limitations/) for supported host
     deploy/helm/registry-stack/tests/test_chart_contract.py;
     deploy/helm/registry-stack/README.md. */}
 
-## Provision PostgreSQL
-
-Put the `database.migrationUrlRef` and `database.runtimeUrlRef` URLs into their secret files, then
-run `documentsctl provision` with a PostgreSQL role that holds `CREATEROLE` and `CREATEDB`
-(superuser is not required):
-
-```sh
-documentsctl provision --runtime-config runtime.yaml --admin-url-file admin-url
-```
-
-Pass `--admin-url-env NAME` instead of `--admin-url-file` if preferred, or `--format json` for a
-statement report. The administrator URL must match the product host and port and name another
-database such as `postgres` (otherwise `provision` refuses with `platform.provision.target-mismatch`
-or `platform.provision.target-invalid`), and it follows the runtime file's TLS or loopback
-transport rules. Where a database administrator must run the SQL directly, run `documentsctl
-provision --runtime-config runtime.yaml --print-sql` without admin flags: it connects to nothing
-and emits a password-free `psql` script using `\password` prompts.
-
-`provision` is idempotent: it creates missing `LOGIN`-only migration and runtime roles, creates
-the database closed to `PUBLIC`, grants `CONNECT` to both roles, revokes `CREATE` on `public` from
-`PUBLIC`, and grants `USAGE, CREATE` to migration and `USAGE` to runtime. It refuses an existing
-role whose password differs from its URL.
-
-`apply` grants the remaining runtime table privileges, and `serve` refuses a runtime role with
-schema authority. If the runtime role loses `USAGE` on `public`, re-run `provision` (`apply` does
-not restore it). If it loses read access to the activation ledger, `serve` refuses to start and
-operator commands fail with `documentsctl.activation.ledger-unreadable` at
-`/database/runtimeUrlRef`: re-run `apply` with the migration credential.
-
-Document bytes on the database backend are stored as `bytea`, and `pg_dump` writes `bytea` as hex,
-so size backup storage larger than the database itself.
-
-{/* Evidence: crates/registry-documents/migrations/0100_documents.sql, content bytea;
-    crates/registry-documents/src/activation.rs, apply (grant_runtime_role, stray_authority),
-    check_runtime, LedgerUnreadable; crates/registry-documentsctl/src/operate.rs, failure;
-    observed with documents 0.43.0-dev on 2026-10-22 against PostgreSQL 17. */}
-
 ## Write the runtime file
 
-Copy `runtime.example.yaml` from `documentsctl init` to `/etc/registry-documents/runtime.yaml`.
+Start in the directory containing `my-documents` and `my-documents-package` from the [first project](../../tutorials/first-documents/#package-it).
+Install the contents of `my-documents-package` unchanged in a fresh directory, here `/srv/registry-documents/package`.
+Copy `my-documents/runtime.example.yaml` to `/etc/registry-documents/runtime.yaml`.
+Set `package.root` to the installed directory and `package.expectedDigest` to the digest you saved.
+Only [package again](#change-the-project) if the project changed.
 Every path must be absolute, the file cannot be group- or world-writable, and every credential is
 a `secret:` reference. Key settings (see the
 [configuration reference](../../reference/documents-configuration/) for every key):
@@ -357,8 +324,8 @@ unset value
 
 Write `content-verifier-authorization` (raw bearer token, because the runtime adds the `Bearer` prefix) and any S3
 credentials the same way. Give each hook destination its own 32 to 64 byte signing key and share
-those bytes with its receiver. Place `migration-database-url` only on the host that runs `apply`:
-`serve` never reads it. `documentsctl check` validates references and providers, while startup
+those bytes with its receiver. Keep `migration-database-url` on the operator host for `provision` and `apply`.
+Of the two database credentials, the serving process needs only the runtime URL. `documentsctl check` validates references and providers, while startup
 validates the key bytes.
 
 {/* Evidence: crates/registry-platform-config/src/secrets.rs, file provider checks;
@@ -366,7 +333,56 @@ validates the key bytes.
     crates/registry-platform-crypto/src/delivery_signature.rs, DeliveryKey::new;
     crates/registry-platform-hooks/src/delivery/url_binding.rs, activate_url_hook_destinations;
     crates/registry-documents/src/config.rs, check_runtime_file;
+    crates/registry-documentsctl/src/provision.rs, load;
     crates/registry-documents/src/runtime.rs, connect_migration_with_posture only in apply. */}
+
+## Provision PostgreSQL
+
+Check the project and the runtime file together from the directory containing `my-documents`.
+Add `--environment` to check `${VAR}` values.
+
+```sh
+documentsctl check my-documents --runtime-config /etc/registry-documents/runtime.yaml
+```
+
+Correct any errors before continuing.
+On the operator host, make sure both database URL files are in place.
+Run `documentsctl provision` with a PostgreSQL role that holds `CREATEROLE` and `CREATEDB`.
+Keep the admin URL on the provisioning host. You do not need a superuser.
+
+```sh
+documentsctl provision --runtime-config /etc/registry-documents/runtime.yaml --admin-url-file admin-url
+```
+
+To read the administrator URL from an environment variable, replace `--admin-url-file admin-url` with `--admin-url-env NAME`.
+Add `--format json` for a statement report.
+The URL must use the product's host, port and TLS or loopback settings.
+It must name a different database, such as `postgres`.
+Check those settings if you see `platform.provision.target-mismatch` or `platform.provision.target-invalid`.
+
+If a database administrator runs the SQL, use `--print-sql` without either admin flag.
+This writes a `psql` script with `\password` prompts and opens no database connection.
+
+You can repeat `provision`.
+It creates missing migration and runtime roles with `LOGIN` only.
+It refuses an existing role whose password differs from the one in the URL.
+The new database is closed to `PUBLIC`, and both roles get `CONNECT`.
+On the `public` schema, the command revokes `CREATE` from `PUBLIC` and grants `USAGE` to both roles.
+Only the migration role also gets `CREATE`.
+
+`apply` grants the remaining runtime table privileges, and `serve` refuses a runtime role with
+schema authority. If the runtime role loses `USAGE` on `public`, re-run `provision` (`apply` does
+not restore it). If it loses read access to the activation ledger, `serve` refuses to start and
+operator commands fail with `documentsctl.activation.ledger-unreadable` at
+`/database/runtimeUrlRef`: re-run `apply` with the migration credential.
+
+Document bytes on the database backend are stored as `bytea`, and `pg_dump` writes `bytea` as hex,
+so size backup storage larger than the database itself.
+
+{/* Evidence: crates/registry-documents/migrations/0100_documents.sql, content bytea;
+    crates/registry-documents/src/activation.rs, apply (grant_runtime_role, stray_authority),
+    check_runtime, LedgerUnreadable; crates/registry-documentsctl/src/operate.rs, failure;
+    observed with documents 0.43.0-dev on 2026-10-22 against PostgreSQL 17. */}
 
 ## Check, apply, and start
 
@@ -374,32 +390,44 @@ Keep one declared deployment posture across `plan`, `apply`, and `serve`. Existi
 read as production, and switching postures requires a fresh database. `documentsctl status` reports
 any mismatch alongside the ledger.
 
-Check the project and runtime file (add `--environment` to check `${VAR}` values), package into a
-new directory, inspect the plan, apply, verify status, and start serving:
+Use the installed package and the runtime file you checked.
+The plan reads the database without changing it.
 
 ```sh
-documentsctl check "<project-directory>" --runtime-config /etc/registry-documents/runtime.yaml
-documentsctl package "<project-directory>" --output /srv/registry-documents/package
-documentsctl plan --runtime-config /etc/registry-documents/runtime.yaml
+documentsctl --format json plan --runtime-config /etc/registry-documents/runtime.yaml
+```
+
+Compare `packageDigest` with the digest of the package you installed.
+Review the migrations in `pendingSchemaVersions` and resolve any `refusals` before applying.
+Replace `<change-reference>` with your ticket ID and `<snapshot-id>` with your backup identifier. Omit either flag if it does not apply.
+
+```sh
 documentsctl apply --runtime-config /etc/registry-documents/runtime.yaml \
   --operator-reference "<change-reference>" --backup "<snapshot-id>"
 documentsctl status --runtime-config /etc/registry-documents/runtime.yaml
+```
+
+`apply` runs pending schema migrations, activates the package digest and grants the runtime role.
+Run `apply` on every upgrade, even if the package digest has not changed.
+Reapplying the active package records nothing only when no migration or grant was pending.
+
+Before starting the service, check three things in `status`.
+
+- The active digest matches the package you installed.
+- The schema version matches your release's last migration (`102` in v0.60.0, `104` on `main`).
+- The runtime role mode is `split` if you use separate migration and runtime roles.
+
+Migration `102` adds the register and party fields and leaves existing documents without a party.
+
+Start the service under a restarting supervisor.
+
+```sh
 documents --runtime-config /etc/registry-documents/runtime.yaml serve
 ```
 
-Pass `"<project-directory>"` alone to `check` to check only the project, or `--runtime-config` alone
-to check only the runtime file. `package` takes exactly one of `--output DIR` or `--dry-run`. With
-`--dry-run` it checks the project and prints the package digest without writing anything.
-
-`plan` writes nothing. `apply` runs pending schema migrations, activates the package digest, and
-grants the runtime role. Re-applying the active package records nothing only when no migration or
-grant was pending, so run `apply` on every upgrade even if the package digest has not changed.
-Check with `status` that your package's digest is active, the schema version is `104`, and the
-runtime role mode is `split` when migration and runtime roles are separate. Migration `102` adds
-the register and party fields and leaves existing documents without a party. `serve` never migrates
-the schema, refuses mismatched runtime files, unactivated or mismatched packages, wrong schema versions, or
-missing runtime grants before binding, and exits with status 1 if any background worker stops, so
-run it under a restarting supervisor. Uploads wake the local verification worker immediately, and
+`serve` never migrates the schema. It refuses mismatched runtime files, unactivated or mismatched packages, wrong schema versions or missing runtime grants before binding.
+It exits with status 1 if any background worker stops.
+Uploads wake the local verification worker immediately, and
 idle workers poll every 5 seconds for cross-instance jobs and retries.
 
 `documents serve` writes JSON logs to standard error (`DOCUMENTS_LOG=error|warn|info`, default
@@ -410,7 +438,7 @@ count) and increment `documents_request_refusals_total`. Key-set fetch or usage 
 `failed_check: key-source-unavailable` rather than a warning, so alert on the counter. Audited
 operations go to the audit journal, and `documentsctl` writes a companion audit journal beside it.
 
-Probe liveness and readiness (point load balancers at `/ready`):
+From a second terminal, probe liveness and readiness. Point load balancers at `/ready`.
 
 ```sh
 curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8116/health
@@ -433,6 +461,7 @@ and `503 service.unavailable` otherwise (including when another package has been
     crates/registry-documents/tests/postgres_documents.rs;
     crates/registry-documents/src/audit.rs;
     crates/registry-documents/src/store.rs, MIGRATIONS and DOCUMENT_PARTY_MIGRATION,
+    v0.60.0:crates/registry-documents/src/store.rs, MIGRATIONS,
     crates/registry-documents/src/activation.rs, schema_versions_applied,
     crates/registry-documentsctl/src/lib.rs, render_activation,
     crates/registry-documents/tests/postgres_operator.rs, status_reports_the_active_package_and_its_history and apply_requires_the_migration_credential,
@@ -679,10 +708,9 @@ documentsctl verification replay --url https://documents.example.org \
 ```
 
 Pass `--expected-generation` from your read (concurrent actions fail on stale generations),
-`--reason-code`, optional `--operator-reference` (required for `incident` and `other`, 1 to 64
-ASCII letters, digits, or `.` `_` `:` `/` `#` `-` starting with a letter or digit, naming a
-ticket or change rather than a person), and optional `--idempotency-key` (auto-generated and
-printed if omitted). On an unknown outcome, retry with the same `--idempotency-key` and body, and
+`--reason-code` and an optional `--idempotency-key` (auto-generated and printed if omitted).
+Use a [ticket ID](../breg/#operator-references-across-breg-commands) without personal data for `--operator-reference`.
+It is required for `incident` and `other` and optional for other reasons. On an unknown outcome, retry with the same `--idempotency-key` and body, and
 re-read the item if you receive `409 operator.generation-mismatch`. Over HTTP, `POST`
 `{expectedGeneration, reasonCode, operatorReference}` to the item's path plus `/replay` or
 `/discard` with an `Idempotency-Key` header (1 to 128 visible ASCII characters). Free-text reason
@@ -956,16 +984,17 @@ before you serve traffic again, and only their original callers can repeat them.
    revocation and removal. No operator token or `documentsctl` command revokes a grant or removes a
    document, so have each original caller repeat those HTTP calls (repeated removals restart a full
    `cleanupGraceHours` grace window).
-5. On S3, if you restored the database without rolling back the bucket, delete orphaned objects
-   uploaded after the backup. Object keys have the form `documents/<scope>/<sha256>`, where
-   `<scope>` is the lowercase hex SHA-256 of `<identity.databaseId>/<object-id>` (lowercase
-   hyphenated UUID). Compute `<scope>` for every `object_id` in `documents_staged_objects`, list
-   keys under `documents/`, and delete any key whose scope is absent.
+5. If you restored the database without rolling back the S3 bucket, check for orphaned objects.
 
-   :::danger
-   Run this step only on a bucket the deployment uses alone. Another deployment's keys under the
-   same prefix are indistinguishable from orphans, and this step deletes them.
+   :::danger[Confirm exclusive use before selecting objects]
+   Stop if another deployment uses the bucket or you cannot confirm exclusive use.
+   Under the same prefix, another deployment's objects look like orphans and would be deleted.
    :::
+
+   Object keys have the form `documents/<scope>/<sha256>`.
+   The scope is the lowercase hex SHA-256 of `<identity.databaseId>/<object-id>`, with the object ID written as a lowercase hyphenated UUID.
+   Compute the scope for every `object_id` in `documents_staged_objects`, then list keys under `documents/`.
+   Delete only objects uploaded after the backup whose scope is absent from the restored database.
 
 6. Set `cleanup.erasure: active` and restart so the next sweep erases everything due.
 

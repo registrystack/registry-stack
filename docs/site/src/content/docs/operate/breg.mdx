@@ -465,12 +465,15 @@ with status 1, so run it under a restarting supervisor and monitor workers via
 
 ### Operator references across BReg commands
 
-The `bregctl` operator commands that take a change or ticket record identifier share one grammar.
-Values must be 1 to 64 ASCII characters matching `^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$`. A value
-starts with an ASCII letter or digit, followed only by ASCII letters, digits, `.`, `_`, `:`, `/`,
-`#`, or `-`, with no spaces, control characters, non-ASCII characters, or trimming.
+Use the identifier of a change or ticket in your own system, for example `CHG-1234`.
+BReg, Casework, Coordinator, Messaging and Scheduling use the same rule for `--operator-reference`.
+Document Store uses this rule for job recovery.
+Start with an ASCII letter or digit. Use up to 64 characters in total.
+After the first character you can also use `.`, `_`, `:`, `/`, `#` and `-`.
+The full pattern is `^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$`.
+Replace a value such as `"change 1234"` with the ticket ID and keep the description in your change record.
 
-The input form and whether the value is optional depend on the command:
+How you supply the ID depends on the BReg command.
 
 - `bregctl apply` takes `--operator-reference` as an optional flag, records `null` when omitted,
   requires a keyed audit profile when supplied, and refuses non-conforming values with
@@ -491,12 +494,6 @@ to PostgreSQL. A non-conforming value exits `1`, and the refusal does not repeat
 Argument parsing errors, such as omitting a required `--operator-reference` flag or passing an
 unquoted spaced value, exit `2` without repeating values passed to `--operator-reference` or
 `--reason`.
-
-If a script or request file passed a spaced value, replace it with an identifier and keep any
-description in your change record or in `reason` where supported:
-
-- Replace `--operator-reference "change 1234"` with `--operator-reference CHG-1234`.
-- Replace `"operatorReference": "change 1234"` with `"operatorReference": "CHG-1234"`.
 
 BReg stores a supplied operator reference only as an activation-scoped keyed hash. The audit key
 computes it and `activationId` scopes it, so the same reference produces a different hash on each
@@ -525,7 +522,8 @@ Each `reason` accepts 1 to 1024 bytes of free text without control characters (s
 It is stored only as a keyed hash under `reasonReference` in audit, and under `reason_reference`
 in `registry_internal.registry_import_authorities` for `bregctl import-authority open`.
 
-{/* Evidence: crates/registry-platform-audit/src/operator_reason.rs, OPERATOR_REFERENCE_PATTERN,
+{/* Evidence: crates/registry-coordinator/src/reason.rs and crates/registry-documents-core/src/wire.rs, OperatorReference;
+    crates/registry-platform-audit/src/operator_reason.rs, OPERATOR_REFERENCE_PATTERN,
     MAXIMUM_OPERATOR_REFERENCE_CHARS, and OperatorReference::parse;
     crates/registry-breg/src/migration.rs, operator_reference_is_well_formed(),
     operator_reference_hash(), ACTIVATION_AUDIT_SCHEMA,

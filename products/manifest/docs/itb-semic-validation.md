@@ -6,7 +6,7 @@ The Interoperability Test Bed (ITB) is operated by the Semantic Interoperability
 The script is not a certification gate. It is a reproducible compatibility check
 for selected generated artifacts.
 For what the evidence covers and does not cover, see
-[ITB and SEMIC evidence](https://docs.registrystack.org/reference/itb-semic-evidence/).
+[Manifest validation](https://docs.registrystack.org/reference/standards/#manifest-validation).
 
 ## Run locally
 

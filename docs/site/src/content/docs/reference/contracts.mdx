@@ -1,6 +1,6 @@
 ---
 title: Contracts
-description: Machine-readable surfaces owned by the registry stack, with status and source-of-truth links.
+description: Find Registry Manifest contracts, machine identifiers, product APIs and configuration schemas.
 wide: true
 status: current
 owner: registry-docs
@@ -21,9 +21,13 @@ standards_referenced:
 
 import ContractsTable from '../../../components/ContractsTable.astro';
 
-Use this page to locate Registry Stack's machine-readable contracts (OpenAPI documents, authoring grammars, sealed package formats, `registry-manifest/v1` schemas, and [static discovery bundles](../glossary/#static-discovery-bundle)), their maturity, and their upstream source of truth. Each owning repository is authoritative. Workspace Rust crates (`publish = false`) are internal implementation detail and not public contracts.
+For HTTP requests and responses, open the [product APIs](../#product-apis).
+For a file header, schema or check command, look up the [configuration format by product](../configuration-files/#formats-by-product).
 
-In the table below (generated from `src/data/contracts.yaml`), `current-source` artifacts live in maintained source, while `pinned-generated-snapshot` artifacts are pinned snapshots whose compatibility still follows the owning surface's policy.
+## Registry Manifest contracts
+
+These entries describe `metadata.yaml`, the service catalogue it produces and [static discovery bundles](../glossary/#static-discovery-bundle).
+`current-source` means the maintained source defines the contract.
 
 <ContractsTable />
 

@@ -1,6 +1,6 @@
 ---
 title: Generate ThunderID configuration
-description: Derive the ThunderID resources a deployment needs from the products' own configuration and one operator file, then check the inputs offline.
+description: Check your deployment against a registry's identity facts, generate ThunderID configuration and verify the result before rollout.
 status: draft
 owner: registry-docs
 source_repos:
@@ -11,11 +11,107 @@ locale: en
 standards_referenced: []
 ---
 
-If you operate a ThunderID issuer for Registry Stack products, `rstack identity generate thunderid`
-writes the clients, resource servers, scopes and agent type that issuer must hold, from the
-configuration the products already have. You write one file for what no product knows.
+Use `rstack` to check which clients and roles a registry admits and generate the matching ThunderID configuration.
+The example uses one Base Registry Engine (BReg) instance and one issuer.
+If other services use this issuer, [include every instance](#include-other-products) before you generate the configuration.
+
+## Prerequisites
+
+[Install `rstack`](../../../configure/run-a-project-with-rstack-dev/#install-or-update-rstack) if you need it.
+Work in the directory containing your [deployment file and its inputs](#how-the-inputs-fit-together).
+You need `identity-deployment.yaml`, its companion `service.yaml` and the client public key files the deployment names.
+This example uses a service without Session exchange clients or functions.
+
+Ask the registry operator for the `PlatformIdentityFacts` file, here `breg-facts.yaml`.
+If you operate BReg yourself, use the matching `bregctl` to generate it.
+Give the project directory, the absolute path to the runtime file and a new output file.
+
+```bash
+bregctl generate identity-facts ./registry --runtime-config /etc/breg/runtime.yaml --output breg-facts.yaml
+```
+
+## Check the inputs
+
+Check the facts file, then check the deployment's role assignments against it.
+Both checks run offline and write nothing.
+
+```bash
+rstack identity check breg-facts.yaml
+rstack identity check identity-deployment.yaml --facts breg-facts.yaml
+```
+
+Correct any errors before continuing.
+If the report warns that Session checks did not run, [check the Session runtime file](#check-session-and-product-inputs).
+
+## Generate
+
+Choose an output directory that does not exist. The launcher refuses an existing path.
+
+```bash
+rstack identity generate thunderid \
+  --deployment identity-deployment.yaml \
+  --facts breg-facts.yaml \
+  --output identity-out
+```
+
+The command reports how many files it wrote.
+Check `identity-out/identity-receipt.json` before rollout.
+The generator writes it last.
+If it is missing, leave the incomplete directory unused and generate into a new one.
+
+1. Compare `issuer` with the URL in the facts file.
+2. Check the entries under `clients` against both machine clients and browser applications.
+   For example, one service client and one staff portal give you two client entries.
+3. Check the accounts under `users`.
+   A user and a client can share an ID because they have separate namespaces.
+   Each entry has its own `sub`, the identifier ThunderID assigns to that principal.
 
 {/* Evidence: crates/registry-rstack/src/identity.rs, generate_thunderid(), the command this page describes. */}
+
+Use the other files in `identity-out` to configure ThunderID.
+
+- Merge `deployment.yaml` into the environment's ThunderID deployment file.
+  Keep the database, TLS and signing material in the environment.
+  The generated file sets the resource, role, theme, layout and identity-provider stores to `composite`.
+  ThunderID then reads the generated resources, including assertion-authority connections, alongside the ones in its database.
+- `resources/` contains one file with multiple resource documents.
+- `registry-schema/` contains the agent type and one agent per client.
+
+The receipt also records the input digests, pinned ThunderID version and required environment variable names.
+If you use external sign-in, check `sessionExchangeClients` for each client's roles, products, audiences and scopes per audience.
+The command prints a summary of each external sign-in grant.
+
+Two runs over the same inputs produce a byte-identical directory when no signing keys are generated.
+Generating a fresh signing key for a Session exchange client or a function changes the output.
+
+{/* Evidence: crates/registry-thunderid-tooling/src/identity_generate/key_custody.rs prepare(), mint(),
+    crates/registry-thunderid-tooling/src/identity_generate_tests.rs two_runs_are_byte_identical(),
+    the_host_keeps_the_exchange_key_in_owner_only_session_custody(). */}
+
+## Provide the secrets
+
+Read `requiredEnvironment` in `identity-receipt.json`, and provide each variable to ThunderID in
+the environment that runs it. The generator never sees the values.
+
+Each placeholder sits inside a single-quoted YAML value in `resources/`.
+Unless you have confirmed that ThunderID substitutes values after parsing the YAML, use only letters, digits and `-`, `_`, `.`, `~`, `+`, `/` or `=`.
+A single quote, backslash, brace or line break can change the document if substitution happens first.
+The generator cannot check those values.
+
+## Changing the issuer re-keys every `sub`
+
+Adding or removing a trailing slash in the issuer URL changes every machine client, application and user's `sub`.
+Products that use `sub` to track history, approvals or grants then see new principals.
+Treat any change to the issuer string as a migration.
+Regenerate and compare the `sub` values under `clients` and `users` with the previous receipt.
+Update every stored reference before rollout.
+
+## If a run is refused
+
+A refusal names the file, the member and the fix without repeating the value.
+Exit `1` can mean a tool version mismatch, incompatible facts or an invalid deployment file.
+In these cases the command leaves no output directory.
+Correct the input and run again with a new output path.
 
 ## How the inputs fit together
 
@@ -54,8 +150,7 @@ The launcher merges the facts and uses your deployment file to generate the issu
   applications that carry a user's token. It also refuses claims that select an unassigned profile
   the principal could use. A deployment file allows up to 256 of each principal kind.
 - **Browser application tokens** carry `registry_actor_kind` whenever a product reads it, whether
-  or not `tokenAttributes` lists it: every user is given the kind `human`, and the Base Registry
-  Engine (BReg) refuses a user token without it. They also carry `registry_purpose` when the
+  or not `tokenAttributes` lists it: every user is given the kind `human`, and BReg refuses a user token without it. They also carry `registry_purpose` when the
   application's product reads it and has an access profile that requires a purpose. A user's
   purpose follows its profiles as a machine client's does. If the assigned products share one
   purpose, the issuer uses it. If they share several, choose one with `registry_purpose`. Only
@@ -305,7 +400,7 @@ reads the `PlatformIdentityFacts` YAML file separately and checks its contents.
 {/* Evidence: crates/registry-rstack-dev/src/owner_report.rs, check_file;
     crates/registry-bregctl/src/lib.rs, generate_identity_facts. */}
 
-## Prerequisites
+## Include other products
 
 - A facts file for each instance or a same-version binary for each product you ask the launcher
   to run. If a binary is missing, the command names the environment variable you can set to a
@@ -317,15 +412,13 @@ reads the `PlatformIdentityFacts` YAML file separately and checks its contents.
   `rstack identity check` needs no product component.
 - The configuration file for each product the launcher runs. Include a project or package where its
   flags require one.
-- The deployment file, its companion `service.yaml`, and the public key files the deployment
-  names, for example `identity-deployment.yaml` and `keys/case-portal.jwks.json`.
 
 {/* Evidence: crates/registry-rstack/src/identity.rs generate_thunderid(),
     crates/registry-rstack/src/cli.rs hosted_identity(), resolve_dev_host(), no_dev_host(),
     crates/registry-thunderid-tooling/src/identity_generate.rs without_function_keys(),
     crates/registry-thunderid-tooling/src/identity_generate/functions.rs FunctionBindings, generated_clients(). */}
 
-## Check the inputs
+### Check Session and product inputs
 
 Check each file before you generate. A check reads the file through the shared reader, applies
 every rule generation applies that needs no other input, and reads no secret.
@@ -373,7 +466,7 @@ prints the report as JSON.
     crates/registry-rstack/tests/identity.rs check_with_a_session_runtime_and_no_facts_is_refused(),
     check_with_a_session_runtime_requires_a_deployment_before_reading_the_runtime(). */}
 
-## Generate
+### Generate facts with the product tools
 
 Include every instance that admits tokens from this issuer.
 Pass each saved `PlatformIdentityFacts` file with `--facts FILE` or use the product's flags
@@ -411,7 +504,7 @@ for both. The merge refuses these two roles on the same audience with
 BReg MCP and Registry MCP facts describe inbound caller admission from
 `resourceServer.issuers.<id>` and `resourceServer.requiredScopes`. Outbound RFC 8693
 `actor_token` delegation in `exchange`, and the downstream `trustedActors` in BReg and
-`delegatedReaders` in Casework, are configured outside hosted generation. BReg facts cover
+`delegatedStaffReaders` in Casework, are configured outside hosted generation. BReg facts cover
 the target resource that `breg-review` calls. The review service signs people in with a
 confidential `private_key_jwt` client. Evidence OID4VCI facts describe inbound offer callers.
 Declare the adapter's outbound machine client in the deployment file and assign an Evidence
@@ -429,9 +522,8 @@ rstack identity generate thunderid \
   --messaging-runtime-config ./messaging-runtime.yaml
 ```
 
-Choose an output directory that does not exist. The launcher refuses an existing path before
-running any product tools. Standard output lists the directory, the files written, counts,
-and any effective issuer entry IDs you supplied on the command line.
+Use a fresh output directory for this example too.
+Standard output includes any effective issuer entry IDs you supplied on the command line.
 The launcher removes its private directory of generated facts whether the command succeeds or fails.
 Files you pass with `--facts` stay in place.
 
@@ -440,31 +532,6 @@ for a runtime configuration, the variables that file names in `${NAME}` expressi
 reads the configuration as it would run. A variable the file reaches only through
 `secret:env/NAME` is not passed. Do not write a secret into a `${NAME}` expression: the runtime
 loader refuses one in secret references, and the tool that writes the facts would receive it.
-
-The directory holds:
-
-- `deployment.yaml`: members to merge into the environment's ThunderID deployment file. The
-  database, TLS and signing material stay with the environment. It sets the resource, role,
-  theme, layout and identity-provider stores to `composite`, so ThunderID reads the generated
-  resources, including the assertion-authority connections, beside the ones in its database.
-- `resources/`: one multi-document file of resources.
-- `registry-schema/`: the agent type and one agent per client.
-- `identity-receipt.json`: the input digests, each client's `sub` (under `clients`), each user's
-  `sub` (under `users`, a separate namespace, so a user and a client may share an id), each
-  external exchange client's roles, products, audiences, and per-audience scopes (under
-  `sessionExchangeClients`), the ThunderID pin, and the environment variable names the
-  placeholders need. Standard output also prints one plain-language line per external sign-in
-  grant.
-
-Two runs over the same inputs produce a byte-identical directory when no signing keys are generated.
-Generating a fresh signing key for a Session exchange client or a function changes the output.
-
-{/* Evidence: crates/registry-thunderid-tooling/src/identity_generate/key_custody.rs prepare(), mint(),
-    crates/registry-thunderid-tooling/src/identity_generate_tests.rs two_runs_are_byte_identical(),
-    the_host_keeps_the_exchange_key_in_owner_only_session_custody(). */}
-
-The receipt is written last. If a run is interrupted, an output directory without
-`identity-receipt.json` is incomplete: do not use it, and generate into a new directory.
 
 ## Several instances of one product
 
@@ -581,31 +648,6 @@ and an empty scope list.
 
 {/* Evidence: crates/registry-thunderid-tooling/src/identity_facts.rs merge_with_audiences(),
     crates/registry-rstack/tests/identity.rs check_refuses_two_unnamed_registers_and_a_repeated_file(). */}
-
-## Provide the secrets
-
-Read `requiredEnvironment` in `identity-receipt.json`, and provide each variable to ThunderID in
-the environment that runs it. The generator never sees the values.
-
-Each placeholder sits inside a single-quoted YAML value in `resources/`. Until ThunderID's loader
-is confirmed to substitute after it parses the file, keep every secret value to letters, digits and
-the characters `-`, `_`, `.`, `~`, `+`, `/` and `=`. A value that holds a single quote, a backslash,
-a brace or a line break can end the value early or change the document, and the generator cannot
-check a value it never sees.
-
-## Changing the issuer re-keys every `sub`
-
-Each principal's `sub` is derived from the exact issuer string, including a trailing slash. Change
-the issuer, even by one character, and every machine client, application and user receives a new
-`sub`. A product that keys history, approvals or grants on `sub` then sees new principals. Treat an
-issuer change like a migration: regenerate, compare the `sub` values under `clients` and `users` in
-`identity-receipt.json` with the previous receipt, and update every stored reference before you roll it out.
-
-## If a run is refused
-
-A refusal names the file, the member and the fix, and repeats no value. A product tool of another
-version, a facts file the merge rejects, or a deployment file that fails its rules exits 1 and
-leaves no output directory. Correct the input and run again with a new output path.
 
 ## Next
 

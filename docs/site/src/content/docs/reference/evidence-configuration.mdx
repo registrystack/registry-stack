@@ -84,10 +84,11 @@ key in the bundle and one block in `runtime.yaml`.
 - `requirements[].credentialStatus` (in `evidence.yaml`, `assertionDefinitions.*.credentialStatus`)
   is written `{}`. It says every SD-JWT VC issued for that requirement carries a status list
   reference. The requirement then offers only `sd-jwt-vc` and `sd-jwt-vc-batch`, so every answer
-  it issues can be withdrawn. Without the key, credentials carry no status and Evidence needs no
-  database. `validitySeconds` goes up to ten years (315360000). Above one year (31536000)
+  it issues can be withdrawn.
+  A requirement without the key issues credentials without status.
+  `validitySeconds` goes up to ten years (315360000). Above one year (31536000)
   without this key, `evidencectl check` warns and still passes: such a credential cannot be
-  suspended or revoked before it expires, short of retiring the signing key.
+  individually suspended or revoked before it expires.
 - `credentialStatus.sourceChanges` on the same definition lets a source's signed record changes
   move the status. It names the `publisher`, a `mappingVersion`, the `recordType`, the source
   `fields` that carry each selector field, the `statusField`, and `statusValues`, which maps each
@@ -114,6 +115,13 @@ or upgrades the `evidence_status` schema in that database, then serves with the 
 the database cannot be reached or migrated, startup stops with exit code 3 and
 `evidence.deployment.credential-status-unavailable`, naming no value. `rstack dev` generates the
 status keys and starts no status database.
+
+While credentials still depend on a list, keep both the declaring requirement and the runtime
+settings in place.
+The runtime settings alone do not open the ledger.
+See [Retire Evidence](../../operate/advanced/upgrade-and-retire/#retire-evidence).
+
+{/* Evidence: crates/registry-evidence/src/runtime.rs, open_credential_status. */}
 
 Keep the status keys as carefully as the signing key. An entry written under a lost pseudonym key
 can no longer be found by subject: hooks and subject selectors miss it, a reconciliation run counts

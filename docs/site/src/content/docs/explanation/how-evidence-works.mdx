@@ -1,6 +1,6 @@
 ---
 title: How Evidence works
-description: What you define in an Evidence project, what an answer may carry, what exists once Registry Evidence runs, who owns each answer, and how you inspect a project or change a published question.
+description: How Registry Evidence checks an applicant's age without giving the benefits office a birth date, and how you decide what each answer can disclose.
 status: current
 owner: registry-docs
 source_repos:
@@ -12,18 +12,42 @@ standards_referenced:
   - sd-jwt-vc
 ---
 
-[Registry Evidence](../../reference/glossary/#evidence-gateway) reads a fixed source and answers one predefined question without returning the source record. In the [age check](../../tutorials/first-evidence-assertion/), it reads a birth date and returns a boolean.
+A benefits office asks the civil registry whether an applicant is at least 18.
+The office needs the answer, but the date of birth can stay with the registry.
+
+1. The office sends the applicant's record identifier and the purpose of the [age check](../../tutorials/first-evidence-assertion/).
+2. [Registry Evidence](../../reference/glossary/#evidence-gateway) checks that the office may ask that question for that purpose.
+   It uses the identifier to look up the birth record.
+3. Evidence checks whether the applicant has reached their eighteenth birthday.
+   It signs a yes or no answer.
+   If the lookup finds no record or several matches, the answer is unavailable.
+   A missing record tells the office nothing about the applicant's age.
+4. The office [verifies the answer](../../configure/verify-an-evidence-answer/) and checks that it belongs to this request.
+   The office still decides whether to grant the benefit.
+
+The signed statement is an [assertion](../../reference/glossary/#assertion).
+The registry defines the question and what the answer may reveal before anyone asks it.
 
 ## What do I define?
 
-An [Evidence project](../../reference/glossary/#evidence-project) (`evidence.yaml` plus scripts in version control) declares four elements (Evidence has no built-in domain):
+An [Evidence project](../../reference/glossary/#evidence-project) keeps [`evidence.yaml`](../../reference/evidence-configuration/#evidence-authoring-project-configuration) and its scripts together in version control.
+In the [example projects](../../examples/evidence-examples.tar.gz), open `standalone/evidence.yaml` and follow `adult-status`.
 
-- **[Assertion definitions](../../reference/glossary/#assertion-definition)**: one question per `assertionDefinitions` entry with its [Requirement URI](../../reference/glossary/#requirement), purpose, subject roles, source, outputs, and [grant ceiling](../../reference/glossary/#grant-ceiling).
-- **[Sources](../../reference/glossary/#source)**: bindings from reviewed Adapter pack routes (HTTP reads or read-only SQLite statements) to named connections and authorised selector fields.
-- **[Lookups](../../reference/glossary/#lookup)**: bounded input fields a caller may send to identify a subject (for example `record-by-id`, 1 to 64 bytes).
-- **[Derivations](../../reference/glossary/#derivation)**: bounded [Rhai](../../reference/glossary/#rhai) scripts (`assertion-derive/v1`, no imports) turning validated pack facts into declared outputs.
+| Decision | Where the example makes it |
+| --- | --- |
+| What can the office ask? | The [assertion definition](../../reference/glossary/#assertion-definition) under `assertionDefinitions` names the question, [Requirement URI](../../reference/glossary/#requirement), purpose, subject roles, source and permitted outputs. |
+| How can it identify the applicant? | The [lookup](../../reference/glossary/#lookup) `record-by-id` accepts one identifier of 1 to 64 bytes. |
+| Where does the birth date come from? | The [source](../../reference/glossary/#source) `person-record` connects approved lookup fields to a reviewed Adapter route. Other projects can use a [read-only SQLite query](../../tutorials/connect-a-sqlite-extract/). |
+| What does the office learn? | The [derivation](../../reference/glossary/#derivation) `derive-adult-status` turns the source facts into one true or false value, `adult`. |
 
-Beside the project, operators own a [target](../../reference/glossary/#target) (issuer, connections, credential refs, signer, audit path) and a target authority (access profiles and grants, which can only narrow a definition's grant ceiling).
+The project sets a [grant ceiling](../../reference/glossary/#grant-ceiling) for each question.
+Operators can narrow those permissions in the access profiles and grants for a deployment.
+They cannot widen them.
+Operators also configure the issuer, connections, credential references, signer and audit path in the [target](../../reference/glossary/#target).
+See [how the configuration keys fit together](../../reference/evidence-configuration/#how-the-keys-fit-together).
+
+Derivations use bounded [Rhai](../../reference/glossary/#rhai) scripts with the `assertion-derive/v1` interface.
+They cannot import other scripts.
 
 {/* Evidence: crates/registry-evidence-authoring/src/project.rs, EvidenceProject, SelectorProfile, FunctionInterface, AssertionDefinition, and Source;
     crates/registry-evidence/src/pack_source.rs, PackSourceExecutor;
@@ -34,11 +58,35 @@ Beside the project, operators own a [target](../../reference/glossary/#target) (
 
 ## What may an answer carry?
 
-Each output declares a concept URI and one of twelve closed value forms (such as `boolean`, `controlled-category`, `controlled-code`, `date-bucket`, bounded numbers, or closed `reviewed-structured-value`). Out-of-bounds outputs are refused. Callers cannot negotiate disclosure (requesting JWS, [SD-JWT VC](../../reference/glossary/#sd-jwt-vc), or permitted unsigned JSON changes encoding only).
+The age answer is a `boolean`.
+Each output names the concept it describes with a URI and uses one of twelve permitted value forms.
+These include `controlled-category`, `controlled-code`, `date-bucket`, bounded numbers and `reviewed-structured-value`.
+Evidence refuses values outside the declared bounds.
+Choosing JWS, [SD-JWT VC](../../reference/glossary/#sd-jwt-vc) or permitted unsigned JSON gives the caller no extra facts.
 
-- **Concealment and subject binding**: no match, ambiguous match, missing facts, and unresolved inputs collapse to `evidence.unavailable` (kept distinct in audit). Subjects appear only as opaque [subject bindings](../../reference/glossary/#subject-binding) (scoped to audience and purpose by default, or to the [holder](../../reference/glossary/#holder) key in holder-bound mode). Operators must review all enabled definitions together for combined disclosure.
-- **Acquisition channel (`source` vs `holder-presented`)**: every signed assertion declares `channel`. [`holder-presented`](../../reference/glossary/#holder-presented) means Evidence verified a wallet presentation and adds `presentedCredential` metadata (issuer, type, issue time, subject-link mode, and no raw claim values, see [Verify a wallet presentation](../../configure/evidence-oid4vp/)). Relying-party verification policies accept `source` only by default unless opting in via `acceptedChannels` and optional `maximumCredentialAgeSeconds`.
-- **Definition discovery**: lists one entry per handle, placing entitled `holder-presented` shapes under `alternatives` beside `source` (unentitled channels are omitted, and colliding shapes fail `503` instead of guessing).
+### Can the office identify someone from the answer?
+
+Evidence replaces identifiers with opaque [subject bindings](../../reference/glossary/#subject-binding).
+By default a binding is specific to the audience and purpose.
+In holder-bound mode it refers to the [holder's](../../reference/glossary/#holder) key.
+The office may still combine several answers, so review all the questions it can ask together.
+
+No match, several matches, missing facts and unresolved inputs all give the caller `evidence.unavailable`.
+The audit log distinguishes these cases.
+
+### Did the answer come from a register or a wallet?
+
+Each signed assertion declares a `channel`.
+By default the verifier accepts only `source`, as in the age check.
+If you also accept [wallet presentations](../../configure/evidence-oid4vp/), allow [`holder-presented`](../../reference/glossary/#holder-presented) in `acceptedChannels`.
+You can limit the age of the presented credential with `maximumCredentialAgeSeconds`.
+
+For a wallet presentation, `presentedCredential` gives the issuer, type, issue time and how the subject was matched.
+It omits raw claim values.
+The definitions endpoint lists each question once.
+If the caller can only use a wallet, the entry describes that channel alone.
+If both channels are available, the source request comes first and the wallet request appears under `alternatives`.
+It omits channels the caller cannot use and returns `503` if it cannot distinguish two request forms.
 
 {/* Evidence: crates/registry-evidence-authoring/src/project.rs, output type enum;
     crates/registry-evidence-authoring/src/output.rs, TYPES;
@@ -57,7 +105,11 @@ Each output declares a concept URI and one of twelve closed value forms (such as
 
 ## How does Evidence distinguish subject roles?
 
-Multi-party questions declare explicit roles (in the [Evidence example projects](../../examples/evidence-examples.tar.gz), `standalone/fixtures/legal-parent-relationship.yaml` pairs `child` and `candidate-parent`). Callers supply each role once. Only the child's identifier reaches the source, incomplete parent lists are refused (preventing false negatives), and the signed answer returns opaque role bindings plus one boolean (`is-parent`) with no raw identifiers.
+To check whether someone is a child's legal parent, the caller supplies two roles, `child` and `candidate-parent`, once each.
+Only the child's identifier reaches the source in this example.
+Evidence refuses an incomplete parent list because it could give a false negative.
+The signed answer contains a binding for each role and a single `is-parent` value, without the identifiers.
+See `standalone/fixtures/legal-parent-relationship.yaml` in the [example projects](../../examples/evidence-examples.tar.gz).
 
 {/* Evidence: products/evidence/examples/standalone/evidence.yaml, parent-record and legal-parent-relationship;
     products/evidence/examples/standalone/adapter-packs/synthetic-register/scripts/lookup.rhai, parents;
@@ -66,11 +118,35 @@ Multi-party questions declare explicit roles (in the [Evidence example projects]
 
 ## Runtime, ownership, and changes
 
-- **Immutable startup**: `evidencectl package` compiles the project and target into an immutable bundle, runtime file, and compiled authority (`evidence authority activate` records `authority-state.json`). Changes require a new package or activation and restart.
-- **Request flow and durability**: Evidence checks selectors, writes access-attempt audit, reads the source, runs Derivations, validates outputs, signs with [`configurationRevision`](../../reference/glossary/#configuration-revision), and writes release audit before answering (`503` if audit fails). No database or source response copy is stored.
-- **Public check (experimental)**: when enabled, `POST /v1/public-check` takes a certificate number and random check code and returns an unsigned live status plus printed fields (identical `404` on any miss). Institutions needing provable answers use the signed relying-service path.
-- **Ownership**: your institution owns the source records, relying services own decisions (assertions grant no write authority, and Evidence treats Base Registry Engine (BReg) like any external HTTP endpoint under its own credentials), authors own projects/fixtures, and operators own targets, keys, and audit.
-- **Inspecting and versioning**: verify offline with [`evidencectl`](../../reference/cli/evidencectl/). `configurationRevision` changes when behaviour changes (sources, lookups, Derivations, codelists, outputs, connection endpoints) and stays fixed for question text, fixtures, credentials, grants, and keys. Semantic changes require a new Requirement URI, while clarifications let relying parties re-pin from `GET /v1/evidence-definitions`.
+Authors maintain the project and its test examples.
+Operators manage the target, keys and audit log.
+[`evidencectl package`](../../tutorials/build-and-deploy-evidence-project/) produces a fixed bundle, a runtime file and compiled access rules.
+`evidence authority activate` records the active rules in `authority-state.json`.
+Restart Evidence after changing the package or activating new rules.
+
+Evidence checks the lookup fields and records an audit entry before reading the source.
+It runs the derivation, checks the output and signs the answer with its [configuration revision](../../reference/glossary/#configuration-revision).
+If Evidence cannot record the release, it returns `503` and withholds the answer.
+It keeps no copy of the source response.
+If you enable [credential status](../../reference/evidence-configuration/#credential-status), Evidence keeps a PostgreSQL ledger so it can suspend or revoke credentials.
+
+The source institution keeps control of the record.
+Even when the source is [Base Registry Engine](../../configure/breg-evidence/), Evidence needs its own permission to read it.
+An assertion gives the office no permission to write to the register.
+
+### What changes when a question changes?
+
+Use [`evidencectl`](../../reference/cli/evidencectl/) to check the project offline.
+Changing the source endpoint, lookup, derivation, codelist, outputs, validity or grant ceiling changes `configurationRevision`.
+Edits to the wording, fixtures, credentials, target grants or keys leave it unchanged.
+If the meaning changes, assign a new Requirement URI.
+Callers can inspect the published definitions at `GET /v1/evidence-definitions` before accepting a new revision.
+
+### Can someone check a printed certificate?
+
+The experimental [public check](../../operate/evidence-audit/#expose-the-public-check-route) accepts a certificate number and a random check code at `POST /v1/public-check`.
+It returns an unsigned live status and the printed fields, or the same `404` for every miss.
+Use a signed answer when the office must verify it later.
 
 {/* Evidence: crates/registry-evidencectl/src/build.rs; crates/registry-evidencectl/src/check.rs, render_human();
     crates/registry-evidencectl/src/fixtures.rs; crates/registry-evidencectl/src/verify.rs; crates/registry-evidencectl/src/doctor.rs;

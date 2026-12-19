@@ -176,7 +176,8 @@ The administrator URL must match the product host and port (`platform.provision.
 
 `plan` reads with the runtime credential and writes nothing.
 `apply` uses the migration credential to migrate the schema, publish the policy, grant runtime access, and record the activation in one transaction.
-Pass `--operator-reference` to link a change record and `--backup` to record backups you took first:
+Use a [ticket ID](../breg/#operator-references-across-breg-commands) for the optional `--operator-reference`.
+If you add `--backup`, give only a snapshot ID without personal data. The ledger and status history store it in clear text.
 
 ```sh
 schedulingctl plan --runtime-config /etc/registry-scheduling/runtime.yaml
@@ -187,26 +188,14 @@ schedulingctl apply --runtime-config /etc/registry-scheduling/runtime.yaml \
 Callers pass the published `policyRevision` on each booking.
 Reapplying the active package fails with `schedulingctl.activation.package-already-active`.
 
-`--operator-reference` is optional on `schedulingctl apply`.
-It names the change or ticket record behind the activation.
-A value must be 1 to 64 ASCII characters.
-It starts with an ASCII letter or digit, followed only by ASCII letters, digits, `.`, `_`, `:`, `/`, `#`, or `-`, with no spaces, control characters, or trimming.
-A value outside that grammar exits `2` during argument parsing without repeating the rejected value, before loading the runtime file or connecting to PostgreSQL.
-If a script passed a spaced value such as `--operator-reference "change 1234"`, replace it with `--operator-reference CHG-1234` and keep any description in your change record.
+Invalid IDs cause exit `2` before Scheduling reads the runtime file.
+Keep the original ID in your change record.
+The activation ledger and the `scheduling-activation-audit/v1` request and response entries record a keyed hash specific to this activation, or `null` if you omit the ID.
+Read `operatorReferenceHash` and `backupReferences` in `schedulingctl status` under `history` (human or JSON output).
+`apply` omits both.
 
-Scheduling stores a supplied `--operator-reference` only as an activation-scoped keyed hash (`operatorReferenceHash`).
-The hash appears in the activation ledger, in `schedulingctl status` `history` entries, and in the `scheduling-activation-audit/v1` request and response audit entries.
-`schedulingctl apply` output omits `operatorReferenceHash`, while `schedulingctl status` includes it in `history` in both human and `--format json` output.
-Each activation keys the hash with the audit key and scopes it by `activationId`, so the same reference produces a different hash on each activation.
-Omitting the flag records `null`.
-The ledger, reports, and audit journal never store the original text, so read the original reference from your external change or ticket record.
-Existing activation ledger rows and audit entries remain intact and readable.
-
-`--backup` stays separate from `--operator-reference`.
-You can repeat `--backup` up to 16 times per activation, with each value 1 to 256 bytes and free of control characters.
-Spaces are allowed.
-Scheduling stores backup references as clear text in the activation ledger and `schedulingctl status` `history` (`backupReferences`).
-`schedulingctl apply` output omits `backupReferences`, and the activation audit records only `backupReferenceCount`, so use snapshot identifiers without personal data.
+Each `--backup` value can contain 1 to 256 bytes including spaces, with no control characters.
+Supply up to 16. The audit records only `backupReferenceCount`.
 
 {/* Evidence: crates/registry-platform-audit/src/operator_reason.rs, OPERATOR_REFERENCE_PATTERN,
     MAXIMUM_OPERATOR_REFERENCE_CHARS, and OperatorReference::parse;
@@ -226,18 +215,21 @@ Scheduling stores backup references as clear text in the activation ledger and `
 
 Resolve any `duplicateKey` diagnostic in the offering and identity configuration before retrying commitments under the [task-grant contract](../../reference/scheduling-task-grants/).
 
-Supply lives in PostgreSQL, not in the package. Apply `records.yaml`:
+Supply lives in PostgreSQL, separate from the policy package.
+
+:::danger[Check the complete set before replacing supply]
+`records apply` replaces all environment records.
+Compare `records.yaml` with the current supply before you run it.
+Any location, pool, member, window or closure you leave out will be deleted if the command succeeds.
+:::
 
 ```sh
 schedulingctl records apply --runtime-config /etc/registry-scheduling/runtime.yaml \
   /etc/registry-scheduling/records.yaml
 ```
 
-:::danger
-`records apply` replaces every record the database holds with the document you pass.
-Any omitted location, pool, member, window, or closure is deleted.
-It refuses only to move, remove, or shrink a window below its live holds and appointments, naming the window and deficit.
-:::
+Scheduling refuses to move, remove or shrink a window below its live holds and appointments.
+If it reports a deficit, correct the named window before trying again.
 
 On a reapply, unchanged windows at their recorded `revision` keep their physical resource allocations ahead of new or revised windows regardless of list order.
 Removed and revised windows release prior allocations first, then new and revised windows reserve `resources` in authored `windows` order.

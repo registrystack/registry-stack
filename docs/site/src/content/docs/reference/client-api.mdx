@@ -206,15 +206,18 @@ See [token profiles by service](../../configure/request-an-access-token/#token-p
 - Node.js uses `camelCase`, takes read options as one object, and returns promises for network calls.
 - Reads return native types (`dict`, `list`, `bytes` in Python, and plain objects, arrays, `Buffer` in Node.js).
 - Timeouts use seconds in Python and milliseconds in Node.js.
-- `trusted_root_certificates` takes a PEM `bytes` bundle in Python. `trustedRootCertificates` takes a PEM string in Node.js, except in Discovery where it takes a `Buffer`.
+- `trusted_root_certificates` takes a PEM `bytes` bundle in Python. `trustedRootCertificates` takes a PEM string in Node.js.
 - Base URLs may carry a path prefix and require HTTPS except on loopback HTTP. Credentials, query strings, fragments, and empty path segments are refused.
 - Clients never follow redirects, read ambient proxy variables, fetch external schemas, or auto-paginate.
-  Profile-driven Evidence methods (`request`, `prepare_progressive`, `contracts_candidate`, and `refresh_metadata`) are the only exception: they fetch service discovery metadata, JWKS for discovery trust profiles, and published definitions when configured.
+  Profile-driven Evidence methods (`request`, `prepare_progressive`, `contracts_candidate` and `refresh_metadata`) fetch configured discovery metadata, public keys and published definitions.
+  When a verified credential names a [status list](../../configure/verify-an-evidence-answer/#check-a-credentials-status), `request_and_verify` checks it with one unauthenticated HTTPS request to the issuer's origin.
 
 {/* Evidence: crates/registry-platform-httpsec/src/server.rs, ProblemBody;
     crates/registry-breg/src/auth.rs, allowed_typ;
     crates/registry-breg/src/runtime_config.rs, maximum_token_lifetime_seconds;
     crates/registry-stack-client-py/python/registry_client/auth.py;
+    crates/registry-stack-client-node/discovery/client.d.ts, trustedRootCertificates;
+    `crates/registry-discovery-client-node/__test__/surface.test-d.ts`;
     crates/registry-casework-client/src/accepted.rs;
     crates/registry-casework-client-py/tests/python/test_construction.py */}
 
@@ -257,8 +260,24 @@ Clients never resend reads or unkeyed writes.
 - **Scheduling** retries hold creation, booking, rescheduling, cancellation and attendance recording. Hold release and receipt lookup get one attempt.
 - **Casework** retries keyed task and Directory changes. It waits five seconds for `Retry-After: 5` on a `503`. It never retries producer review request creation or cancellation, grant revocation or previews. An unknown outcome has `mutation_class()` of `Ambiguous`.
 
-If retries run out, reuse the exact request and key within `retention.receiptRetentionDays`.
-A later refusal leaves the original error unresolved. Once the receipt expires, read the resource before deciding what to do.
+If retries run out, keep the original request and key. Only retry within `retention.receiptRetentionDays`.
+If a retry is refused, the first request may still have succeeded.
+Before sending another message or booking again, look up the original receipt with the original key and request body.
+These lookups do not repeat the write.
+
+<DocsetProduct product="registry-messaging">
+
+- **Messaging:** call `message_receipt(token, key, request)` in Python, `messageReceipt(token, key, request)` in Node.js or `message_receipt(&token, &key, &request).await` in Rust.
+  Use a [current token for the original issuer and principal](../apis/registry-messaging/#idempotency-and-receipt-recovery).
+
+</DocsetProduct>
+
+- **Scheduling:** call `appointment_receipt(token, key, request)` in Python, `appointmentReceipt(token, key, request)` in Node.js or `appointment_receipt(SchedulingAuth::new(&token), &key, &request).await` in Rust.
+  Use a [read token for the same issuer and subject without a task grant](../apis/registry-scheduling/#recover-an-unknown-outcome).
+
+A `409 receipt.unresolved` leaves the outcome unknown.
+After receipt expiry, check the resource itself where possible.
+Reconcile the original request before choosing another key.
 A new key can apply a change twice.
 
 {/* Evidence: crates/registry-platform-httputil/src/client/retry.rs, retry_keyed_mutation,
@@ -279,6 +298,9 @@ A new key can apply a change twice.
     crates/registry-breg-client-node/client.d.ts, maximumMutationRetries, outcomeUnknown;
     `crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi`, maximum_mutation_retries, outcome_unknown;
     crates/registry-scheduling-client/src/error.rs, is_outcome_unknown;
+    crates/registry-scheduling-client/src/model.rs, SchedulingAuth;
+    crates/registry-stack-client-node/scheduling/client.d.ts, appointmentReceipt;
+    `crates/registry-scheduling-client-py/python/registry_scheduling_client/__init__.pyi`, appointment_receipt;
     crates/registry-scheduling-client/src/client.rs, create_hold, release_hold, create_appointment, appointment_receipt, reschedule_appointment, cancel_appointment, record_attendance, mutation_json, send_keyed_json;
     crates/registry-casework-client/src/error.rs, is_outcome_unknown, resend_may_settle, mutation_class;
     crates/registry-casework-client/src/client.rs, send_keyed_json, send_keyed_empty, create_or_recover_review_request, cancel_review_request;
@@ -847,7 +869,7 @@ Calling the shared Rust Review client directly returns `ReviewClientError::Probl
 
 ## Registry Messaging
 
-The Messaging client speaks the six public caller routes and carries no operator or callback routes.
+The Messaging client covers caller operations and excludes operator and provider callback routes.
 Pass a bearer token on every authenticated call. The client retains no credentials.
 
 ```rust
@@ -884,6 +906,7 @@ Rust and Python use `snake_case`, and Node.js uses `camelCase`.
 | --- | --- | --- |
 | `health`, `ready` | None | Empty value (`ready` raises `service.unavailable` when not ready) |
 | `submit` | Bearer token, idempotency key (1 to 128 ASCII chars), submission | `MessageReceipt` (`id`, `status`, `links`) |
+| [`message_receipt` / `messageReceipt`](#unknown-outcomes-and-the-same-key-retry) | Current bearer token, original key and submission | Retained `MessageReceipt` without sending a message |
 | `message` | Bearer token, message UUID | `MessageView` (`status`, `dispatch`, `report`, `attempts`, `links`, with `to` redacted) |
 | `cancel` | Bearer token, message UUID | Updated `MessageView` (refuses once dispatch started or terminal) |
 | `preview` | Bearer token, template ID, version, `{ locale, data }` | `TemplatePreview` (`parts`, `packageDigest`, optional `sms` counts) |
@@ -910,7 +933,7 @@ See the [Messaging API](../apis/registry-messaging/) for idempotency replay rule
 
 {/* Evidence: crates/registry-messaging-client/src/config.rs, MessagingClientConfig,
     DEFAULT_MAXIMUM_RESPONSE_BYTES, MAXIMUM_RESPONSE_BYTES;
-    crates/registry-messaging-client/src/client.rs, MessagingClient, submit(), message(), cancel(), preview(), domain_problem();
+    crates/registry-messaging-client/src/client.rs, MessagingClient, submit(), message_receipt(), message(), cancel(), preview(), domain_problem();
     crates/registry-messaging-client/src/error.rs, MessagingClientError, MessagingProtocolFailure;
     `crates/registry-messaging-client-py/python/registry_messaging_client/__init__.pyi`;
     crates/registry-messaging-client-node/client.d.ts, MessagingClient, MessagingClientError. */}
@@ -958,7 +981,7 @@ Configuration accepts timeouts, response cap, user agent, trusted roots, and mut
 
 ## Related reference
 
-- [Base Registry Engine client capabilities](../breg-client-capabilities/) for every BReg operation, Proposal workflow, restart recovery, and error table.
+- [Base Registry Engine client capabilities](../breg-client-capabilities/) for BReg operations, Proposal workflows, restart recovery and errors.
 - [TypeScript clients](../typescript-clients/) for browser and edge clients (`@registrystack/client`).
 - [Errors and status codes](../errors/) for shared RFC 9457 rules across products.
 - [Product APIs](../#product-apis) for each product's HTTP contract and generated operations.

@@ -43,7 +43,8 @@ Check that both versions match your chosen release.
 For container deployments (from `v0.52.0`), pin `ghcr.io/registrystack/coordinator` by release-manifest digest, mount `/etc/registry-coordinator/runtime.yaml`, supply its secrets and packages, and make the audit directory writable by UID `65532`.
 To build from source, run `cargo build --locked --release -p registry-coordinator --bins` (on macOS arm64, bundle the AWS-LC FIPS library with `release/scripts/macos_fips_packaging.py` as linked from [Build from source](../../configure/run-a-project-with-rstack-dev/#build-from-source)).
 
-To package a workflow locally into a fresh read-only directory (running `fixtures/` first when present):
+If the author supplied a [workflow package](../../configure/coordinator/#package-and-export-a-typed-caller), keep that directory and its digest.
+If you have only the source, check it and package it into a fresh directory. The check runs `fixtures/` when present.
 
 ```sh
 coordinatorctl check ./follow-up --explain
@@ -61,7 +62,7 @@ Offline checks and startup refuse duplicate workflow IDs, duplicate roots or dig
     crates/registry-coordinator/src/definition.rs semantic_revision;
     crates/registry-coordinator/src/cli.rs Package. */}
 
-## Create the keys, secrets, and database
+## Create the keys and secrets
 
 Create three distinct 32-byte random keys as the service user: a payload state key (versioned `1` to `4294967295`, up to 16 retained versions), a permanent admission key (must differ from every state key), and an audit key.
 
@@ -81,23 +82,6 @@ Write owner-only (`0600`) secret files for `database.runtimeUrlRef`, `database.m
 With default `database.transport: verified-tls`, use `sslmode=require` or `sslmode=verify-full` (both verify chain and hostname, while `verify-ca` is refused) and set `database.caBundleRef` for a private root.
 For OAuth connections, set `clientAssertionAudience` to the issuer identifier published in issuer metadata.
 
-Provision the migration role, runtime role, and database using a PostgreSQL role with `CREATEROLE` and `CREATEDB` (no superuser is needed).
-Put the admin URL in a file or environment variable pointing at a maintenance database such as `postgres`:
-
-```sh
-coordinatorctl provision --runtime-config /etc/registry-coordinator/runtime.yaml \
-  --admin-url-file /run/registry-coordinator/secrets/admin-database-url
-```
-
-Pass `--print-sql` to inspect or run the SQL manually with `psql`.
-`apply`, `deployment-status`, and startup refuse a runtime role that is a superuser, bypasses RLS, belongs to the migration role, can create objects in the schema, holds `TRIGGER`, or owns schema objects.
-Size PostgreSQL `max_connections` for 10 pooled sessions per `coordinator` process by default (or the configured `database.pool.maximumConnections`).
-
-{/* Evidence: crates/registry-coordinator/src/runtime.rs secret_providers, state_keys, active_state_key;
-    crates/registry-coordinator/src/deployment.rs open_named(), driver_config(), tls(), runtime_role, ca_bundle_ref, effective_maximum_connections;
-    crates/registry-coordinator/tests/deployment_postgres.rs NOBYPASSRLS, state-key-custody;
-    crates/registry-platform-postgres/src/lib.rs parse_runtime_url. */}
-
 ## Write the runtime file
 
 Use `apiVersion: id.registrystack.org/formats/coordinator/runtime/v1` and `kind: CoordinatorRuntimeConfig`.
@@ -109,12 +93,6 @@ Keep these operator constraints in mind:
 - Use `deployment.listener.tlsTermination: operator-controlled-upstream` behind your TLS terminator, or `loopback-plaintext` on loopback.
 - Set a `breg` connection's `baseUrl` path to match the prefix Base Registry Engine (BReg) publishes in its profile links (for example `http://127.0.0.1:8110/registry/applications`), or Coordinator refuses records with `invalid-response`.
 - Optional `deployment.metricsListener` exposes `/metrics` on a separate private or loopback socket, never the service socket. Its `networkExposure` defaults to `private-address` (use `container-private` for wildcard container binds).
-
-Check the runtime file offline before touching PostgreSQL:
-
-```sh
-coordinatorctl --runtime-config /etc/registry-coordinator/runtime.yaml check
-```
 
 {/* Evidence: products/coordinator/generated/runtime/runtime.schema.json namespace, SecretProvidersConfig, PrivateListenerConfig;
     crates/registry-coordinator/src/deployment.rs metrics_listener, MAX_WORKFLOWS;
@@ -166,6 +144,38 @@ Your staff app can pass that ID to `GET /v1/review-tasks/supervision?requestId=.
 {/* Evidence: products/coordinator/generated/runtime/runtime.schema.json CaseworkConnectionConfig;
     crates/registry-coordinator/tests/standalone_review_postgres.rs an_active_review_request_link_is_only_in_inspection_with_the_matching_runtime, a_held_review_retains_its_wait_but_loses_its_request_link_at_the_run_deadline. */}
 
+### Check the completed file
+
+Save the file as `/etc/registry-coordinator/runtime.yaml` and check it offline before touching PostgreSQL.
+
+```sh
+coordinatorctl --runtime-config /etc/registry-coordinator/runtime.yaml check
+```
+
+## Provision PostgreSQL
+
+Provision the migration role, runtime role, and database using a PostgreSQL role with `CREATEROLE` and `CREATEDB` (no superuser is needed).
+Use an admin URL pointing at a maintenance database such as `postgres`.
+Keep it on the provisioning host.
+Both `provision` and `apply` need the migration URL, so keep that credential on the operator host.
+
+```sh
+coordinatorctl provision --runtime-config /etc/registry-coordinator/runtime.yaml \
+  --admin-url-file /run/registry-coordinator/secrets/admin-database-url
+```
+
+Use `--print-sql` in place of the admin URL flag to inspect or run the SQL manually with `psql`.
+The runtime role must have no superuser privileges, row-level security bypass or membership in the migration role.
+It must have no `TRIGGER` privilege and cannot own or create schema objects.
+`apply`, `deployment-status` and startup enforce these restrictions.
+Size PostgreSQL `max_connections` for 10 pooled sessions per `coordinator` process by default (or the configured `database.pool.maximumConnections`).
+
+{/* Evidence: crates/registry-coordinator/src/runtime.rs secret_providers, state_keys, active_state_key;
+    crates/registry-coordinator/src/provision.rs load;
+    crates/registry-coordinator/src/deployment.rs open_named(), driver_config(), tls(), runtime_role, ca_bundle_ref, effective_maximum_connections;
+    crates/registry-coordinator/tests/deployment_postgres.rs NOBYPASSRLS, state-key-custody;
+    crates/registry-platform-postgres/src/lib.rs parse_runtime_url. */}
+
 ## Apply and start
 
 Use the same declared posture for `plan`, `apply`, and startup.
@@ -173,16 +183,40 @@ All three refuse a database activated under the other posture, so change posture
 
 ```sh
 coordinatorctl --runtime-config /etc/registry-coordinator/runtime.yaml plan
+```
+
+Review `workflows`, the migrations in `schema.pending` and the proposed `runtimeRole`.
+If `appliesUnattended` is `false`, read `unattendedReasons` for each blocker, including any state keys that need registration.
+Installing, replacing or removing a workflow always requires human review.
+
+Only an active deployment with a current schema and unchanged workflows gets a check for runs this version would hold.
+For that check, `plan` waits up to 2 seconds to acquire the admission lock.
+Use `deployment-status` to list held runs.
+It reads the live definitions without taking the lock.
+
+After review, replace `CHANGE-1234` with your [ticket ID](../breg/#operator-references-across-breg-commands) or omit the optional `--operator-reference`.
+Coordinator keeps only a keyed hash of the ID.
+
+```sh
 coordinatorctl --runtime-config /etc/registry-coordinator/runtime.yaml apply --operator-reference CHANGE-1234
 coordinatorctl --runtime-config /etc/registry-coordinator/runtime.yaml deployment-status
+```
+
+`apply` uses `database.migrationUrlRef`. It verifies pinned packages, creates schema version 8 on a fresh database, grants runtime privileges, registers state key versions permanently and records the activation.
+If it refuses an earlier schema layout (`coordinator.command.schema-version`), drain runs on the older binary and start in a fresh namespace. There is no in-place migration.
+
+Confirm `deployment-status` passes before starting the service. With `--format json`, look for `status: complete` and `outcome: checked`.
+Both `deployment-status` and the service use only `database.runtimeUrlRef`.
+
+```sh
 coordinator --runtime-config /etc/registry-coordinator/runtime.yaml
 ```
 
-- `plan` compares configured workflows, schema version, runtime role, registered state keys, and live retained definitions against the database. `appliesUnattended` is `true` only when every workflow is unchanged and no schema migration, role change, state-key registration, or held run is pending. Installing, replacing, or removing a workflow always requires human review (`unattendedReasons` lists each blocker). `plan` takes the admission lock for up to 2 seconds to scan live definitions, while `deployment-status` scans them in a read-only transaction without taking the lock.
-- `apply` is the only command that uses `database.migrationUrlRef`. It verifies pinned packages, migrates schema version 8, grants runtime privileges, registers state key versions permanently, and records the activation. The optional `--operator-reference` names the change or ticket behind the activation, and Coordinator keeps only a keyed hash of it. An earlier schema layout is refused (`coordinator.command.schema-version`) with no in-place migration: drain runs on the older binary and start in a fresh namespace.
-- `deployment-status` and `coordinator` use only `database.runtimeUrlRef`. With `--format json`, a passing `deployment-status` returns `status: complete` with `outcome: checked`. Startup verifies package closure, pins, ABI, schema, runtime role, custody, and retained live-run bindings before serving. If a runtime edit alters a live run's endpoint, `clientAssertionAudience`, identity, scopes, or task authority, startup refuses (`live-binding-conflict`): restore the original binding or inspect with `coordinator --runtime-config FILE --recovery-only` (which admits and dispatches nothing).
+Startup verifies package closure, pins, ABI, schema, runtime role, custody and retained live-run bindings before serving.
+If a runtime edit alters a live run's endpoint, `clientAssertionAudience`, identity, scopes or task authority, startup refuses with `live-binding-conflict`.
+Restore the original binding or inspect with `coordinator --runtime-config FILE --recovery-only`, which admits and dispatches nothing.
 
-Probe health and doctor after startup.
+From a second terminal, probe health and run `doctor`.
 Keep `/health` and `/ready` on the private listener, and pass operator tokens by file path:
 
 ```sh
@@ -329,7 +363,8 @@ Application code should use `registry-coordinator-client` (Rust) or the `coordin
 `inspect` shows step states, `effects` (`accepted` or `unknown`), `waits`, `lastObservation`, `holdDetail`, and `recovery.operation`, while omitting raw inputs, responses, and prepared command payloads.
 To poll a waiting step early (subject to the persistent read floor and budget), run `coordinatorctl check-now --run <run-id> --step <waiting-step> --url ... --token-file ...` (requires `operatorProfiles`).
 
-Every reasoned operator action (`cancel`, `reconcile`, `retry-same`, `restore-hold`, `release-restore-hold`, `release-admission-hold`, `complete-execution-recovery`) requires a closed `--reason-code` (`receiver-recovered`, `response-lost`, `settled-out-of-band`, `request-withdrawn`, `superseded`, `database-restore`, `incident`, or `other`) and accepts `--operator-reference` (`^[A-Za-z0-9][A-Za-z0-9._:/#-]{0,63}$`, required for `other` and all restore release/attestation actions).
+Every reasoned operator action (`cancel`, `reconcile`, `retry-same`, `restore-hold`, `release-restore-hold`, `release-admission-hold`, `complete-execution-recovery`) requires a closed `--reason-code` (`receiver-recovered`, `response-lost`, `settled-out-of-band`, `request-withdrawn`, `superseded`, `database-restore`, `incident`, or `other`) and accepts a [ticket ID](../breg/#operator-references-across-breg-commands) in `--operator-reference`.
+You must supply the ID for `other` and all restore release or attestation actions.
 Pass only an incident or change ticket ID, never personal data, because `reasonCode` and `operatorReference` are written in clear to `registry-coordinator/audit/v2`.
 
 {/* Evidence: crates/registry-coordinator/src/http.rs List, lastObservation, holdDetail;
@@ -447,6 +482,7 @@ Invalid, refused, or mismatched evidence holds the wait for investigation instea
 If BReg reports a missing mandate during a Proposal wait, the run enters `attention` with `mandate-not-held`.
 The wait stops polling and never takes the call's `onDeclaredRefusal` route, and `lastObservation` shows the last successful read, if any.
 After the mandate is restored, `retry-same` reads again as the run's sealed actor and party, never as the operator.
+Inspect the run after the next read. If `lastObservation` advances and the wait resumes, let it continue.
 If BReg refuses again, the wait holds again.
 
 An `onCancel` wait must directly follow its `completion.step` (see [Wait for a result](../../configure/coordinator/#wait-for-a-result)).
@@ -469,28 +505,41 @@ Scheduling connections using `authorization.taskAuthority` require separate `obs
 
 ## Erase ended payloads
 
-Preview eligible terminal payloads first, then pass `--apply` to erase (both require `deployment.recoveryProfiles`):
+Use a matching `coordinatorctl` and service from v0.60.0 or later.
+Earlier tools can erase payloads without `--apply`.
+Both the preview and erasure require a profile in `deployment.recoveryProfiles`.
+
+Choose a cut-off in the past for `--before` (RFC 3339) and a batch size from 1 to 100 for `--limit`.
+Preview the batch first.
 
 ```sh
-# Preview only (erases nothing)
 coordinatorctl retain --before 2026-07-01T00:00:00Z --limit 100 \
   --url https://coordinator.example.org --token-file /run/operator-token
+```
 
-# Erase eligible terminal payloads
+Check the cut-off in your command and the `eligible` count in the report.
+The count stops at the batch limit. If it reaches 100 in this example, more runs may qualify.
+A successful preview exits `0`, records `retention-preview` in the audit journal and erases nothing.
+It takes no write locks, so the count can change before erasure.
+If you see `request.retention-invalid`, check the cut-off against the database clock.
+
+:::danger[Erasing cannot be undone]
+Once you erase a run's payload, you cannot retry or reconcile that run.
+Keep every registered state key version. Losing a key makes the runs stored under it unreadable.
+:::
+
+When you accept the cut-off and batch size, repeat the command with `--apply`.
+
+```sh
 coordinatorctl retain --before 2026-07-01T00:00:00Z --limit 100 --apply \
   --url https://coordinator.example.org --token-file /run/operator-token
 ```
 
-`--before` must be in the past (`request.retention-invalid` otherwise) and `--limit` is `1` to `100`.
-Omitting `--apply` audits `retention-preview`, counts eligible runs without write locks, and exits `0` without erasing: always include `--apply` in scheduled retention jobs.
-Erasure deletes only terminal payloads before `--before` while retaining spent start/command tombstones and never touching live, recoverable, or uncertain runs.
+Check `erased` in the report. Only terminal payloads before the cut-off can be erased.
+Coordinator keeps spent start and command keys and leaves live, recoverable and uncertain runs alone.
+Include `--apply` in scheduled erasure jobs.
 
-:::danger[Erasing cannot be undone]
-An erased run can never be retried or reconciled.
-Removing a state key version before erasing rows written under it also makes those runs permanently unreadable.
-:::
-
-{/* Evidence: crates/registry-coordinator/src/cli.rs Retain, RETAIN_PREVIEW_NOTICE;
+{/* Evidence: crates/registry-coordinator/src/cli.rs Retain, RETAIN_PREVIEW_NOTICE, validate_retain_response;
     crates/registry-coordinator/src/http.rs retain;
     crates/registry-coordinator/src/store/recovery.rs preview_terminal_retention, retain_terminal;
     crates/registry-coordinator/src/problem.rs run.payload-erased, request.retention-invalid. */}

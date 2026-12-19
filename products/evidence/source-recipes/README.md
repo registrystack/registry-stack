@@ -17,13 +17,40 @@ technical identifiers when your deployment differs, run the synthetic fixture
 project, and perform a separate read-only compatibility check against the exact
 provider deployment before relying on it.
 
-Import and maintain a recipe with the normal local lifecycle:
+From the unpacked catalogue, run both recipes against their offline examples.
+The script uses `evidencectl` if available, or the Evidence component of `rstack`.
+It works in a temporary directory without contacting a provider or reading configured credentials.
 
 ```sh
-evidencectl source import --export ./dhis2-tracker ./evidence
-evidencectl source diff --export ./dhis2-tracker-next ./evidence
-evidencectl source update --export ./dhis2-tracker-next ./evidence
-evidencectl source detach dhis2-tracker ./evidence
+bash ./run-fixtures.sh
+```
+
+For a standalone installation, set `EVIDENCECTL_BIN` and `EVIDENCE_BIN` to matching absolute paths if the tools are outside your `PATH`.
+
+To import DHIS2 Tracker into an existing project at `./evidence`, run the first command below.
+With standalone tools, replace `rstack evidence` with `evidencectl`.
+For OpenCRVS use `./opencrvs-event-search` as the export directory.
+
+```sh
+rstack evidence source import --export ./dhis2-tracker ./evidence
+```
+
+To review a replacement export in `./dhis2-tracker-next`, compare it with the installed copy.
+
+```sh
+rstack evidence source diff --export ./dhis2-tracker-next ./evidence
+```
+
+Apply the replacement only after reviewing the differences.
+
+```sh
+rstack evidence source update --export ./dhis2-tracker-next ./evidence
+```
+
+To manage the imported files yourself, detach the source from the export.
+
+```sh
+rstack evidence source detach dhis2-tracker ./evidence
 ```
 
 The manifest inventories the Source, selector profile, pack document, and every
@@ -32,17 +59,6 @@ mismatch or pack-pin mismatch is refused before authored files change. The sibli
 `fixture-validation/` project is deliberately outside the export: it contributes
 synthetic assertion semantics, target bindings, grants, and evaluator fixtures
 only for local validation.
-
-Run both validation projects with matching installed `evidencectl` and
-`evidence` binaries. The harness creates and removes only its own temporary
-project, performs no provider request, and resolves no configured credential:
-
-```sh
-bash ./run-fixtures.sh
-```
-
-Set `EVIDENCECTL_BIN` or `EVIDENCE_BIN` to absolute paths when the matching
-binaries are not selected from the same installation or `PATH`.
 
 The catalog and its downloadable contents are licensed under the Apache
 License 2.0 in [`LICENSE`](LICENSE).

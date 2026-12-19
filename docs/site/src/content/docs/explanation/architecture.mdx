@@ -1,6 +1,6 @@
 ---
 title: Architecture
-description: The maintained Registry Stack products, their trust boundaries, and how they compose.
+description: Follow an age check across a benefits office and a registry to see which service can read a record, sign an answer or make a decision.
 status: current
 owner: registry-docs
 source_repos:
@@ -15,19 +15,35 @@ locale: en
 standards_referenced: []
 ---
 
-Registry Stack is a set of focused products. Each product owns its data, configuration, API, and
-operational boundary. Base Registry Engine (BReg) is the governed record service.
+A benefits office needs to know whether an applicant is at least 18.
+The civil registry can answer without giving the office access to the birth record.
+The diagram shows the requests in this example.
+Each arrow points from the service making a request to the service receiving it.
 
 ```mermaid
 flowchart LR
-  Caller[Calling service] --> BReg[Base Registry Engine]
-  Caller --> Evidence[Registry Evidence]
-  Evidence --> Source[Fixed authoritative source]
-  Reviewer[Reviewer] --> Manifest[Registry Manifest]
-  Manifest --> Static[Static metadata]
-  Discovery[Registry Discovery] --> Caller
-  Casework[Registry Casework] --> BReg
+  Caller[Benefits application] -->|Ask about age| Evidence[Registry Evidence]
+  Evidence -->|Look up the birth date| Source[Civil registry]
 ```
+
+1. The application sends an identifier and the purpose of the check to Registry Evidence.
+   Evidence checks that the office can ask this question for that purpose.
+2. Evidence uses its own credentials to read the approved fields from the civil registry.
+   The registry decides which fields it can read and keeps the original record.
+   Evidence records the attempt and the release in its audit log without keeping a copy of the source response.
+3. Evidence returns a signed yes or no to the application.
+   If it cannot find a single matching record, the answer is unavailable.
+   The office checks the answer and decides whether to grant the benefit.
+   The answer gives the application no permission to change the birth record.
+
+The registry can [connect its existing API](../../tutorials/connect-an-institution-source/) or
+[expose a lookup from Base Registry Engine (BReg)](../../configure/breg-evidence/).
+In either case, [deploy Evidence](../../tutorials/build-and-deploy-evidence-project/) separately.
+The office can [verify answers in its application](../../tutorials/request-evidence-from-an-application/).
+
+{/* Evidence: products/evidence/examples/standalone/evidence.yaml, adult-status;
+    products/evidence/OPERATOR-CONTRACT.md, Supported deployment;
+    crates/registry-evidence/src/runtime.rs, AuditPhase::DisclosureRelease. */}
 
 ## Product boundaries
 
@@ -71,7 +87,7 @@ record from one product does not silently authorise another.
 | Boundary | Invariant |
 | --- | --- |
 | BReg write boundary | Only compiled model operations under authorised profiles, and reviewed `bregctl` maintenance commands, can change PostgreSQL records. |
-| Evidence source boundary | The reviewed package and its pinned Adapter pack route fix every request origin, method, and path template. Authorised selector values fill only the path segments the route declares. Credentials, endpoint bindings, the acquisition deadline, and the response budget come from the operator runtime file. Its endpoint bindings must match the governed connection policy. |
+| Evidence source boundary | The reviewed package and Adapter route fix the origin, method, path and where authorised lookup values go. The route may place a value in a path, query parameter or request body. Runtime settings supply credentials, endpoint bindings, deadlines and response limits. The bindings must match the package's connection policy. |
 | Evidence assertion boundary | Only declared concepts and value forms enter the signed assertion. |
 | Manifest publication boundary | Output is descriptive static metadata and grants no runtime authority. |
 | Discovery selection boundary | A selection is inert until an application validates and accepts it locally. |
@@ -81,6 +97,7 @@ No [shared root](../../reference/glossary/#deployment-bundle) activates the prod
 Operators record and recover each product revision separately.
 
 {/* Evidence: products/evidence/contracts/bundle.schema.yaml (sourceConnections, sources);
+    crates/registry-evidencectl/tests/source_recipes.rs, exported_recipe_routes_refuse_returned_identity_mismatch_before_facts;
     products/evidence/contracts/runtime.schema.yaml (sourceConnections, sourceAcquisition);
     products/evidence/contracts/security-invariant-matrix.yaml (V1-I09). */}
 

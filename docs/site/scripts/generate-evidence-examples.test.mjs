@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import * as tar from 'tar';
 import {
@@ -70,6 +71,33 @@ test('source recipes archive is repeatable and excludes private local state', as
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('the downloaded recipes can run with only rstack on the reader’s path', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'managed-recipes-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const recipes = join(dirname(new URL(import.meta.url).pathname), '../../../products/evidence/source-recipes');
+  const file = join(root, 'recipes.tar.gz');
+  await packageSourceRecipes(recipes, file);
+  await tar.extract({ file, cwd: root });
+  // Record the command selection here. The Evidence integration suite runs the real evaluator.
+  await writeFile(join(root, 'rstack'), [
+    '#!/usr/bin/env bash', 'set -euo pipefail',
+    'printf "%s %s\\n" "$1" "$2" >> "$TMPDIR/calls"',
+  ].join('\n') + '\n', { mode: 0o755 });
+  const env = { TMPDIR: root, PATH: [root, execFileSync('getconf', ['PATH'], { encoding: 'utf8' }).trim()].join(delimiter) };
+  const run = spawnSync('bash', ['run-fixtures.sh'], { cwd: root, env, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  const calls = await readFile(join(root, 'calls'), 'utf8');
+  assert.deepEqual(calls.trim().split('\n'), ['evidence source', 'evidence check', 'evidence test',
+    'evidence source', 'evidence check', 'evidence test']);
+
+  const pinned = spawnSync('bash', ['run-fixtures.sh'], {
+    cwd: root, env: { ...env, EVIDENCECTL_BIN: join(root, 'missing-tool') }, encoding: 'utf8',
+  });
+  assert.notEqual(pinned.status, 0);
+  assert.match(pinned.stderr, /EVIDENCECTL_BIN/u);
+  assert.equal(await readFile(join(root, 'calls'), 'utf8'), calls);
 });
 
 test('the source recipe inventory names every maintained recipe file', async () => {

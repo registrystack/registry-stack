@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { lstat, mkdir, mkdtemp, readFile, readlink, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -116,6 +116,19 @@ test('the Author page replays in the tutorial project, after the tutorial', asyn
   assert.match(branch, /SPEC_READER=first-messaging/u);
 });
 
+test('authoring checks and packages the project created by the managed installer journey', async () => {
+  const first = await readFile(join(docsRoot, 'tutorials/first-messaging.mdx'), 'utf8');
+  const project = first.match(/^rstack messaging init (\S+)$/mu)?.[1];
+  assert.ok(project);
+  const author = await readFile(join(docsRoot, 'configure/messaging.mdx'), 'utf8');
+  const setup = author.slice(0, author.indexOf('```sh'));
+  assert.ok(setup.includes(`\`${project}/messaging.yaml\``), 'the starting directory must contain the initialised project');
+  const commands = [...author.matchAll(/^```sh\n([\s\S]*?)\n```$/gmu)].map(([, body]) => body).join('\n');
+  assert.ok(commands.includes(`rstack messaging check ${project}`), commands);
+  assert.ok(commands.includes(`rstack messaging package ${project} --output`), commands);
+  assert.doesNotMatch(commands, /\bmessagingctl\b/u);
+});
+
 // The local first run is fully executable with the supplied source binaries.
 // Hosted operation remains outside this gate, and every omitted fence is
 // named so that the report does not overstate its coverage. The installer
@@ -209,7 +222,6 @@ async function runPrepareToolset(env = {}) {
       `SHIM_DIR='${shimDir}'`,
       await liftFunction(source, 'prepare_toolset'),
       'prepare_toolset',
-      `"${shimDir}/messagingctl" check`,
       `"${shimDir}/rstack" messaging check`,
       '',
     ].join('\n'),
@@ -221,15 +233,11 @@ async function runPrepareToolset(env = {}) {
       RSTACK_BIN: rstack,
       ...env,
     });
-    const shim = join(shimDir, 'messagingctl');
-    const stat = existsSync(shim) ? await lstat(shim) : null;
     const managedLauncher = join(root, 'work/managed-rstack/current/rstack');
     const managedEntrypoint = join(root, 'work/managed-rstack/current/components/messaging/messagingctl/messagingctl');
     return {
       ...result,
-      supplied,
-      symlink: stat?.isSymbolicLink() ? await readlink(shim) : null,
-      wrapper: stat?.isFile() ? await readFile(shim, 'utf8') : null,
+      commands: existsSync(shimDir) ? await readdir(shimDir) : [],
       managedLauncher: existsSync(managedLauncher) ? await readFile(managedLauncher, 'utf8') : null,
       managedEntrypoint: existsSync(managedEntrypoint) ? await readFile(managedEntrypoint, 'utf8') : null,
     };
@@ -238,30 +246,28 @@ async function runPrepareToolset(env = {}) {
   }
 }
 
-test('the toolset serves the supplied binary under its own name', async () => {
-  const { code, output, supplied, symlink } = await runPrepareToolset({
+test('the toolset exposes only the managed launcher on PATH', async () => {
+  const { code, output, commands } = await runPrepareToolset({
     REGISTRY_CARGO_RUNTIME_LIBRARY_PATH: '',
   });
   assert.equal(code, 0, output);
-  assert.equal(symlink, supplied);
-  assert.equal(output.match(/ran check/gu)?.length, 2, output);
+  assert.deepEqual(commands, ['rstack']);
+  assert.equal(output.match(/ran check/gu)?.length, 1, output);
 });
 
 // macOS strips DYLD_* variables when it runs a protected executable, so a
 // value inherited by the journey shell would not reach the binary. The shim
 // carries it instead.
 test('the toolset carries a runtime library directory into every managed wrapper', async () => {
-  const { code, output, supplied, wrapper, managedLauncher, managedEntrypoint } = await runPrepareToolset({
+  const { code, output, managedLauncher, managedEntrypoint } = await runPrepareToolset({
     REGISTRY_CARGO_RUNTIME_LIBRARY_PATH: '/opt/fips/artifacts',
   });
   assert.equal(code, 0, output);
-  assert.ok(wrapper, 'the shim must be a wrapper script');
-  for (const managed of [wrapper, managedLauncher, managedEntrypoint]) {
+  for (const managed of [managedLauncher, managedEntrypoint]) {
     assert.match(managed, /DYLD_FALLBACK_LIBRARY_PATH=/u);
     assert.ok(managed.includes('/opt/fips/artifacts'), managed);
   }
-  assert.ok(wrapper.includes(`exec ${supplied} "$@"`), wrapper);
-  assert.equal(output.match(/ran check/gu)?.length, 2, output);
+  assert.equal(output.match(/ran check/gu)?.length, 1, output);
 });
 
 test('the toolset refuses a relative binary path', async () => {
@@ -450,7 +456,7 @@ function standInAuthorPage({ excerpt = 'id: one', path = 'tutorial-work/starter.
     '## Check the project',
     '',
     '```sh',
-    'messagingctl check tutorial-work/notices',
+    'rstack messaging check tutorial-work/notices',
     '```',
     '',
     `\`\`\`yaml title="starter.yaml" test-excerpt="${path}"`,
@@ -466,7 +472,7 @@ function standInAuthorPage({ excerpt = 'id: one', path = 'tutorial-work/starter.
     '## Package the project',
     '',
     '```sh',
-    'messagingctl package tutorial-work/notices --output tutorial-work/notices-package',
+    'rstack messaging package tutorial-work/notices --output tutorial-work/notices-package',
     '```',
     '',
   ].join('\n');

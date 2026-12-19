@@ -1,6 +1,6 @@
 ---
 title: Registry Render
-description: Turn registry data into byte-stable PDF documents through Typst, offline or over HTTP, with hashes and value-free audit logs.
+description: Reproduce a letter or certificate from registry data and check that the PDF matches the one you issued.
 status: draft
 owner: registry-docs
 source_repos:
@@ -11,14 +11,12 @@ locale: en
 standards_referenced: []
 ---
 
-Your registry issues printed permit certificates, receipts, or letters.
-Months later, an auditor needs to check whether a PDF matches the one you issued.
+An auditor asks whether a letter matches the PDF your registry issued six months ago.
+With [Registry Render](../../reference/glossary/#registry-render), you can produce the same PDF again
+if you kept the original inputs, template package and renderer version.
 
-[Registry Render](../../reference/glossary/#registry-render) turns validated record data and an explicit issuance time (`issuedAt`) into a PDF using Typst.
-On the same renderer version, fixed inputs and a pinned template package produce byte-for-byte identical PDFs with `pdfDigest` and `dataDigest`.
-Run it offline with `registry-render compile` or over HTTP with `registry-render serve`.
-
-[Render your first document →](../../tutorials/first-render-document/)
+[Render one letter twice](../../tutorials/first-render-document/), once offline and once through a local service.
+Compare the two files to see that every byte matches.
 
 ## What happens to the applicant's data?
 
@@ -39,12 +37,16 @@ If it cannot write either audit entry, it withholds the PDF.
 
 ## Can you reproduce the file?
 
-Keep the original data, issue time, template package and renderer version.
+Keep the original data and issue time (`issuedAt`) together with the Typst template package and renderer version.
 An [upgrade](../../operate/registry-render/#upgrade) can change the bytes.
-Compare the original PDF against `pdfDigest` and the input data against `dataDigest`.
+Use `registry-render compile` offline or `registry-render serve` over HTTP.
 
-An optional PAdES seal includes the signing time, so signing twice produces different files.
-Use `signedFileDigest` to check the sealed file. The seal alone makes no qualified-signature claim.
+- Compare `pdfDigest` to check the original PDF.
+- Compare `dataDigest` to check the complete [input to the template](../../reference/render-payload/#the-envelope), including the issue time.
+- If you added a PAdES seal, use `signedFileDigest` to check the sealed file.
+  The seal includes the signing time, so signing twice produces different files.
+
+The seal alone makes no qualified-signature claim.
 
 {/* Evidence: crates/registry-render/src/seal.rs, signature_field;
     crates/registry-render/src/audit.rs;

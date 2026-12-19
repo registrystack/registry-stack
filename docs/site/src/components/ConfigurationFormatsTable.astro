@@ -157,6 +157,9 @@ const checkFragment = (product: Product, format: Format) =>
                 </td>
                 <td>
                   {format.check ? <code>{format.check}</code> : 'None'}
+                  {format.check && !product.checkPage && (
+                    <span class="note">Add <code>--help</code> for options.</span>
+                  )}
                   {format.check && product.checkPage && (
                     <span class="note">
                       <a href={`${href(product.checkPage)}${checkFragment(product, format)}`}>

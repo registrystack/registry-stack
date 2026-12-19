@@ -207,7 +207,9 @@ or `target-invalid`), and follow `database.transport`. `provision` is idempotent
 
 Preview with `plan` (runtime credential, read-only), activate with `apply` (migration credential,
 transactional schema migration + `identity.databaseId` binding + runtime grants), check `status`,
-and start `serve`:
+and start `serve`.
+Use a [ticket ID](../breg/#operator-references-across-breg-commands) for the optional `--operator-reference`.
+Use snapshot IDs without personal data for `--backup`. The ledger and JSON reports store them in clear text.
 
 ```sh
 messagingctl plan --runtime-config /etc/registry-messaging/runtime.yaml
@@ -217,27 +219,13 @@ messagingctl status --runtime-config /etc/registry-messaging/runtime.yaml
 messaging --runtime-config /etc/registry-messaging/runtime.yaml serve
 ```
 
-`--operator-reference` is optional on `messagingctl apply`. It names the change or ticket record
-behind the activation. A value must be 1 to 64 ASCII characters. It starts with an ASCII letter or
-digit, followed only by ASCII letters, digits, `.`, `_`, `:`, `/`, `#`, or `-`, with no spaces,
-control characters, or trimming. A value outside that grammar exits `2` during argument parsing
-without repeating the rejected value, before loading the runtime file or connecting to PostgreSQL.
-If a script passed a spaced value such as `--operator-reference "change 1234"`, replace it with
-`--operator-reference CHANGE-1234` and keep any description in your change record.
+Invalid ticket IDs cause exit `2` before Messaging reads the runtime file.
+Keep the original ID in your change record.
+The activation ledger, JSON `apply` report, `messagingctl --format json status` history and `messaging.package.activation.finished` audit record show a keyed hash specific to this activation in `operatorReferenceHash`, or `null` if you omit the ID.
 
-Messaging stores a supplied `--operator-reference` only as an activation-scoped keyed hash
-(`operatorReferenceHash`). The hash appears in the activation ledger, in
-`messagingctl --format json status` history and `apply` reports, and in the
-`messaging.package.activation.finished` audit record. Each activation keys the hash with the audit
-key and scopes it by `activationId`, so the same reference produces a different hash on each
-activation. Omitting the flag records `null`. The ledger, reports, and audit journal never store
-the original text, so read the original reference from your external change or ticket record.
-Existing activation ledger rows and audit entries remain intact and readable.
-
-`--backup` stays separate from `--operator-reference`. You can repeat `--backup` up to 16 times per
-activation, with each value 1 to 256 bytes and free of control characters. Spaces are allowed.
-Messaging stores backup references as clear text in the ledger and `--format json` reports
-(`backupReferences`), so use snapshot identifiers without personal data.
+You can give up to 16 `--backup` values per activation.
+Each can contain 1 to 256 bytes including spaces, with no control characters.
+Find them in `backupReferences`.
 
 {/* Evidence: crates/registry-platform-audit/src/operator_reason.rs, OPERATOR_REFERENCE_PATTERN,
     MAXIMUM_OPERATOR_REFERENCE_CHARS, and OperatorReference::parse;

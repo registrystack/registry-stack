@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { parse } from 'yaml';
 
 const siteRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const repoRoot = resolve(siteRoot, '../..');
@@ -135,4 +136,85 @@ test('the Compose tutorial runs the candidate the adapter mounts, under an activ
     handover < tutorial.indexOf('run --rm authority-activate'),
     'the runtime file changes owner before the first container reads it',
   );
+});
+
+test('the Transit example binds the starter project, its source and a matching grant', async () => {
+  const transit = await page('src/content/docs/tutorials/move-evidence-to-production-signing.mdx');
+  const explain = transit.indexOf('rstack evidence target explain production/evidence/target.yaml age-check');
+  assert.ok(explain >= 0 && explain < transit.indexOf('vault write transit/keys/'), 'check the grant before creating the key');
+  const standalone = parse(await page('../../products/evidence/examples/standalone/evidence.yaml'));
+  const production = '../../products/evidence/reference/deployment-targets/environments/production/evidence';
+  const edits = [...transit.matchAll(/^```yaml title="([^"]+)"\n([\s\S]*?)\n```$/gmu)];
+  async function applyEdits(name) {
+    const original = parse(await page(`${production}/${name}`));
+    const patch = edits.find(([, path]) => path.endsWith(name));
+    assert.ok(patch, name);
+    return { ...original, ...parse(patch[2]) };
+  }
+  const target = await applyEdits('target.yaml');
+  const authority = await applyEdits(target.authority);
+  assert.equal(target.project, standalone.project.id);
+  assert.equal(authority.project, standalone.project.id);
+  assert.equal(authority.target, target.id);
+  for (const { connection } of Object.values(standalone.sources)) {
+    assert.ok(target.connections[connection]?.endpoints.register);
+  }
+  const profiles = Object.values(authority.accessProfiles);
+  assert.equal(profiles.length, 1);
+  const [profile] = profiles;
+  assert.equal(profile.grants.length, 1);
+  const [grant] = profile.grants;
+  assert.equal(grant.definition, 'adult-status');
+  const definition = standalone.assertionDefinitions[grant.definition];
+  assert.ok(definition.grantCeiling.authorities.includes(profile.authority));
+  assert.ok(definition.grantCeiling.actorKinds.includes(profile.actorKind));
+  assert.equal(grant.subjectBinding, definition.subjectBinding);
+  assert.equal(grant.purpose, definition.purpose);
+  assert.deepEqual(grant.representations, definition.representations);
+  assert.ok(definition.subjects[0].selectors.includes(grant.subjects[0].lookup));
+});
+
+test('production activation and startup use the installed candidate and a stable authority store', async () => {
+  const transit = await page('src/content/docs/tutorials/move-evidence-to-production-signing.mdx');
+  const target = parse(await page('../../products/evidence/reference/deployment-targets/environments/production/evidence/target.yaml'));
+  const packaging = transit.match(/^rstack evidence package .* --output "([^"]+)"$/mu);
+  assert.ok(packaging);
+  const candidate = packaging[1];
+  const handoff = transit.slice(packaging.index);
+  const commands = handoff.replaceAll(/\\\n\s*/gu, ' ').split('\n');
+  const activate = commands.findIndex((line) => line.startsWith('rstack evidence runtime authority activate '));
+  const doctor = commands.findIndex((line) => line.startsWith('rstack evidence doctor '));
+  const serve = commands.findIndex((line) => line.startsWith('rstack evidence runtime serve '));
+  assert.ok(activate >= 0 && activate < doctor && doctor < serve, 'activate before checking dependencies and serving');
+  for (const step of [activate, doctor, serve]) {
+    assert.ok(commands[step].includes(`--runtime-config "${candidate}/runtime.yaml"`), commands[step]);
+  }
+  assert.ok(commands[activate].includes(`--document "${candidate}/compiled-authority.yaml"`));
+  const setup = commands.slice(0, activate).join('\n');
+  assert.ok(setup.includes(target.package.root));
+  assert.ok(setup.includes(target.secretProviders.file.root));
+  const edit = [...setup.matchAll(/^```yaml title="([^"]+)"\n([\s\S]*?)\n```$/gmu)]
+    .find(([, path]) => path === `${candidate}/runtime.yaml`);
+  assert.ok(edit, 'show the deployed authority binding before activating it');
+  const { authority } = parse(edit[2]);
+  assert.equal(authority.target, target.id);
+  assert.ok(authority.root.startsWith('/'));
+  assert.doesNotMatch(authority.root, /\.generated|<candidate>/u);
+  assert.ok(!authority.root.startsWith(target.package.root));
+});
+
+test('Compose preserves audit and authority state on shutdown', async () => {
+  const tutorial = await page('src/content/docs/tutorials/integrate-evidence-candidate-with-docker-compose.mdx');
+  const compose = parse(await page('../../docker/compose/docker-compose.yaml'));
+  const runtime = parse(await page('../../docker/compose/runtime.docker.yaml'));
+  assert.ok(compose.services.evidence.volumes.includes(`evidence-authority:${runtime.authority.root}:ro`));
+  assert.ok(compose.services['authority-activate'].volumes.includes(`evidence-authority:${runtime.authority.root}`));
+  assert.match(tutorial, /`sourceConnections`/u);
+  assert.match(tutorial, /`authority\.target`/u);
+  assert.doesNotMatch(tutorial, /^authority:$/mu);
+  const start = tutorial.match(/^(docker compose -f \S+) up -d$/mu);
+  assert.ok(start);
+  assert.ok(tutorial.split('\n').includes(`${start[1]} down`));
+  const warning = tutorial.split(':::danger').at(-1).split(':::')[0];
+  for (const volume of Object.keys(compose.volumes)) assert.ok(warning.includes(volume), volume);
 });
