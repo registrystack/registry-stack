@@ -31,9 +31,9 @@ pub use retention::{prune_terminal, RetentionError, MAX_PRUNE_BATCH};
 pub use sql::{Columns, DispatchSql, ExpirySql, SelectSql};
 pub use store::{
     AttemptAudit, ClaimRefusal, Decoded, DispatchConnection, DispatchEvent, DispatchStore,
-    DispatchTransport, Disposition, Fence, LapsedJob, LeasedJob, Quarantine, QuarantineAudit,
-    QuarantineDisposition, QuarantineReason, ReplayAudit, ReplayOutcome, TargetAction, Transition,
-    TransitionAudit, TransitionCode, TransitionOutcome,
+    DispatchTransport, Disposition, Fence, LapsedJob, LeasedJob, LentClient, Quarantine,
+    QuarantineAudit, QuarantineDisposition, QuarantineReason, ReplayAudit, ReplayOutcome,
+    TargetAction, Transition, TransitionAudit, TransitionCode, TransitionOutcome,
 };
 pub use table::{
     cancel_unattempted, enqueue, JobKey, JobState, JobTable, MAX_JOB_PART_BYTES,

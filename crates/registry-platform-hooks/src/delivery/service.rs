@@ -3133,6 +3133,10 @@ mod tests {
         }
     }
 
+    impl registry_platform_dispatch::postgres::LentClient for DirectClient {
+        fn close(self: Box<Self>) {}
+    }
+
     async fn connect_test_database(url: &str) -> tokio_postgres::Client {
         let (client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls)
             .await

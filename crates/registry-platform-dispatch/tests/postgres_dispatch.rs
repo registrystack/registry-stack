@@ -23,7 +23,7 @@ use registry_platform_dispatch::postgres::{
     cancel_unattempted, enqueue, AttemptAudit, CancelOutcome, Claim, ClaimMaintenance,
     ClaimRefusal, Columns, Decoded, DispatchConfig, DispatchConnection, DispatchEvent,
     DispatchOutcome, DispatchSql, DispatchStore, DispatchTransport, DispatchWorker, Dispatcher,
-    ExpirySql, JobKey, JobState, JobTable, LeasedJob, Quarantine, QuarantineAudit,
+    ExpirySql, JobKey, JobState, JobTable, LeasedJob, PooledClient, Quarantine, QuarantineAudit,
     QuarantineDisposition, QuarantineReason, ReplayAudit, ReplayOutcome, SelectSql, TargetAction,
     TransitionAudit, TransitionCode, TransitionOutcome, WorkerConfig,
 };
@@ -84,6 +84,8 @@ struct TestControls {
     /// open transaction, holding its row locks, and ends it after the delay:
     /// a commit still in flight when the dispatcher reads.
     in_flight: Mutex<BTreeMap<usize, InFlight>>,
+    /// When set, every connection comes from this pool.
+    pool: Mutex<Option<deadpool_postgres::Pool>>,
     attempt_hold: Mutex<Option<Arc<AuditHold>>>,
     terminal_hold: Mutex<Option<Arc<AuditHold>>>,
 }
@@ -248,6 +250,14 @@ impl DispatchStore for TestStore {
             .contains(&number)
         {
             return Err(DispatchError::Unavailable);
+        }
+        let pool = self.controls.pool.lock().expect("pool lock").clone();
+        if let Some(pool) = pool {
+            return pool
+                .get()
+                .await
+                .map(PooledClient::boxed)
+                .map_err(|_| DispatchError::Unavailable);
         }
         let (client, connection) = tokio_postgres::connect(&self.url, NoTls).await?;
         tokio::spawn(async move {
@@ -2791,6 +2801,106 @@ async fn a_claim_with_unreadable_commit_fate_answers_unknown_and_never_sends() {
             "attempt_interrupted:unknown:g1:a1"
         ]
     );
+}
+
+/// As many claims at once as the pool has connections, each losing the
+/// answer to its commit, are all read back. Every one holds a connection
+/// when it commits, so a read-back that kept it would find none left and
+/// journal a resolved attempt as unknown.
+#[tokio::test]
+async fn as_many_uncertain_claims_as_pool_connections_are_all_read_back() {
+    const CONNECTIONS: usize = 4;
+    let harness = harness().await;
+    let mut keys = Vec::new();
+    for _ in 0..CONNECTIONS {
+        keys.push(enqueue_message(&harness, &Message::default()).await);
+    }
+    harness
+        .admin
+        .batch_execute(&format!(
+            "CREATE FUNCTION {0}.end_session() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN PERFORM pg_terminate_backend(pg_backend_pid()); RETURN NULL; END $$;
+             CREATE CONSTRAINT TRIGGER end_session
+             AFTER UPDATE ON {0}.{JOB_TABLE} DEFERRABLE INITIALLY DEFERRED
+             FOR EACH ROW WHEN (NEW.state = 'leased')
+             EXECUTE FUNCTION {0}.end_session();",
+            harness.schema
+        ))
+        .await
+        .expect("every lease commit ends its own session");
+    let manager = deadpool_postgres::Manager::new(
+        harness.url.parse().expect("the test database URL parses"),
+        NoTls,
+    );
+    let pool = deadpool_postgres::Pool::builder(manager)
+        .max_size(CONNECTIONS)
+        .wait_timeout(Some(Duration::from_secs(1)))
+        .runtime(deadpool_postgres::Runtime::Tokio1)
+        .build()
+        .expect("the test pool is valid");
+    *harness.controls.pool.lock().expect("pool lock") = Some(pool);
+
+    harness
+        .admin
+        .batch_execute(&format!(
+            "BEGIN; LOCK TABLE {}.{JOB_TABLE} IN EXCLUSIVE MODE",
+            harness.schema
+        ))
+        .await
+        .expect("hold the job table");
+    let claims: Vec<_> = (0..CONNECTIONS)
+        .map(|_| {
+            let dispatcher = dispatcher(&harness);
+            tokio::spawn(async move {
+                dispatcher
+                    .claim_with_maintenance(ClaimMaintenance::Skip)
+                    .await
+            })
+        })
+        .collect();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let waiting: i64 = harness
+            .admin
+            .query_one(
+                &format!(
+                    "SELECT count(DISTINCT pid) FROM pg_locks
+                      WHERE relation = '{}.{JOB_TABLE}'::regclass AND NOT granted",
+                    harness.schema
+                ),
+                &[],
+            )
+            .await
+            .expect("read the waiting claims")
+            .get(0);
+        if usize::try_from(waiting).expect("a count") == CONNECTIONS {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "only {waiting} of {CONNECTIONS} claims hold a connection"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    harness
+        .admin
+        .batch_execute("COMMIT")
+        .await
+        .expect("release the job table");
+
+    for claim in claims {
+        assert!(claim.await.expect("the claim answers").is_err());
+    }
+    for key in &keys {
+        assert_eq!(state_row(&harness, key).await.state, "pending");
+        assert_eq!(
+            audit_trail(&harness, key).await,
+            vec![
+                "attempt_started:leased:g1:a1",
+                "attempt_interrupted:retry-pending:g1:a1"
+            ]
+        );
+    }
 }
 
 /// A claim whose expiry commit the server refuses, read back while another
