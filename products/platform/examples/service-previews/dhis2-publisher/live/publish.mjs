@@ -1,0 +1,157 @@
+// Run explicitly. The offline test glob never starts containers.
+import assert from 'node:assert/strict'
+import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { ids, user } from '../functions/publish-dhis2/doubles.mjs'
+import { buildBundle, listen, publisherHost, statisticsBreg } from '../functions/publish-dhis2/host.mjs'
+import { target } from './containers.mjs'
+import { seed } from './seed.mjs'
+
+test('machine delivery to an empty DHIS2 with separate publisher and clerk accounts', async t => {
+  const server = await target(t)
+  const fixture = await seed(server.origin)
+  const { mapping, token, other, read, edit } = fixture
+  const breg = await statisticsBreg()
+  t.after(() => breg.close())
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'dhis2-live-')))
+  t.after(() => rm(root, { recursive: true }))
+
+  // Observe the built function at the HTTP boundary. Faults affect delivery
+  // or access only. Every import and summary comes from the real server.
+  const posts = []
+  let fault
+  let failed
+  const observer = await listen(async (request, response) => {
+    try {
+      const url = new URL(request.url, server.origin)
+      assert.ok(url.origin === server.origin && request.headers.authorization === 'ApiToken ' + token)
+      assert.ok(['/api/dataValueSets', '/api/me', '/api/system/info', '/api/dataSets/' + ids.dataSet].includes(url.pathname))
+      const chunks = []
+      for await (const chunk of request) chunks.push(chunk)
+      const body = chunks.length ? Buffer.concat(chunks).toString() : undefined
+      assert.ok(!/birthDate|recordId|Bearer |87365|71943|85413/u.test(request.url))
+      const real = request.method === 'POST' && url.searchParams.get('dryRun') === 'false'
+      assert.equal(request.method, body ? 'POST' : 'GET')
+      if (body) {
+        assert.equal(url.pathname, '/api/dataValueSets')
+        assert.ok(!/birthDate|recordId|Bearer |71943|85413/u.test(body))
+        const { dataSet, dataValues, ...extra } = JSON.parse(body)
+        assert.equal(dataSet, ids.dataSet)
+        assert.deepEqual(Object.keys(extra), [])
+        for (const row of dataValues) {
+          assert.ok(Object.keys(row).every(key => ['period', 'dataElement', 'orgUnit', 'categoryOptionCombo', 'attributeOptionCombo', 'value'].includes(key)))
+          assert.ok(row.dataElement === ids.element && /^20260[1-5]$/u.test(row.period)
+            && Object.values(mapping.orgUnits).includes(row.orgUnit) && [ids.female, ids.male].includes(row.categoryOptionCombo)
+            && row.attributeOptionCombo === mapping.recipient.attributeOptionCombo)
+        }
+        posts.push({ real, count: dataValues.length, strategy: url.searchParams.get('importStrategy') })
+      }
+      if (fault === 'offline') return response.destroy()
+      if (real && fault === 'partial') await fixture.restrict(true)
+      const send = fetch(url, {
+        method: request.method, body, redirect: 'error',
+        headers: { authorization: 'ApiToken ' + token, accept: 'application/json', 'content-type': 'application/json' },
+      })
+      // Concurrent with the upsert, another writer edits the cell that
+      // the pending second import would otherwise remove.
+      if (real && fault === 'edit') await edit('202605', ids.element, ids.south, ids.male, '71943')
+      const answer = await send
+      const bytes = await answer.text()
+      if (real && fault === 'crash') {
+        fault = 'offline'
+        return response.destroy()
+      }
+      response.writeHead(answer.status, { 'content-type': 'application/json' }).end(bytes)
+    } catch (error) {
+      failed = error
+      response.destroy()
+    }
+  })
+  t.after(() => observer.close())
+  mapping.recipient.origin = observer.origin
+  const host = await publisherHost(t, breg, observer.origin, token, await buildBundle(root, mapping))
+  const summaries = []
+  async function run(status, outcome) {
+    const result = await host.call()
+    if (failed) throw failed
+    summaries.push(result.body)
+    assert.equal(result.status, status, result.body.code ?? result.body.periods?.[0]?.code)
+    if (outcome) assert.ok(result.body.periods.some(p => (p.code ?? p.outcome) === outcome), outcome)
+  }
+  const writes = () => posts.filter(post => post.real).length
+  const active = async period => (await read(period)).filter(row => !row.deleted && row.dataElement === ids.element)
+  const cell = (rows, unit, combo) => rows.find(row => row.orgUnit === unit && row.categoryOptionCombo === combo && row.dataElement === ids.element)
+  await edit('202603', other, ids.north, ids.male, '85413')
+  const unrelated = (await read('202603')).filter(row => row.dataElement === other)
+  assert.equal(unrelated.length, 1)
+
+  breg.publish('2026-03', 1, { cells: { 'north,female': 0, 'south,male': 87365 } })
+  await run(200, 'delivered')
+  const march = await active('202603')
+  assert.equal(march.length, 6)
+  assert.ok(march.every(row => row.storedBy === user))
+  assert.ok(cell(march, ids.north, ids.female)?.value === '0')
+  assert.ok(cell(march, ids.south, ids.male)?.value === '87365')
+  await run(200)
+  assert.equal(writes(), 1)
+
+  breg.publish('2026-03', 2, { cells: { 'north,female': 20, 'south,male': 'suppressed' } })
+  await run(200, 'corrected')
+  const corrected = await read('202603')
+  assert.ok(cell(corrected, ids.north, ids.female)?.value === '20')
+  assert.ok(cell(corrected, ids.south, ids.male)?.deleted)
+  assert.deepEqual(posts.at(-1), { real: true, count: 1, strategy: 'DELETE' })
+  breg.withdraw('2026-03', 2)
+  await run(200, 'withdrawn')
+  await run(200, 'older-than-delivered')
+  assert.equal(writes(), 4)
+  assert.equal((await active('202603')).length, 0)
+  assert.equal((await read('202603')).filter(row => row.deleted).length, 6)
+
+  breg.publish('2026-04', 1)
+  fault = 'crash'
+  await run(502)
+  fault = undefined
+  assert.equal((await active('202604')).length, 6)
+  await run(200, 'confirmed')
+  assert.equal(writes(), 5)
+
+  breg.publish('2026-05', 1)
+  fault = 'partial'
+  await run(422, 'import-refused')
+  fault = undefined
+  assert.ok(summaries.at(-1).periods.some(entry => entry.codes?.includes('E7613')))
+  assert.equal((await active('202605')).length, 3)
+  await fixture.restrict(false)
+  await run(200, 'delivered')
+  assert.equal(posts.at(-1).count, 3)
+  assert.equal((await active('202605')).length, 6)
+
+  breg.publish('2026-05', 2, { cells: { 'north,female': 20, 'south,male': 'suppressed' } })
+  fault = 'edit'
+  await run(422, 'ownership-uncertain')
+  fault = undefined
+  await run(422, 'ownership-uncertain')
+  const may = await active('202605')
+  assert.ok(cell(may, ids.south, ids.male)?.value === '71943' && cell(may, ids.south, ids.male)?.storedBy === 'data-clerk')
+  assert.ok(cell(may, ids.north, ids.female)?.value === '20')
+  assert.equal(writes(), 8)
+
+  await fixture.lock()
+  breg.publish('2026-01', 1)
+  await run(422, 'dry-run-refused')
+  assert.ok(summaries.at(-1).periods.some(entry => entry.period === '2026-01' && entry.codes?.includes('E7640')))
+  assert.equal(writes(), 8)
+  assert.equal((await active('202601')).length, 0)
+  const preserved = (await read('202603')).filter(row => row.dataElement === other)
+  assert.ok(JSON.stringify(preserved) === JSON.stringify(unrelated))
+  assert.ok(breg.calls.every(([method, path, profile]) => method === 'GET' && path.startsWith('/v1/statistics/births/releases')
+    && profile === 'births-release-reader'))
+  const output = JSON.stringify([host.logs, summaries]) + server.logs()
+  for (const canary of [token, 'birthDate', 'Bearer service.']) {
+    assert.ok(!output.includes(canary), 'sensitive output')
+  }
+  assert.ok(!/\b(?:87365|71943|85413)\b/u.test(output), 'statistical value in output')
+})
