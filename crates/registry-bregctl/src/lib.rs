@@ -11514,18 +11514,52 @@ fn stranded_proposals_message(
     let actions = stranded
         .iter()
         .map(|entry| {
-            let (cause, resolution) = match entry.gap {
+            // A statement the migration may not make is not offered.
+            let resubmit = |can_resubmit: bool| {
+                if can_resubmit {
+                    "state `openWork: resubmit` for the Action and end them with `bregctl review-recovery cancel-proposal`"
+                } else {
+                    "end the blocked ones with `bregctl review-recovery cancel-proposal`"
+                }
+            };
+            let (cause, resolution) = match &entry.gap {
                 ProposalRecoveryGap::ActionRemoved => (
-                    "the candidate removes the Action",
-                    DRAIN_BEFORE_REMOVAL,
+                    "the candidate removes the Action".to_owned(),
+                    DRAIN_BEFORE_REMOVAL.to_owned(),
                 ),
                 ProposalRecoveryGap::NotProposalMode => (
-                    "the candidate no longer runs the Action as a Proposal",
-                    DRAIN_BEFORE_REMOVAL,
+                    "the candidate no longer runs the Action as a Proposal".to_owned(),
+                    DRAIN_BEFORE_REMOVAL.to_owned(),
                 ),
                 ProposalRecoveryGap::NoRecoveryGrant => (
-                    "the candidate changes the Action, which blocks them, and no access profile holds both Get and Cancel on it",
-                    "grant one profile Get and Cancel on the Action, or leave the Action's definition unchanged so they stay open",
+                    "the candidate changes the Action, which blocks them, and no access profile holds both Get and Cancel on it".to_owned(),
+                    "grant one profile Get and Cancel on the Action, or leave the Action's definition unchanged so they stay open".to_owned(),
+                ),
+                ProposalRecoveryGap::RecordTypeNotGranted {
+                    record_type,
+                    profiles,
+                    can_resubmit,
+                } => {
+                    let profiles = profiles
+                        .iter()
+                        .map(|profile| format!("`{profile}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    (
+                        format!("activation leaves them blocked, and they reference Record type `{record_type}`, which the Proposal grant of {profiles} does not name, so their requesters could neither read nor cancel them"),
+                        format!("keep `{record_type}` in that grant's targets until they are closed, or {}", resubmit(*can_resubmit)),
+                    )
+                }
+                ProposalRecoveryGap::RecordTypeRemoved {
+                    record_type,
+                    can_resubmit,
+                } => (
+                    format!("the candidate removes Record type `{record_type}`, which they reference, so no grant can let their requesters read or cancel them"),
+                    format!("keep `{record_type}` in the registry and in the grant's targets until they are closed, or {}", resubmit(*can_resubmit)),
+                ),
+                ProposalRecoveryGap::DraftRecordTypeRemoved { record_type } => (
+                    format!("the candidate removes Record type `{record_type}`, which these drafts reference"),
+                    "keep the Record type until their requesters cancel those drafts; no `openWork` statement or operator command ends a draft".to_owned(),
                 ),
             };
             let proposals = if entry.open == 1 {
@@ -23737,6 +23771,39 @@ fn plan_and_apply_name_each_action_whose_open_proposals_would_be_stranded() {
             open: 1,
             gap: ProposalRecoveryGap::ActionRemoved,
         },
+        UnrecoverableProposals {
+            action_id: "move-site".to_owned(),
+            open: 2,
+            gap: ProposalRecoveryGap::RecordTypeNotGranted {
+                record_type: "parcel".to_owned(),
+                profiles: vec!["clerk".to_owned()],
+                can_resubmit: true,
+            },
+        },
+        UnrecoverableProposals {
+            action_id: "close-site".to_owned(),
+            open: 1,
+            gap: ProposalRecoveryGap::RecordTypeNotGranted {
+                record_type: "parcel".to_owned(),
+                profiles: vec!["clerk".to_owned()],
+                can_resubmit: false,
+            },
+        },
+        UnrecoverableProposals {
+            action_id: "drop-site".to_owned(),
+            open: 4,
+            gap: ProposalRecoveryGap::RecordTypeRemoved {
+                record_type: "parcel".to_owned(),
+                can_resubmit: true,
+            },
+        },
+        UnrecoverableProposals {
+            action_id: "drop-site".to_owned(),
+            open: 5,
+            gap: ProposalRecoveryGap::DraftRecordTypeRemoved {
+                record_type: "parcel".to_owned(),
+            },
+        },
     ];
     for command in ["plan", "apply"] {
         let report = lifecycle_failure(
@@ -23758,6 +23825,15 @@ fn plan_and_apply_name_each_action_whose_open_proposals_would_be_stranded() {
         assert!(diagnostic
             .message
             .contains("`retired-request` has 1 open Proposal: the candidate removes the Action"));
+        for expected in [
+            "`move-site` has 2 open Proposals: activation leaves them blocked, and they reference Record type `parcel`, which the Proposal grant of `clerk` does not name",
+            "keep `parcel` in that grant's targets until they are closed, or state `openWork: resubmit` for the Action and end them with `bregctl review-recovery cancel-proposal`",
+            "keep `parcel` in that grant's targets until they are closed, or end the blocked ones with `bregctl review-recovery cancel-proposal`",
+            "`drop-site` has 4 open Proposals: the candidate removes Record type `parcel`",
+            "`drop-site` has 5 open Proposals: the candidate removes Record type `parcel`, which these drafts reference; keep the Record type until their requesters cancel those drafts",
+        ] {
+            assert!(diagnostic.message.contains(expected), "{}", diagnostic.message);
+        }
         assert!(diagnostic.message.contains("no pinned target"));
         assert!(diagnostic
             .message

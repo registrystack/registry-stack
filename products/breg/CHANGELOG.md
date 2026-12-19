@@ -458,12 +458,25 @@
   filter on `transitions` see no change. Hooks without a filter receive it,
   and receivers that validate `data` against a copy of the lifecycle schema
   must refresh that copy.
-- Changed: `bregctl review-recovery resubmit` reports and stores the state
-  `uncertain` instead of `pending`, because the authority may already hold
-  the request.
+- Changed: `plan` and `apply` also refuse with
+  `apply.proposals.recovery-required` when the Get and Cancel grants do not
+  name the Record type of every input target a blocked Proposal stores, and
+  when the successor removes a Record type a draft references. The refusal
+  names the Action, Record type, profiles and count. `openWork: resubmit`
+  waives the first for the submissions it blocks, never the second.
 - Fixed: Cancel no longer answers `503` for a Proposal whose stored input
   target names a Record type no Action writes any more. Cancel checks the
   caller's current boundaries on each target without locking its row.
+- Changed: a reviewed migration may state `openWork: resubmit` for an Action
+  whose reference input moves to another Record type or is removed. No
+  statement is required, and `continue` there is still refused as unused.
+- Changed: across a changed exact review pin with `openWork: continue`,
+  activation blocks a submission whose review request was never sent
+  (`review-pin-changed`) and carries one that was accepted or may have been
+  sent, without sending or cancelling it.
+- Changed: `bregctl review-recovery resubmit` reports and stores the state
+  `uncertain` instead of `pending`, because the authority may already hold
+  the request.
 - Changed: `plan` and `apply` refuse with
   `apply.proposals.event-destination-required` when activation would block
   a Proposal whose Action has a `url` hook receiving `blocked` and the

@@ -756,3 +756,51 @@ fn retyping_an_input_a_guard_reads_needs_a_statement() {
         "an input nothing reads"
     );
 }
+
+/// The Action's `category` reference, pointing at `target`.
+fn with_category_reference(target: &str) -> Value {
+    mutate(|s| {
+        s["actions"][ACTION]["inputs"].as_array_mut().unwrap().push(
+            json!({"id": "category", "apiName": "categoryId", "type": "reference",
+                "target": target, "classification": "internal"}),
+        );
+        s["accessProfiles"]["operator"]["permissions"]["proposals"][0]["readableInputs"] =
+            json!(["item", "label", "category"]);
+        if target != "item" {
+            let grant = json!({"recordType": target, "rowBoundaries": "unrestricted"});
+            for grants in ["actions", "proposals"] {
+                s["accessProfiles"]["operator"]["permissions"][grants][0]["targets"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(grant.clone());
+            }
+        }
+    })
+}
+
+/// Frozen work keeps the Record a moved reference named, so nothing must be
+/// stated, and `resubmit` can still end it. `continue` states nothing.
+#[test]
+fn a_moved_or_removed_reference_input_allows_resubmit_and_needs_no_statement() {
+    let base = with_category_reference("category");
+    for (case, after) in [
+        ("moved", with_category_reference("item")),
+        ("removed", source()),
+    ] {
+        assert_eq!(
+            decision(&base, &after, &[]),
+            OpenWorkDecision::NoStatementNeeded,
+            "{case}"
+        );
+        assert_eq!(
+            decision(&base, &after, &[statement(OpenWorkMode::Resubmit)]),
+            OpenWorkDecision::Resubmit { revisions: None },
+            "{case}"
+        );
+        assert_eq!(
+            decision(&base, &after, &[statement(OpenWorkMode::Continue)]),
+            OpenWorkDecision::Refused(OpenWorkRefusal::StatementUnused),
+            "{case}"
+        );
+    }
+}

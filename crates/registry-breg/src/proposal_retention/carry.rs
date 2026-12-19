@@ -5,7 +5,9 @@
 //! backstop. It compares each Proposal Action of the verified predecessor
 //! archive with the candidate's and gives either a block for every open
 //! submission on the Action, or the per-submission checks a carried
-//! submission must still pass: its frozen review authority is declared, no
+//! submission must still pass: its frozen review authority is declared, its
+//! frozen exact review pin is the candidate's or its review request may have
+//! reached the authority, no
 //! Record type its frozen effects write changed shape, and its frozen
 //! effects, guard reads and input targets fall inside what the candidate's
 //! Action may write or read. The per-submission checks run as one SQL
@@ -26,7 +28,7 @@ use crate::migration_plan::open_work::{
 use crate::migration_plan::{OpenWorkStatement, ValidatedReviewedMigrationPlan};
 use crate::model::{
     CompiledAction, CompiledActionExecution, CompiledEntity, CompiledProposalApplication,
-    CompiledRegistry,
+    CompiledProposalReview, CompiledRegistry,
 };
 use crate::package::{CompiledRegistryChangeCode, CompiledRegistryMigrationBaseline};
 
@@ -74,6 +76,9 @@ pub enum BlockDetail {
     /// frozen under neither the archived revision nor a carry row.
     NotCarriedForward,
     ReviewAuthorityAbsent,
+    /// The candidate names another exact review pin, and the review request
+    /// carrying the frozen one was never sent.
+    ReviewPinChanged,
     /// The submission was frozen before Submit recorded which Evidence
     /// inputs are timestamps, and an input a frozen Evidence requirement
     /// reads changed type or was removed.
@@ -88,7 +93,7 @@ pub enum BlockDetail {
 }
 
 impl BlockDetail {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::PredecessorUnverified,
         Self::ActionRemoved,
         Self::NotProposalMode,
@@ -97,6 +102,7 @@ impl BlockDetail {
         Self::StatementResubmit,
         Self::NotCarriedForward,
         Self::ReviewAuthorityAbsent,
+        Self::ReviewPinChanged,
         Self::EvidenceInputChanged,
         Self::FieldChanged,
         Self::ShapeChanged,
@@ -114,6 +120,7 @@ impl BlockDetail {
             Self::StatementResubmit => "statement-resubmit",
             Self::NotCarriedForward => "not-carried-forward",
             Self::ReviewAuthorityAbsent => "review-authority-absent",
+            Self::ReviewPinChanged => "review-pin-changed",
             Self::EvidenceInputChanged => "evidence-input-changed",
             Self::FieldChanged => "field-changed",
             Self::ShapeChanged => "shape-changed",
@@ -237,6 +244,8 @@ pub(crate) struct SubmissionChecks {
     pub ceiling: Value,
     /// The review authorities the candidate declares.
     pub authorities: Vec<String>,
+    /// The candidate Action's exact review pin, when it names one.
+    pub review_pin: Option<Value>,
     /// Inputs of the predecessor's Action whose type changed or that the
     /// candidate's Action no longer declares.
     pub changed_inputs: Vec<String>,
@@ -359,6 +368,7 @@ impl<'a> ActivationCarry<'a> {
             changed_shapes: self.changed_shapes.clone(),
             ceiling,
             authorities: self.authorities.clone(),
+            review_pin: exact_review_pin(action),
             changed_inputs: changed_inputs(before, action),
             changed_fields: self.changed_fields.clone(),
             stored_tables,
@@ -403,6 +413,32 @@ fn action_block(
             OpenWorkRefusal::StatementRequired { .. } | OpenWorkRefusal::ContinueRefused { .. },
         ) => Err(BlockDetail::StatementMissing),
     }
+}
+
+/// The review policy an Action names by exact version and digest. `None` for
+/// an ID-only selection, which leaves the version to the authority, and for an
+/// Action that needs no review.
+pub(crate) fn exact_review_pin(action: &CompiledAction) -> Option<Value> {
+    let CompiledActionExecution::Proposal { proposal } = &action.execution else {
+        return None;
+    };
+    match &proposal.review {
+        CompiledProposalReview::Required { policy, .. }
+            if policy.version.is_some() && policy.digest.is_some() =>
+        {
+            Some(json!({"id": policy.id, "version": policy.version, "digest": policy.digest}))
+        }
+        _ => None,
+    }
+}
+
+/// The SQL condition that frozen row `p` names an exact review pin other than
+/// `pin`, a jsonb expression that is NULL when the candidate names none.
+pub(crate) fn review_pin_differs_sql(pin: &str) -> String {
+    format!(
+        "COALESCE(p.snapshot->'reviewRequirement'->'policy' ?& ARRAY['version','digest']
+            AND p.snapshot->'reviewRequirement'->'policy'<>{pin}::jsonb,false)"
+    )
 }
 
 /// What the candidate's Action may write and read at application, as the
@@ -472,7 +508,7 @@ fn operation_name(operation: Operation) -> &'static str {
 }
 
 /// The number of parameters `submission_block_detail_sql` binds.
-pub(crate) const SUBMISSION_CHECK_PARAMETERS: usize = 10;
+pub(crate) const SUBMISSION_CHECK_PARAMETERS: usize = 11;
 
 /// The SQL expression that answers, for one open submission `s` (the
 /// Proposal state row) and `p` (its frozen submission row), the detail code
@@ -481,7 +517,13 @@ pub(crate) const SUBMISSION_CHECK_PARAMETERS: usize = 10;
 /// on), the frozen revisions to resubmit (text[]), the archived revision,
 /// the replaced activation's package digest and id, the changed shapes
 /// (text[]), the ceiling (jsonb), the declared review authorities (text[]),
-/// the changed inputs (text[]) and the changed fields (jsonb).
+/// the changed inputs (text[]), the changed fields (jsonb) and the exact
+/// review pin (jsonb, NULL when the Action names none).
+///
+/// A changed review pin blocks only a submission whose review request was
+/// certainly never sent: no hand-off row, or one still pending with no
+/// attempt, the line a withdrawal draws when it cancels the row locally. One
+/// that may have been sent carries, and the hand-off worker settles it.
 ///
 /// The checks run after the reviewed migrations, in the activation
 /// transaction, so a record a frozen Patch targets is read as the migrations
@@ -494,7 +536,7 @@ pub(crate) const SUBMISSION_CHECK_PARAMETERS: usize = 10;
 /// field must fall inside the read ceiling: the frozen preconditions name
 /// the guard field, the selector, and each target with the values it read.
 fn submission_block_detail_sql(first: usize, stored_tables: &BTreeMap<String, String>) -> String {
-    let [block, resubmit, archived, replaced_digest, replaced_activation, shapes, ceiling, authorities, inputs, fields]: [String; SUBMISSION_CHECK_PARAMETERS] =
+    let [block, resubmit, archived, replaced_digest, replaced_activation, shapes, ceiling, authorities, inputs, fields, review_pin]: [String; SUBMISSION_CHECK_PARAMETERS] =
         std::array::from_fn(|index| format!("${}", first + index));
     let moved_targets = stored_tables
         .iter()
@@ -517,6 +559,7 @@ fn submission_block_detail_sql(first: usize, stored_tables: &BTreeMap<String, St
     } else {
         moved_targets.join(" OR ")
     };
+    let review_pin_differs = review_pin_differs_sql(&review_pin);
     let readable = |entity: &str, field: &str| {
         format!(
             "COALESCE({ceiling}::jsonb->'read'->({entity})='true'::jsonb
@@ -541,6 +584,12 @@ fn submission_block_detail_sql(first: usize, stored_tables: &BTreeMap<String, St
           WHEN p.snapshot->'reviewRequirement'->>'type'='required'
                AND NOT COALESCE(p.snapshot->'reviewRequirement'->>'authority'=ANY({authorities}::text[]),false)
             THEN 'review-authority-absent'
+          WHEN {review_pin_differs} AND NOT EXISTS (
+              SELECT 1 FROM registry_internal.registry_proposal_review_submissions h
+               WHERE h.action_id=p.action_id AND h.proposal_id=p.proposal_id
+                 AND h.submission_version=p.submission_version
+                 AND NOT (h.state='pending' AND h.attempt_count=0))
+            THEN 'review-pin-changed'
           WHEN NOT COALESCE(p.snapshot->'applicationPreconditions' ? 'evidenceTimestampInputs',false)
                AND EXISTS (
               SELECT 1 FROM jsonb_array_elements(
@@ -606,6 +655,7 @@ pub(crate) struct BoundChecks {
     authorities: Vec<String>,
     changed_inputs: Vec<String>,
     changed_fields: Value,
+    review_pin: Option<Value>,
     stored_tables: BTreeMap<String, String>,
 }
 
@@ -649,6 +699,7 @@ impl BoundChecks {
             &self.authorities,
             &self.changed_inputs,
             &self.changed_fields,
+            &self.review_pin,
         ]
     }
 }
@@ -665,6 +716,7 @@ impl ActionCarry {
                 authorities: Vec::new(),
                 changed_inputs: Vec::new(),
                 changed_fields: json!({}),
+                review_pin: None,
                 stored_tables: BTreeMap::new(),
             },
             Self::Carry(checks) => BoundChecks {
@@ -676,6 +728,7 @@ impl ActionCarry {
                 authorities: checks.authorities.clone(),
                 changed_inputs: checks.changed_inputs.clone(),
                 changed_fields: checks.changed_fields.clone(),
+                review_pin: checks.review_pin.clone(),
                 stored_tables: checks.stored_tables.clone(),
             },
         }

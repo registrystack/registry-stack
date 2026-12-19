@@ -1045,7 +1045,7 @@ impl ProposalRetentionOperatorService {
 
 /// Why the open Proposals of one Action would have no recovery path after a
 /// successor activation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ProposalRecoveryGap {
     /// The candidate has no Action with this id.
     ActionRemoved,
@@ -1054,6 +1054,26 @@ pub enum ProposalRecoveryGap {
     /// Activation leaves these Proposals blocked, and no profile holds both
     /// Get and Cancel on the Action.
     NoRecoveryGrant,
+    /// Activation leaves these Proposals blocked, and their stored input
+    /// targets name a Record type the recovery grants of `profiles` leave
+    /// out, so those profiles can neither read nor cancel them.
+    RecordTypeNotGranted {
+        record_type: String,
+        profiles: Vec<String>,
+        /// The reviewed migration may state `openWork: resubmit`.
+        can_resubmit: bool,
+    },
+    /// Activation blocks these Proposals because their stored input targets
+    /// name a Record type the candidate removes, which no grant can name.
+    RecordTypeRemoved {
+        record_type: String,
+        /// The reviewed migration may state `openWork: resubmit`.
+        can_resubmit: bool,
+    },
+    /// The candidate removes a Record type these drafts name as an input
+    /// target. Nobody could end them afterwards: activation never blocks a
+    /// draft and an operator cancels only a blocked Proposal.
+    DraftRecordTypeRemoved { record_type: String },
 }
 
 /// One Action whose open Proposals a successor activation would strand. The
@@ -1062,7 +1082,7 @@ pub enum ProposalRecoveryGap {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UnrecoverableProposals {
     pub action_id: String,
-    /// Draft and submitted Proposals the candidate would strand.
+    /// Open Proposals the candidate would strand for this reason.
     pub open: u64,
     pub gap: ProposalRecoveryGap,
 }
@@ -1072,18 +1092,21 @@ pub struct UnrecoverableProposals {
 /// Proposal exists on it, or activation would leave Proposals blocked and the
 /// candidate grants no recovery path. A recovery path is one Proposal grant
 /// with Get, and one grant with Cancel plus Get or List, so a profile can
-/// both obtain the lifecycle condition and cancel.
+/// both obtain the lifecycle condition and cancel. Each must name the Record
+/// type of every input target the blocked Proposal stores, because Get and
+/// Cancel inspect those targets under the caller's own grant. `openWork:
+/// resubmit` waives only the Record types, for the submissions it blocks:
+/// the operator ends those with the operator cancel.
+///
+/// Removing a Record type a draft stores as an input target is refused
+/// whatever the migration states.
 ///
 /// Activation leaves a Proposal blocked when it is blocked already, or when
 /// it is a submission not frozen under the candidate's revision that the
 /// carry classification blocks: the same classification and per-submission
 /// predicate activation runs, against the verified `predecessor` and the
-/// activation the candidate replaces. Drafts are never blocked. No
-/// `openWork` statement is counted here, so an Action change that needs one
-/// counts its submissions as blocked. The accepted-Review carry-across is
-/// not considered: that proof exists only inside an apply, and plan must
-/// give the same answer, so such a Proposal is still counted as blocked
-/// here.
+/// activation the candidate replaces, with the reviewed migration's
+/// `statements`. Drafts are never blocked.
 ///
 /// Activation records a `blocked` event for each Proposal it newly blocks,
 /// including one whose application block a package change replaces.
@@ -1113,7 +1136,8 @@ pub async fn guard_successor_activation(
         )
         .await
         .map_err(map_retention_error)?;
-    let blocks = count_open_work_blocks(client, candidate, predecessor, statements).await?;
+    let checks = OpenWorkChecks::load(client, candidate, predecessor, statements).await?;
+    let blocks = checks.count_blocks(client).await?;
     let mut stranded: Vec<UnrecoverableProposals> = Vec::new();
     let mut unbound: Vec<String> = Vec::new();
     for row in rows {
@@ -1134,7 +1158,18 @@ pub async fn guard_successor_activation(
                     if newly_blocked && !blocked_event_destinations_bound(proposal, destinations) {
                         unbound.push(action.id.clone());
                     }
-                    ((blocked || newly_blocked) && !proposal.has_recovery_grant())
+                    let recoverable = proposal.has_recovery_grant();
+                    if recoverable && (blocked || newly_blocked) {
+                        stranded.extend(
+                            checks
+                                .uncovered_input_targets(client, action, proposal)
+                                .await?,
+                        );
+                    }
+                    stranded.extend(
+                        drafts_naming_removed_record_types(client, candidate, &action.id).await?,
+                    );
+                    ((blocked || newly_blocked) && !recoverable)
                         .then_some(ProposalRecoveryGap::NoRecoveryGrant)
                 }
                 CompiledActionExecution::Immediate => Some(ProposalRecoveryGap::NotProposalMode),
@@ -1160,127 +1195,422 @@ pub async fn guard_successor_activation(
     Ok(())
 }
 
-/// How many open submitted Proposals the candidate would newly block, by
-/// Action and detail code, read from the live database with the predicate
-/// activation applies. A Proposal already blocked `package-changed` is not
-/// counted. Only activation, after the reviewed migrations, reads the
-/// records a frozen Patch targets, so `target-changed` is never counted here.
-/// An Action with nothing to block is absent.
-pub(crate) async fn count_open_work_blocks(
-    client: &impl GenericClient,
-    candidate: &CompiledRegistry,
-    predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
-    statements: &OpenWorkStatements,
-) -> Result<BTreeMap<String, BTreeMap<String, u64>>> {
-    let mut counts = BTreeMap::<String, BTreeMap<String, u64>>::new();
-    if !proposal_tables_exist(client).await? {
-        return Ok(counts);
+/// What activating a candidate over the live database would do to its open
+/// Proposals: the classification activation runs, with the activation it
+/// replaces.
+struct OpenWorkChecks<'a> {
+    candidate: &'a CompiledRegistry,
+    predecessor: Option<&'a crate::package::CompiledRegistryMigrationBaseline>,
+    statements: &'a OpenWorkStatements,
+    carries: ActivationCarry<'a>,
+    replaced_digest: Option<String>,
+    replaced_activation: Option<Uuid>,
+}
+
+impl<'a> OpenWorkChecks<'a> {
+    /// The caller has found the Proposal tables.
+    async fn load(
+        client: &impl GenericClient,
+        candidate: &'a CompiledRegistry,
+        predecessor: Option<&'a crate::package::CompiledRegistryMigrationBaseline>,
+        statements: &'a OpenWorkStatements,
+    ) -> Result<Self> {
+        let replaced = client
+            .query_opt(
+                "SELECT active_package_digest,active_activation_id
+                   FROM registry_internal.registry_state WHERE singleton",
+                &[],
+            )
+            .await
+            .map_err(map_retention_error)?;
+        Ok(Self {
+            candidate,
+            predecessor,
+            statements,
+            carries: ActivationCarry::new(candidate, predecessor),
+            replaced_digest: replaced.as_ref().and_then(|row| row.get(0)),
+            replaced_activation: replaced.as_ref().and_then(|row| row.get(1)),
+        })
     }
-    let replaced = client
-        .query_opt(
-            "SELECT active_package_digest,active_activation_id
-               FROM registry_internal.registry_state WHERE singleton",
-            &[],
-        )
-        .await
-        .map_err(map_retention_error)?;
-    let replaced_digest = replaced
-        .as_ref()
-        .and_then(|row| row.get::<_, Option<String>>(0));
-    let replaced_activation = replaced
-        .as_ref()
-        .and_then(|row| row.get::<_, Option<Uuid>>(1));
-    let carries = ActivationCarry::new(candidate, predecessor);
-    let open = client
-        .query(
-            "SELECT DISTINCT action_id FROM registry_internal.registry_proposal_state
-              WHERE state='submitted' AND blocked_reason IS DISTINCT FROM 'package-changed'
-              ORDER BY 1",
-            &[],
-        )
-        .await
-        .map_err(map_retention_error)?;
-    for row in open {
-        let id: String = row.get(0);
-        let action = candidate
-            .actions()
-            .actions
-            .iter()
-            .find(|action| action.id == id);
-        let rows = match action {
-            Some(action) if action.execution.is_proposal() => {
-                let checks = carries
-                    .classify(action, statements.get(&action.id))
-                    .bound()
-                    .without_record_reads();
-                client
-                    .query(
-                        &format!(
+
+    /// Run `sql` for one Action with the expression that gives the detail
+    /// code blocking submission `s` with frozen row `p`. `$1` is the Action
+    /// and `$2` its candidate revision.
+    async fn query(
+        &self,
+        client: &impl GenericClient,
+        action: &crate::model::CompiledAction,
+        sql: impl FnOnce(&str) -> String,
+    ) -> Result<Vec<tokio_postgres::Row>> {
+        let checks = self
+            .carries
+            .classify(action, self.statements.get(&action.id))
+            .bound()
+            .without_record_reads();
+        client
+            .query(
+                &sql(&checks.detail_sql(3)),
+                &[
+                    &action.id as &(dyn tokio_postgres::types::ToSql + Sync),
+                    &action.definition_revision,
+                ]
+                .into_iter()
+                .chain(checks.params(&self.replaced_digest, &self.replaced_activation))
+                .collect::<Vec<_>>(),
+            )
+            .await
+            .map_err(map_retention_error)
+    }
+
+    /// See [`count_open_work_blocks`].
+    async fn count_blocks(
+        &self,
+        client: &impl GenericClient,
+    ) -> Result<BTreeMap<String, BTreeMap<String, u64>>> {
+        let mut counts = BTreeMap::<String, BTreeMap<String, u64>>::new();
+        let open = client
+            .query(
+                "SELECT DISTINCT action_id FROM registry_internal.registry_proposal_state
+                  WHERE state='submitted' AND blocked_reason IS DISTINCT FROM 'package-changed'
+                  ORDER BY 1",
+                &[],
+            )
+            .await
+            .map_err(map_retention_error)?;
+        for row in open {
+            let id: String = row.get(0);
+            let action = self
+                .candidate
+                .actions()
+                .actions
+                .iter()
+                .find(|action| action.id == id);
+            let rows = match action {
+                Some(action) if action.execution.is_proposal() => {
+                    self.query(client, action, |detail| {
+                        format!(
                             "SELECT detail,count(*)::bigint FROM (
-                               SELECT ({}) AS detail
+                               SELECT ({detail}) AS detail
                                  FROM registry_internal.registry_proposal_state s
                                  JOIN registry_internal.registry_proposal_submissions p
                                    USING(action_id,proposal_id,submission_version)
                                 WHERE s.action_id=$1 AND s.state='submitted'
                                   AND s.action_revision<>$2
                                   AND s.blocked_reason IS DISTINCT FROM 'package-changed') d
-                             WHERE detail IS NOT NULL GROUP BY detail",
-                            checks.detail_sql(3)
-                        ),
-                        &[
-                            &action.id as &(dyn tokio_postgres::types::ToSql + Sync),
-                            &action.definition_revision,
-                        ]
-                        .into_iter()
-                        .chain(checks.params(&replaced_digest, &replaced_activation))
-                        .collect::<Vec<_>>(),
-                    )
-                    .await
-                    .map_err(map_retention_error)?
+                             WHERE detail IS NOT NULL GROUP BY detail"
+                        )
+                    })
+                    .await?
+                }
+                _ => {
+                    let detail = if action.is_some() {
+                        BlockDetail::NotProposalMode
+                    } else {
+                        BlockDetail::ActionRemoved
+                    };
+                    client
+                        .query(
+                            "SELECT $2::text,count(*)::bigint
+                               FROM registry_internal.registry_proposal_state
+                              WHERE action_id=$1 AND state='submitted'
+                                AND blocked_reason IS DISTINCT FROM 'package-changed'",
+                            &[&id, &detail.code()],
+                        )
+                        .await
+                        .map_err(map_retention_error)?
+                }
+            };
+            for row in rows {
+                let count = stored_count(&row, 1)?;
+                if count > 0 {
+                    counts
+                        .entry(id.clone())
+                        .or_default()
+                        .insert(row.get(0), count);
+                }
             }
-            _ => {
-                let detail = if action.is_some() {
-                    BlockDetail::NotProposalMode
-                } else {
-                    BlockDetail::ActionRemoved
-                };
-                client
-                    .query(
-                        "SELECT $2::text,count(*)::bigint
-                           FROM registry_internal.registry_proposal_state
-                          WHERE action_id=$1 AND state='submitted'
-                            AND blocked_reason IS DISTINCT FROM 'package-changed'",
-                        &[&id, &detail.code()],
-                    )
-                    .await
-                    .map_err(map_retention_error)?
-            }
-        };
+        }
+        Ok(counts)
+    }
+
+    /// The Record types that leave the blocked Proposals of one Action
+    /// without recovery, with how many Proposals each strands.
+    async fn uncovered_input_targets(
+        &self,
+        client: &impl GenericClient,
+        action: &crate::model::CompiledAction,
+        proposal: &crate::model::CompiledProposalPolicy,
+    ) -> Result<Vec<UnrecoverableProposals>> {
+        let rows = self
+            .query(client, action, |detail| {
+                format!(
+                    "SELECT record_types,action_revision,count(*)::bigint FROM (
+                       SELECT s.action_revision,ARRAY(
+                                SELECT DISTINCT target->>0
+                                  FROM jsonb_array_elements(s.input_targets) target
+                                 ORDER BY 1) AS record_types
+                         FROM registry_internal.registry_proposal_state s
+                         LEFT JOIN registry_internal.registry_proposal_submissions p
+                           USING(action_id,proposal_id,submission_version)
+                        WHERE s.action_id=$1 AND s.state IN ('draft','submitted')
+                          AND (s.blocked_reason IS NOT NULL
+                               OR (s.state='submitted' AND s.action_revision<>$2
+                                   AND ({detail}) IS NOT NULL))) b
+                     GROUP BY record_types,action_revision"
+                )
+            })
+            .await?;
+        let resubmit = self
+            .statements
+            .get(&action.id)
+            .filter(|statement| statement.mode == crate::migration_plan::OpenWorkMode::Resubmit);
+        let mut stranded = BTreeMap::<String, (BTreeSet<String>, u64)>::new();
         for row in rows {
-            let count = u64::try_from(row.get::<_, i64>(1))
-                .map_err(|_| ProposalRetentionError::Unavailable)?;
-            if count > 0 {
-                counts
-                    .entry(id.clone())
-                    .or_default()
-                    .insert(row.get(0), count);
+            let frozen_revision: String = row.get(1);
+            if resubmit.is_some_and(|statement| {
+                statement
+                    .revisions
+                    .as_ref()
+                    .is_none_or(|revisions| revisions.contains(&frozen_revision))
+            }) {
+                continue;
             }
+            let record_types = row.get::<_, Vec<String>>(0).into_iter().collect();
+            let count = stored_count(&row, 2)?;
+            for (record_type, profiles) in proposal.unrecoverable_record_types(&record_types) {
+                let entry = stranded.entry(record_type).or_default();
+                entry.0.extend(profiles);
+                entry.1 += count;
+            }
+        }
+        let can_resubmit = self
+            .predecessor
+            .and_then(|predecessor| {
+                predecessor
+                    .actions
+                    .actions
+                    .iter()
+                    .find(|before| before.id == action.id)
+            })
+            .is_some_and(|before| {
+                !crate::migration_plan::open_work::open_work_changes(before, Some(action))
+                    .is_empty()
+            });
+        Ok(stranded
+            .into_iter()
+            .map(|(record_type, (profiles, open))| UnrecoverableProposals {
+                action_id: action.id.clone(),
+                open,
+                gap: if self.candidate.entities().contains_key(&record_type) {
+                    ProposalRecoveryGap::RecordTypeNotGranted {
+                        record_type,
+                        profiles: profiles.into_iter().collect(),
+                        can_resubmit,
+                    }
+                } else {
+                    ProposalRecoveryGap::RecordTypeRemoved {
+                        record_type,
+                        can_resubmit,
+                    }
+                },
+            })
+            .collect())
+    }
+}
+
+/// The unblocked drafts of one Action that store an input target of a Record
+/// type the candidate removes, by that type.
+async fn drafts_naming_removed_record_types(
+    client: &impl GenericClient,
+    candidate: &CompiledRegistry,
+    action_id: &str,
+) -> Result<Vec<UnrecoverableProposals>> {
+    let record_types = candidate.entities().keys().collect::<Vec<_>>();
+    client
+        .query(
+            "SELECT target->>0,count(DISTINCT s.proposal_id)::bigint
+               FROM registry_internal.registry_proposal_state s
+               CROSS JOIN LATERAL jsonb_array_elements(s.input_targets) target
+              WHERE s.action_id=$1 AND s.state='draft' AND s.blocked_reason IS NULL
+                AND target->>0<>ALL($2::text[])
+              GROUP BY 1 ORDER BY 1",
+            &[&action_id, &record_types],
+        )
+        .await
+        .map_err(map_retention_error)?
+        .iter()
+        .map(|row| {
+            Ok(UnrecoverableProposals {
+                action_id: action_id.to_owned(),
+                open: stored_count(row, 1)?,
+                gap: ProposalRecoveryGap::DraftRecordTypeRemoved {
+                    record_type: row.get(0),
+                },
+            })
+        })
+        .collect()
+}
+
+/// A Record type the candidate leaves out of a profile's recovery grant on an
+/// Action, with the open Proposals that store such an input target.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DroppedRecoveryTarget {
+    pub action_id: String,
+    pub profile_id: String,
+    pub record_type: String,
+    pub open: u64,
+}
+
+/// The open Proposals a profile can no longer read or cancel because the
+/// candidate keeps its Get or Cancel on the Action and drops a Record type
+/// those Proposals store as an input target. This alone blocks nothing, so
+/// activation does not refuse it.
+pub async fn count_dropped_recovery_targets(
+    client: &impl GenericClient,
+    candidate: &CompiledRegistry,
+    predecessor: &crate::package::CompiledRegistryMigrationBaseline,
+) -> Result<Vec<DroppedRecoveryTarget>> {
+    let mut dropped = Vec::new();
+    if !proposal_tables_exist(client).await? {
+        return Ok(dropped);
+    }
+    for before in &predecessor.actions.actions {
+        let after = candidate
+            .actions()
+            .actions
+            .iter()
+            .find(|action| action.id == before.id);
+        let (
+            CompiledActionExecution::Proposal { proposal: prior },
+            Some(CompiledActionExecution::Proposal { proposal: next }),
+        ) = (&before.execution, after.map(|action| &action.execution))
+        else {
+            continue;
+        };
+        let next = recovery_record_types(next);
+        for (profile_id, record_types) in recovery_record_types(prior) {
+            let Some(kept) = next.get(profile_id) else {
+                continue;
+            };
+            for record_type in record_types.difference(kept) {
+                let row = client
+                    .query_one(
+                        "SELECT count(*)::bigint FROM registry_internal.registry_proposal_state s
+                          WHERE s.action_id=$1 AND s.state IN ('draft','submitted')
+                            AND EXISTS (SELECT 1 FROM jsonb_array_elements(s.input_targets) target
+                                         WHERE target->>0=$2)",
+                        &[&before.id, record_type],
+                    )
+                    .await
+                    .map_err(map_retention_error)?;
+                let open = stored_count(&row, 0)?;
+                if open > 0 {
+                    dropped.push(DroppedRecoveryTarget {
+                        action_id: before.id.clone(),
+                        profile_id: profile_id.to_owned(),
+                        record_type: (*record_type).to_owned(),
+                        open,
+                    });
+                }
+            }
+        }
+    }
+    Ok(dropped)
+}
+
+/// The Record types each profile's Get or Cancel grants name.
+fn recovery_record_types(
+    proposal: &crate::model::CompiledProposalPolicy,
+) -> BTreeMap<&str, BTreeSet<&str>> {
+    use crate::model::ProposalOperation;
+    let mut named = BTreeMap::<&str, BTreeSet<&str>>::new();
+    for grant in proposal.permissions.iter().filter(|grant| {
+        grant.operations.contains(&ProposalOperation::Get)
+            || grant.operations.contains(&ProposalOperation::Cancel)
+    }) {
+        named
+            .entry(grant.profile_id.as_str())
+            .or_default()
+            .extend(grant.targets.iter().map(|target| target.entity_id.as_str()));
+    }
+    named
+}
+
+/// How many submissions, by Action, the candidate carries with an exact
+/// review pin it replaces while the review request may have been sent and its
+/// outcome is not known. The hand-off worker settles them after activation;
+/// [`count_open_work_blocks`] counts those never sent as
+/// `review-pin-changed`.
+pub async fn count_unsettled_review_requests(
+    client: &impl GenericClient,
+    candidate: &CompiledRegistry,
+    predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
+    statements: &OpenWorkStatements,
+) -> Result<BTreeMap<String, u64>> {
+    let mut counts = BTreeMap::new();
+    if !proposal_tables_exist(client).await? {
+        return Ok(counts);
+    }
+    let checks = OpenWorkChecks::load(client, candidate, predecessor, statements).await?;
+    for action in &candidate.actions().actions {
+        let Some(pin) = carry::exact_review_pin(action) else {
+            continue;
+        };
+        let rows = checks
+            .query(client, action, |detail| {
+                format!(
+                    "SELECT count(*)::bigint
+                       FROM registry_internal.registry_proposal_state s
+                       JOIN registry_internal.registry_proposal_submissions p
+                         USING(action_id,proposal_id,submission_version)
+                       JOIN registry_internal.registry_proposal_review_submissions h
+                         USING(action_id,proposal_id,submission_version)
+                      WHERE s.action_id=$1 AND s.state='submitted' AND s.action_revision<>$2
+                        AND s.blocked_reason IS NULL AND NOT h.withdrawn
+                        AND h.accepted_binding IS NULL
+                        AND ((h.state='pending' AND h.attempt_count>0)
+                             OR h.state IN ('submitting','uncertain'))
+                        AND {} AND ({detail}) IS NULL",
+                    carry::review_pin_differs_sql(&crate::generated_ddl::quote_literal(
+                        &pin.to_string()
+                    ))
+                )
+            })
+            .await?;
+        let count = match rows.first() {
+            Some(row) => stored_count(row, 0)?,
+            None => 0,
+        };
+        if count > 0 {
+            counts.insert(action.id.clone(), count);
         }
     }
     Ok(counts)
 }
 
-/// Count, inside a disposable test transaction, what the candidate would
-/// newly block against the verified `predecessor`.
-#[cfg(feature = "postgres-test")]
-#[doc(hidden)]
-pub async fn count_open_work_blocks_for_test(
+fn stored_count(row: &tokio_postgres::Row, index: usize) -> Result<u64> {
+    u64::try_from(row.get::<_, i64>(index)).map_err(|_| ProposalRetentionError::Unavailable)
+}
+
+/// How many open submitted Proposals the candidate would newly block, by
+/// Action and detail code, read from the live database with the predicate
+/// activation applies. A Proposal already blocked `package-changed` is not
+/// counted. Only activation, after the reviewed migrations, reads the
+/// records a frozen Patch targets, so `target-changed` is never counted here.
+/// An Action with nothing to block is absent.
+pub async fn count_open_work_blocks(
     client: &impl GenericClient,
     candidate: &CompiledRegistry,
-    predecessor: &crate::package::CompiledRegistryMigrationBaseline,
+    predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
     statements: &OpenWorkStatements,
 ) -> Result<BTreeMap<String, BTreeMap<String, u64>>> {
-    count_open_work_blocks(client, candidate, Some(predecessor), statements).await
+    if !proposal_tables_exist(client).await? {
+        return Ok(BTreeMap::new());
+    }
+    OpenWorkChecks::load(client, candidate, predecessor, statements)
+        .await?
+        .count_blocks(client)
+        .await
 }
 
 /// Whether every `url` hook of the Action that receives `blocked` has its

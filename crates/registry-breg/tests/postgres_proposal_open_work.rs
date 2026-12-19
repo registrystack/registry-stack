@@ -315,10 +315,10 @@ async fn the_open_work_count_names_each_block_by_detail() {
         let predecessor = &predecessor;
         let fixture = &fixture;
         async move {
-            registry_breg::proposal_retention::count_open_work_blocks_for_test(
+            registry_breg::proposal_retention::count_open_work_blocks(
                 &fixture.database.admin,
                 candidate,
-                predecessor.migration_baseline(),
+                Some(predecessor.migration_baseline()),
                 &statements,
             )
             .await

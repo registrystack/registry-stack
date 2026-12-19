@@ -3741,3 +3741,258 @@ async fn a_changed_action_replaces_an_application_block_with_a_package_change() 
     drop(client);
     fixture.finish().await;
 }
+
+/// The same project pinning its review to the policy's next version, with the
+/// reviewed migration stating that open Proposals continue.
+fn repinned(source: &Value) -> Value {
+    let mut successor = source.clone();
+    successor["actions"]["correct-name"]["execution"]["proposal"]["review"]["policy"] = json!({
+        "id": policy().id, "version": "2", "digest": format!("sha256:{}", "c".repeat(64))
+    });
+    proposal_activation::stating(&successor, "correct-name", "continue")
+}
+
+/// What a plan counts for [`repinned`]: the blocks by detail, and the carried
+/// submissions whose review request has no known outcome.
+async fn repinned_counts(
+    fixture: &client_http::ClientFixture,
+    published: &proposal_activation::PublishedPackage,
+    source: &Value,
+) -> (BTreeMap<String, u64>, u64) {
+    use registry_breg::proposal_retention::{
+        count_open_work_blocks, count_unsettled_review_requests,
+    };
+    let mut successor = repinned(source);
+    let statements: Vec<registry_breg::migration_plan::OpenWorkStatement> = serde_json::from_value(
+        successor
+            .as_object_mut()
+            .unwrap()
+            .remove("x-fixture-open-work")
+            .unwrap(),
+    )
+    .unwrap();
+    let statements = statements
+        .into_iter()
+        .map(|statement| (statement.action.clone(), statement))
+        .collect();
+    let project = parse_project_json(&serde_json::to_vec(&successor).unwrap()).unwrap();
+    let candidate = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+    let predecessor = published.predecessor();
+    let baseline = Some(predecessor.migration_baseline());
+    let admin = &fixture.database.admin;
+    let mut blocks = count_open_work_blocks(admin, &candidate, baseline, &statements)
+        .await
+        .unwrap();
+    let mut unsettled = count_unsettled_review_requests(admin, &candidate, baseline, &statements)
+        .await
+        .unwrap();
+    (
+        blocks.remove("correct-name").unwrap_or_default(),
+        unsettled.remove("correct-name").unwrap_or_default(),
+    )
+}
+
+async fn activate_repinned(
+    fixture: &client_http::ClientFixture,
+    published: &proposal_activation::PublishedPackage,
+    source: &Value,
+) -> (
+    registry_breg::package::VerifiedPackage,
+    ExpectedRegistryIdentity,
+) {
+    proposal_activation::activate_successor_over_verified_predecessor(
+        fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &repinned(source),
+    )
+    .await
+}
+
+async fn blocked_detail(
+    fixture: &client_http::ClientFixture,
+    id: Uuid,
+) -> (Option<String>, Option<String>) {
+    let row = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT blocked_reason,blocked_detail
+               FROM registry_internal.registry_proposal_state WHERE proposal_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    (row.get(0), row.get(1))
+}
+
+#[tokio::test]
+async fn an_accepted_review_request_carries_across_a_changed_pin() {
+    let authority = Authority::start(false, true).await;
+    let (fixture, source, published) = earlier_release_fixture(&authority).await;
+    let id = submitted(&fixture, "repinned-accepted").await;
+    send(&fixture, &authority).await;
+    let before = job(&fixture, id).await;
+    assert_eq!(before["state"], "accepted");
+    assert_eq!(
+        repinned_counts(&fixture, &published, &source).await,
+        (BTreeMap::new(), 0)
+    );
+    let (_, identity) = activate_repinned(&fixture, &published, &source).await;
+    assert_eq!(carry_rows(&fixture, id, &identity.activation_id).await, 1);
+    assert_eq!(blocked_detail(&fixture, id).await, (None, None));
+    assert_eq!(job(&fixture, id).await, before);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_review_request_never_sent_blocks_on_a_changed_pin() {
+    let authority = Authority::start(false, true).await;
+    let (fixture, source, published) = earlier_release_fixture(&authority).await;
+    let id = submitted(&fixture, "repinned-unsent").await;
+    assert_eq!(
+        repinned_counts(&fixture, &published, &source).await,
+        (BTreeMap::from([("review-pin-changed".to_owned(), 1)]), 0)
+    );
+    let (_, identity) = activate_repinned(&fixture, &published, &source).await;
+    assert_eq!(carry_rows(&fixture, id, &identity.activation_id).await, 0);
+    assert_eq!(
+        blocked_detail(&fixture, id).await,
+        (
+            Some("package-changed".to_owned()),
+            Some("review-pin-changed".to_owned())
+        )
+    );
+    assert_eq!(job(&fixture, id).await["state"], "cancelled");
+    let (event_type, data) = lifecycle_events(&fixture, id).await.pop().unwrap();
+    assert_eq!(event_type, "proposal.blocked");
+    assert_eq!(data["authorityKind"], "system");
+    assert!(authority.state.creates.lock().unwrap().is_empty());
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_review_request_that_may_have_been_sent_carries_and_the_worker_settles_it() {
+    let authority = Authority::start(false, true).await;
+    let (fixture, source, published) = earlier_release_fixture(&authority).await;
+    let mut ids = Vec::new();
+    for (state, attempts) in [("uncertain", 1), ("pending", 1), ("submitting", 1)] {
+        let id = submitted(&fixture, &format!("repinned-{state}")).await;
+        fixture
+            .database
+            .admin
+            .execute(
+                "UPDATE registry_internal.registry_proposal_review_submissions
+                    SET state=$2,attempt_count=$3,
+                        lease_until=CASE WHEN $2='submitting'
+                            THEN transaction_timestamp()+interval '1 hour' END
+                  WHERE proposal_id=$1",
+                &[&id, &state, &attempts],
+            )
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    assert_eq!(
+        repinned_counts(&fixture, &published, &source).await,
+        (BTreeMap::new(), 3)
+    );
+    let mut before = Vec::new();
+    for id in &ids {
+        before.push(job(&fixture, *id).await);
+    }
+    let (package, identity) = activate_repinned(&fixture, &published, &source).await;
+    for (id, before) in ids.iter().zip(&before) {
+        assert_eq!(carry_rows(&fixture, *id, &identity.activation_id).await, 1);
+        assert_eq!(blocked_detail(&fixture, *id).await, (None, None));
+        assert_eq!(
+            &job(&fixture, *id).await,
+            before,
+            "neither sent nor cancelled"
+        );
+    }
+    assert!(authority.state.creates.lock().unwrap().is_empty());
+
+    // The authority holds the first request and refuses the second.
+    let (_, mutations) =
+        active_package_service(&fixture, package.registry(), &identity, &authority);
+    let settle = || async {
+        let mut client = fixture.pool.get_for_test().await.unwrap();
+        assert!(run_one_submission(
+            &mut client,
+            AUTHORITY,
+            &authority.client,
+            "producer",
+            &BearerToken::new(OUTGOING_TOKEN).unwrap(),
+            30,
+            &mutations,
+        )
+        .await
+        .unwrap());
+    };
+    settle().await;
+    let continued = job(&fixture, ids[0]).await;
+    assert_eq!(continued["state"], "accepted");
+    assert_eq!(
+        continued["binding"]["policy"],
+        json!(policy()),
+        "the Review continues under the pin it was sent with"
+    );
+    authority.state.refuse_create.store(true, Ordering::SeqCst);
+    settle().await;
+    let refused = job(&fixture, ids[1]).await;
+    assert_eq!(refused["state"], "failed");
+    assert_eq!(refused["error"], "remote-refused");
+    assert_eq!(refused_request_events(&fixture, ids[1]).await.len(), 1);
+    assert!(refused_request_events(&fixture, ids[0]).await.is_empty());
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn an_operator_resubmission_carries_across_a_changed_pin_and_is_sent() {
+    let authority = Authority::start(false, true).await;
+    let (fixture, source, published) = earlier_release_fixture(&authority).await;
+    let id = submitted(&fixture, "repinned-resubmitted").await;
+    set_submission(
+        &fixture,
+        id,
+        "failed",
+        Some("submission-recovery-expired"),
+        false,
+    )
+    .await;
+    let operator = recovery(&fixture, &fixture.registry, &fixture.identity);
+    assert_eq!(
+        operator.resubmit(scope(id)).await.unwrap().state,
+        "uncertain"
+    );
+    let ReviewRecoveryError::Ineligible { reason, state, .. } =
+        operator.resubmit(scope(id)).await.unwrap_err()
+    else {
+        panic!("a second resubmission is refused by name");
+    };
+    assert_eq!(reason, ReviewRecoveryRefusal::SubmissionState);
+    assert_eq!(state, "uncertain");
+
+    let (package, identity) = activate_repinned(&fixture, &published, &source).await;
+    assert_eq!(carry_rows(&fixture, id, &identity.activation_id).await, 1);
+    assert_eq!(job(&fixture, id).await["state"], "uncertain");
+    let (_, mutations) =
+        active_package_service(&fixture, package.registry(), &identity, &authority);
+    let mut client = fixture.pool.get_for_test().await.unwrap();
+    assert!(run_one_submission(
+        &mut client,
+        AUTHORITY,
+        &authority.client,
+        "producer",
+        &BearerToken::new(OUTGOING_TOKEN).unwrap(),
+        30,
+        &mutations,
+    )
+    .await
+    .unwrap());
+    drop(client);
+    assert_eq!(job(&fixture, id).await["state"], "accepted");
+    fixture.finish().await;
+}
