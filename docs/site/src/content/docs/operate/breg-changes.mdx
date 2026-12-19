@@ -232,7 +232,8 @@ Only `plan` gives this answer, and `apply` does not compute it again. A Proposal
 
 ### Read what a plan does to open Proposals
 
-`plan` and `apply` list each changed Proposal Action in `openProposals`:
+`plan` and `apply` list in `openProposals` each changed Proposal Action, and each whose recovery
+grants drop a Record type that open Proposals store:
 
 - `carried` and `blocked` count its open submitted Proposals by the rule activation applies (see
   [what an activation carries](../../configure/breg-proposals/#package-activation-blocks-and-apply-authority)),
@@ -242,6 +243,13 @@ Only `plan` gives this answer, and `apply` does not compute it again. A Proposal
 - `evidenceRevisionChanged` counts carried Proposals submitted under another Evidence configuration
   revision than the package names. The warning `apply.proposals.evidence-revision-changed` says they
   cannot continue under this change. `openWork: resubmit` tells their applicants now.
+- `reviewRequestsUnsettled` counts carried Proposals under an exact review pin the package replaces,
+  whose review request may have been sent with no outcome known yet. The handoff settles them after
+  activation. Those never sent are blocked as `review-pin-changed`.
+- `droppedRecoveryTargets` names each access profile and Record type the package leaves out of that
+  profile's Get and Cancel grants, with the number of open Proposals that store such a target. The
+  number includes drafts and blocked Proposals. The profile can no longer read or cancel them, and
+  nothing is refused. Keep the Record type in the grant's `targets` until they are closed.
 - An Evidence change that BReg has not exported again is invisible to `plan`, and new work fails
   too in that window.
 
