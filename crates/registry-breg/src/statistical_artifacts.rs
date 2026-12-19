@@ -241,7 +241,7 @@ pub(crate) fn append_statistics_openapi(
                         "properties":{
                             "table":{"type":"string","minLength":1},
                             "cell":{"type":"integer","minimum":0},
-                            "reason":{"type":"string","enum":["minimum-count","minimum-contributors","dominance","contains-suppressed-sum"]}
+                            "reason":{"type":"string","enum":["minimum-count","minimum-contributors","dominance","contains-suppressed-sum","contains-suppressed-count"]}
                         }
                     }
                 }

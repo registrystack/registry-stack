@@ -158,7 +158,8 @@ Rules applied in order:
    when `1 .. minimumCount - 1` contributors have non-null values.
 2. Suppress a sum under the p% rule when `T - x1 - x2 < (dominancePercent / 100) * x1` (`T` = cell
    sum, `x1`/`x2` = two largest contributor totals).
-3. Suppress the sum in every total containing a suppressed sum (no secondary cell suppression).
+3. Suppress the sum in every total containing a suppressed sum, and under a contributor field the
+   count in every total containing a suppressed count (no secondary cell suppression).
 4. Round `int64` sums to `roundingBase` (`rounded`). Keep `decimal` sums exact to scale (`exact`).
 5. Values must be non-negative (decimal fields declare `minimum >= 0`, negative values fail
    publication with `negative-value`).
@@ -168,7 +169,8 @@ Rules applied in order:
 See [`BREG-RES-26`](../../security/breg/#breg-res-26-released-sums-keep-inference-paths-the-rules-do-not-close)
 for open inference paths. Because releases are immutable, publishers can preview suppressions
 (each named by `table` and `cell`, its position in that table) and
-reasons (`minimum-count`, `minimum-contributors`, `dominance`, `contains-suppressed-sum`) via
+reasons (`minimum-count`, `minimum-contributors`, `dominance`, `contains-suppressed-sum`,
+`contains-suppressed-count`) via
 `POST /v1/statistics/<dataset>/releases/<period>/versions:dry-run` (no `Idempotency-Key`, stores
 nothing, writes audit entries, clients may need a response limit above 8 MiB near the cell cap).
 
@@ -275,19 +277,25 @@ Author-owned limits:
   contributor field.
 - Under `each-record` a suppressed cell holds `1 .. minimumCount - 1`. The compiler refuses a
   `minimumCount` below 3 (`breg.statistical-dataset.disclosure-minimum-count`): at 2, it would always
-  be 1. Under a contributor field a suppressed cell can hold any number of Records, and the rule
-  protects less: totals that contain the cell are still published, rounded, and its status says that
-  few contributors stand behind it. Decide whether that is acceptable before the first release.
-  Changing `minimumCount` or `roundingBase` starts a new release series. Releases under the old
+  be 1.
+- Under a contributor field a suppressed cell can hold any number of Records, so a count or distinct
+  count withheld in one cell is also withheld in every total that contains it. One small cell in each
+  category removes most totals, so run a dry run before the first release. A reader who knows one of
+  the contributors, or who compares revisions, can still estimate a withheld value.
+- Changing `minimumCount` or `roundingBase` starts a new release series. Releases under the old
   definition are then read only by naming its `definitionDigest`, and a release stored under a
   `minimumCount` below 3 is never served. To publish a period again, first withdraw its releases under the old
   definition (`period-served-by-earlier-series`), so one period is never served under two settings.
 - Counts between `minimumCount` and `roundingBase / 2` publish as `0` with status `rounded`. The
   compiler reports `breg.statistical-dataset.disclosure-rounding-hides-counts` when `roundingBase`
   exceeds `2 * minimumCount`; keep `roundingBase <= 2 * minimumCount` to avoid rounded zeros.
-- Complementary differencing still applies (two suppressed cells under a total of 10 with
-  minimum/base 5 are each 4, seven suppressed cells under rounded total 5 are each 1), and BReg
-  keeps no privacy budget across revisions or overlapping datasets.
+- Under `each-record` the totals that contain a suppressed cell stay published, so complementary
+  differencing still applies (two suppressed cells under a total of 10 with
+  minimum/base 5 are each 4, seven suppressed cells under rounded total 5 are each 1). Under either
+  contributor, BReg keeps no privacy budget across revisions or overlapping datasets.
+- The rule that withholds totals sees one dataset. Another dataset over the same Records may still
+  publish a total that this one withholds, and the compiler does not refuse that for counts. Release
+  counts with a contributor field from one dataset, or review the datasets together.
 
 {/* Evidence: crates/registry-breg/tests/statistics.rs; crates/registry-breg/src/statistics.rs. */}
 

@@ -1454,6 +1454,7 @@ pub enum SuppressionReason {
     MinimumContributors,
     Dominance,
     ContainsSuppressedSum,
+    ContainsSuppressedCount,
 }
 
 /// The reason one cube cell, by its flat cube index, was suppressed before
@@ -1492,7 +1493,9 @@ pub fn dominance_predicate_sql(total: &str, largest: &str, second: &str, percent
 /// measures over an `int64` field, which are rounded like counts, while the
 /// other sums are exact. Each cell takes the first reason that applies:
 /// minimum count, contributor minimum, dominance, then containing a suppressed
-/// sum.
+/// cell. A suppressed sum always withholds the totals that contain it. A
+/// suppressed count does so under a contributor field only: under `each-record`
+/// a suppressed count is below the minimum, and its totals stay published.
 pub fn apply_protected_disclosure(
     cells: &mut [Cell],
     inputs: &[CellDisclosureInput],
@@ -1503,11 +1506,12 @@ pub fn apply_protected_disclosure(
     let &DisclosureMethod::MinimumCountAndRounding {
         minimum_count,
         rounding_base,
-        ..
+        ref contributor,
     } = method
     else {
         return Ok(Vec::new());
     };
+    let counts_withhold_totals = matches!(contributor, Contributor::Field { .. });
     if minimum_count < 2 || rounding_base < 2 {
         return Err(StatisticsError::InvalidDisclosureParameters);
     }
@@ -1522,7 +1526,7 @@ pub fn apply_protected_disclosure(
         .map(Measure::id)
         .collect();
     let mut reasons: Vec<Option<SuppressionReason>> = vec![None; cells.len()];
-    let mut primary_sums = Vec::new();
+    let mut primary = Vec::new();
     for (index, (cell, input)) in cells.iter().zip(inputs).enumerate() {
         let is_sum = sums.contains(cell.measure.as_str());
         let below = |contributors: Option<u64>| {
@@ -1554,12 +1558,12 @@ pub fn apply_protected_disclosure(
                 None
             }
         };
-        if is_sum && reasons[index].is_some() {
-            primary_sums.push(index);
+        if reasons[index].is_some() && (is_sum || counts_withhold_totals) {
+            primary.push(index);
         }
     }
 
-    // A sum withheld for its contributors is recoverable from the totals that
+    // A value withheld for its contributors is recoverable from the totals that
     // contain it, so every such total of the same measure and period goes too.
     // Containment is transitive, so enumerating each primary cell's ancestors
     // once reaches every level.
@@ -1578,7 +1582,7 @@ pub fn apply_protected_disclosure(
         })
         .collect();
     let mut contained = Vec::new();
-    for index in primary_sums {
+    for index in primary {
         let cell = &cells[index];
         let open: Vec<&String> = cell
             .dimensions
@@ -1588,7 +1592,7 @@ pub fn apply_protected_disclosure(
             .collect();
         if open.len() > MAX_ANCESTOR_DIMENSIONS {
             return Err(StatisticsError::InvalidDocument(
-                "a sum cell has more dimensions than a totals check covers",
+                "a withheld cell has more dimensions than a totals check covers",
             ));
         }
         for mask in 1_usize..(1 << open.len()) {
@@ -1606,7 +1610,12 @@ pub fn apply_protected_disclosure(
         }
     }
     for index in contained {
-        reasons[index].get_or_insert(SuppressionReason::ContainsSuppressedSum);
+        let reason = if sums.contains(cells[index].measure.as_str()) {
+            SuppressionReason::ContainsSuppressedSum
+        } else {
+            SuppressionReason::ContainsSuppressedCount
+        };
+        reasons[index].get_or_insert(reason);
     }
 
     for (index, (cell, input)) in cells.iter_mut().zip(inputs).enumerate() {

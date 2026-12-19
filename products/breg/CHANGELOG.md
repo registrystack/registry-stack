@@ -145,7 +145,9 @@
   declare `disclosure.contributor`. Write `type: each-record` when each Record
   is a different person or organisation, or `type: field` with the reference
   field to that person or organisation, and `minimumCount` then counts the
-  distinct contributors of a cell instead of its Records. A package sealed by
+  distinct contributors of a cell instead of its Records. A count or distinct
+  count withheld in one cell is then also withheld in every total that contains
+  it, which a dry run names `contains-suppressed-count`. A package sealed by
   an earlier release still loads as the predecessor of an upgrade, and its
   datasets read as `each-record`, which is what they computed.
 

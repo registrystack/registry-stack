@@ -4583,6 +4583,32 @@ fn a_released_sum_limits_the_dataset_to_four_dimensions_and_names_the_three_caus
         assert!(refusal.message.contains(cause), "{}", refusal.message);
     }
     assert!(refusal.message.contains("at most 4 dimensions"));
+
+    // A release of counts alone takes the limit from its contributor field.
+    let counts_only = |count: usize, contributor: Value| {
+        let mut value = with_dimensions(count);
+        let dataset = &mut value["statisticalDatasets"]["records-by-category"];
+        dataset["measures"] = json!({"parcels": {"type": "count"}});
+        dataset["disclosure"] = json!({
+            "type":"minimum-count-and-rounding","minimumCount":3,"roundingBase":5,
+            "contributor": contributor
+        });
+        compile(&value).map(|_| ()).map_err(|failure| {
+            failure
+                .diagnostics()
+                .iter()
+                .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+                .map(|diagnostic| diagnostic.code.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    let field = json!({"type":"field","field":"owner"});
+    assert_eq!(counts_only(4, field.clone()), Ok(()));
+    assert_eq!(
+        counts_only(5, field),
+        Err(vec![code("non-additive-dimensions")])
+    );
+    assert_eq!(counts_only(5, json!({"type":"each-record"})), Ok(()));
 }
 
 /// The first dataset plus a second one over the same unit, population and sum

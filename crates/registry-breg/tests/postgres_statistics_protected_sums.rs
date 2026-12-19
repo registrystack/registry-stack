@@ -106,21 +106,23 @@ fn expected_cells() -> Vec<Expected> {
     let mc = Some("minimum-contributors");
     let dom = Some("dominance");
     let cont = Some("contains-suppressed-sum");
+    let held = Some("contains-suppressed-count");
     let none = Value::Null;
     vec![
-        // Counts: rounded to 5; withheld only for contributors.
+        // Counts: rounded to 5; withheld for contributors, with every total
+        // that contains a withheld count.
         ("d1", "a", "parcels", json!(5), "rounded", None),
         ("d1", "b", "parcels", json!(5), "rounded", None),
         ("d1", "c", "parcels", none.clone(), "suppressed", mc),
-        ("d1", "_T", "parcels", json!(15), "rounded", None),
+        ("d1", "_T", "parcels", none.clone(), "suppressed", held),
         ("d2", "a", "parcels", json!(5), "rounded", None),
         ("d2", "b", "parcels", none.clone(), "suppressed", mc),
         ("d2", "c", "parcels", json!(0), "exact", None),
-        ("d2", "_T", "parcels", json!(10), "rounded", None),
+        ("d2", "_T", "parcels", none.clone(), "suppressed", held),
         ("_T", "a", "parcels", json!(10), "rounded", None),
-        ("_T", "b", "parcels", json!(5), "rounded", None),
+        ("_T", "b", "parcels", none.clone(), "suppressed", held),
         ("_T", "c", "parcels", none.clone(), "suppressed", mc),
-        ("_T", "_T", "parcels", json!(20), "rounded", None),
+        ("_T", "_T", "parcels", none.clone(), "suppressed", held),
         // The decimal sum is exact.
         ("d1", "a", "area-sum", json!("50.00"), "exact", None),
         ("d1", "b", "area-sum", none.clone(), "suppressed", dom),
@@ -630,8 +632,9 @@ async fn assert_counted_release(contributor: Value, expected: Vec<CountExpected>
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_contributor_field_withholds_a_count_cell_of_too_few_contributors() {
+async fn a_contributor_field_withholds_a_count_cell_of_too_few_contributors_and_its_totals() {
     let mc = Some("minimum-contributors");
+    let held = Some("contains-suppressed-count");
     let none = Value::Null;
     assert_counted_release(
         json!({"type":"field","field":"owner"}),
@@ -642,19 +645,20 @@ async fn a_contributor_field_withholds_a_count_cell_of_too_few_contributors() {
             ("d1", "b", none.clone(), "suppressed", mc),
             // Four unowned parcels are one contributor.
             ("d1", "c", none.clone(), "suppressed", mc),
-            // 14 parcels of eight contributors (seven owners and the unowned).
-            ("d1", "_T", json!(15), "rounded", None),
+            // 14 parcels of eight contributors (seven owners and the unowned),
+            // withheld with d1/b and d1/c.
+            ("d1", "_T", none.clone(), "suppressed", held),
             // Owner 0 counts once in d2/a and once in d2/b.
             ("d2", "a", none.clone(), "suppressed", mc),
             ("d2", "b", json!(5), "rounded", None),
             // The count rule comes first.
             ("d2", "c", none.clone(), "suppressed", Some("minimum-count")),
-            ("d2", "_T", json!(10), "rounded", None),
-            ("_T", "a", json!(10), "rounded", None),
-            ("_T", "b", json!(10), "rounded", None),
-            // Two owners and the unowned parcels: three contributors.
-            ("_T", "c", json!(5), "rounded", None),
-            ("_T", "_T", json!(20), "rounded", None),
+            // Every category holds a withheld district, so every total goes.
+            ("d2", "_T", none.clone(), "suppressed", held),
+            ("_T", "a", none.clone(), "suppressed", held),
+            ("_T", "b", none.clone(), "suppressed", held),
+            ("_T", "c", none.clone(), "suppressed", held),
+            ("_T", "_T", none.clone(), "suppressed", held),
         ],
     )
     .await;

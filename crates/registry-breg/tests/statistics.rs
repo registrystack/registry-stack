@@ -2324,7 +2324,137 @@ fn a_small_cell_whose_records_leave_the_summed_field_unset_is_suppressed_with_it
 }
 
 #[test]
-fn count_suppressions_do_not_propagate_to_totals() {
+fn a_withheld_count_withholds_every_total_that_contains_it_over_three_dimensions() {
+    // Categories a, b; sexes f, m; regions n, s; and the total of each.
+    let mut cells = Vec::new();
+    for category in ["a", "b", "_T"] {
+        for sex in ["f", "m", "_T"] {
+            for region in ["n", "s", "_T"] {
+                cells.push(cell_at(
+                    "2025",
+                    &[("category", category), ("sex", sex), ("region", region)],
+                    "count",
+                    count(40),
+                ));
+            }
+        }
+    }
+    let base = cells.len();
+    // The same totals of another period and another measure are unrelated.
+    for (period, measure) in [("2024", "count"), ("2025", "facilities")] {
+        cells.push(cell_at(
+            period,
+            &[("category", "_T"), ("sex", "_T"), ("region", "_T")],
+            measure,
+            count(40),
+        ));
+    }
+    let mut inputs = vec![input(Some(9), false); cells.len()];
+    // a/f/n holds 40 Records of two contributors.
+    inputs[0] = input(Some(2), false);
+    let found = protect(&mut cells, &inputs).unwrap();
+    // a/f/n and the seven cells that replace one, two or three of its codes
+    // by the total.
+    let expected = (0..base)
+        .filter(|index| {
+            [index / 9, index / 3 % 3, index % 3]
+                .iter()
+                .all(|code| code % 2 == 0)
+        })
+        .map(|index| {
+            let reason = if index == 0 {
+                SuppressionReason::MinimumContributors
+            } else {
+                SuppressionReason::ContainsSuppressedCount
+            };
+            (index, reason)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(expected.len(), 8);
+    assert_eq!(reasons(&found), expected);
+    for (index, cell) in cells.iter().enumerate() {
+        if expected.iter().any(|(withheld, _)| *withheld == index) {
+            assert_eq!(
+                (cell.value.clone(), cell.status),
+                (None, CellStatus::Suppressed)
+            );
+        } else {
+            assert_eq!(
+                (cell.value.clone(), cell.status),
+                (count(40), CellStatus::Rounded)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_count_below_the_minimum_and_a_distinct_count_withhold_their_totals_too() {
+    let mut measures = sum_measures();
+    measures.push(Measure::DistinctCount {
+        id: "facilities".to_owned(),
+        field: "facility".to_owned(),
+    });
+    let mut cells = vec![
+        cell_at("2025", &[("region", "a")], "count", count(2)),
+        cell_at("2025", &[("region", "b")], "count", count(40)),
+        cell_at("2025", &[("region", "_T")], "count", count(42)),
+        cell_at("2025", &[("region", "a")], "facilities", count(8)),
+        cell_at("2025", &[("region", "b")], "facilities", count(8)),
+        cell_at("2025", &[("region", "_T")], "facilities", count(16)),
+    ];
+    let mut inputs = vec![input(Some(9), false); cells.len()];
+    inputs[0] = input(Some(2), false);
+    inputs[3] = input(Some(1), false);
+    let found = apply_protected_disclosure(
+        &mut cells,
+        &inputs,
+        &sum_minimum(),
+        &measures,
+        &integer_sums(),
+    )
+    .unwrap();
+    assert_eq!(
+        reasons(&found),
+        vec![
+            (0, SuppressionReason::MinimumCount),
+            (2, SuppressionReason::ContainsSuppressedCount),
+            (3, SuppressionReason::MinimumContributors),
+            (5, SuppressionReason::ContainsSuppressedCount),
+        ]
+    );
+}
+
+#[test]
+fn each_measure_withholds_totals_for_its_own_cells_only() {
+    let region = |code: &'static str| [("region", code)];
+    let mut cells = vec![
+        // Region a is withheld for the count only.
+        cell_at("2025", &region("a"), "count", count(2)),
+        cell_at("2025", &region("_T"), "count", count(40)),
+        cell_at("2025", &region("a"), "total", decimal("100")),
+        cell_at("2025", &region("_T"), "total", decimal("900")),
+        // In the next period it is withheld for the sum only.
+        cell_at("2026", &region("a"), "count", count(40)),
+        cell_at("2026", &region("_T"), "count", count(80)),
+        cell_at("2026", &region("a"), "total", decimal("100")),
+        cell_at("2026", &region("_T"), "total", decimal("900")),
+    ];
+    let mut inputs = vec![input(Some(9), false); cells.len()];
+    inputs[6] = input(Some(9), true);
+    let found = protect(&mut cells, &inputs).unwrap();
+    assert_eq!(
+        reasons(&found),
+        vec![
+            (0, SuppressionReason::MinimumCount),
+            (1, SuppressionReason::ContainsSuppressedCount),
+            (6, SuppressionReason::Dominance),
+            (7, SuppressionReason::ContainsSuppressedSum),
+        ]
+    );
+}
+
+#[test]
+fn under_each_record_count_suppressions_do_not_propagate_to_totals() {
     let mut cells = vec![
         cell_at("2025", &[("region", "a")], "count", count(2)),
         cell_at("2025", &[("region", "_T")], "count", count(40)),
@@ -2332,7 +2462,14 @@ fn count_suppressions_do_not_propagate_to_totals() {
         cell_at("2025", &[("region", "_T")], "total", decimal("900")),
     ];
     let inputs = vec![input(Some(9), false); cells.len()];
-    let found = protect(&mut cells, &inputs).unwrap();
+    let found = apply_protected_disclosure(
+        &mut cells,
+        &inputs,
+        &sum_minimum_with(Contributor::EachRecord),
+        &sum_measures(),
+        &integer_sums(),
+    )
+    .unwrap();
     assert_eq!(reasons(&found), vec![(0, SuppressionReason::MinimumCount)]);
     assert_eq!(cells[1].value, count(40));
 }
