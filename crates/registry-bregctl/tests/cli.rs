@@ -48,6 +48,9 @@ mod module_consent_tests;
 #[path = "cli/file_check.rs"]
 mod file_check_tests;
 
+#[path = "cli/model_file.rs"]
+mod model_file_tests;
+
 #[path = "cli/migration_capacity.rs"]
 mod migration_capacity_tests;
 

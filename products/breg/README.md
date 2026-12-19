@@ -135,6 +135,74 @@ For institution-facing record numbers and codes, [Generated business
 identifiers](https://docs.registrystack.org/configure/breg/#generate-business-identifiers) explains sequences, random codes,
 uniqueness scopes, and migration from retained values.
 
+## Start from your own model
+
+If you already have a LinkML model or a JSON Schema, give `--from` one local
+file. Choose a new directory for each project. For example, save this LinkML
+model as `directory.yaml`.
+
+```yaml
+name: directory
+imports: [linkml:types]
+classes:
+  Office:
+    slots: [office_code, label]
+slots:
+  office_code: { range: string, identifier: true }
+  label: { range: string, required: true }
+```
+
+```sh
+rstack breg init directory --from directory.yaml
+rstack breg check directory --deny-warnings
+```
+
+For JSON Schema, save a single object schema as `office.json`.
+
+```json
+{
+  "title": "Office",
+  "type": "object",
+  "properties": {
+    "label": { "type": "string" },
+    "status": { "type": "string", "enum": ["open", "closed"] }
+  },
+  "required": ["label"]
+}
+```
+
+```sh
+bregctl init offices --from office.json
+bregctl check offices --deny-warnings
+```
+
+Both commands work offline. The input must be a regular file of at most
+1 MiB. The selection flags apply only to `--from publicschema`.
+
+- **LinkML** (`.yaml`, `.yml`, `.linkml`) generates a Record type for each
+  concrete class. Use top-level slots, single inheritance with `is_a`, fixed
+  enums and single references with one concrete target. Only `linkml:types`
+  may be imported. Move inline attributes into named slots. Mixins,
+  `slot_usage` and custom constraints are refused.
+- **JSON Schema** (`.json`) generates one Record type from the title, or
+  `Record` when omitted. Use up to 256 named properties with string, integer,
+  number or boolean types, date or date-time strings, string enums and arrays
+  of these values. Use `required` to name mandatory properties. The reader
+  accepts the draft-07 and 2020-12 dialects for this subset. It refuses
+  references, nested objects, unions and extra validation keywords.
+
+Review the resulting `registry.yaml` before loading records. Each Record needs
+a unique string code. LinkML can name its identifier, otherwise the generator
+adds one. Record and field names use kebab case. Strings, decimals and lists
+have BReg bounds. Lists use an object with a `values` array. Enums are closed
+and limited to 300 codes. All Records and fields start as `restricted`. The
+example operator can still read all fields and rows, so check its scopes,
+purposes and row boundaries with the registry owner.
+
+Keep the original file. The generated README records its SHA-256 digest.
+To incorporate a model change, derive a fresh directory, compare it with the
+previous output and reconcile your local edits before running `bregctl check`.
+
 ## Build, run, and test
 
 BReg is part of the Registry Stack Cargo workspace. Build both executables

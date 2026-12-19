@@ -36,6 +36,15 @@ const RUNTIME_EXAMPLE_PLACEHOLDER: &str = "generic-registry";
 
 /// Every file of the project, keyed by its path inside the destination.
 pub(crate) fn render(plan: &Plan, selection: &Selection) -> BTreeMap<String, Vec<u8>> {
+    let mut files = project_files(plan);
+    files.insert(
+        SELECTION_PATH.to_owned(),
+        selection_echo(selection).into_bytes(),
+    );
+    files
+}
+
+pub(super) fn project_files(plan: &Plan) -> BTreeMap<String, Vec<u8>> {
     let (native_journeys, stack_journeys) = if plan.issued_permissions {
         issued_permissions::journeys(plan)
     } else {
@@ -54,10 +63,6 @@ pub(crate) fn render(plan: &Plan, selection: &Selection) -> BTreeMap<String, Vec
         (
             FIXTURE_JOURNEYS_PATH.to_owned(),
             native_journeys.into_bytes(),
-        ),
-        (
-            SELECTION_PATH.to_owned(),
-            selection_echo(selection).into_bytes(),
         ),
     ])
 }
@@ -224,17 +229,28 @@ fn registry(plan: &Plan) -> String {
         0,
         "# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/project/project.v1.schema.json",
     );
-    yaml.comment(
-        0,
-        &format!(
-            "{title}: a registry project derived from {} {} by `bregctl init --from publicschema`. \
-             The selection it was derived from is echoed in {SELECTION_PATH}, and README.md \
-             explains each rule the derivation applied. Everything below is ordinary project \
-             source: edit it as you would a project written by hand, and run `bregctl check` \
-             after each change.",
-            plan.model.display_name, plan.model.version
-        ),
-    );
+    if plan.model.attribution.is_none() {
+        yaml.comment(
+            0,
+            &format!(
+                "Derived from a local {} file. README.md records its SHA-256 digest. \
+                 Review the fields and access profiles, then run `bregctl check` after each change.",
+                plan.model.display_name
+            ),
+        );
+    } else {
+        yaml.comment(
+            0,
+            &format!(
+                "{title}: a registry project derived from {} {} by `bregctl init --from publicschema`. \
+                 The selection it was derived from is echoed in {SELECTION_PATH}, and README.md \
+                 explains each rule the derivation applied. Everything below is ordinary project \
+                 source: edit it as you would a project written by hand, and run `bregctl check` \
+                 after each change.",
+                plan.model.display_name, plan.model.version
+            ),
+        );
+    }
     yaml.line(
         0,
         "apiVersion: id.registrystack.org/formats/breg/project/v1",
@@ -421,6 +437,8 @@ fn registry(plan: &Plan) -> String {
         if plan.issued_permissions {
             "One entity per selected concept. Each issued Record has a caller-supplied code \
              unique within its jurisdiction. The jurisdiction field binds the verified claim."
+        } else if plan.model.attribution.is_none() {
+            "The first field of each Record type is its required, unique string identifier. The caller supplies it at creation. Review these fields and the operator's access before loading records."
         } else {
             "One entity per selected concept. The first field of each is its identifier: the model \
          has no identifying property of its own, so the derivation adds one, required and \
@@ -707,7 +725,8 @@ fn journeys(plan: &Plan) -> String {
             open_journey(&mut yaml, journey_index);
         }
         let capture = capture_id(&entity.id);
-        let identifier_value = format!("{}-1", entity.id);
+        let mut identifier_value = format!("{}-1", entity.id);
+        identifier_value.truncate(super::resolve::IDENTIFIER_MAX_LENGTH as usize);
         yaml.line(3, &format!("- id: {}", fixture_id("create-", &entity.id)));
         yaml.entry(4, "recordType", &entity.id);
         yaml.entry(4, "accessProfile", OPERATOR_PROFILE);
@@ -1006,6 +1025,19 @@ fn quoted_list(items: &[&str], conjunction: &str) -> String {
     list(&quoted, conjunction)
 }
 
+// Local titles are data, including punctuation that could open a link or
+// end a Markdown table cell. The resolver already collapsed whitespace.
+fn table_label(label: &str) -> String {
+    let mut escaped = String::new();
+    for c in label.chars() {
+        if c.is_ascii_punctuation() {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
+}
+
 fn readme(plan: &Plan) -> String {
     let mut out = String::new();
     let model = plan.model.display_name;
@@ -1013,23 +1045,33 @@ fn readme(plan: &Plan) -> String {
     let revision = &plan.model.revision;
     let _ = writeln!(out, "# {}", plan.registry_title);
     let _ = writeln!(out);
-    let _ = writeln!(
-        out,
-        "A registry project derived from {model} {version} by `bregctl init --from publicschema`. \
-         Everything in it is ordinary project source: edit the files as you would a project \
-         written by hand, and run `bregctl check .` after each change."
-    );
-    let _ = writeln!(out);
-    let _ = writeln!(out, "## Attribution");
-    let _ = writeln!(out);
-    let _ = writeln!(
-        out,
-        "The concepts, properties, and code lists in this project are derived from {model} \
-         {version}, revision {revision} ({}), licensed under {} ({}). The derivation selects, \
-         renames, and retypes definitions, so this project is a modified form of the model. \
-         Keep this notice with the project and with any package built from it.",
-        plan.model.repository, plan.model.license, plan.model.license_url
-    );
+    if let Some(attribution) = &plan.model.attribution {
+        let _ = writeln!(
+            out,
+            "A registry project derived from {model} {version} by `bregctl init --from publicschema`. \
+             Everything in it is ordinary project source: edit the files as you would a project \
+             written by hand, and run `bregctl check .` after each change."
+        );
+        let _ = writeln!(out);
+        let _ = writeln!(out, "## Attribution");
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "The concepts, properties, and code lists in this project are derived from {model} \
+             {version}, revision {revision} ({}), licensed under {} ({}). The derivation selects, \
+             renames, and retypes definitions, so this project is a modified form of the model. \
+             Keep this notice with the project and with any package built from it.",
+            attribution.repository, attribution.license, attribution.license_url
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "Derived from a local {model} file with SHA-256 `{revision}`. Keep the original \
+             file and its licence. To review changes, run `bregctl init <new-directory> \
+             --from <file>` and compare the two projects. This command does not update \
+             existing projects."
+        );
+    }
     let _ = writeln!(out);
     let _ = writeln!(out, "## Entities");
     let _ = writeln!(out);
@@ -1040,7 +1082,11 @@ fn readme(plan: &Plan) -> String {
             entity.id, model, entity.concept
         );
         let _ = writeln!(out);
-        if let Some(description) = entity.description.get("en") {
+        if let Some(description) = entity
+            .description
+            .get("en")
+            .filter(|_| plan.model.attribution.is_some())
+        {
             let _ = writeln!(out, "{description}");
             let _ = writeln!(out);
         }
@@ -1052,10 +1098,16 @@ fn readme(plan: &Plan) -> String {
             entity.identifier.id
         );
         let _ = writeln!(out);
-        let _ = writeln!(out, "| Field | Property | Type | Classification |");
-        let _ = writeln!(out, "|---|---|---|---|");
+        let local = plan.model.attribution.is_none();
+        if local {
+            let _ = writeln!(out, "| Field | Property | Type | Classification | Label |");
+            let _ = writeln!(out, "|---|---|---|---|---|");
+        } else {
+            let _ = writeln!(out, "| Field | Property | Type | Classification |");
+            let _ = writeln!(out, "|---|---|---|---|");
+        }
         for field in entity.all_fields() {
-            let _ = writeln!(
+            let _ = write!(
                 out,
                 "| `{}` | `{}` | {} | `{}` |",
                 field.id,
@@ -1063,10 +1115,38 @@ fn readme(plan: &Plan) -> String {
                 describe(&field.kind),
                 field.classification.as_str()
             );
+            if local {
+                let label = field.title.get("en").unwrap_or(&field.property);
+                let _ = write!(out, " {} |", table_label(label));
+            }
+            out.push('\n');
         }
         let _ = writeln!(out);
     }
-    write_unlinked(&mut out, plan);
+    if plan.model.attribution.is_some() {
+        write_unlinked(&mut out, plan);
+        write_selection_rules(&mut out, plan);
+    } else {
+        let _ = writeln!(out, "## Review the import\n");
+        let _ = writeln!(
+            out,
+            "All Records and fields start as `restricted`. Check the operator's grants before \
+             entering data. Each Record has one required, unique string identifier, taken \
+             from a LinkML identifier when declared or added as a local code.\n"
+        );
+        let _ = writeln!(
+            out,
+            "Review field lengths, number precision, required values and references in \
+             `registry.yaml`. Lists use a structured object with a `values` array of up \
+             to 50 items and a 4096-byte limit. Replace placeholder IRIs before publication.\n"
+        );
+    }
+    write_access_and_files(&mut out, plan);
+    out
+}
+
+fn write_selection_rules(out: &mut String, plan: &Plan) {
+    let model = plan.model.display_name;
     let _ = writeln!(out, "## How the project was derived");
     let _ = writeln!(out);
     let uniqueness = if plan.issued_permissions {
@@ -1131,6 +1211,9 @@ fn readme(plan: &Plan) -> String {
          concept is visible only by reading the entity's fields in `registry.yaml` directly."
     );
     let _ = writeln!(out);
+}
+
+fn write_access_and_files(out: &mut String, plan: &Plan) {
     let _ = writeln!(out, "## Access profiles");
     let _ = writeln!(out);
     if plan.issued_permissions {
@@ -1162,7 +1245,7 @@ fn readme(plan: &Plan) -> String {
                 "- `{READER_PROFILE}` may read and list the Record types and fields named in \
                  `reporting` in `{SELECTION_PATH}`."
             );
-        } else {
+        } else if plan.model.attribution.is_some() {
             let _ = writeln!(
                 out,
                 "- To generate a reporting profile, add `reporting` to a selection with the \
@@ -1209,8 +1292,8 @@ fn readme(plan: &Plan) -> String {
     } else {
         let _ = writeln!(
             out,
-            "| `tests/journeys.yaml` | The requests `bregctl test` and `rstack dev` replay: one \
-             record per entity created, read, and listed. |"
+            "| `tests/journeys.yaml` | `bregctl test` creates, reads and lists one record per entity. |\n\
+             | `dev-journeys.yaml` | `rstack dev` lists records of the first Record type. |"
         );
     }
     let _ = writeln!(
@@ -1222,11 +1305,13 @@ fn readme(plan: &Plan) -> String {
         "| `runtime.example.yaml` | An example runtime configuration for a deployment; not \
          read by any command. |"
     );
-    let _ = writeln!(
-        out,
-        "| `{SELECTION_PATH}` | The selection this project was derived from; edit and pass \
+    if plan.model.attribution.is_some() {
+        let _ = writeln!(
+            out,
+            "| `{SELECTION_PATH}` | The selection this project was derived from; edit and pass \
          it back with `--selection` to derive a fresh project. |"
-    );
+        );
+    }
     let _ = writeln!(out);
     let _ = writeln!(out, "## Next steps");
     let _ = writeln!(out);
@@ -1240,10 +1325,7 @@ fn readme(plan: &Plan) -> String {
             "2. Review `dev.yaml` and run `rstack dev start --strict .` to rehearse and serve the registry locally."
         );
     } else {
-        let _ = writeln!(
-            out,
-            "1. Run `bregctl check .` and read the findings; the ones named above are expected."
-        );
+        let _ = writeln!(out, "1. Run `bregctl check .` and review any findings.");
         let _ = writeln!(
             out,
             "2. Review `dev.yaml` and run `rstack dev start .` to serve the registry locally."
@@ -1265,7 +1347,6 @@ fn readme(plan: &Plan) -> String {
         "5. Package the unchanged project with `bregctl package --posture development`, or set \
          `REGISTRY_STACK_POSTURE=development`. Run it unchanged with `rstack dev`."
     );
-    out
 }
 
 /// A sentence describing a field type, for the README.
@@ -1711,6 +1792,20 @@ recordTypes:
     }
 
     #[test]
+    fn a_long_record_name_uses_the_same_identifier_throughout_the_journey() {
+        let (mut plan, _) = synthetic_plan(1);
+        plan.entities[0].id = "a".repeat(63);
+        let field = &plan.entities[0].identifier.id;
+        let document: Value = serde_norway::from_str(&journeys(&plan)).unwrap();
+        let steps = &document["journeys"][0]["steps"];
+        let sent = &steps[0]["request"]["data"][field];
+        assert!(sent.as_str().unwrap().len() <= 64);
+        for index in [0, 1] {
+            assert_eq!(sent, &steps[index]["expect"]["fields"][field]);
+        }
+    }
+
+    #[test]
     fn fixture_values_quote_authored_keys_for_every_value_kind() {
         let examples = [
             json!("text"),
@@ -1792,9 +1887,11 @@ recordTypes:
             display_name: "Test Model",
             version: "0.0.0".to_owned(),
             revision: "0000000000000000000000000000000000synth".to_owned(),
-            repository: "https://example.invalid/model".to_owned(),
-            license: "Apache-2.0".to_owned(),
-            license_url: "https://example.invalid/license".to_owned(),
+            attribution: Some(super::super::resolve::Attribution {
+                repository: "https://example.invalid/model".to_owned(),
+                license: "Apache-2.0".to_owned(),
+                license_url: "https://example.invalid/license".to_owned(),
+            }),
         };
         let entities: Vec<PlannedEntity> = (0..entity_count)
             .map(|index| {
@@ -2231,8 +2328,9 @@ recordTypes:
         let readme = String::from_utf8(files["README.md"].clone()).expect("UTF-8");
         assert!(readme.contains("## Attribution"));
         assert!(readme.contains(&plan.model.revision));
-        assert!(readme.contains(&plan.model.repository));
-        assert!(readme.contains(&plan.model.license_url));
+        let attribution = plan.model.attribution.as_ref().unwrap();
+        assert!(readme.contains(&attribution.repository));
+        assert!(readme.contains(&attribution.license_url));
         assert!(readme.contains("bregctl prepare-source"));
         assert!(readme.contains("declares no lookup or lookup grant"));
         assert!(

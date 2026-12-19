@@ -202,6 +202,47 @@ fn launcher_selects_scheduling_for_a_scheduling_only_plan() {
 }
 
 #[test]
+fn breg_init_forwards_local_models_and_writes_working_dev_plans() {
+    let scratch = starter_generation("breg", ["bregctl"]);
+    let root = scratch.path().canonicalize().unwrap();
+    for (name, model, record) in [
+        (
+            "people.yaml",
+            "name: people\nclasses: {Person: {slots: [name]}}\nslots: {name: {range: string}}\n",
+            "person",
+        ),
+        (
+            "people.json",
+            r#"{"type":"object","properties":{"name":{"type":"string"}}}"#,
+            "record",
+        ),
+    ] {
+        fs::write(root.join(name), model).unwrap();
+        let project = root.join(format!("project-{name}"));
+        let init = starter_launcher(&root)
+            .current_dir(&root)
+            .args(["breg", "init"])
+            .arg(&project)
+            .args(["--from", name])
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .output()
+            .unwrap();
+        assert!(init.status.success(), "{init:?}");
+        let readme = fs::read_to_string(project.join("README.md")).unwrap();
+        assert!(
+            readme.contains(&format!("### `{record}` from ")),
+            "{readme}"
+        );
+        let checked = rstack_dev(&root, false)
+            .arg("check")
+            .arg(&project)
+            .output()
+            .unwrap();
+        assert!(checked.status.success(), "{checked:?}");
+    }
+}
+
+#[test]
 fn product_starters_write_plans_that_pass_dev_check() {
     let scratch = tempfile::tempdir().unwrap();
     let evidence_starter = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -4590,7 +4631,7 @@ fn evidence_only_dev(
 }
 
 /// Product dispatch needs a selected generation even when dev uses source mode.
-fn init_evidence_starter() -> tempfile::TempDir {
+fn starter_generation<const N: usize>(product: &str, binaries: [&str; N]) -> tempfile::TempDir {
     use serde_json::json;
 
     fs::create_dir_all(env!("CARGO_TARGET_TMPDIR")).unwrap();
@@ -4610,8 +4651,8 @@ fn init_evidence_starter() -> tempfile::TempDir {
     } else {
         ""
     };
-    let assets = ["evidencectl", "evidence"].map(|binary| {
-        let directory = stage.path().join("components/evidence").join(binary);
+    let assets = binaries.map(|binary| {
+        let directory = stage.path().join("components").join(product).join(binary);
         fs::create_dir_all(&directory).unwrap();
         fs::hard_link(host(binary), directory.join(binary)).unwrap();
         json!({
@@ -4627,25 +4668,30 @@ fn init_evidence_starter() -> tempfile::TempDir {
         "schema_version": "registry-stack.release-candidate.v2",
         "repository": "registrystack/registry-stack",
         "release": {"tag": release, "version": version, "source_sha": "a".repeat(40), "release_id": "test"},
-        "payloads": payloads,
+        "payloads": payloads.as_slice(),
         "components": {
             "schema_version": "registry-stack.components.v1", "release": release, "launcher": {},
-            "components": {"evidence": {
-                "entrypoint": "evidencectl", "dependencies": [],
-                "platforms": {(platform): {"assets": assets, "capabilities": {"tooling": true, "runtime": true}}}
+            "components": {(product): {
+                "entrypoint": binaries[0], "dependencies": [],
+                "platforms": {(platform): {"assets": assets.as_slice(), "capabilities": {"tooling": true, "runtime": binaries.contains(&product)}}}
             }}
         }
     });
     let selection = json!({
         "schema_version": "registry-stack.install-selection.v1",
-        "release": release, "platform": platform, "components": ["evidence"]
+        "release": release, "platform": platform, "components": [product]
     });
     fs::write(stage.path().join("manifest.json"), manifest.to_string()).unwrap();
     fs::write(stage.path().join("selection.json"), selection.to_string()).unwrap();
     let generation = stage.publish_preverified().unwrap();
     mutation.activate(&generation).unwrap();
     drop(mutation);
+    scratch
+}
 
+fn init_evidence_starter() -> tempfile::TempDir {
+    let scratch = starter_generation("evidence", ["evidencectl", "evidence"]);
+    let root = scratch.path();
     let init = starter_launcher(root)
         .current_dir(root)
         .args(["evidence", "init", "age-check"])
