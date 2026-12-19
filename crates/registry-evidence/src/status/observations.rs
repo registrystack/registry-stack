@@ -285,32 +285,18 @@ impl StatusLedger {
     }
 
     /// Delete observations captured longer ago than `retention`, which the
-    /// deployment checks against its floor at startup. Returns how many were
-    /// deleted.
+    /// deployment checks against its floor at startup, `batch` rows a
+    /// transaction. An observation whose subject has a live entry stays: its
+    /// source revision is how a late or repeated delivery is recognised as
+    /// old. Returns how many were deleted.
     pub async fn purge_observations(
         &self,
         pool: &ReservedPool,
         retention: Duration,
+        batch: u32,
     ) -> Result<u64, StatusError> {
-        let retention = i64::try_from(retention.as_millis())
-            .ok()
-            .filter(|milliseconds| *milliseconds > 0)
-            .ok_or(StatusError::InvalidInput(
-                "the observation retention must be positive and representable",
-            ))?;
-        let mut client = pool.client().await?;
-        let transaction = client
-            .build_transaction()
-            .isolation_level(IsolationLevel::ReadCommitted)
-            .start()
+        self.purge_in_batches(pool, &self.statements.purge_observations, retention, batch)
             .await
-            .map_err(|error| failed(&error))?;
-        let purged = transaction
-            .execute(&self.statements.purge_observations, &[&retention])
-            .await
-            .map_err(|error| failed(&error))?;
-        transaction.commit().await.map_err(|error| failed(&error))?;
-        Ok(purged)
     }
 
     /// Set the staleness clock of the reconciliation extract that serves

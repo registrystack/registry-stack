@@ -12,7 +12,7 @@ use proptest::prelude::*;
 use registry_evidence::status::{
     transition, CredentialMembers, EntryStatus, MappingRegistration, MappingVersion, Observation,
     ObservationOutcome, Provenance, Refusal, SourceTime, StatusEntry, StatusError, StatusReference,
-    Transition, TransitionCause, TransitionOutcome, TransitionRequest,
+    Transition, TransitionCause, TransitionOutcome, TransitionRequest, PURGE_BATCH_ROWS,
 };
 use serde_json::Value;
 use status_support::{
@@ -1159,7 +1159,11 @@ async fn observations_are_purged_by_capture_time_after_the_retention() {
     .await;
     let purged = ledger
         .ledger
-        .purge_observations(&ledger.reserved, Duration::from_secs(7 * 24 * 60 * 60))
+        .purge_observations(
+            &ledger.reserved,
+            Duration::from_secs(7 * 24 * 60 * 60),
+            PURGE_BATCH_ROWS,
+        )
         .await
         .unwrap();
     assert_eq!(purged, 1);
@@ -1171,10 +1175,105 @@ async fn observations_are_purged_by_capture_time_after_the_retention() {
     );
     let error = ledger
         .ledger
-        .purge_observations(&ledger.reserved, Duration::ZERO)
+        .purge_observations(&ledger.reserved, Duration::ZERO, PURGE_BATCH_ROWS)
         .await
         .unwrap_err();
     assert!(matches!(error, StatusError::InvalidInput(_)), "{error:?}");
+}
+
+/// An observation past the retention stays while its subject has an entry
+/// for the same requirement that is neither revoked nor expired, and goes
+/// once it has none. Every other old observation goes.
+#[tokio::test]
+async fn a_purge_keeps_only_old_observations_that_a_live_entry_still_needs() {
+    let ledger = ledger().await;
+    register(&ledger, 1).await;
+    let at = now();
+    let old = at - TimeDelta::days(10);
+    let mut entries = std::collections::BTreeMap::new();
+    for person in [
+        "person-valid",
+        "person-suspended",
+        "person-revoked",
+        "person-expired",
+    ] {
+        let allocated = allocate(&ledger, person, 1).await;
+        entries.insert(person, allocated[0].entry().clone());
+    }
+    bring_to(
+        &ledger,
+        &entries["person-suspended"],
+        EntryStatus::Suspended,
+    )
+    .await;
+    bring_to(&ledger, &entries["person-revoked"], EntryStatus::Invalid).await;
+    let client = inspector().await;
+    let expired = &entries["person-expired"];
+    client
+        .execute(
+            &format!(
+                "UPDATE \"{}\".allocations \
+                 SET issued_at = issued_at - interval '60 days', \
+                     not_after = statement_timestamp() - interval '1 second' \
+                 WHERE list_id = $1 AND idx = $2",
+                ledger.schema
+            ),
+            &[
+                &expired.list_id().as_str(),
+                &i32::try_from(expired.idx()).unwrap(),
+            ],
+        )
+        .await
+        .unwrap();
+    // Two subjects never had an entry, and one has a live entry for another
+    // requirement only.
+    allocate_under(
+        &ledger,
+        OTHER_REQUIREMENT_ID,
+        &subject("person-elsewhere"),
+        http_read(at),
+        CredentialMembers::Unbound { count: 1 },
+    )
+    .await;
+    let kept = ["person-valid", "person-suspended", "person-young"];
+    let purged = [
+        "person-revoked",
+        "person-expired",
+        "person-elsewhere",
+        "person-absent-a",
+        "person-absent-b",
+    ];
+    for person in kept.iter().chain(&purged) {
+        let captured_at = if *person == "person-young" {
+            at - TimeDelta::days(2)
+        } else {
+            old
+        };
+        observe(
+            &ledger,
+            person,
+            &observation(EntryStatus::Suspended, 1, captured_at),
+        )
+        .await;
+    }
+
+    let deleted = ledger
+        .ledger
+        .purge_observations(&ledger.reserved, Duration::from_secs(7 * 24 * 60 * 60), 2)
+        .await
+        .unwrap();
+
+    for (people, held) in [(&kept[..], true), (&purged[..], false)] {
+        for person in people {
+            let latest = ledger
+                .ledger
+                .latest_observation(&ledger.reserved, REQUIREMENT_ID, &subject(person))
+                .await
+                .unwrap();
+            assert_eq!(latest.is_some(), held, "{person}");
+        }
+    }
+    assert_eq!(deleted, 5);
 }
 
 #[tokio::test]

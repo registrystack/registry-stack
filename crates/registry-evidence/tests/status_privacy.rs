@@ -18,7 +18,7 @@ use registry_evidence::status::{
     check_observation_retention, validate_key_separation, AllocationFields, CredentialMembers,
     EntryStatus, HolderKeyThumbprint, KeyRing, KeyVersion, LedgerConfig, ListPolicy, Observation,
     Provenance, ReasonCategory, SchemaName, SourceTime, StatusError, StatusKey, StatusLedger,
-    StatusListId, StatusSubject, TransitionRequest, DEFAULT_CLOCK_SKEW,
+    StatusListId, StatusSubject, TransitionRequest, DEFAULT_CLOCK_SKEW, PURGE_BATCH_ROWS,
 };
 use serde_json::{Map, Value};
 use status_support::{
@@ -240,7 +240,11 @@ async fn no_canary_reaches_any_ledger_table() {
         .unwrap();
     ledger
         .ledger
-        .purge_observations(&ledger.reserved, Duration::from_secs(30 * 24 * 60 * 60))
+        .purge_observations(
+            &ledger.reserved,
+            Duration::from_secs(30 * 24 * 60 * 60),
+            PURGE_BATCH_ROWS,
+        )
         .await
         .unwrap();
     let clock = ledger

@@ -436,6 +436,21 @@ where
         })
     });
 
+    // The status ledger's retention task, when this deployment opened a
+    // ledger, deletes expired rows now and every hour. It stops with the
+    // server.
+    let retention = startup_runtime.credential_status().is_some().then(|| {
+        let mut stopped = stop_metrics.subscribe();
+        let runtime = Arc::clone(&startup_runtime);
+        tokio::spawn(async move {
+            runtime
+                .run_status_retention(async move {
+                    let _ = stopped.changed().await;
+                })
+                .await;
+        })
+    });
+
     let result = serve_listener(listener, app, &listener_config, async move {
         shutdown.await;
         drop(stop_metrics);
@@ -446,6 +461,9 @@ where
     }
     if let Some(publication) = publication {
         let _ = publication.await;
+    }
+    if let Some(retention) = retention {
+        let _ = retention.await;
     }
 
     // A disconnected client can cause axum to drop its handler future. The

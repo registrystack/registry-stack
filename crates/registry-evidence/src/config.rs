@@ -41,8 +41,8 @@ use utoipa::ToSchema;
 
 use crate::model::{ChannelKind, EVIDENCE_REQUEST_BATCH_MAX_ITEMS};
 use crate::status::{
-    validate_key_separation, HolderDigestKeyRing, KeyError, KeyRing, KeyRole, KeySeparationError,
-    KeyVersion, PseudonymKeyRing, StatusKey,
+    check_observation_retention, validate_key_separation, HolderDigestKeyRing, KeyError, KeyRing,
+    KeyRole, KeySeparationError, KeyVersion, PseudonymKeyRing, RetentionBelowFloor, StatusKey,
 };
 use registry_platform_crypto::delivery_signature::{DeliveryKey, DeliveryKeyError, DeliveryKeys};
 
@@ -2826,6 +2826,9 @@ pub const DEFAULT_LIST_LIFETIME_SECONDS: u32 = 86_400;
 /// The default time after the oldest last successful source observation at
 /// which a published status list stops being valid.
 pub const DEFAULT_STALENESS_BOUND_HOURS: u32 = 36;
+/// The default time, in days, a source observation is kept, unless the
+/// deployment's floor is longer.
+pub const DEFAULT_OBSERVATION_RETENTION_DAYS: u32 = 30;
 /// The most earlier versions one status key ring may retain.
 pub const MAXIMUM_RETAINED_STATUS_KEYS: usize = 8;
 pub const RUNTIME_CREDENTIAL_STATUS_CODE: &str = "evidence.runtime.invalid-credential-status";
@@ -2849,6 +2852,10 @@ pub struct CredentialStatusRuntimeConfig {
     pub list_lifetime_seconds: BoundedU32<120, 604_800>,
     #[serde(default = "default_staleness_bound_hours")]
     pub staleness_bound_hours: BoundedU32<1, 720>,
+    /// How long a source observation is kept. Absent, 30 days or the
+    /// deployment's floor, whichever is longer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation_retention_days: Option<BoundedU32<1, 3650>>,
     /// The publishers whose signed source changes Evidence accepts, each with
     /// its Standard Webhooks keys. Absent, the source-change route is not
     /// mounted and only operators change status.
@@ -2955,6 +2962,22 @@ impl CredentialStatusRuntimeConfig {
             self.database.declared_transport(None),
             Ok(registry_platform_config::DatabaseTransport::VerifiedTls)
         )
+    }
+
+    /// How long this deployment keeps a source observation, given its
+    /// `floor`: the configured days, refused below the floor, or the longer
+    /// of the default and the floor when none is configured.
+    pub fn observation_retention(
+        &self,
+        floor: std::time::Duration,
+    ) -> Result<std::time::Duration, RetentionBelowFloor> {
+        let days = |days: u32| std::time::Duration::from_secs(u64::from(days) * 86_400);
+        let Some(configured) = self.observation_retention_days else {
+            return Ok(days(DEFAULT_OBSERVATION_RETENTION_DAYS).max(floor));
+        };
+        let configured = days(configured.get());
+        check_observation_retention(configured, floor)?;
+        Ok(configured)
     }
 
     /// The block's rules that need only the runtime file.
@@ -16046,6 +16069,7 @@ outboundTls:
             assert_eq!(status.publication_interval_seconds.get(), 300);
             assert_eq!(status.list_lifetime_seconds.get(), 86_400);
             assert_eq!(status.staleness_bound_hours.get(), 36);
+            assert_eq!(status.observation_retention_days, None);
             assert!(!status.plaintext_database());
             assert!(runtime_contract_validator()
                 .is_valid(&bundle_contract_instance(document.as_bytes())));
@@ -16055,6 +16079,62 @@ outboundTls:
                 RuntimeConfig::parse_yaml(written.as_bytes()).unwrap(),
                 runtime
             );
+        }
+
+        #[test]
+        fn the_observation_retention_defaults_to_the_longer_of_30_days_and_the_floor() {
+            const DAY: std::time::Duration = std::time::Duration::from_secs(86_400);
+            let status = |line: &str| {
+                RuntimeConfig::parse_yaml(runtime_with(&format!("{STATUS_BLOCK}{line}")).as_bytes())
+                    .unwrap()
+                    .credential_status
+                    .unwrap()
+            };
+            let floor = |extract_age| {
+                crate::status::retention_floor(
+                    extract_age,
+                    crate::status::DEFAULT_SIGNING_TRANSACTION_DEADLINE,
+                    crate::status::DEFAULT_CLOCK_SKEW,
+                )
+            };
+            let absent = status("");
+            assert_eq!(
+                absent.observation_retention(floor(std::time::Duration::ZERO)),
+                Ok(30 * DAY)
+            );
+            let long_extract = floor(30 * DAY);
+            assert!(long_extract > 30 * DAY);
+            assert_eq!(absent.observation_retention(long_extract), Ok(long_extract));
+
+            let configured = status("  observationRetentionDays: 7\n");
+            assert_eq!(configured.observation_retention(7 * DAY), Ok(7 * DAY));
+            let refused = configured
+                .observation_retention(7 * DAY + std::time::Duration::from_secs(1))
+                .unwrap_err();
+            assert_eq!(
+                refused.to_string(),
+                "the observation retention of 604800 s is below its floor of 604801 s"
+            );
+        }
+
+        #[test]
+        fn the_observation_retention_is_one_day_to_ten_years() {
+            for (days, accepted) in [(0, false), (1, true), (3650, true), (3651, false)] {
+                let document = runtime_with(&format!(
+                    "{STATUS_BLOCK}  observationRetentionDays: {days}\n"
+                ));
+                assert_eq!(
+                    RuntimeConfig::parse_yaml(document.as_bytes()).is_ok(),
+                    accepted,
+                    "{days}"
+                );
+                assert_eq!(
+                    runtime_contract_validator()
+                        .is_valid(&bundle_contract_instance(document.as_bytes())),
+                    accepted,
+                    "{days}"
+                );
+            }
         }
 
         #[test]

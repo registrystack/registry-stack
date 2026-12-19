@@ -332,6 +332,7 @@ pub(crate) struct Statements {
     pub(crate) latest_observation: String,
     pub(crate) upsert_observation: String,
     pub(crate) purge_observations: String,
+    pub(crate) purge_operator_requests: String,
     pub(crate) set_staleness_clock: String,
     pub(crate) start_staleness_clocks: String,
     pub(crate) stop_staleness_clocks: String,
@@ -461,10 +462,33 @@ impl Statements {
                      captured_at = EXCLUDED.captured_at, \
                      mapping_version = EXCLUDED.mapping_version"
             ),
+            // Locking the rows first re-reads the capture time, so an
+            // observation a hook has just replaced is never deleted. A row
+            // another transaction holds waits for the next pass.
             purge_observations: format!(
-                "DELETE FROM {s}.observations \
-                 WHERE captured_at < statement_timestamp() \
-                       - ($1::bigint::double precision * interval '1 millisecond')"
+                "WITH expired AS ( \
+                     SELECT o.requirement_id, o.selector_pseudonym FROM {s}.observations o \
+                     WHERE o.captured_at < statement_timestamp() \
+                           - ($1::bigint::double precision * interval '1 millisecond') \
+                       AND NOT EXISTS ( \
+                           SELECT 1 FROM {s}.allocations a \
+                           WHERE a.requirement_id = o.requirement_id \
+                             AND a.selector_pseudonym = o.selector_pseudonym \
+                             AND a.pseudonym_key_version = o.pseudonym_key_version \
+                             AND a.status <> 1 AND a.not_after > statement_timestamp()) \
+                     LIMIT $2::bigint FOR UPDATE OF o SKIP LOCKED) \
+                 DELETE FROM {s}.observations o USING expired \
+                 WHERE o.requirement_id = expired.requirement_id \
+                   AND o.selector_pseudonym = expired.selector_pseudonym"
+            ),
+            purge_operator_requests: format!(
+                "WITH expired AS ( \
+                     SELECT key_reference FROM {s}.operator_requests \
+                     WHERE created_at < statement_timestamp() \
+                           - ($1::bigint::double precision * interval '1 millisecond') \
+                     LIMIT $2::bigint FOR UPDATE SKIP LOCKED) \
+                 DELETE FROM {s}.operator_requests r USING expired \
+                 WHERE r.key_reference = expired.key_reference"
             ),
             set_staleness_clock: format!(
                 "INSERT INTO {s}.staleness_clock (mapping_block, last_observed_at) \
