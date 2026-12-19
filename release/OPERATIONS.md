@@ -628,6 +628,9 @@ of these is enforced by a tool yet, so the reviewer reads them:
 - [ ] Each `BREAKING` changelog line that makes a runtime file refuse to load
       has migration notes in `release/notes/<version>.md`, and the upgrade
       rehearsal or a recorded manual run uses that product's runtime file.
+- [ ] A maintainer ran the private-network issuer proof on Linux against the
+      prepared branch, as `products/casework/README.md` describes, and the
+      handoff records the result. No workflow runs it.
 
 Do not mix release-workflow or release-tool implementation changes into this PR. Merge
 after the rehearsal and protected checks pass. The merge commit is the intended
