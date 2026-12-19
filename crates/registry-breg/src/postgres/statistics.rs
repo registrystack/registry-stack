@@ -10,6 +10,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use chrono::{DateTime, NaiveDate, Utc};
 use registry_platform_canonical_json::canonicalize_json;
+use tokio::sync::Semaphore;
 use tokio_postgres::types::ToSql;
 
 use crate::api::{AuthorizedRequestContext, ReadServiceError};
@@ -117,6 +118,10 @@ pub enum StatisticsServiceError {
     IdempotencyExpired,
     #[error("statistical service is unavailable")]
     Unavailable,
+    /// Every permit for a statistics computation is in use. Nothing was
+    /// computed, so the same request can be sent again.
+    #[error("statistical computations are at capacity")]
+    Busy,
     /// A release or withdrawal reached its commit and its outcome is not
     /// proven: the commit itself failed, or the deadline passed while it was
     /// in flight. The attempt is answered `unfinished`, never refused, and
@@ -333,6 +338,9 @@ pub struct PostgresStatisticsService {
     audit: RegistryAudit,
     idempotency: IdempotencyPolicy,
     release_events: Option<ReleaseEventBinding>,
+    /// One permit for each computation that may run at once, shared by every
+    /// clone of the service.
+    computations: Arc<Semaphore>,
     #[cfg(feature = "postgres-test")]
     test_trace: Option<Arc<std::sync::Mutex<Vec<String>>>>,
     #[cfg(feature = "postgres-test")]
@@ -850,7 +858,17 @@ impl PostgresStatisticsService {
             read_predicates(entity, &relations, filter.as_ref(), None).map_err(map_read_error)?;
         let claims = strict_claim_context(&self.registry, context, &dataset.unit_entity_id)
             .map_err(map_read_error)?;
+        // A full engine refuses before it queues for a connection that record
+        // reads need. The permit itself is taken once the connection is held,
+        // so a computation waiting for the pool never keeps one.
+        if self.computations.available_permits() == 0 {
+            return Err(StatisticsServiceError::Busy);
+        }
         let mut client = self.pool.get().await.map_err(unavailable)?;
+        let _permit = self
+            .computations
+            .try_acquire()
+            .map_err(|_| StatisticsServiceError::Busy)?;
         let transaction = begin_record_transaction(
             &mut client,
             self.lock_key,
@@ -1008,6 +1026,7 @@ impl PostgresStatisticsService {
         lock_timeout: Duration,
         audit: RegistryAudit,
     ) -> Self {
+        let computations = Arc::new(Semaphore::new(computation_limit(pool.status().max_size)));
         Self {
             pool,
             registry,
@@ -1017,6 +1036,7 @@ impl PostgresStatisticsService {
             audit,
             idempotency: IdempotencyPolicy::default(),
             release_events: None,
+            computations,
             #[cfg(feature = "postgres-test")]
             test_trace: None,
             #[cfg(feature = "postgres-test")]
@@ -2916,6 +2936,12 @@ fn remaining_budget(deadline: tokio::time::Instant) -> Result<Duration, Statisti
     } else {
         Ok(remaining.min(Duration::from_secs(30)))
     }
+}
+
+/// How many statistics computations run at once over a pool of `pool_size`
+/// connections: half of it, so record reads keep the other half.
+fn computation_limit(pool_size: usize) -> usize {
+    (pool_size / 2).max(1)
 }
 
 fn granularity(dataset: &CompiledStatisticalDataset) -> PeriodGranularity {

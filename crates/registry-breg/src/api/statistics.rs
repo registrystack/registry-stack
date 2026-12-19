@@ -1817,6 +1817,13 @@ fn service_problem(error: StatisticsServiceError) -> Response {
         StatisticsServiceError::Unavailable | StatisticsServiceError::CommitUnresolved => {
             unavailable()
         }
+        StatisticsServiceError::Busy => {
+            let mut response = unavailable();
+            response
+                .headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, HeaderValue::from_static("1"));
+            response
+        }
     }
 }
 
