@@ -14,7 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { memoryStore } from '@registrystack/client/functions/testing'
 import { configure } from '../../configure.mjs'
 import { parse } from 'yaml'
-import { definitionDigest, latestFinal, releaseDocument, releaseHeader, releasePage } from './doubles.mjs'
+import { definitionDigest, latestFinal, releaseDefinitions, releaseDocument, releaseHeader, releasePage } from './doubles.mjs'
 
 const example = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
 const clientPackage = dirname(dirname(fileURLToPath(import.meta.resolve('@registrystack/client/core'))))
@@ -56,6 +56,13 @@ function statisticsContract(exact) {
       ...(exact && { '/v1/statistics/births:exact': operation('read-exact', ['from', 'to'].map(name =>
         ({ in: 'query', name, required: true, schema: { type: 'string' } })),
       { 200: { description: 'Exact counts', content: { 'application/json': { schema: document } } }, ...refusals }) }),
+      '/v1/statistics/births/releases:definitions': operation('list-release-definitions', [],
+        { 200: { description: 'Release definitions', content: { 'application/json': { schema: {
+          type: 'object', required: ['definitions'], properties: {
+            definitions: { type: 'array', maxItems: 100, items: { type: 'object', required: ['definitionDigest', 'active'],
+              properties: { definitionDigest: sha, active: { type: 'boolean' } } } },
+          },
+        } } } }, ...refusals }),
       '/v1/statistics/births/releases': operation('list-releases', [
         definition,
         { in: 'query', name: 'limit', required: false, schema: { type: 'integer', minimum: 1, maximum: 100, default: 50 } },
@@ -173,7 +180,7 @@ export async function listen(handler) {
 // profile that holds read-releases and the publisher role's credential.
 export async function statisticsBreg() {
   let activeDefinition = definitionDigest
-  const releases = new Map()
+  const history = new Map()
   const calls = []
   const base = '/v1/statistics/births'
   const server = await listen((request, response) => {
@@ -185,14 +192,19 @@ export async function statisticsBreg() {
       problem(403, 'profile.not-authorized')
       return
     }
-    const selected = (url.searchParams.get('definitionDigest') ?? activeDefinition) === definitionDigest
+    if (url.pathname === base + '/releases:definitions') {
+      response.writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ definitions: releaseDefinitions(history, activeDefinition) }))
+      return
+    }
+    const selected = url.searchParams.get('definitionDigest') ?? activeDefinition
+    const releases = new Map([...history].filter(([, entry]) => entry.header.definitionDigest === selected))
     if (url.pathname === base + '/releases') {
-      const page = releasePage(selected ? releases : new Map(), Number(url.searchParams.get('limit') ?? 50), url.searchParams.get('cursor'))
+      const page = releasePage(releases, Number(url.searchParams.get('limit') ?? 50), url.searchParams.get('cursor'))
       response.writeHead(200, { 'content-type': 'application/json' })
         .end(JSON.stringify({ items: page.items, pageInfo: { hasMore: page.nextCursor !== null, nextCursor: page.nextCursor } }))
       return
     }
-    if (!selected) return problem(404, 'resource.not-found')
     const latest = /^\/v1\/statistics\/births\/releases\/([0-9-]+)$/u.exec(url.pathname)
     if (latest) {
       const entry = url.searchParams.get('status') === 'final' ? latestFinal(releases, latest[1]) : undefined
@@ -210,10 +222,13 @@ export async function statisticsBreg() {
     ...server, calls,
     changeDefinition() { activeDefinition = 'sha256:' + 'f'.repeat(64) },
     publish(period, version, options) {
-      releases.set(period + '/' + version, { header: releaseHeader(period, version, options), document: releaseDocument(period, version, options) })
+      const scoped = { ...options, digest: activeDefinition }
+      history.set(period + '/' + version, { header: releaseHeader(period, version, scoped), document: releaseDocument(period, version, scoped) })
     },
     withdraw(period, version) {
-      Object.assign(releases.get(period + '/' + version), { header: releaseHeader(period, version, { withdrawn: true }), withdrawn: true })
+      const entry = history.get(period + '/' + version)
+      entry.header = releaseHeader(period, version, { withdrawn: true, digest: entry.header.definitionDigest })
+      entry.withdrawn = true
     },
   }
 }

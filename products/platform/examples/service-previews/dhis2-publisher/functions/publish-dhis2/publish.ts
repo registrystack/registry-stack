@@ -158,6 +158,9 @@ async function reconcile(ctx: Context, dependencies: Dependencies, webhook: bool
     mapping = checkMapping(dependencies.mapping)
     origin = approvedOrigin(ctx.secrets['dhis2-base-url'])
     if (origin !== mapping.recipient.origin) throw new PublishRefusal('destination-not-approved', 'The DHIS2 address is not the mapped recipient.')
+    if (mapping.source.definitionDigest === 'sha256:' + '0'.repeat(64)) {
+      throw new PublishRefusal('definition-drift', 'Pin the reviewed release definition.')
+    }
   } catch (error) {
     if (!(error instanceof PublishRefusal)) throw error
     ctx.log.warn('publish-dhis2 stopped code=' + error.code)
@@ -230,6 +233,22 @@ async function reconcile(ctx: Context, dependencies: Dependencies, webhook: bool
       cursor = headers.nextCursor
       if (cursor === null) more = false
       if (!webhook) await runs.put('progress', { cursor })
+    }
+    // Check after pinned work so old withdrawals still reach the recipient.
+    // BReg lists up to 100 definitions with stored releases. An inactive pin
+    // proves drift even before the replacement has releases. If neither
+    // definition is listed, the release reader cannot establish a change.
+    try {
+      const { data } = await ctx.asService.births.call('statistics.births.list-release-definitions', { signal: ctx.signal })
+      const pinned = mapping.source.definitionDigest
+      if (data.definitions.some(item => item.active ? item.definitionDigest !== pinned : item.definitionDigest === pinned)) {
+        ctx.log.warn('publish-dhis2 code=definition-drift')
+        return answer(422, { status: 'attention', code: 'definition-drift', periods: run.outcomes })
+      }
+    } catch (error) {
+      if (!(error instanceof RegistryError)) throw error
+      ctx.log.warn('publish-dhis2 stopped code=release-list-unavailable')
+      return answer(422, { status: 'attention', code: 'release-list-unavailable', periods: run.outcomes })
     }
     const status = run.needsOwner ? 'attention' : more ? 'more' : 'complete'
     return answer(run.needsOwner ? 422 : 200, { status, periods: run.outcomes })

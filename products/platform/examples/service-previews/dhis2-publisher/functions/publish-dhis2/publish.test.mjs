@@ -50,6 +50,52 @@ test('a final release is checked, dry-run, imported with CREATE_AND_UPDATE and r
   assert.ok(sent.every(value => value.categoryOptionCombo !== ids.total))
 })
 
+test('the placeholder digest reports drift even with no releases and sends nothing', async () => {
+  const mapping = testMapping()
+  mapping.source.definitionDigest = 'sha256:' + '0'.repeat(64)
+  const { run, breg, dhis2 } = deployment({ mapping })
+  const { status, body } = await run()
+  assert.equal(status, 422)
+  assert.deepEqual(body, { status: 'attention', code: 'definition-drift', periods: [] })
+  assert.deepEqual(breg.calls, [])
+  assert.deepEqual(dhis2.requests, [])
+})
+
+test('an empty definition history cannot establish drift for a configured digest', async () => {
+  const { run, dhis2 } = deployment()
+  const { status, body } = await run()
+  assert.equal(status, 200)
+  assert.deepEqual(body, { status: 'complete', periods: [] })
+  assert.deepEqual(dhis2.imports(), [])
+})
+
+test('a different active definition reports drift even when the mapped one is absent from history', async () => {
+  const { breg, run, dhis2 } = deployment()
+  breg.client.call = async operation => {
+    assert.equal(operation, 'statistics.births.list-release-definitions')
+    return { data: { definitions: [{ active: true, definitionDigest: 'sha256:' + 'f'.repeat(64) }] } }
+  }
+  const { status, body } = await run()
+  assert.equal(status, 422)
+  assert.equal(body.code, 'definition-drift')
+  assert.deepEqual(dhis2.imports(), [])
+})
+
+test('a failed definitions read reports uncertainty without deleting the delivered period', async () => {
+  const { breg, run, dhis2 } = deployment()
+  breg.release.publish('2026-03', 1)
+  const call = breg.client.call
+  breg.client.call = async (operation, values) => {
+    if (operation === 'statistics.births.list-release-definitions') breg.release.unavailable()
+    return call(operation, values)
+  }
+  const { status, body } = await run()
+  assert.equal(status, 422)
+  assert.equal(body.code, 'release-list-unavailable')
+  assert.deepEqual(outcomes(body), [['2026-03', 1, 'delivered']])
+  assert.equal(stored(dhis2, '202603'), 6)
+})
+
 test('a duplicate run sends nothing and reads no released document again', async () => {
   const { breg, dhis2, run } = deployment()
   breg.release.publish('2026-03', 1)
@@ -60,7 +106,9 @@ test('a duplicate run sends nothing and reads no released document again', async
   assert.equal(second.body.status, 'complete')
   assert.deepEqual(second.body.periods, [])
   assert.equal(dhis2.imports().length, posts)
-  assert.deepEqual(breg.calls.slice(reads).map(([operation]) => operation), ['statistics.births.read-release-version', 'list-releases'])
+  assert.deepEqual(breg.calls.slice(reads).map(([operation]) => operation), [
+    'statistics.births.read-release-version', 'list-releases', 'statistics.births.list-release-definitions',
+  ])
 })
 
 test('an outcome lost after sending is reconciled from DHIS2 before success is recorded', async () => {
@@ -532,7 +580,7 @@ test('a missing release, definition drift or an unavailable BReg never deletes',
       const call = breg.client.call
       breg.client.call = async (operation, values) => {
         const answer = await call(operation, values)
-        answer.data.dataset.definitionDigest = 'sha256:' + 'f'.repeat(64)
+        if (answer.data.dataset) answer.data.dataset.definitionDigest = 'sha256:' + 'f'.repeat(64)
         return answer
       }
     }
