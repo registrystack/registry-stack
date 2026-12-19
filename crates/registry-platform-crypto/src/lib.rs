@@ -659,7 +659,8 @@ pub struct LocalJwkSigner {
 
 impl LocalJwkSigner {
     /// Build a local signer from an EdDSA (Ed25519), ES256 (P-256), ES384
-    /// (P-384), RS256 (RSA), or RS384 (RSA) private JWK with a non-empty `kid`.
+    /// (P-384), RS256 (RSA), RS384 (RSA), or ML-DSA-44, ML-DSA-65 or ML-DSA-87
+    /// (RFC 9964 `AKP`) private JWK with a non-empty `kid`.
     pub fn new(jwk: PrivateJwk) -> Result<Self, SigningError> {
         jwk.validate_private().map_err(SigningError::InvalidKey)?;
         let algorithm = jwk.algorithm().map_err(SigningError::InvalidKey)?;
@@ -2086,8 +2087,9 @@ fn encode_rsa_uint(value: UintRef<'_>) -> String {
 /// Sign `payload` using the private key in `jwk`.
 ///
 /// Dispatches on the JWK algorithm: EdDSA (Ed25519), ES256 or ES384 (ECDSA
-/// P-256 with SHA-256, P-384 with SHA-384), or RS256 or RS384 (RSASSA-PKCS1-v1_5
-/// with SHA-256 or SHA-384). Runs synchronously on the calling thread. EdDSA is
+/// P-256 with SHA-256, P-384 with SHA-384), RS256 or RS384 (RSASSA-PKCS1-v1_5
+/// with SHA-256 or SHA-384), or ML-DSA-44, ML-DSA-65 or ML-DSA-87 (pure FIPS 204
+/// ML-DSA with an empty context, RFC 9964 `AKP` keys). Runs synchronously on the calling thread. EdDSA is
 /// measured ~15 µs/op (release, Apple M5 Max); the ECDSA and RSA algorithms are
 /// slower. Callers on a Tokio
 /// runtime that process many concurrent issuances should offload to
@@ -2276,8 +2278,9 @@ fn rsa_uint<'a>(bytes: &'a [u8], field: &'static str) -> Result<UintRef<'a>, Cry
 /// Verify `signature` over `payload` using the public key in `jwk`.
 ///
 /// Dispatches on the JWK algorithm: EdDSA (Ed25519), ES256 or ES384 (ECDSA
-/// P-256 with SHA-256, P-384 with SHA-384), or RS256 or RS384 (RSASSA-PKCS1-v1_5
-/// with SHA-256 or SHA-384). Runs synchronously on the calling thread. EdDSA is
+/// P-256 with SHA-256, P-384 with SHA-384), RS256 or RS384 (RSASSA-PKCS1-v1_5
+/// with SHA-256 or SHA-384), or ML-DSA-44, ML-DSA-65 or ML-DSA-87 (pure FIPS 204
+/// ML-DSA with an empty context, RFC 9964 `AKP` keys). Runs synchronously on the calling thread. EdDSA is
 /// measured ~22 µs/op (release, Apple M5 Max). Run
 /// the ignored `eddsa_verify_microbench` test to re-measure on your hardware.
 pub fn verify(payload: &[u8], signature: &[u8], jwk: &PublicJwk) -> Result<(), CryptoError> {
