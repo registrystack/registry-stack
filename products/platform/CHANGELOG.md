@@ -86,6 +86,9 @@
   objects. A deeper value is refused with `store.invalid-value` before it is
   sent, on every store. The reference connection renderer refuses a store
   with an empty `collections` list, as the host already does.
+  Flatten deeper values. Replace `store: {collections: []}` with a list
+  naming the collections you use, such as `store: {collections: [leases]}`.
+  Run `rstack service check service.yaml` and test a write to each collection.
 - BREAKING: `rstack identity` refuses a repeated value in a list claim, such
   as `review_districts: [north, north]`, with `config.duplicate-item` at the
   later copy, as every other set list in the identity deployment file is
@@ -97,7 +100,9 @@
   them. Earlier releases started in those cases and then failed every store
   call or used the other tables. A search order that names another schema
   first still starts when no schema ahead of the prepared one holds tables
-  of the same names. The message names the fix.
+  of the same names. Give the runtime role schema usage, put the prepared
+  schema first on its `search_path` and restore read access. Start
+  `registry-session --runtime-config FILE` and confirm a fresh sign-in.
 - BREAKING: Upgrading Session from v0.60.x to v0.61.0 signs everyone out
   once and ends sign-ins in progress. Stop the old process first.
 - Session accepts a review bearer only when its sealed session holds it.
@@ -192,7 +197,7 @@
   list that refuses the claim. `identity_facts::RESERVED_CLAIM_NAMES` is
   gone: use
   `claims::PROTOCOL_CLAIMS` and `identity_facts::ISSUER_PROFILE_CLAIMS`.
-- BREAKING (Rust API, no configuration change): `registry-platform-oidc`
+- BREAKING: Rust API only. `registry-platform-oidc`
   `ClaimNames` no longer implements `Deserialize` or `Serialize`, so no
   configuration format can read it. Every product reads the task-grant and
   contextual claims under the fixed `registry_*` names of
@@ -246,15 +251,17 @@
   names.
   `registry-platform-crypto` parses, signs and verifies ML-DSA-44, ML-DSA-65
   and ML-DSA-87 JWKs. Client assertions still refuse ML-DSA keys.
-- `registry-platform-oidc` gains `OidcError::policy_refusal`, the operator's
+- BREAKING: Check each declared `jwksSource.uri` before startup.
+  Use a key endpoint the issuer network policy permits and verify startup.
+  `registry-platform-oidc` gains `OidcError::policy_refusal`, the operator's
   text for an issuer network policy refusal (the endpoint and its remedy,
   never the address), including a host name that resolves to loopback. BReg,
   `breg-mcp`, `registry-mcp`, Casework, Scheduling, Messaging, Document Store,
   Coordinator, Adapter, Render and `evidence-oid4vp` now carry it into their
   startup refusal, as the 0.42.0 entry promised, and check a declared
   `jwksSource.uri` against the policy at startup, so a cloud metadata or
-  link-local key endpoint refuses startup instead of the first key fetch; a
-  name that does not resolve yet is still reported at the key fetch.
+  link-local key endpoint refuses startup instead of the first key fetch.
+  A name that does not resolve yet is still reported at the key fetch.
   Evidence, the OID4VCI service and Session still report a refused declared
   `jwksSource.uri` at the key fetch (#2138).
 - `registry-platform-dispatch` (`Dispatcher`) gives up the connection a failed
@@ -262,10 +269,10 @@
   read the outcome back, so as many failed commits at once as a pool has
   connections no longer block each other and record a readable outcome as
   `unknown` or unfinished. After an uncertain failure the session is closed.
+- BREAKING: Implement `LentClient` for custom `DispatchStore` or `DeliverySeams` clients.
   `DispatchConnection` and its `registry-platform-hooks` alias
-  `DeliveryConnection` are now `Box<dyn LentClient>`. If you implement
-  `DispatchStore` or `DeliverySeams` with your own client type instead of
-  `PooledClient`, implement `LentClient` for that type too.
+  `DeliveryConnection` are now `Box<dyn LentClient>`. Implement `close` to end
+  the session. `PooledClient` and `Box<tokio_postgres::Client>` already do this.
 
 ## 0.60.0
 

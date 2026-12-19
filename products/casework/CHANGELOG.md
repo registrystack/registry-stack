@@ -11,14 +11,15 @@
   precedence. Migration and activation connections keep socket bounds only, a
   pool of `2`, and set a 5-second transaction `lock_timeout` before applying
   schema migrations.
-- Additive schema migration `0204_performance_indexes.sql` adds indexes for
+- BREAKING: Apply schema version 204 even with an unchanged package.
+  Migration `0204_performance_indexes.sql` adds indexes for
   review accountability, submission reservations, completion outbox, review
   asks, cursors, clock occurrences, and active/erased requests (with a 5-second
   transaction `lock_timeout`). The 5-second `lock_timeout` bounds the wait for
   each lock, not the upgrade. Writes to these tables wait while the indexes
-  build, so apply in a quiet window. On upgrade, run `caseworkctl apply` even
-  if the package digest is unchanged and confirm schema version `204` with
-  `caseworkctl status` before restarting.
+  build, so apply in a quiet window. On upgrade, run
+  `caseworkctl apply --runtime-config FILE`. Confirm schema version `204` with
+  `caseworkctl status --runtime-config FILE` before restarting.
 - Casework write transactions no longer run a full-table scan of
   `casework_review_history` before commit, and `create_review` scopes its
   history lookup and subject match to existing indexes.
@@ -26,7 +27,7 @@
   immediately on error or refusal) while keeping caller-scoped human display
   reads uncached.
 - `caseworkctl status` refuses with `casework.activation.ledger-unreadable` when the runtime role cannot read the activation ledger, as `plan` does, instead of reporting an activated database as empty. Run `caseworkctl apply --runtime-config FILE` with the migration credential to restore the runtime role's grants (#1728).
-- A task the current source refuses or hides for a reviewer is now recorded with `failed_check=source-authority` on the `request refused` log line and the `casework_request_refusals_total` counter, instead of `visibility`, which stays for tasks Casework itself hides. The caller still receives the same `request.not-found` answer (#3135).
+- BREAKING: Update alerts to recognise `source-authority` alongside `visibility`. A task the current source refuses or hides for a reviewer is now recorded with `failed_check=source-authority` on the `request refused` log line and the `casework_request_refusals_total` counter, instead of `visibility`, which stays for tasks Casework itself hides. The caller still receives the same `request.not-found` answer (#3135).
 - A Casework commit whose acknowledgment was lost is now answered committed only when its transaction reads back committed and a domain event row it wrote is present, since a server promoted after a failover can report another transaction under the same identifier. An operation that writes no domain event is answered unfinished after a lost acknowledgment even when it took effect: an idempotent replay, a holiday or clock change, an accountability read record, a retention erasure, and a package activation (#1604).
 - When the issuer network policy refuses an issuer or a `jwksSource.uri`, the startup refusal now names the endpoint and the fix instead of only saying the OIDC issuer could not be initialized. A `jwksSource.uri` on a cloud metadata or link-local address now refuses startup instead of the first key fetch (#2138).
 - `caseworkctl doctor` lists each development-only setting in the runtime configuration as a warning, such as `platform.posture.insecure-issuer-http` for `allowInsecureHttp`, as `bregctl doctor` does (#2138).

@@ -28,13 +28,13 @@
   table gains less. Row-level security still decides which rows a caller
   reads. An already activated package gets the index when a successor package
   is activated, which `bregctl plan` lists as an `index-added` change with
-  lock-or-rewrite risk. The upgrade builds one index for every bounded Record
-  type that lists, without the author asking, and the activation holds the
-  registry's exclusive lock while it builds, so no record read or write on any
-  Record type is served until it commits. On a large Record type, time the
-  build on a restored copy first and set
+  lock-or-rewrite risk. A Record type can need several indexes or none.
+  Listing profiles share an index for each distinct ordered set of boundary
+  fields. The compiler skips an identical authored index and boundaries
+  served by the primary key. Activation holds the registry's exclusive lock
+  while building the indexes. Time the builds on a restored copy and set
   `operationalTimeouts.migrationStatementMilliseconds` (60 seconds by default)
-  above it, because an activation that times out stays in maintenance until
+  above the longest statement. A timed-out activation stays in maintenance until
   the apply is retried. Fixes #3423.
 - Added: a dataset entry of `GET /v1/registry` carries `codeLabels` for each
   vocabulary dimension, so a reader who holds only `read-releases` can read the
@@ -59,7 +59,7 @@
   that the bound protects both stored document size and small cells, and lists
   the remedies available today. Refs #3359.
 
-- BREAKING (`registry-breg-client`): `BRegStatisticalDatasetDescriptor` renames
+- BREAKING: In `registry-breg-client`, `BRegStatisticalDatasetDescriptor` renames
   `unit` to `unit_type`, adds `disclosure`, drops `_T` validation, and adds the
   `list-release-definitions` operation. `BRegStatisticsRead` adds `table`,
   `total_table` (`STATISTICS_TOTAL_TABLE = "_total"`), and `definition_digest`,
@@ -78,20 +78,21 @@
   `code-outside-period-list`, each with its next step, instead of the generic
   release refusal. Refs #3372, #3374.
 
-- BREAKING (`registry-breg-client-node`): `statisticalDatasetDescriptors`
+- BREAKING: In `registry-breg-client-node`, `statisticalDatasetDescriptors`
   exposes `unitType`, `disclosure`, and `list-release-definitions`,
   `StatisticsRead` adds `table` and `definitionDigest`, `STATISTICS_TOTAL_TABLE`
   names `_total`, `statisticsReleases` accepts optional `definitionDigest`,
   `statisticsReleaseDefinitions` lists stored release definitions, and shorthand
   reads refuse `csv`. Refs #3372, #3373, #3374.
-- BREAKING (`registry-breg-client-py`): `statistical_dataset_descriptors`
+- BREAKING: In `registry-breg-client-py`, `statistical_dataset_descriptors`
   exposes `unitType`, `disclosure`, and `list-release-definitions`,
   `StatisticsRead` adds `table` and `definitionDigest`, `STATISTICS_TOTAL_TABLE`
   names `_total`, `statistics_releases` accepts optional `definition_digest`,
   `statistics_release_definitions` lists stored release definitions, and
   shorthand reads refuse `"csv"`. Refs #3372, #3373, #3374.
 
-- Added: readers with `read-releases` can list up to 100 dataset definitions
+- BREAKING: Review earlier statistical releases before reopening reads.
+  Readers with `read-releases` can list up to 100 dataset definitions
   that have stored releases through
   `GET /v1/statistics/{dataset}/releases:definitions` and pass optional
   `definitionDigest` on the release list, latest release, release version,
@@ -102,9 +103,10 @@
   definition loads stored documents up to 8 MiB and refuses a longer range. A
   release stored under a minimum count below 3 is listed and can be withdrawn,
   and is not served. An earlier release hid the releases of a replaced
-  definition and those before a moved `firstPeriod`, and every current reader
-  can now read them. After upgrading, list `releases:definitions` and withdraw
-  each release that must not be served. Refs #3373.
+  definition and those before a moved `firstPeriod`. Current readers can now
+  read those that meet the minimum and remain published. Before reopening reads,
+  list `GET /v1/statistics/<dataset>/releases:definitions` and withdraw each
+  release that must stay hidden. Refs #3373.
 
 - BREAKING: every statistics document now carries `format`
   (`id.registrystack.org/formats/breg/statistics/v2`), groups cells into
@@ -152,11 +154,11 @@
   declare `disclosure.contributor`. Write `type: each-record` when each Record
   is a different person or organisation, or `type: field` with the reference
   field to that person or organisation, and `minimumCount` then counts the
-  distinct contributors of a cell instead of its Records. A count or distinct
-  count withheld in one cell is then also withheld in every total that contains
-  it, which a dry run names `contains-suppressed-count`. A package sealed by
-  an earlier release still loads as the predecessor of an upgrade, and its
-  datasets read as `each-record`, which is what they computed.
+  distinct contributors of a cell instead of its Records. Only with
+  `type: field` does withholding a count or distinct count also withhold
+  every total that contains it (`contains-suppressed-count` in a dry run).
+  A package sealed by an earlier release still loads as the predecessor
+  of an upgrade. Its datasets read as `each-record`, which is what they computed.
 
 - Fixed: a withdrawal reaches every stored statistical release. It answered
   `404` once the dataset's definition had changed, so the release content
@@ -165,14 +167,15 @@
   `before-first-period`, a release of a definition with another granularity,
   and a release stored under a minimum count of 2. The same withdrawal request
   sent again answers with its stored outcome.
-- Changed: Submit checks a draft's stored input again under the active
+- BREAKING: Submit checks a draft's stored input again under the active
   Action: input patterns and polygon topology, and the Records its reference
   inputs name, which it recomputes and saves first. An activation could
   change an input's pattern or Record type under a draft, and Submit froze
   what Start would refuse. A Record that is absent or outside the caller's
   Submit grant answers the new problem code
   `409 proposal.start-authority-refused`, which does not say which. Clients
-  that match problem codes exhaustively add it.
+  that match problem codes exhaustively add it. Correct the draft's inputs
+  and references before submitting again, or cancel it.
 - Changed: an Action input's `pattern` is part of the Action's revision, so
   an Action that declares one gets another revision from this release. Open
   submitted Proposals carry across that, and drafts follow the new revision.
@@ -189,31 +192,29 @@
   `revise`, even where the same Proposal refuses Revise. On a rejected
   Proposal the message link has recovery `receipt-only`, like every other
   link, instead of `revise`. Both were wrong in v0.60.0 too.
-- Fixed: `bregctl apply` reads the target Records of open Proposals before it
-  changes anything. A Proposal whose target was edited after Submit now gives
-  `apply.proposals.event-destination-required` or
-  `apply.proposals.recovery-required` up front, where activation failed after
-  the migrations ran or blocked it without a recovery grant, and
-  `openProposals` counts it as `target-changed`. `bregctl plan` does not read
-  target Records and still counts it as carried. A role change, which
-  activates the same package again, now blocks no open Proposal: a carried one
-  whose target was edited stays open, and its Apply is refused as
-  `application-rebase`.
-- Fixed: `bregctl plan` and `bregctl apply` refuse with
+- BREAKING: `bregctl apply` reads live targets before changing anything.
+  An edited Patch target can turn a submission that `bregctl plan` counts
+  as carried into a `target-changed` block. If recovery grants or event
+  destinations are missing, `apply` can refuse even after a successful plan.
+  Restore the grants or bind the destinations and retry. Reactivating the
+  same package for a role change blocks no open Proposal. A carried one
+  whose target was edited stays open. Its Apply returns `application-rebase`.
+- BREAKING: `bregctl plan` and `bregctl apply` refuse with
   `apply.proposals.recovery-required`, before maintenance, a package that
   changes the Action of an open submitted Proposal, leaves that Action without
   a recovery grant, and has a reviewed data step rewrite the Record type the
   Proposal patches. Such a package activated and, once the migration moved
   the target, left the Proposal blocked as `target-changed` with no profile
-  able to Rebase or cancel it.
+  able to Rebase or cancel it. Restore the recovery grants and bind the
+  destinations for `blocked` events before running `bregctl plan` again.
 - Fixed: the `apply.proposals.recovery-required` message says what the check
   accepts, a profile with Get and a profile with Cancel plus Get or List, and
   that it also covers Proposals blocked before this activation.
 - Added: `bregctl plan` and `bregctl apply` report `openProposals`, for each
-  changed Proposal Action how many open submitted Proposals the activation
-  carries and how many it blocks, the blocked ones split by detail code. The
-  counts use the rule activation applies, before the reviewed migrations
-  run. A warning, `apply.proposals.evidence-revision-changed`, names an
+  changed Proposal Action how many open submitted Proposals would carry
+  or block, with blocks split by detail code. Only `apply` checks live
+  targets. Both count before the reviewed migrations run.
+  A warning, `apply.proposals.evidence-revision-changed`, names an
   Action whose carried submissions froze another Evidence configuration
   revision than the package names; it refuses nothing. The report also
   counts the carried submissions whose review request may have been sent
@@ -221,11 +222,9 @@
   a profile's Get or Cancel grant drops, for one party or altogether, while
   open Proposals store it.
 - Changed: `breg.unattended.frozen-proposals-affected` follows those counts.
-  `bregctl plan` raises it, at path `openProposals`, only when apply would
-  block at least one open submitted Proposal. It no longer stands for a
-  change that could block one, so a package that changes a Record type a
-  Proposal Action writes can apply unattended when none is open. A Proposal
-  submitted between plan and apply is not counted.
+  `bregctl plan` raises it at `openProposals` only when the plan counts
+  at least one blocked submission. It can miss a moved target or a Proposal
+  submitted between plan and apply.
 - Changed: Submit records the revision of the Action's review context
   schema, and reviewers never read a submission through another one. When a
   package publishes another revision, activation blocks a submission whose
@@ -276,11 +275,12 @@
   the field. A retain-plaintext-history flip refuses while such a snapshot
   is open, the backfill preflight counts it, and the erase-and-rebaseline
   lifecycle erases it.
-- Changed: a reviewed migration whose successor changes only an Action's
-  review policy states `openWork: continue` for that Action to keep its open
-  submitted Proposals and their approved Review; without the statement they
-  block for Rebase and fresh Review. Activation no longer carries them by
-  reading retained Reviews from the Review authority.
+- BREAKING: Changing a review requirement needs an `openWork` decision even
+  on an empty registry. Choose `continue` to keep eligible submissions or
+  `resubmit` to require a fresh submission. Omission or the draft placeholder
+  stops `bregctl test` and `bregctl package`. For an already sealed successor
+  missing a required decision, activation blocks affected submissions
+  as `statement-missing`.
   Apply, Retry and the automatic worker admit a submission frozen under
   another Action revision only while it is not blocked and the active
   activation's ledger row binds its exact frozen effects; the target Record
@@ -294,7 +294,8 @@
   ProposalActivationCompatibilityInventory}`,
   `ApplyVerifiedPackageRequest::with_proposal_activation_compatibility` and
   `ReconcileRequest::proposal_activation_compatibility_inventory`
-  are removed.
+  are removed. Remove the inventory setup and arguments. Run `bregctl plan`
+  and `bregctl apply` and inspect `openProposals`.
 - Changed: activation carries open submitted Proposals across a changed
   Proposal Action when the change is to its Plan, inputs, messages or
   display, and across a change to its commit guards, commit evidence rules,
@@ -320,14 +321,14 @@
   Rust, Node.js, Python and TypeScript clients do.
 - BREAKING: a Proposal document, and its review document, state the
   Action revision the Proposal answers to under the active package. A
-  submission an activation carried across an unchanged Action shows the
-  current revision as `actionRevision` and the revision it was submitted
-  under in the new optional member `submittedActionRevision`, also in the
-  answer to its Apply or Cancel; after a later activation an ended
-  Proposal shows its stored revision again. Revise, Apply and Cancel of a
-  carried submission now pass the Rust client's receipt check, and the
-  client recovers a command prepared before the activation. Released
-  clients reject the new member: upgrade the client with the runtime.
+  carried submission shows the current `actionRevision`. If the submitted
+  revision differs, `submittedActionRevision` gives that revision, even
+  when the Action changed. Apply and Cancel answers include it too.
+  After a later activation an ended Proposal shows its stored revision again.
+  Revise, Apply and Cancel of a carried submission now pass the Rust
+  client's receipt check. The client can recover a command prepared before
+  activation. Earlier clients reject the new member. Upgrade the client
+  with the runtime.
   `bregctl proposal-retention list` adds `carriedActionRevision` for such
   a submission.
 - BREAKING: `bregctl test` and `bregctl package` refuse a successor that
@@ -381,8 +382,8 @@
   candidate with the active package's archived model, and an Action this
   release finds unchanged keeps its submitted Proposals in review and
   applicable on their original approval. Drafts take the current revision.
-- Changed: `plan` and `apply` ask for a recovery grant only when the
-  activation would block open Proposals. They then refuse with
+- BREAKING: `plan` and `apply` check recovery grants for both existing
+  blocks and those the successor could cause. They refuse with
   `apply.proposals.recovery-required` unless one access profile holds Get
   and one holds Cancel with Get or List on the Action (they may be the same
   profile), and name each Action, its open count and the fix. `bregctl
@@ -439,12 +440,14 @@
   filter on `transitions` see no change. Hooks without a filter receive it,
   and receivers that validate `data` against a copy of the lifecycle schema
   must refresh that copy.
-- Changed: `plan` and `apply` also refuse with
+- BREAKING: `plan` and `apply` also refuse with
   `apply.proposals.recovery-required` when the Get and Cancel grants do not
   name the Record type of every input target a blocked Proposal stores, and
   when the successor removes a Record type a draft references. The refusal
-  names the Action, Record type, profiles and count. `openWork: resubmit`
-  waives the first for the submissions it blocks, never the second.
+  names the Action, Record type, profiles and count. Cover all stored input
+  types in each recovery grant. A `resubmit` decision waives that coverage
+  for the revisions it covers. Finish or cancel drafts before removing a
+  type they reference. Run `bregctl plan` again.
 - Fixed: Cancel no longer answers `503` for a Proposal whose stored input
   target names a Record type no Action writes any more. Cancel checks the
   caller's current boundaries on each target without locking its row.
@@ -455,19 +458,22 @@
   activation blocks a submission whose review request was never sent
   (`review-pin-changed`) and carries one that was accepted or may have been
   sent, without sending or cancelling it.
-- Changed: `bregctl review-recovery resubmit` reports and stores the state
+- BREAKING: `bregctl review-recovery resubmit` reports and stores the state
   `uncertain` instead of `pending`, because the authority may already hold
-  the request.
-- Changed: `plan` and `apply` refuse with
+  the request. Accept `uncertain` and follow the existing Review request.
+- BREAKING: `plan` and `apply` refuse with
   `apply.proposals.event-destination-required` when activation would block
   a Proposal whose Action has a `url` hook receiving `blocked` and the
-  runtime configuration binds no destination for it.
+  runtime configuration binds no destination for it. Bind the destination
+  and run `bregctl plan` again.
 - Added: a statistical dataset can declare `hooks` that notify a url
   destination when one of its releases is published or withdrawn. The event
   is captured in the release transaction, so a refused, rolled-back or
   replayed request captures none, and it carries identifiers only: dataset,
   period, version, status, transition and definition digest, never cells,
-  the content digest, the withdrawal reason or the requester. Its envelope
+  the content digest, the withdrawal reason or the requester. The release
+  subject requires `releaseReference` (`<datasetId>/<periodCode>`) and
+  `releaseVersion`. Update closed decoders for this subject. Its envelope
   `id` is fixed per hook, release, version and transition, so receivers
   deduplicate retries and replays on it. A release hook is an observer: an
   answer carrying a proposal is dead-lettered. A receiver that verifies the
@@ -514,8 +520,9 @@
   names the actor by its keyed `authorization.actorPseudonym` with outcome
   `denied`. Attempt records still carry no `authorization`. Fixes #1537.
 - Added: statistics document reads take `measure=` and `dimension.<field>=`
-  and answer only the matching cells, echoed as `selection`. Values and
-  statuses are those of the full read, so a suppressed cell stays suppressed.
+  and answer only the matching cells, echoed as `selection`. Supply `table`
+  for dimension filters and for CSV. Values and statuses are those of the
+  full read, so a suppressed cell stays suppressed.
   `POST /v1/statistics:batch-read` runs 1 to 10 reads, each admitted,
   bounded, audited, and answered as its own GET, and refuses a batch whose
   reads together predict more than 10,000 cells before any read runs. The
@@ -528,9 +535,11 @@
   every live Record of one type from one snapshot, under one export-enabled
   service profile, and writes each Record's `--field` key fields, its
   `--status-field` field, and its revision, keyed by compiled field id as a
-  Record hook carries them. It refuses encrypted fields, a key field that is
-  not required, a profile that could leave a Record out, and a local package that differs from the one BReg
-  serves, and a refused or interrupted run leaves no file. Refs #3380.
+  Record hook carries them. It refuses encrypted fields, optional key fields,
+  a profile that could leave a Record out, and a local package that differs
+  from the one BReg serves. Choose a fresh output path. An existing file is
+  preserved and a failed directory sync can leave an unusable file. Use the
+  extract only after a successful run. Refs #3380.
 - Fixed: a Record mutation, Batch, or immediate Action whose caller is canceled
   after its COMMIT was sent, as when a deadline passes during a deferred
   trigger, no longer answers its audit attempt `unfinished` when the change
