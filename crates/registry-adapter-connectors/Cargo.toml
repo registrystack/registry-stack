@@ -38,6 +38,7 @@ native-test-support = [
     "breg",
     "dep:chrono",
     "dep:registry-platform-crypto",
+    "dep:registry-platform-httputil",
     "dep:registry-platform-testing",
     "dep:reqwest",
     "dep:serde_norway",
@@ -74,6 +75,7 @@ async-trait.workspace = true
 axum.workspace = true
 chrono.workspace = true
 registry-platform-crypto.workspace = true
+registry-platform-httputil.workspace = true
 registry-platform-testing = { workspace = true, features = ["test-authorization-server"] }
 reqwest.workspace = true
 serde_norway.workspace = true
