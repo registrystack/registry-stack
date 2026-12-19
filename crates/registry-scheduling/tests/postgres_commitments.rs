@@ -79,6 +79,8 @@ mod atomic_allocations;
 mod attendance;
 #[path = "postgres_commitments/booking_party.rs"]
 mod booking_party;
+#[path = "postgres_commitments/commit_fate.rs"]
+mod commit_fate;
 #[path = "postgres_commitments/multi_window.rs"]
 mod multi_window;
 #[path = "postgres_commitments/operational_reads.rs"]
@@ -394,6 +396,7 @@ async fn fixture_publishing_with_hook_url(
     hook_url: &str,
 ) -> Fixture {
     fixture_publishing_with_hook_and_status(
+        &database_url(),
         policy,
         pool_ids,
         hook_url,
@@ -404,7 +407,13 @@ async fn fixture_publishing_with_hook_url(
     .await
 }
 
+fn database_url() -> String {
+    std::env::var("SCHEDULING_TEST_DATABASE_URL")
+        .expect("SCHEDULING_TEST_DATABASE_URL names a disposable PostgreSQL test server")
+}
+
 async fn fixture_publishing_with_hook_and_status(
+    base: &str,
     policy: SchedulingPolicy,
     pool_ids: &[String],
     hook_url: &str,
@@ -412,8 +421,6 @@ async fn fixture_publishing_with_hook_and_status(
     posture: registry_platform_config::Posture,
     hook_maximum_attempts: u8,
 ) -> Fixture {
-    let base = std::env::var("SCHEDULING_TEST_DATABASE_URL")
-        .expect("SCHEDULING_TEST_DATABASE_URL names a disposable PostgreSQL test server");
     let schema = format!("scheduling_{}", Uuid::new_v4().simple());
     let separator = if base.contains('?') { '&' } else { '?' };
     let scoped = format!("{base}{separator}options=-csearch_path%3D{schema}");
@@ -422,7 +429,7 @@ async fn fixture_publishing_with_hook_and_status(
     // resolves into it: table creation follows search_path, and the scoped
     // URL every store connection carries points at this schema, so it must
     // exist before the migrations run.
-    let (mut admin, connection) = tokio_postgres::connect(&base, tokio_postgres::NoTls)
+    let (mut admin, connection) = tokio_postgres::connect(base, tokio_postgres::NoTls)
         .await
         .expect("connect the scheduling test database");
     tokio::spawn(async move { connection.await.expect("the scheduling admin connection") });
@@ -663,6 +670,7 @@ async fn activated_task_status(
 
 async fn fixture_with_task_status(status: Arc<TaskGrantStatusRegistry>) -> Fixture {
     fixture_publishing_with_hook_and_status(
+        &database_url(),
         read_policy(POLICY).expect("the scheduling test policy"),
         &["north-counter".into(), "two-counter".into()],
         "http://127.0.0.1:9/scheduling-hooks",
@@ -2083,6 +2091,7 @@ async fn hook_fixture_postures(
 ) -> Fixture {
     let policy = read_policy(&observer_policy()).expect("the scheduling hook policy");
     let fx = fixture_publishing_with_hook_and_status(
+        &database_url(),
         policy,
         &["north-counter".to_owned(), "two-counter".to_owned()],
         hook_url,
