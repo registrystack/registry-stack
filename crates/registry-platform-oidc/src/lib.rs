@@ -295,6 +295,10 @@ fn refusal(endpoint: OidcEndpoint, error: FetchUrlError) -> OidcError {
         (FetchUrlError::PrivateRangeDenied { .. }, _) => {
             "link-local and unspecified addresses are never fetched"
         }
+        (FetchUrlError::LocalhostDenied { .. }, _) => {
+            "a host name that resolves to loopback is refused; write localhost or the loopback \
+             address"
+        }
         (FetchUrlError::SchemeDenied { .. }, OidcEndpoint::DiscoveredCrossOriginJwks) => {
             "a key endpoint discovered on another origin must use https; \
              allowInsecureHttp covers only the issuer's origin, so serve keys from \
@@ -2281,6 +2285,24 @@ mod tests {
              addresses are never fetched"
         );
         assert!(!text.contains("169.254.169.254"));
+        // A name that resolves to loopback is refused by policy, not left as
+        // a fetch failure.
+        for endpoint in [OidcEndpoint::Issuer, OidcEndpoint::DeclaredJwks] {
+            let loopback = refusal(
+                endpoint,
+                FetchUrlError::LocalhostDenied {
+                    ip: std::net::IpAddr::from([127, 0, 0, 1]),
+                },
+            );
+            let text = loopback
+                .policy_refusal()
+                .expect("a loopback name refusal names its remedy");
+            assert!(
+                text.ends_with("a host name that resolves to loopback is refused; write localhost or the loopback address"),
+                "{text}"
+            );
+            assert!(!text.contains("127.0.0.1"));
+        }
         assert_eq!(
             OidcError::InsecureHttpRequiresOptIn
                 .policy_refusal()
