@@ -105,6 +105,22 @@ fn fixture_journeys() -> PackageSourceFile {
 /// reviewed migration's `openWork`; [`prepare`] moves it into the descriptor.
 const OPEN_WORK: &str = "x-fixture-open-work";
 
+/// The fixture member a test adds to a successor source to give the reviewed
+/// migration one bounded SQL update of one field whose API name the successor
+/// changes: `{"recordType": ..., "field": ..., "sql": ...}`. [`prepare`] moves
+/// it into a reviewed migration of its own.
+const MIGRATION_SQL: &str = "x-fixture-migration-sql";
+
+/// `source` whose reviewed migration runs `sql`, which updates `field` of
+/// `record_type` in at most one row; the successor must change that field's
+/// API name.
+pub fn migrating(source: &Value, record_type: &str, field: &str, sql: &str) -> Value {
+    let mut source = source.clone();
+    source[MIGRATION_SQL] =
+        serde_json::json!({"recordType": record_type, "field": field, "sql": sql});
+    source
+}
+
 /// `source` with the reviewed migration stating `mode` (`continue` or
 /// `resubmit`) for the open Proposals on `action`.
 pub fn stating(source: &Value, action: &str, mode: &str) -> Value {
@@ -131,6 +147,9 @@ fn prepare(
         .and_then(|members| members.remove(OPEN_WORK))
         .map(|statements| serde_json::from_value(statements).expect("open work statements"))
         .unwrap_or_default();
+    let migration_sql = source
+        .as_object_mut()
+        .and_then(|members| members.remove(MIGRATION_SQL));
     let source = &source;
     let (source_bytes, assets, compiled) = production_source(source);
     let changes = registry_breg::package::compiled_registry_change_set_from_baseline(
@@ -138,7 +157,7 @@ fn prepare(
         &compiled,
         &current.package_digest,
     );
-    let migration_plan = if changes.migration_plan.is_some() {
+    let migration_plan = if changes.migration_plan.is_some() && migration_sql.is_none() {
         assert!(
             open_work.is_empty(),
             "this fixture states openWork only in a reviewed migration"
@@ -147,72 +166,58 @@ fn prepare(
             prior_baseline: Box::new(prior.clone()),
         }
     } else {
-        use registry_breg::migration_plan::{
-            MigrationRehearsalReceipt, ReviewedChangeCover, ReviewedMigrationDescriptor,
-            ReviewedMigrationFile, ReviewedMigrationRecovery, ReviewedMigrationSource,
-        };
+        use registry_breg::migration_plan::ReviewedChangeCover;
         assert!(
-            changes.changes.iter().all(|change| change.class
+            changes.changes.iter().all(|change| {
+                change.class
                 == registry_breg::package::CompiledRegistryChangeClass::CompatibleAdditive
                 || change.target.kind
-                    == registry_breg::package::CompiledRegistryChangeTargetKind::Action),
-            "this native fixture reviews only Action metadata: {:?}",
+                    == registry_breg::package::CompiledRegistryChangeTargetKind::Action
+                || (migration_sql.is_some()
+                    && change.code
+                        == registry_breg::package::CompiledRegistryChangeCode::FieldApiNameChanged)
+            }),
+            "this native fixture reviews only Action metadata and the field its update rewrites: {:?}",
             changes.changes
         );
-        let base = "modules/core/migrations/action-contract";
-        let descriptor = ReviewedMigrationDescriptor {
-            id: "action-contract".into(),
-            change_class:
-                registry_breg::package::CompiledRegistryChangeClass::AccessOrDisclosureChange,
-            covers: changes
-                .changes
-                .iter()
-                .filter(|change| {
-                    change.class
-                        != registry_breg::package::CompiledRegistryChangeClass::CompatibleAdditive
-                })
-                .map(ReviewedChangeCover::from)
-                .collect(),
-            open_work,
-            recovery: ReviewedMigrationRecovery::ExactTargetResume,
-            lock_timeout_ms: 2000,
-            statement_timeout_ms: 10000,
-            steps: vec![],
-            pre_assertions: vec![],
-            post_assertions: vec![],
-            rehearsal_receipt_path: format!("{base}/rehearsal.json"),
-            backup_binding_path: None,
-            history: None,
-        };
-        let bytes = canonical(&descriptor);
-        let receipt = MigrationRehearsalReceipt {
-            prior_package_digest: current.package_digest.clone(),
-            prior_schema_fingerprint: current.schema_fingerprint.clone(),
-            plan_sha256: registry_breg::migration_plan::rehearsed_plan_digest(
-                serde_json::to_value(&descriptor).unwrap(),
-            )
-            .unwrap(),
-            sql_sha256: vec![],
-            assertion_sha256: vec![],
-            fixture_inventory: vec![],
-            postgres_major: 17,
-            row_assertions: vec![],
-            final_schema_fingerprint: fingerprint.into(),
-        };
+        let (field_covers, action_covers): (Vec<_>, Vec<_>) = changes
+            .changes
+            .iter()
+            .filter(|change| {
+                change.class
+                    != registry_breg::package::CompiledRegistryChangeClass::CompatibleAdditive
+            })
+            .map(ReviewedChangeCover::from)
+            .partition(|cover| {
+                cover.target.kind == registry_breg::package::CompiledRegistryChangeTargetKind::Field
+            });
+        let mut migrations = vec![];
+        if !action_covers.is_empty() {
+            migrations.push(reviewed_migration(
+                "action-contract",
+                action_covers,
+                open_work,
+                None,
+                &compiled,
+                current,
+                fingerprint,
+            ));
+        }
+        if let Some(step) = &migration_sql {
+            migrations.push(reviewed_migration(
+                "records",
+                field_covers,
+                vec![],
+                Some(step),
+                &compiled,
+                current,
+                fingerprint,
+            ));
+        }
         PackageMigrationPlanInput::ReviewedSuccessorFromBaseline {
             prior_baseline: Box::new(prior.clone()),
             prior_schema_fingerprint: current.schema_fingerprint.clone(),
-            migrations: vec![ReviewedMigrationSource {
-                module_id: "core".into(),
-                descriptor: ReviewedMigrationFile {
-                    path: format!("{base}/descriptor.json"),
-                    bytes,
-                },
-                files: vec![ReviewedMigrationFile {
-                    path: descriptor.rehearsal_receipt_path,
-                    bytes: canonical(&receipt),
-                }],
-            }],
+            migrations,
         }
     };
     prepare_package_with_project_assets(
@@ -231,6 +236,116 @@ fn prepare(
         assets,
     )
     .expect("canonical successor package prepares")
+}
+
+/// One reviewed migration of the native fixture covering `covers`, with the
+/// bounded field update `step` (`{"recordType", "field", "sql"}`) when given.
+fn reviewed_migration(
+    id: &str,
+    covers: Vec<registry_breg::migration_plan::ReviewedChangeCover>,
+    open_work: Vec<registry_breg::migration_plan::OpenWorkStatement>,
+    step: Option<&Value>,
+    compiled: &registry_breg::CompiledRegistry,
+    current: &ExpectedRegistryIdentity,
+    fingerprint: &str,
+) -> registry_breg::migration_plan::ReviewedMigrationSource {
+    use registry_breg::migration_plan::{
+        AffectedRowBounds, ArtifactDigestBinding, MigrationRehearsalReceipt, RehearsalFixture,
+        RehearsalRowAssertion, ReviewedMigrationDescriptor, ReviewedMigrationFile,
+        ReviewedMigrationObject, ReviewedMigrationObjectKind, ReviewedMigrationRecovery,
+        ReviewedMigrationSource, ReviewedMigrationStepDescriptor,
+    };
+    let base = format!("modules/core/migrations/{id}");
+    let mut steps = vec![];
+    let mut sql_sha256 = vec![];
+    let mut fixture_inventory = vec![];
+    let mut row_assertions = vec![];
+    let mut files = vec![];
+    if let Some(step) = step {
+        let record_type = step["recordType"].as_str().unwrap();
+        let field = step["field"].as_str().unwrap();
+        let sql = step["sql"].as_str().unwrap();
+        let entity = &compiled.entities()[record_type];
+        let path = format!("{base}/steps/{id}.sql");
+        steps.push(ReviewedMigrationStepDescriptor::TransactionalSql {
+            id: id.into(),
+            sql_path: path.clone(),
+            objects: vec![ReviewedMigrationObject {
+                schema: "registry_data".into(),
+                table: entity.physical_table.clone(),
+                entity_id: record_type.into(),
+                kind: ReviewedMigrationObjectKind::Field,
+                member_id: Some(field.into()),
+                physical_name: entity.fields[field].physical_name.clone(),
+            }],
+            affected_rows: Some(AffectedRowBounds { min: 0, max: 1 }),
+        });
+        sql_sha256.push(ArtifactDigestBinding {
+            path: path.clone(),
+            sha256: digest(sql.as_bytes()),
+        });
+        files.push(ReviewedMigrationFile {
+            path,
+            bytes: sql.as_bytes().to_vec(),
+        });
+        row_assertions.push(RehearsalRowAssertion {
+            step_id: id.into(),
+            affected_rows: 1,
+        });
+        let fixture = format!("{{\"canary\":\"{id}\"}}\n").into_bytes();
+        let fixture_path = format!("{base}/fixtures/{id}.jsonl");
+        fixture_inventory.push(RehearsalFixture {
+            id: id.into(),
+            path: fixture_path.clone(),
+            sha256: digest(&fixture),
+            row_count: 1,
+        });
+        files.push(ReviewedMigrationFile {
+            path: fixture_path,
+            bytes: fixture,
+        });
+    }
+    let descriptor = ReviewedMigrationDescriptor {
+        id: id.into(),
+        change_class: registry_breg::package::CompiledRegistryChangeClass::AccessOrDisclosureChange,
+        covers,
+        open_work,
+        recovery: ReviewedMigrationRecovery::ExactTargetResume,
+        lock_timeout_ms: 2000,
+        statement_timeout_ms: 10000,
+        steps,
+        pre_assertions: vec![],
+        post_assertions: vec![],
+        rehearsal_receipt_path: format!("{base}/rehearsal.json"),
+        backup_binding_path: None,
+        history: None,
+    };
+    let receipt = MigrationRehearsalReceipt {
+        prior_package_digest: current.package_digest.clone(),
+        prior_schema_fingerprint: current.schema_fingerprint.clone(),
+        plan_sha256: registry_breg::migration_plan::rehearsed_plan_digest(
+            serde_json::to_value(&descriptor).unwrap(),
+        )
+        .unwrap(),
+        sql_sha256,
+        assertion_sha256: vec![],
+        fixture_inventory,
+        postgres_major: 17,
+        row_assertions,
+        final_schema_fingerprint: fingerprint.into(),
+    };
+    files.push(ReviewedMigrationFile {
+        path: descriptor.rehearsal_receipt_path.clone(),
+        bytes: canonical(&receipt),
+    });
+    ReviewedMigrationSource {
+        module_id: "core".into(),
+        descriptor: ReviewedMigrationFile {
+            path: format!("{base}/descriptor.json"),
+            bytes: canonical(&descriptor),
+        },
+        files,
+    }
 }
 
 /// A package published to a directory that lives as long as this value, so

@@ -2686,3 +2686,229 @@ async fn a_role_change_is_admitted_beside_a_proposal_the_application_blocked() {
     );
     fixture.finish().await;
 }
+
+/// `candidate` whose reviewed migration rewrites `field` of every
+/// `record_type` row, covering the change of that field's API name to
+/// `api_name`: a value rewrite the contract admits without a shape change.
+fn rewriting(
+    fixture: &client_http::ClientFixture,
+    candidate: &Value,
+    record_type: &str,
+    field: &str,
+    api_name: &str,
+) -> Value {
+    let entity = &fixture.registry.entities()[record_type];
+    let column = &entity.fields[field].physical_name;
+    let sql = format!(
+        "UPDATE registry_data.\"{}\" SET \"{column}\" = 'migrated' \
+         WHERE \"{column}\" IS DISTINCT FROM 'migrated'",
+        entity.physical_table
+    );
+    let mut candidate = candidate.clone();
+    let member = candidate["recordTypes"][record_type]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|member| member["id"] == field)
+        .unwrap();
+    member["apiName"] = json!(api_name);
+    proposal_activation::migrating(&candidate, record_type, field, &sql)
+}
+
+/// `source` with no profile left to Rebase, revise, retry or cancel a
+/// `correct-name` Proposal.
+fn without_recovery(source: &Value) -> Value {
+    let mut source = source.clone();
+    source["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["operations"] =
+        json!(["get", "list", "edit", "submit", "apply"]);
+    source
+}
+
+async fn record_revision(fixture: &client_http::ClientFixture, record: &str) -> i64 {
+    fixture
+        .database
+        .admin
+        .query_one(
+            &format!(
+                "SELECT record_revision FROM registry_data.\"{}\" WHERE record_id::text=$1",
+                fixture.registry.entities()["target"].physical_table
+            ),
+            &[&record],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// A reviewed migration may rewrite a record a submission patches, and
+/// activation then blocks that submission `target-changed`. The guard runs
+/// before the migrations, so it counts the submission as blocked whenever a
+/// reviewed data step writes its target's Record type: `plan` and `apply`
+/// refuse a candidate that leaves its Action without recovery, before
+/// maintenance and before the migration runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plan_and_apply_refuse_a_reviewed_rewrite_of_a_carried_target_without_recovery() {
+    use registry_breg::migration::MigrationError;
+    use registry_breg::proposal_retention::{ProposalRecoveryGap, UnrecoverableProposals};
+    let source = registry_source(false);
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let (record, carried) = submitted(&fixture.http, "correct-name", "carried").await;
+    let candidate = rewriting(
+        &fixture,
+        &without_recovery(&changed_action(&source, "correct-name")),
+        "target",
+        "note",
+        "remark",
+    );
+    let archive = published.predecessor();
+    let (package, _published) = proposal_activation::publish_successor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        archive.migration_baseline(),
+        &candidate,
+    )
+    .await;
+    let expected =
+        MigrationError::ActiveProposalRecoveryUnavailable(vec![UnrecoverableProposals {
+            action_id: "correct-name".to_owned(),
+            open: 1,
+            gap: ProposalRecoveryGap::NoRecoveryGrant,
+        }]);
+    let before = activation_footprint(&fixture).await;
+    let revision = record_revision(&fixture, &record).await;
+    assert_eq!(
+        registry_breg::migration::plan_verified_package(apply_request(
+            &fixture, &package, &archive
+        ))
+        .await
+        .map(|_| ()),
+        Err(expected.clone())
+    );
+    assert_eq!(
+        registry_breg::migration::apply_verified_package(apply_request(
+            &fixture, &package, &archive
+        ))
+        .await,
+        Err(expected)
+    );
+    assert_eq!(active_identity(&fixture).await, fixture.identity);
+    assert_eq!(activation_footprint(&fixture).await, before);
+    assert_eq!(record_revision(&fixture, &record).await, revision);
+    assert_eq!(block(&fixture, carried.id()).await, (None, None));
+    fixture.finish().await;
+}
+
+/// The same rewrite with a candidate that keeps a recovery grant activates:
+/// the migration moves the target and activation blocks the submission
+/// `target-changed`. `plan` reads no record and runs no migration, so it
+/// still counts that submission as carried.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reviewed_rewrite_of_a_carried_target_blocks_it_when_recovery_remains() {
+    let source = registry_source(false);
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let (record, carried) = submitted(&fixture.http, "correct-name", "carried").await;
+    let candidate = rewriting(
+        &fixture,
+        &changed_action(&source, "correct-name"),
+        "target",
+        "note",
+        "remark",
+    );
+    let archive = published.predecessor();
+    let (package, _published) = proposal_activation::publish_successor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        archive.migration_baseline(),
+        &candidate,
+    )
+    .await;
+    let revision = record_revision(&fixture, &record).await;
+    let plan = registry_breg::migration::plan_verified_package(apply_request(
+        &fixture, &package, &archive,
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        plan.open_proposals
+            .iter()
+            .map(|impact| (impact.action_id.as_str(), impact.carried, impact.blocked))
+            .collect::<Vec<_>>(),
+        [("correct-name", 1, 0)]
+    );
+    registry_breg::migration::apply_verified_package(apply_request(&fixture, &package, &archive))
+        .await
+        .unwrap();
+    assert_eq!(record_revision(&fixture, &record).await, revision + 1);
+    assert_eq!(
+        block(&fixture, carried.id()).await,
+        (
+            Some("package-changed".to_owned()),
+            Some("target-changed".to_owned())
+        )
+    );
+    fixture.finish().await;
+}
+
+/// A reviewed rewrite of a Record type no open submission patches is no
+/// reason to refuse: the candidate leaves the Action without recovery, and
+/// the submission carries.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reviewed_rewrite_of_another_record_type_carries_the_submission() {
+    let mut source = registry_source(false);
+    source["recordTypes"]["office"] = json!({
+        "primaryDataset":"directory",
+        "route":"offices",
+        "mutationMode":"mutable",
+        "fields":[
+            {"id":"label","type":"string","required":true,"maximumLength":64,"classification":"internal"}
+        ]
+    });
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let (record, carried) = submitted(&fixture.http, "correct-name", "carried").await;
+    let candidate = rewriting(
+        &fixture,
+        &without_recovery(&changed_action(&source, "correct-name")),
+        "office",
+        "label",
+        "title",
+    );
+    let archive = published.predecessor();
+    let (package, _published) = proposal_activation::publish_successor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        archive.migration_baseline(),
+        &candidate,
+    )
+    .await;
+    let revision = record_revision(&fixture, &record).await;
+    registry_breg::migration::plan_verified_package(apply_request(&fixture, &package, &archive))
+        .await
+        .unwrap();
+    registry_breg::migration::apply_verified_package(apply_request(&fixture, &package, &archive))
+        .await
+        .unwrap();
+    assert_eq!(record_revision(&fixture, &record).await, revision);
+    assert_eq!(block(&fixture, carried.id()).await, (None, None));
+    fixture.finish().await;
+}

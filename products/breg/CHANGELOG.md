@@ -192,6 +192,13 @@
   activates the same package again, now blocks no open Proposal: a carried one
   whose target was edited stays open, and its Apply is refused as
   `application-rebase`.
+- Fixed: `bregctl plan` and `bregctl apply` refuse with
+  `apply.proposals.recovery-required`, before maintenance, a package that
+  changes the Action of an open submitted Proposal, leaves that Action without
+  a recovery grant, and has a reviewed data step rewrite the Record type the
+  Proposal patches. Such a package activated and, once the migration moved
+  the target, left the Proposal blocked as `target-changed` with no profile
+  able to Rebase or cancel it.
 - Fixed: the `apply.proposals.recovery-required` message says what the check
   accepts, a profile with Get and a profile with Cancel plus Get or List, and
   that it also covers Proposals blocked before this activation.

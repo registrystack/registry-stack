@@ -1052,6 +1052,28 @@ impl ValidatedReviewedMigrationPlan {
             .find_map(|migration| migration.descriptor.open_work_for(action))
     }
 
+    /// The Record types the plan's data steps rewrite: its bounded SQL
+    /// updates and chunked backfills. Each rewritten row takes a new record
+    /// revision.
+    pub(crate) fn rewritten_record_types(&self) -> BTreeSet<String> {
+        self.migrations
+            .iter()
+            .flat_map(|migration| &migration.steps)
+            .flat_map(|step| match &step.descriptor {
+                ReviewedMigrationStepDescriptor::TransactionalSql {
+                    objects,
+                    affected_rows: Some(_),
+                    ..
+                }
+                | ReviewedMigrationStepDescriptor::ChunkedBackfill { objects, .. } => {
+                    objects.as_slice()
+                }
+                _ => &[],
+            })
+            .map(|object| object.entity_id.clone())
+            .collect()
+    }
+
     pub(crate) fn statement_count(&self) -> usize {
         self.migrations
             .iter()

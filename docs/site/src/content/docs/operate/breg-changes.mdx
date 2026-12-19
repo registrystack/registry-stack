@@ -247,9 +247,13 @@ open Proposals store:
   and `blockedByDetail` splits the blocked ones by detail code. A Proposal an earlier activation already blocked is in neither.
 - Both commands count before the reviewed migrations run. `plan` does not read target Records, so a
   Proposal whose target was edited after Submit counts as carried. `apply` reads them, counts it
-  as `target-changed`, and can refuse where `plan` did not. Neither sees a Record that a reviewed
-  migration moves. Activating the same package again for a role change blocks no open Proposal. Apply
-  later refuses a carried one whose target was edited.
+  as `target-changed`, and can refuse where `plan` did not. Neither runs the reviewed migrations, so
+  both count as carried a Proposal that activation blocks as `target-changed` because a migration
+  rewrote its target. For the recovery and event destination checks, both count as blocked every
+  open submitted Proposal on a changed Action that patches a Record type a reviewed data step
+  rewrites, so they refuse with `apply.proposals.recovery-required` when the package leaves that
+  Action without a recovery grant. Activating the same package again for a role change blocks no
+  open Proposal. Apply later refuses a carried one whose target was edited.
 - `evidenceRevisionChanged` counts carried Proposals submitted under another Evidence configuration
   revision than the package names. The warning `apply.proposals.evidence-revision-changed` says they
   cannot continue under this change. `openWork: resubmit` tells their applicants now.
