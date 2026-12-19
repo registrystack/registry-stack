@@ -34,7 +34,7 @@ use uuid::Uuid;
 
 use crate::model::{CompiledProposalReview, CompiledRegistry};
 use crate::mutation::MutationError;
-use crate::postgres::SqlIdentifier;
+use crate::postgres::{RuntimePool, SqlIdentifier};
 use crate::proposal_store::ProposalDocument;
 use crate::proposal_workflow::ProposalSnapshot;
 
@@ -427,8 +427,7 @@ pub async fn run_review_authority_once_for_test(
     authorities: &ReviewAuthorityRegistry,
     mutations: &crate::postgres::PostgresRecordMutationService,
 ) -> Result<bool, MutationError> {
-    let mut client = pool.get().await.map_err(|_| MutationError::Unavailable)?;
-    authorities.run_one(&mut client, mutations).await
+    authorities.run_one(pool, mutations).await
 }
 
 #[cfg(feature = "postgres-test")]
@@ -830,38 +829,37 @@ impl ReviewAuthorityRegistry {
     #[cfg(feature = "postgres-test")]
     async fn run_one(
         &self,
-        client: &mut tokio_postgres::Client,
+        pool: &RuntimePool,
         mutations: &crate::postgres::PostgresRecordMutationService,
     ) -> Result<bool, MutationError> {
-        self.run_one_with_housekeeping(client, mutations, true)
-            .await
+        self.run_one_with_housekeeping(pool, mutations, true).await
     }
 
     async fn run_one_after_receipt_maintenance(
         &self,
-        client: &mut tokio_postgres::Client,
+        pool: &RuntimePool,
         mutations: &crate::postgres::PostgresRecordMutationService,
     ) -> Result<bool, MutationError> {
-        self.run_one_with_housekeeping(client, mutations, false)
-            .await
+        self.run_one_with_housekeeping(pool, mutations, false).await
     }
 
     async fn run_one_with_housekeeping(
         &self,
-        client: &mut tokio_postgres::Client,
+        pool: &RuntimePool,
         mutations: &crate::postgres::PostgresRecordMutationService,
         maintain_receipts: bool,
     ) -> Result<bool, MutationError> {
         // Both feeds get a turn even when ordinary work completed or failed.
         let review = self
-            .run_one_review(client, mutations, maintain_receipts)
+            .run_one_review(pool, mutations, maintain_receipts)
             .await;
         let mut changed = review.as_ref().copied().unwrap_or(false);
         let mut unavailable = review.is_err();
         for authority in self.authorities.values() {
             let key = format!("asks:{}", authority.authority);
+            let mut client = review_connection(pool).await?;
             if self.feed_due(&key) {
-                let outcome = asks::consume_feed(client, authority, mutations).await;
+                let outcome = asks::consume_feed(&mut client, authority, mutations).await;
                 self.record_feed_outcome(&key, outcome.is_ok());
                 match outcome {
                     Ok(work) => changed |= work,
@@ -871,7 +869,7 @@ impl ReviewAuthorityRegistry {
                     }
                 }
             }
-            match asks::deliver_one(client, authority).await {
+            match asks::deliver_one(&mut client, authority).await {
                 Ok(work) => changed |= work,
                 Err(_) => unavailable = true,
             }
@@ -887,17 +885,18 @@ impl ReviewAuthorityRegistry {
 
     async fn run_one_review(
         &self,
-        client: &mut tokio_postgres::Client,
+        pool: &RuntimePool,
         mutations: &crate::postgres::PostgresRecordMutationService,
         maintain_receipts: bool,
     ) -> Result<bool, MutationError> {
+        let client = review_connection(pool).await?;
         if maintain_receipts {
-            let cleanup = maintain_review_receipts(client).await?;
+            let cleanup = maintain_review_receipts(&**client).await?;
             if cleanup.worked() {
                 return Ok(true);
             }
         }
-        let correlated_completions = correlate_stored_review_completions(client).await?;
+        let correlated_completions = correlate_stored_review_completions(&**client).await?;
         if correlated_completions > 0 {
             tracing::debug!(
                 correlated = correlated_completions,
@@ -1001,16 +1000,17 @@ impl ReviewAuthorityRegistry {
             return Ok(true);
         }
         let mut authority_unavailable = false;
-        for authority in self
-            .authorities_for_pending(client, &["pending", "uncertain", "submitting"])
-            .await?
-        {
+        let pending = self
+            .authorities_for_pending(&client, &["pending", "uncertain", "submitting"])
+            .await?;
+        drop(client);
+        for authority in pending {
             let token = match authority.token_provider.bearer_token().await {
                 Ok(token) => token,
                 Err(_) => {
                     authority_unavailable = true;
                     Self::back_off_token_failure(
-                        client,
+                        &**review_connection(pool).await?,
                         &authority.authority,
                         &["pending", "uncertain", "submitting"],
                     )
@@ -1019,7 +1019,7 @@ impl ReviewAuthorityRegistry {
                 }
             };
             if run_one_submission(
-                client,
+                pool,
                 &authority.authority,
                 &authority.client,
                 &authority.profile,
@@ -1032,6 +1032,8 @@ impl ReviewAuthorityRegistry {
                 return Ok(true);
             }
         }
+        let mut connection = review_connection(pool).await?;
+        let client = &mut **connection;
         for authority in self
             .authorities_for_pending(client, &["cancelling"])
             .await?
@@ -1457,7 +1459,7 @@ impl ReviewWorker {
             }
             let mut failed = false;
             let worked = match self.pool.get().await {
-                Ok(mut client) => {
+                Ok(client) => {
                     let housekeeping_worked = match maintain_review_receipts(&**client).await {
                         Ok(cleanup) => cleanup.worked(),
                         Err(_) => {
@@ -1465,6 +1467,7 @@ impl ReviewWorker {
                             false
                         }
                     };
+                    drop(client);
                     // Authority recovery keeps a fair turn on every iteration:
                     // a sustained application backlog must not starve
                     // submissions, cancellations, result feeds, and polls.
@@ -1474,7 +1477,7 @@ impl ReviewWorker {
                         match &self.authorities {
                             Some(authorities) => {
                                 match authorities
-                                    .run_one_after_receipt_maintenance(&mut client, &self.mutations)
+                                    .run_one_after_receipt_maintenance(&self.pool, &self.mutations)
                                     .await
                                 {
                                     Ok(worked) => worked,
@@ -2662,8 +2665,40 @@ async fn refuse_submission(
     Ok(true)
 }
 
+async fn review_connection(pool: &RuntimePool) -> Result<deadpool_postgres::Client, MutationError> {
+    pool.get().await.map_err(|_| MutationError::Unavailable)
+}
+
+// Bound checkout retries by the claim, even when the pool wait exceeds the
+// remaining lease. Measure from before the claim to avoid database clock skew.
+async fn settlement_connection(
+    pool: &RuntimePool,
+    started: tokio::time::Instant,
+    lease_seconds: i64,
+) -> Result<deadpool_postgres::Client, MutationError> {
+    let lease = Duration::from_secs(
+        lease_seconds
+            .try_into()
+            .map_err(|_| MutationError::Unavailable)?,
+    );
+    let remaining = lease
+        .checked_sub(started.elapsed())
+        .ok_or(MutationError::Unavailable)?;
+    tokio::time::timeout(remaining, async {
+        loop {
+            if let Ok(client) = pool.get().await {
+                return client;
+            }
+            // A failed connection attempt may return without waiting.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .map_err(|_| MutationError::Unavailable)
+}
+
 pub async fn run_one_submission(
-    client: &mut tokio_postgres::Client,
+    pool: &RuntimePool,
     authority: &str,
     review_client: &ReviewClient,
     profile: &str,
@@ -2671,7 +2706,9 @@ pub async fn run_one_submission(
     lease_seconds: i64,
     mutations: &crate::postgres::PostgresRecordMutationService,
 ) -> Result<bool, MutationError> {
-    let Some(mut job) = claim_submission(&*client, authority, lease_seconds).await? else {
+    let client = review_connection(pool).await?;
+    let started = tokio::time::Instant::now();
+    let Some(mut job) = claim_submission(&**client, authority, lease_seconds).await? else {
         return Ok(false);
     };
     job.request
@@ -2759,6 +2796,7 @@ pub async fn run_one_submission(
             "BReg review handoff started"
         );
     }
+    drop(client);
     let response = review_client
         .create_or_recover_request_for_producer(
             ReviewAuth::new(token, profile),
@@ -2768,6 +2806,7 @@ pub async fn run_one_submission(
             &job.producer_id,
         )
         .await;
+    let mut client = settlement_connection(pool, started, lease_seconds).await?;
     match response {
         Ok(complete) => {
             let refusal = if job
@@ -2782,7 +2821,7 @@ pub async fn run_one_submission(
                 None
             };
             if let Some(code) = refusal {
-                refuse_submission(client, &job, code, None, mutations).await?;
+                refuse_submission(&mut client, &job, code, None, mutations).await?;
                 return Ok(true);
             }
             let accepted =
@@ -2822,8 +2861,14 @@ pub async fn run_one_submission(
         Err(ReviewClientError::ProducerIdentityMismatch {
             expected, actual, ..
         }) => {
-            if refuse_submission(client, &job, "producer-identity-mismatch", None, mutations)
-                .await?
+            if refuse_submission(
+                &mut client,
+                &job,
+                "producer-identity-mismatch",
+                None,
+                mutations,
+            )
+            .await?
             {
                 tracing::warn!(
                     configured_producer_id = %expected,
@@ -2834,7 +2879,7 @@ pub async fn run_one_submission(
         }
         Err(error) if terminal_submission_error(&error) => {
             if refuse_submission(
-                client,
+                &mut client,
                 &job,
                 "remote-refused",
                 public_refusal_code(&error),

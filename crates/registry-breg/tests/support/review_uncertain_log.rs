@@ -29,9 +29,8 @@ async fn uncertain_submission_logs_one_bounded_value_free_transition() {
     .unwrap();
     let logs = CapturedDiagnosticLogs::default();
     let subscriber = logs.subscriber_with_max_level(tracing::Level::DEBUG);
-    let mut client = fixture.pool.get_for_test().await.unwrap();
     assert!(run_one_submission(
-        &mut client,
+        &fixture.pool,
         AUTHORITY,
         &remote,
         "producer",
@@ -83,6 +82,5 @@ async fn uncertain_submission_logs_one_bounded_value_free_transition() {
         0,
         "uncertainty does not manufacture review evidence"
     );
-    drop(client);
     fixture.finish().await;
 }
