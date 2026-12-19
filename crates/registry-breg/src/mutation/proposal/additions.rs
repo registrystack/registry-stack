@@ -105,11 +105,11 @@ impl MutationTransaction {
                 progress,
                 ProposalReviewProgress::Pending | ProposalReviewProgress::Retrying
             ) {
-                Some(match progress {
-                    ProposalReviewProgress::Rejected => LinkRefusal::ReviewRejected,
-                    ProposalReviewProgress::ChangesRequested => LinkRefusal::ChangesRequested,
-                    _ => LinkRefusal::ReviewEnded,
-                })
+                Some(
+                    progress
+                        .apply_refusal()
+                        .unwrap_or(LinkRefusal::ApplicationPending),
+                )
             } else if metadata.len() >= slot.maximum_count as usize {
                 Some(LinkRefusal::LimitReached)
             } else {

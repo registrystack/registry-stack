@@ -930,6 +930,9 @@ async fn additions_refuse_draft_approved_rejected_cancelled_and_revised_work() {
         let value = serde_json::to_value(&current).unwrap();
         let link = &value["additions"]["other"]["links"]["add"];
         assert_eq!(link["availability"]["available"], false, "{state}");
+        if state == "approved" {
+            assert_waits_for_the_application(&value, link, state);
+        }
         let refusal = add(
             &fixture,
             current.id(),
@@ -1402,7 +1405,7 @@ async fn form_entries_refuse_a_decided_review_and_a_revised_submission() {
                 .unwrap()
                 .value;
         }
-        let (status, headers) = {
+        let (status, headers, document) = {
             let response = registry_platform_httputil::reqwest_client()
                 .get(format!(
                     "{}/v1/proposals/{}?accessProfile=clerk",
@@ -1412,9 +1415,20 @@ async fn form_entries_refuse_a_decided_review_and_a_revised_submission() {
                 .send()
                 .await
                 .unwrap();
-            (response.status(), response.headers().clone())
+            (
+                response.status(),
+                response.headers().clone(),
+                response.json::<Value>().await.unwrap(),
+            )
         };
         assert_eq!(status, 200, "{state}");
+        if state == "approved" {
+            assert_waits_for_the_application(
+                &document,
+                &document["additionalForms"]["household-details"]["links"]["add"],
+                state,
+            );
+        }
         let etag = headers["etag"].to_str().unwrap().to_owned();
         let refused = add_form(
             &fixture.http.base_url,
@@ -1443,5 +1457,19 @@ async fn form_entries_refuse_a_decided_review_and_a_revised_submission() {
             .get(0);
         assert_eq!(rows, 0, "{state}");
         fixture.finish().await;
+    }
+}
+
+/// The submission waits for its application, so a closed add link sends the
+/// caller to refresh, never to a Revise the same document refuses.
+fn assert_waits_for_the_application(document: &Value, add: &Value, why: &str) {
+    for link in [add, &document["links"]["revise"]] {
+        let availability = &link["availability"];
+        assert_eq!(availability["available"], false, "{why}: {link}");
+        assert_eq!(
+            availability["reason"], "application-pending",
+            "{why}: {link}"
+        );
+        assert_eq!(availability["recovery"], "refresh", "{why}: {link}");
     }
 }

@@ -5820,7 +5820,8 @@ fn context_schema_current(
 
 impl ProposalReviewProgress {
     /// The Apply availability a review that has not approved this
-    /// submission gives. `None` for an approval or no review.
+    /// submission gives. `None` for an approval or no review, which the
+    /// closed ask, form and file links name `ApplicationPending`.
     fn apply_refusal(self) -> Option<LinkRefusal> {
         match self {
             Self::NotRequired | Self::Approved => None,

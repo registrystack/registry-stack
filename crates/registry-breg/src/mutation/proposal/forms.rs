@@ -242,9 +242,11 @@ impl MutationTransaction {
             match workflow.current_proposal() {
                 Some(frozen) => match review_progress(tx, document, frozen).await? {
                     ProposalReviewProgress::Pending | ProposalReviewProgress::Retrying => None,
-                    ProposalReviewProgress::Rejected => Some(LinkRefusal::ReviewRejected),
-                    ProposalReviewProgress::ChangesRequested => Some(LinkRefusal::ChangesRequested),
-                    _ => Some(LinkRefusal::ReviewEnded),
+                    progress => Some(
+                        progress
+                            .apply_refusal()
+                            .unwrap_or(LinkRefusal::ApplicationPending),
+                    ),
                 },
                 None => Some(LinkRefusal::WrongState),
             }
