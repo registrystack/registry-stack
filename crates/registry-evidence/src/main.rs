@@ -1159,7 +1159,9 @@ async fn run_credential_status_command(
     declared: DeclaredPosture,
 ) -> Result<ExitCode, CommandError> {
     use registry_evidence::status::{OperatorActor, OperatorChange, StatusTarget};
-    use registry_evidence::status_reconciliation::{decide_run, reconcile, ReconcileRequest};
+    use registry_evidence::status_reconciliation::{
+        decide_run, reconcile, ReconcileRequest, RunDecision,
+    };
     use registry_evidence::status_source_changes::{bundle_mapping_version, RequirementMapping};
     let (runtime_config, request) = match credential_status_request(command) {
         Ok(request) => request,
@@ -1408,7 +1410,10 @@ async fn run_credential_status_command(
             {
                 Ok(report) => {
                     let code = operator_exit(report.succeeded());
-                    serde_json::to_string(&report).map(|text| (text, code))
+                    let covers = matches!(decision, RunDecision::ConfirmRevoked)
+                        .then_some(CONFIRM_REVOKED_RUN_COVERS);
+                    serde_json::to_string(&RunDecisionAnswer { report, covers })
+                        .map(|text| (text, code))
                 }
                 Err(error) => {
                     eprintln!("evidence: the run decision did not complete: {error}");
@@ -1427,6 +1432,19 @@ async fn run_credential_status_command(
         return Ok(ExitCode::from(3));
     }
     Ok(code)
+}
+
+/// What `confirm-revoked-run` reaches, printed with its counts so they do not
+/// read as every entry the source says revoked.
+const CONFIRM_REVOKED_RUN_COVERS: &str = "the entries this run suspended; entries that were already suspended when the run read revoked are listed in the run's report under alreadySuspendedSourceSaysRevoked";
+
+/// The printed answer of a run decision.
+#[derive(serde::Serialize)]
+struct RunDecisionAnswer {
+    #[serde(flatten)]
+    report: registry_evidence::status::OperatorReport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    covers: Option<&'static str>,
 }
 
 const fn operator_exit(succeeded: bool) -> ExitCode {

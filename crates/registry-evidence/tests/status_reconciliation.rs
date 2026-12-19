@@ -897,6 +897,47 @@ async fn run_decisions_act_only_on_entries_the_run_left_suspended() {
         .all(|record| record["operator"].is_string()));
 }
 
+#[tokio::test]
+async fn a_run_lists_the_entries_a_source_revocation_found_already_suspended() {
+    let test = Harness::new().await;
+    let held = test.allocate("person-held").await;
+    let valid = test.allocate("person-valid").await;
+    let paused = test.allocate("person-paused").await;
+    for entry in [&held, &paused] {
+        test.hook_change(entry, EntryStatus::Suspended, 1).await;
+    }
+    let extract = Extract::new(vec![
+        (2, record("person-held", "withdrawn")),
+        (2, record("person-valid", "withdrawn")),
+        (2, record("person-paused", "paused")),
+    ])
+    .write(test.directory.path());
+
+    let report = test.run(&mapping(100), &extract, None).await;
+
+    assert_eq!(report.outcome, RunOutcome::Applied);
+    // Only the entry the run itself suspended is counted as suspended.
+    assert_eq!((report.suspended, report.source_says_revoked), (1, 1));
+    // An entry suspended for a paused record is not listed.
+    assert_eq!(
+        serde_json::to_value(&report).unwrap()["alreadySuspendedSourceSaysRevoked"],
+        json!([named(&held)])
+    );
+    let digest = report.digest.unwrap();
+    assert_eq!(
+        test.run_rows(&digest).await,
+        vec![("source-revoked".to_owned(), 2, Some(2))]
+    );
+    // The run's audit record counts the entry and does not name it.
+    let runs = test.audit_records(STATUS_RUN_AUDIT_SCHEMA);
+    assert_eq!(runs[0]["counts"]["alreadySuspendedSourceSaysRevoked"], 1);
+
+    let confirmed = test.decide(&digest, RunDecision::ConfirmRevoked).await;
+    assert_eq!((confirmed.matched, confirmed.changed), (1, 1));
+    assert_eq!(test.status_of(&valid).await, EntryStatus::Invalid);
+    assert_eq!(test.status_of(&held).await, EntryStatus::Suspended);
+}
+
 /// A log writer that keeps every line in memory.
 #[derive(Clone, Default)]
 struct CapturedLogs(Arc<Mutex<Vec<u8>>>);

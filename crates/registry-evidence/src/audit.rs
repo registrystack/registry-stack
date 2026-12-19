@@ -1490,6 +1490,9 @@ pub struct StatusRunCounts {
     /// Entries whose source says revoked, which the run suspends and an
     /// operator may confirm.
     pub source_says_revoked: u64,
+    /// Entries whose source says revoked and that were already suspended, so
+    /// the run changed nothing for them.
+    pub already_suspended_source_says_revoked: u64,
     /// Suspended entries whose source says valid, which wait in the pending
     /// list for an operator.
     pub valid_for_suspended: u64,

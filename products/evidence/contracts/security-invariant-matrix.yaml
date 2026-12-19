@@ -522,7 +522,7 @@ cross_cutting:
     negative_test: sec-status-extract-incomplete-refused
   status_extract_no_values_retained:
     threat: A reconciliation extract's selector values or source status values reach the ledger, the audit, the run report or the logs, or the file outlives the run.
-    enforcement: Each record's selector fields are keyed as soon as the line is read and only the pseudonyms, mapped status and revision of records that match a live entry are kept. The ledger stores pseudonyms, statuses, revisions and the extract digest; the audit and the report carry counts, the digest and the extract identifier. The extract file is removed when the command ends, whatever the outcome, and is never copied.
+    enforcement: Each record's selector fields are keyed as soon as the line is read and only the pseudonyms, mapped status and revision of records that match a live entry are kept. The ledger stores pseudonyms, statuses, revisions and the extract digest; the audit and the report carry counts, the digest and the extract identifier, and the report also names ledger entries an operator must act on by list identifier and index. The extract file is removed when the command ends, whatever the outcome, and is never copied.
     negative_test: sec-status-extract-no-values-retained
   status_extract_stale_revision:
     threat: An old extract undoes a newer hook, or an extract that repeats the revision already applied changes an entry again.

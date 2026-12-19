@@ -389,7 +389,8 @@ pub struct GuardReport {
     pub accepted: Option<u64>,
 }
 
-/// The value-free report of one run.
+/// The report of one run. It holds no value from the extract: entries are
+/// named by list identifier and index.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReconcileReport {
@@ -411,6 +412,11 @@ pub struct ReconcileReport {
     pub ignored: BTreeMap<&'static str, u64>,
     pub suspended: u64,
     pub source_says_revoked: u64,
+    /// The entries, as `<list-id>/<index>`, that were already suspended when
+    /// the run applied a revoked record to them. The run wrote no transition
+    /// for them, so a run decision does not reach them: an operator revokes
+    /// each one by its entry.
+    pub already_suspended_source_says_revoked: Vec<String>,
     pub valid_for_suspended: u64,
     pub absent: u64,
     pub stale_or_equal: u64,
@@ -440,6 +446,7 @@ impl ReconcileReport {
             ignored: BTreeMap::new(),
             suspended: 0,
             source_says_revoked: 0,
+            already_suspended_source_says_revoked: Vec::new(),
             valid_for_suspended: 0,
             absent: 0,
             stale_or_equal: 0,
@@ -509,6 +516,9 @@ impl ReconcileReport {
                     .collect(),
                 suspended: self.suspended,
                 source_says_revoked: self.source_says_revoked,
+                already_suspended_source_says_revoked: self
+                    .already_suspended_source_says_revoked
+                    .len() as u64,
                 valid_for_suspended: self.valid_for_suspended,
                 absent: self.absent,
                 stale_or_equal: self.stale_or_equal,
@@ -786,6 +796,11 @@ async fn run(
     Ok(())
 }
 
+/// `<list-id>/<index>`, the form `--entry` takes.
+fn entry_text(entry: &KeyedEntry) -> String {
+    format!("{}/{}", entry.entry.list_id(), entry.entry.idx())
+}
+
 /// What every transition of one run carries.
 struct Apply<'a> {
     ledger: &'a StatusLedger,
@@ -856,6 +871,13 @@ impl Apply<'_> {
             TransitionOutcome::StaleRevision | TransitionOutcome::StaleSource => {
                 report.stale_or_equal += 1;
             }
+            TransitionOutcome::Unchanged(EntryStatus::Suspended)
+                if reason == SOURCE_REVOKED_REASON =>
+            {
+                report
+                    .already_suspended_source_says_revoked
+                    .push(entry_text(entry));
+            }
             TransitionOutcome::Unchanged(_) | TransitionOutcome::Refused(_) => {}
         }
         Ok(())
@@ -891,7 +913,8 @@ impl RunDecision {
 /// Apply a person's decision to every entry the run with `digest` suspended
 /// for the decision's reason and that is still in the state the run left
 /// it, one operator change per entry. The entries are found from the
-/// transitions rows the run wrote.
+/// transitions rows the run wrote, so an entry that was already suspended
+/// when the run read revoked is not among them; the run's report lists it.
 #[allow(clippy::too_many_arguments)]
 pub async fn decide_run(
     ledger: &StatusLedger,
