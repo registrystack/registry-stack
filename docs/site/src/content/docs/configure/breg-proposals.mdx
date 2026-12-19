@@ -292,9 +292,10 @@ Review approval never grants BReg Apply authority:
 - Automatic Apply runs under the compiled system grant for the frozen submission and checks target revisions, guards, commit Evidence, package compatibility, and frozen `Registry-Acting-For` party scope (`409 acting-for.target-outside-party`, `409 acting-for.transfer-refused`).
 
 :::caution[Ending a submitter's mandate does not stop a submitted Proposal]
-In v0.60.0, Apply does not recheck the submitter's mandate or membership, and review context carries no mandate status.
-Queued automatic work can still commit and an authorised manual caller can still apply.
-To stop a submitted Proposal after a mandate ends, a caller with Cancel authority must cancel it, or a reviewer must reject the open review.
+If a representative's mandate ends after Submit, they can no longer act under it.
+Apply does not recheck that mandate. An authorised caller or the automatic executor can still apply the Proposal within the recorded party scope.
+Review context shows no mandate status. If your procedure requires continuing authority, check it separately before approval and account for changes before Apply.
+To stop the Proposal, a caller with Cancel authority must cancel it or a reviewer must reject the open review.
 :::
 
 {/* Evidence: crates/registry-breg/src/review_store.rs PUBLIC_REFUSAL_CODES, public_refusal_code;
@@ -307,7 +308,12 @@ To stop a submitted Proposal after a mandate ends, a caller with Cancel authorit
     crates/registry-breg/tests/postgres_proposal_hooks.rs activation_records_one_blocked_event_that_an_unfiltered_hook_receives;
     crates/registry-breg/src/metrics.rs breg_proposal_application_blocked_jobs;
     crates/registry-breg/src/problem.rs proposal.rejected, proposal.submission-expired, action.guard-failed;
-    crates/registry-breg/tests/support/postgres_acting_for.rs real_postgres_acting_for_system_apply_after_the_submitters_membership_expired. */}
+    crates/registry-breg/src/contract.rs, ProposalContextValueSource;
+    crates/registry-breg/src/api/proposals.rs, verify_proposal_acting_for_held;
+    crates/registry-breg/src/mutation/proposal.rs, check_party_scope;
+    crates/registry-breg/tests/support/postgres_acting_for.rs,
+    real_postgres_acting_for_steward_apply_records_the_submitted_party_without_memberships and
+    real_postgres_acting_for_system_apply_after_the_submitters_membership_expired. */}
 
 ## Show the frozen changes
 
