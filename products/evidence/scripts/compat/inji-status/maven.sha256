@@ -1,0 +1,15 @@
+c026f6051c9ce26fb458a353e84eedd296edd6d05550712ab31baeaa2baa8fa2  io/inji/vcverifier-aar/1.10.0/vcverifier-aar-1.10.0.aar
+3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed  org/json/json/20240303/json-20240303.jar
+20f483a62087faa1dc8240150fa500b0a42c822735a12481ae32c5238d9922cc  com/squareup/okhttp3/okhttp/4.1.0/okhttp-4.1.0.jar
+e58c97406a6bb1138893750299ac63c6aa04b38b6b49eae1bfcad1a63ef9ba1b  com/squareup/okio/okio/2.2.2/okio-2.2.2.jar
+7df4c54f29ce2dd616dc3b198ca4db3dfcc79e3cb397c084a0aff97b85c0bf38  org/bouncycastle/bcprov-jdk15to18/1.70/bcprov-jdk15to18-1.70.jar
+d124b80613b6d25f3d3f0e42c5212dfba03e831097acffb5dcfee5d859f8a793  com/fasterxml/jackson/module/jackson-module-kotlin/2.14.0/jackson-module-kotlin-2.14.0.jar
+54377fa855f52ed87e8f689b35249971840b16870dee76806d5d200cbcd66f27  com/fasterxml/jackson/core/jackson-databind/2.14.0/jackson-databind-2.14.0.jar
+ab4793e5df4fbfae445ca55e9e1439311c80fa8b34fc13162c1260902b4dbea0  com/fasterxml/jackson/core/jackson-core/2.14.0/jackson-core-2.14.0.jar
+efaff8693acbae673468d251b5e5ea8fc7ce1b852327bccf1cce72244c2e5f1c  com/fasterxml/jackson/core/jackson-annotations/2.14.0/jackson-annotations-2.14.0.jar
+77128ed53756421bf59d2fc7f31554da29ea81cad8a5345977275adb7c5254c8  com/nimbusds/nimbus-jose-jwt/9.40/nimbus-jose-jwt-9.40.jar
+38f22b0cc44cebb1d720f97b3ed81513a89967ae89e7171fc538824b4f272cfe  com/authlete/sd-jwt/1.9/sd-jwt-1.9.jar
+4241c14a7727c34feea6507ec801318a3d4a90f070e4525681079fb94ee4c593  com/google/code/gson/gson/2.10.1/gson-2.10.1.jar
+857917d2319a4e92dc1c5e3aeb75a0dac84445ed315e7ac3d82bb8d2b298977f  org/threeten/threetenbp/1.7.0/threetenbp-1.7.0.jar
+35aeffbe2db5aa446072cee50fcee48b7fa9e2fc51ca37c0cc7d7d0bc39d952e  org/jetbrains/kotlin/kotlin-stdlib/1.9.0/kotlin-stdlib-1.9.0.jar
+2070159be514ea8ea3ce2c8b1ee7993e6ff60a93565a299f200629aa7df7f581  org/jetbrains/kotlin/kotlin-reflect/1.9.0/kotlin-reflect-1.9.0.jar

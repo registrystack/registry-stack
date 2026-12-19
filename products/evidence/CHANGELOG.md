@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The wallet delivery guide records how walt.id 1.3.1 and Inji Mobile
+  v1.0.0-rc.1 handle suspended and revoked SD-JWT VC credentials.
 - On PostgreSQL, the OID4VCI adapter refreshes the store-entries gauge every 30 s during periodic cleanup rather than on every request.
 - Credential status for SD-JWT VC credentials follows the IETF Token Status
   List, pinned to draft-ietf-oauth-status-list-22

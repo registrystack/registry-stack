@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
-# Opt-in check: walt.id wallet-api2 status refresh on an imported Evidence
-# SD-JWT VC, through the resolver the walt.id credential-status verifier policy
-# uses.
+# Opt-in walt.id wallet refresh and verifier-api2 status policy check.
 #
 # The script starts a local status-enabled Evidence from the standalone example,
 # issues one holder-bound SD-JWT VC that carries a Token Status List reference,
-# imports it into the pinned wallet-api2 container and asks the wallet to
-# refresh its status three times: while valid, after `evidence
+# imports it into wallet-api2 and checks the wallet and a fresh verifier
+# session three times: while valid, after `evidence
 # credential-status suspend --entry`, and after `revoke --entry`. Each change
 # first waits for Evidence to publish a list that carries it. Any other answer
 # fails, and so does any walt.id limitation.
@@ -22,11 +20,14 @@
 #                                   absolute paths of binaries built from this checkout
 #   EVIDENCE_STATUS_DATABASE_URL    an empty, disposable PostgreSQL database that
 #                                   accepts plaintext on loopback
-# The pinned image must already be present locally: the script never pulls.
+# Both pinned images must be present locally: the script never pulls.
 # Synthetic run material stays in a new directory under TMPDIR, printed at exit.
 set -euo pipefail
 
 readonly waltid_image='waltid/wallet-api2@sha256:3ec756cbdfb007681a31400760081ff865178aff2357e64e59d4747b092a8c9d'
+readonly verifier_image='waltid/verifier-api2@sha256:6ebd6a0beebf019ea2e386090c409890054fe6ae4c2508e575c455a58bf52eae'
+readonly verifier_port=18491
+readonly verifier_origin="http://127.0.0.1:$verifier_port"
 readonly status_host='evidence.waltid-status.test'
 readonly tls_port=18443
 readonly evidence_port=18480
@@ -36,9 +37,9 @@ readonly provider_origin="https://$status_host:$tls_port"
 readonly evidence_origin="http://127.0.0.1:$evidence_port"
 readonly wallet_origin="http://127.0.0.1:$wallet_port"
 readonly publication_interval_seconds=60
-# wallet-api2 refreshes one wallet at most once every 30 seconds and answers
-# DEFERRED inside that window.
-readonly wallet_refresh_cooldown_seconds=31
+# verifier-api2 caches the previous list for up to its ttl after the fetch.
+# Waiting one full ttl also clears wallet-api2's 30-second DEFERRED window.
+readonly refresh_interval_seconds=$((publication_interval_seconds + 1))
 
 fail() {
   printf 'FAIL: %s\n' "$*" >&2
@@ -55,11 +56,16 @@ done
 for binary in "$EVIDENCE_BIN" "$EVIDENCECTL_BIN" "$RSTACK_BIN"; do
   [[ "$binary" == /* && -x "$binary" ]] || fail "$binary is not an absolute path to an executable"
 done
-for tool in curl docker jq openssl python3; do
+for tool in curl docker jq node openssl python3 realpath; do
   command -v "$tool" >/dev/null 2>&1 || fail "$tool is required on PATH"
 done
-docker image inspect "$waltid_image" >/dev/null 2>&1 ||
-  fail "the pinned image $waltid_image is not present locally; this check never pulls"
+script_dir=$(dirname "$(realpath "$0")")
+node --input-type=module -e 'process.exit(typeof import.meta.main === "boolean" ? 0 : 1)' ||
+  fail "use Node.js 24.2 or later for import.meta.main"
+for image in "$waltid_image" "$verifier_image"; do
+  docker image inspect "$image" >/dev/null 2>&1 ||
+    fail "the pinned image $image is not present locally; this check never pulls"
+done
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/waltid-status.XXXXXX")
 chmod 700 "$work"
@@ -67,7 +73,7 @@ project="$work/project"
 candidate="$work/candidate"
 secrets="$project/.generated/secrets"
 package_root="$project/.generated/package"
-wallet_container="waltid-status-$$"
+containers=()
 issuer_run=
 pids=()
 
@@ -78,7 +84,9 @@ export RSTACK_EVIDENCE_BIN="$EVIDENCE_BIN" RSTACK_EVIDENCECTL_BIN="$EVIDENCECTL_
 
 cleanup() {
   local pid
-  docker rm -f "$wallet_container" >/dev/null 2>&1 || true
+  if ((${#containers[@]})); then
+    docker rm -f "${containers[@]}" >/dev/null || printf 'Could not remove test containers\n' >&2
+  fi
   for pid in "${pids[@]}"; do
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -127,7 +135,7 @@ printf '1. Prepare a status-enabled copy of the standalone example\n'
 "$EVIDENCECTL_BIN" init "$project" >"$work/init.log" 2>&1 ||
   fail "evidencectl init failed; see $work/init.log"
 issuer_report=$(cd "$project" && "$RSTACK_BIN" dev issuer --ttl 1h --format json .) ||
-  fail "rstack dev issuer failed: $issuer_report"
+  fail "rstack dev issuer failed"
 issuer_run=$(jq -r .run_id <<<"$issuer_report")
 issuer=$(jq -r .issuer <<<"$issuer_report")
 issuer_jwks=$(jq -r .jwks_uri <<<"$issuer_report")
@@ -195,6 +203,7 @@ YAML
 
 openssl rand -hex 24 | tr -d '\n' >"$secrets/synthetic-source-token"
 printf '%s' "$EVIDENCE_STATUS_DATABASE_URL" >"$secrets/status-database-url"
+unset EVIDENCE_STATUS_DATABASE_URL
 openssl rand -hex 32 | tr -d '\n' >"$secrets/status-pseudonym-key"
 openssl rand -hex 32 | tr -d '\n' >"$secrets/status-holder-digest-key"
 chmod 600 "$secrets"/*
@@ -289,15 +298,15 @@ jq -n --arg nonce "$request_nonce" --slurpfile holder "$work/holder/holder-p256-
 curl --silent --show-error --fail-with-body --header "@$header_file" \
   --header 'Content-Type: application/json' --header 'Accept: application/dc+sd-jwt' \
   --data-binary "@$work/request.json" --output "$work/credential.txt" \
-  "$evidence_origin/v1/evidence" || fail "Evidence refused the request: $(cat "$work/credential.txt")"
+  "$evidence_origin/v1/evidence" || fail "Evidence refused the request"
 status_claim=$(cut -d '~' -f 1 "$work/credential.txt" | cut -d . -f 2 |
   python3 -I -c 'import base64, json, sys; part = sys.stdin.read().strip(); print(json.dumps(json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))["status"]))')
 list_uri=$(jq -r .status_list.uri <<<"$status_claim")
 index=$(jq -r .status_list.idx <<<"$status_claim")
 [[ "$list_uri" == "$provider_origin/status/v1/lists/"* ]] ||
-  fail "the status list is not on the provider origin: $list_uri"
+  fail "the status list is not on the provider origin"
 list_id=${list_uri##*/}
-printf '   status: %s\n' "$status_claim"
+[[ "$index" =~ ^[0-9]+$ ]] || fail "missing status index"
 
 printf '5. Import the credential into the pinned walt.id wallet-api2\n'
 wallet_config="$work/wallet-config"
@@ -309,15 +318,28 @@ printf 'publicBaseUrl = "%s"\n' "$wallet_origin" >"$wallet_config/wallet-service
 # fetch guard refuses unless the deployment allows private networks.
 printf 'allowLoopback = false\nallowPrivateNetworks = true\ntrustedHostSuffixes = []\n' \
   >"$wallet_config/network-fetch-guard.conf"
-docker run --rm --pull never --user "$(id -u):$(id -g)" -v "$tls/trust:/trust" \
+docker run --rm --pull never --memory 512m --name "waltid-status-keytool-$$" --user "$(id -u):$(id -g)" -v "$tls/trust:/trust" \
   --entrypoint keytool "$waltid_image" -importcert -noprompt -alias throwaway-ca \
   -file /trust/ca.pem -keystore /trust/truststore.p12 -storetype PKCS12 \
   -storepass changeit >"$work/truststore.log" 2>&1 || fail "the wallet trust store was not created"
-docker run --detach --pull never --name "$wallet_container" \
-  --publish "127.0.0.1:$wallet_port:4000" --add-host "$status_host:host-gateway" \
-  --volume "$wallet_config:/waltid-wallet-api2/config:ro" --volume "$tls/trust:/trust:ro" \
-  --env 'JAVA_TOOL_OPTIONS=-Djavax.net.ssl.trustStore=/trust/truststore.p12 -Djavax.net.ssl.trustStorePassword=changeit -Djavax.net.ssl.trustStoreType=PKCS12' \
-  "$waltid_image" >/dev/null
+verifier_config="$work/verifier-config"
+mkdir "$verifier_config"
+cp "$wallet_config"/{_features,web,network-fetch-guard}.conf "$verifier_config/"
+printf 'clientMetadata: {client_name: "Verifier"}\nurlPrefix: "%s/verification-session"\nurlHost: "openid4vp://authorize"\n' \
+  "$verifier_origin" >"$verifier_config/verifier-service.conf"
+
+start_waltid() {
+  local service=$1 port=$2 config=$3 image=$4 id
+  id=$(docker run --detach --pull never --memory 1g --name "waltid-status-$service-$$" \
+    --publish "127.0.0.1:$port:4000" --add-host "$status_host:host-gateway" \
+    --volume "$config:/waltid-$service/config:ro" --volume "$tls/trust:/trust:ro" \
+    --env 'JAVA_TOOL_OPTIONS=-Djavax.net.ssl.trustStore=/trust/truststore.p12 -Djavax.net.ssl.trustStorePassword=changeit -Djavax.net.ssl.trustStoreType=PKCS12' \
+    "$image")
+  containers+=("$id")
+}
+start_waltid verifier-api2 "$verifier_port" "$verifier_config" "$verifier_image"
+start_waltid wallet-api2 "$wallet_port" "$wallet_config" "$waltid_image"
+wait_for verifier-api2 "$verifier_origin/livez"
 waited=0
 until wallet_id=$(curl --silent --fail -X POST -H 'Content-Type: application/json' -d '{}' \
   "$wallet_origin/wallet" 2>/dev/null | jq -er .walletId); do
@@ -328,19 +350,15 @@ done
 jq -n --rawfile credential "$work/credential.txt" '{rawCredential: ($credential | rtrimstr("\n"))}' |
   curl --silent --show-error --fail-with-body -X POST -H 'Content-Type: application/json' \
     --data-binary @- --output "$work/imported.json" "$wallet_origin/wallet/$wallet_id/credentials/import" ||
-  fail "wallet-api2 refused to import the credential: $(cat "$work/imported.json")"
+  fail "wallet-api2 refused to import the credential"
 credential_id=$(jq -er .id "$work/imported.json")
 
-last_refresh=0
 # Ask wallet-api2 for a forced refresh and require exactly one expected kind.
 check_wallet() {
-  local label=$1 expected=$2 expected_value=$3 wait response entry kind outcome errors value
-  wait=$((last_refresh + wallet_refresh_cooldown_seconds - $(date +%s)))
-  ((wait <= 0)) || sleep "$wait"
+  local label=$1 expected=$2 expected_value=$3 response entry kind outcome errors value
   response=$(curl --silent --show-error --fail-with-body -X POST -H 'Content-Type: application/json' \
     -d '{"mode": "FORCE"}' "$wallet_origin/wallet/$wallet_id/credential-status/refresh") ||
-    fail "wallet-api2 refresh failed while $label: $response"
-  last_refresh=$(date +%s)
+    fail "wallet-api2 refresh failed while $label"
   printf '%s\n' "$response" >"$work/refresh-$label.json"
   entry=$(jq -c --arg id "$credential_id" '[.[] | select(.reference | tostring | contains($id))][0]' <<<"$response")
   outcome=$(jq -r .outcome <<<"$entry")
@@ -372,7 +390,7 @@ wait_for_published() {
     fi
     sleep 5
   done
-  fail "Evidence did not publish status 0x0$value for $list_id/$index within $((3 * publication_interval_seconds)) seconds"
+  fail "Evidence did not publish status 0x0$value within $((3 * publication_interval_seconds)) seconds"
 }
 
 operator() {
@@ -384,20 +402,33 @@ operator() {
   printf '   evidence credential-status %s: %s\n' "$action" "$(jq -c '{matched, changed, refused}' "$work/operator-$action.json")"
 }
 
-printf '6. The wallet checks the valid credential\n'
+next_refresh=0
+check_status() {
+  local delay
+  delay=$((next_refresh - $(date +%s)))
+  ((delay <= 0)) || sleep "$delay"
+  check_wallet "$@"
+  node "$script_dir/waltid-verifier.mjs" "$verifier_origin" "$3"
+  next_refresh=$(($(date +%s) + refresh_interval_seconds))
+  if [[ -n ${INJI_STATUS_HOME:-} ]]; then
+    node "$script_dir/inji-status/wallet.cjs" "$1" "$status_host" "$waltid_image"
+  fi
+}
+
+printf '6. The wallet and verifier check the valid credential\n'
 wait_for_published 0 0
-check_wallet valid CHECKED 0
+check_status valid CHECKED 0
 
 printf '7. Suspend the entry and check again after the next published list\n'
 changed_at=$(date +%s)
 operator suspend
 wait_for_published 2 "$changed_at"
-check_wallet suspended SUSPENDED 2
+check_status suspended SUSPENDED 2
 
 printf '8. Revoke the entry and check again after the next published list\n'
 changed_at=$(date +%s)
 operator revoke
 wait_for_published 1 "$changed_at"
-check_wallet revoked INVALID 1
+check_status revoked INVALID 1
 
-printf 'PASS: walt.id wallet-api2 reported the valid, suspended and revoked Evidence credential correctly\n'
+printf 'PASS: walt.id wallet-api2 and verifier-api2 reported the valid, suspended and revoked Evidence credential correctly\n'

@@ -318,8 +318,12 @@ On `/credential`, each `jwt` proof is checked for `typ: openid4vci-proof+jwt`, o
 Unknown payload claims (such as `jti`) are ignored, while header parameters remain a closed set.
 Refusals answer `invalid_proof` with the failed rule name and never echo values.
 
-The signed credential carries Evidence's exact bytes: every disclosure goes to the holder (selective disclosure hides values from verifiers, not from the holder's wallet), alongside 19 visible top-level members (`iss`, `issuedBy`, `vct`, `supportsRequirement`, `purpose`, `assuranceProfile`, `configurationRevision`, `observedAt`, `iat`, `exp`, `subjectBinding`, `subjects`, `cnf`, `id`/`jti`, `providedBy`, `sub`, `_sd_alg`, `_sd`, plus `structuredValues` when projected, whole projected objects must be disclosed together).
-Holder-bound credentials omit `audience`, `requestNonce`, `status`, `nbf`, and `aud`.
+The wallet receives Evidence's exact signed bytes, including every disclosure.
+Selective disclosure lets the holder hide values from verifiers.
+The visible claims include `iss`, `issuedBy`, `vct`, `supportsRequirement`, `purpose`, `assuranceProfile`, `configurationRevision`, `observedAt`, `iat`, `exp`, `subjectBinding`, `subjects`, `cnf`, `id`, `jti`, `providedBy`, `sub`, `_sd_alg` and `_sd`.
+For projected objects, `structuredValues` is also visible and the holder must disclose each object as a whole.
+Holder-bound credentials omit `audience`, `requestNonce`, `nbf`, and `aud`.
+When the requirement declares `credentialStatus`, the service passes on the signed `status` claim unchanged.
 
 {/* Evidence: crates/registry-evidence-oid4vci/src/service.rs, Limits, admit, limiter_refusal, offer_limiter_key, wallet_endpoint,
     build_app, normalize_rejections, security_headers, ProofRefusal;
@@ -327,6 +331,7 @@ Holder-bound credentials omit `audience`, `requestNonce`, `status`, `nbf`, and `
     crates/registry-platform-sdjwt/src/lib.rs, validate_oid4vci_proof_jwt, Oid4vciProofCheck, SdJwtIssuanceInput;
     products/evidence/contracts/sd-jwt-vc-profile.yaml, protected_header, claims, verifier_rules;
     products/evidence/contracts/holder-bound-profile.yaml, binding_derivation, trust_chain;
+    products/evidence/contracts/oid4vci-profile-v2.yaml, delivered_credential;
     crates/registry-evidence-verifier/src/sdjwt_vc.rs, issuance_input, evidence_payload_from_claims,
     a_holder_bound_projection_carries_no_audience_and_no_request_nonce. */}
 
@@ -355,9 +360,38 @@ Local interoperability tests verify `evidence-oid4vci` against pinned Inji Walle
 Those checks apply only to the pinned revisions, do not certify general Inji compatibility, and exclude PAR/DPoP, deferred or encrypted issuance, and multi-replica operation.
 Always confirm your real wallet end to end against `/offers` and compare the saved card title, labels, and field order with `inspect`.
 
+### Which checks catch a withdrawn credential?
+
+Check the verifier your service uses before relying on [credential status](../../operate/evidence-credential-status/).
+The tests used one `dc+sd-jwt` credential and waited for each updated list and the previous list's 60-second cache lifetime.
+In an earlier check during that window, the walt.id verifier still accepted the credential after the wallet saw the suspension.
+
+| Product and version | What worked while valid | After suspension | After revocation |
+| --- | --- | --- | --- |
+| walt.id verifier-api2 1.3.1 | Accepted a presentation with the `credential-status` policy | Refused (2) | Refused (1) |
+| walt.id wallet-api2 1.3.1 | Imported the credential and reported `CHECKED` on refresh | Reported `SUSPENDED` | Reported `INVALID` |
+| Inji Mobile v1.0.0-rc.1 with vc-verifier 1.10.0 | Stored, read back and verified the credential | Still verified, no status result | Still verified, no status result |
+
+The Inji test ran the wallet's storage and verification code with its Android library on Linux, using local files for device storage.
+A one-line change let Inji Mobile `v1.0.0-rc.1` start on an Android emulator, where it received and displayed Evidence credentials.
+In a separate test in December 2026, an Evidence `dc+sd-jwt` credential was presented from the emulator.
+Wallet displays after withdrawal were not tested.
+
+For a long-lived credential, use a verifier that checks the list to enforce withdrawal.
+Short validity with reissue remains an option where the verifier ignores status, as Inji did here.
+It limits how long the credential can be used, but cannot withdraw it before expiry.
+
+{/* Evidence: products/evidence/scripts/compat/waltid-status.sh, check_status and check_wallet;
+    products/evidence/scripts/compat/waltid-verifier.mjs, checkVerdict;
+    products/evidence/scripts/compat/inji-status/wallet.cjs, check;
+    products/evidence/scripts/compat/inji-status/InjiStatus.java, verifyAndGetCredentialStatus;
+    products/evidence/fixtures/interoperability/inji-oid4vci/display-receipt.json, runs;
+    crates/registry-evidence-oid4vci/tests/inji_interoperability.rs,
+    a_status_bearing_credential_is_delivered_with_its_status_unchanged. */}
+
 ### Display on an Android emulator
 
-A display probe on a modified build of Inji Mobile `v1.0.0-rc.1` (keystore capability check adjusted only to boot on an emulator) observed that:
+A separate display test on a modified build of Inji Mobile `v1.0.0-rc.1` found three limitations.
 
 - Labelled facts whose claim name contained a dot vanished from the details view (prefer dot-free concept URNs such as `urn:example:permit:valid` if targeting that build).
 - Language tags matched exactly (`fil` did not match `fil-PH`), falling back to the first tag in sort order.

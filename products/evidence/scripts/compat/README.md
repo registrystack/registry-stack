@@ -96,44 +96,70 @@ code, PAR, DPoP, deferred, encrypted, status, and notification issuance,
 multi-replica or persistent adapter state, and every live issuer or live user
 data path.
 
-## walt.id credential status refresh
+## Credential status in walt.id and Inji
 
-`waltid-status.sh` checks one thing: walt.id wallet-api2 1.3.1 status refresh
-on an imported SD-JWT VC, through the resolver the credential-status verifier
-policy uses. It is not a check of a walt.id verifier service, and it says
-nothing about what a wallet shows its holder.
+These opt-in checks use one holder-bound `dc+sd-jwt` credential issued by a
+local Evidence. They check it while valid, suspend it, then revoke it. After
+each change the runner waits for a newer signed list with the expected entry.
+It also waits out the previous list's 60-second cache lifetime, measured
+from the verifier check. A session before that deadline accepted the
+credential even after the wallet saw the suspension. The runner uses
+the operator commands. It does not exercise a source hook or the OID4VCI
+adapter.
 
-The script starts a local status-enabled Evidence from the standalone example,
-issues one holder-bound SD-JWT VC whose `status` claim names a Token Status
-List on the provider origin, imports it into the pinned wallet-api2 container,
-and asks for a forced status refresh three times: while valid, after
-`evidence credential-status suspend --entry`, and after `revoke --entry`. Before
-each refresh it waits for Evidence to publish a list that carries the change
-and for the wallet's 30-second refresh limit to pass. It requires the wallet's
-own observations `0`, `2` and `1`, reported as `CHECKED`, `SUSPENDED` and
-`INVALID`, with a completed check and no check errors. Any other answer, any
-walt.id limitation, or a missing local image is a failure; the script never
-pulls an image.
+### Run from the repository root
 
-The wallet fetches the list over HTTPS only, so the rig puts a TLS terminator
-with a throwaway certificate authority in front of Evidence, gives the wallet a
-trust store holding that authority, and allows private networks in the
-wallet's fetch guard because the list is served from the container host. These
-exist only inside the script.
+Use Linux with Docker Engine (default bridge), Bash, curl, jq, OpenSSL,
+Python 3, Node.js 24.2 or newer and the repository Rust toolchain. Supply
+`EVIDENCE_STATUS_DATABASE_URL` through the environment for an empty disposable
+PostgreSQL database on loopback with a named user, database and plaintext
+transport. Allow ports 18443, 18480, 18481, 18490 and 18491. The combined
+check also needs tar, unzip, sha256sum and access to GitHub, the npm registry
+and Maven Central.
+
+Build the binaries and pull both images first. The runner never pulls.
+Both images are walt.id identity `v1.3.1` (source
+`2fd9879b4f849400b15e86c15321d90269682621`).
 
 ```sh
-EVIDENCE_WALLET_COMPAT=1 \
-EVIDENCE_BIN=/absolute/path/to/evidence \
-EVIDENCECTL_BIN=/absolute/path/to/evidencectl \
-RSTACK_BIN=/absolute/path/to/rstack \
-EVIDENCE_STATUS_DATABASE_URL=postgresql://USER:PASSWORD@127.0.0.1:PORT/DATABASE \
-products/evidence/scripts/compat/waltid-status.sh
+cargo build --locked -p registry-evidence -p registry-evidencectl -p registry-rstack \
+  --bin evidence --bin evidencectl --bin rstack
+docker pull waltid/wallet-api2@sha256:3ec756cbdfb007681a31400760081ff865178aff2357e64e59d4747b092a8c9d
+docker pull waltid/verifier-api2@sha256:6ebd6a0beebf019ea2e386090c409890054fe6ae4c2508e575c455a58bf52eae
+export EVIDENCE_WALLET_COMPAT=1
+export EVIDENCE_BIN="$PWD/target/debug/evidence"
+export EVIDENCECTL_BIN="$PWD/target/debug/evidencectl"
+export RSTACK_BIN="$PWD/target/debug/rstack"
+products/evidence/scripts/compat/inji-status.sh
 ```
 
-It needs Docker, curl, jq, OpenSSL, Python 3, and an empty disposable
-PostgreSQL database on loopback. The run takes about four minutes. The current
-pin is:
+For walt.id alone, run `products/evidence/scripts/compat/waltid-status.sh`
+in place of the last command. Use a fresh database for every run. The checks
+leave synthetic data, including throwaway keys, in private temporary
+directories. Use a disposable `TMPDIR`. The containers reach Evidence over
+HTTPS on the Docker bridge with a test certificate authority. Only the test
+services trust that authority and allow the private network.
 
-- walt.id identity `v1.3.1`, commit
-  `2fd9879b4f849400b15e86c15321d90269682621`, as the image
-  `waltid/wallet-api2@sha256:3ec756cbdfb007681a31400760081ff865178aff2357e64e59d4747b092a8c9d`
+### What the checks require
+
+- **wallet-api2** imports the credential once. Forced refresh must complete
+  without errors and report `CHECKED` (0), `SUSPENDED` (2) and `INVALID` (1).
+  The runner respects the wallet's 30-second refresh limit.
+- **verifier-api2** receives three OpenID4VP presentations, each with a fresh
+  holder proof. The issuer signature and presentation checks must pass every
+  time. The `credential-status` policy allows only IETF value 0. It must
+  accept the valid credential, then refuse the actual values 2 and 1.
+  A skipped policy, a failed download or another refusal fails the test.
+  Run `node --test products/evidence/scripts/compat/waltid-verifier.test.mjs`
+  to check the verdict assertions without a network.
+- **Inji Mobile v1.0.0-rc.1** (source
+  `1bd8e369ed5b39f7ed9bd03f161cd76ccaf15388`) processes and stores the
+  credential once. A fresh process reads the same bytes after each change.
+  The wallet's Android verification path calls `verifyAndGetCredentialStatus`
+  in `io.inji:vcverifier-aar:1.10.0`. It must verify the credential, warn that
+  status checking is unsupported and return an empty status map each time.
+  The wallet returns `isRevoked: FALSE` even after suspension and revocation.
+  Revisit this expectation when upgrading. The Linux runner uses the Android
+  archive's JVM classes, the wallet's TypeScript modules and file storage
+  with substitutes for React Native, device encryption and the key-value
+  store. It tests neither a device nor a wallet display.
