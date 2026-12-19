@@ -54,7 +54,7 @@ line, JSON pointer, and next step.
 ## Name the queue for its reviewers
 
 Each [access profile](../../reference/glossary/#access-profile) matches `requiredScopes`, reads
-identity from `principalClaim`, and assigns `actsAs` (`staff`, `supervisor`, `administrator`, `operator`, or
+identity from `principalClaim`, and assigns `actsAs` (`staff`, `supervisor`, `administrator`, `operator`, `recovery`, or
 `requester`). Every human profile must share one `principalClaim` across all issuers under
 `authentication.oidc.issuers.<id>` (otherwise `check` refuses with
 `casework.access-profile.mixed-principal-claims`). Service producer profiles share their own
@@ -64,12 +64,16 @@ For deployment-wide support, optionally add a human profile with `actsAs: operat
 dedicated scope such as `casework:observe`. Assign it only to people allowed to see request
 and completion activity across every queue in this deployment. Keep the scope separate
 from all other profiles. A supervisor can continue to use queue-specific reads without it.
-Before enabling this profile, upgrade clients that decode policy descriptions and check
+If someone also needs to redeliver a dead-lettered completion, give that person a
+separate human profile with `actsAs: recovery` and its own scope such as `casework:recover`.
+It includes the same deployment-wide reads. The operator profile stays read-only.
+Before enabling either profile, upgrade clients that decode policy descriptions and check
 each producer's policy pins. Adding a profile changes every policy digest.
 See [Casework trust boundaries](../../security/casework/#scope-and-trust-boundaries).
 
 {/* Evidence: crates/registry-casework-core/src/config.rs, profiles_without_a_separate_scope, policy_dependencies;
-    crates/registry-casework/tests/support/operator_http.rs, operator_reads_require_a_direct_operator_and_grant_no_other_access. */}
+    crates/registry-casework/tests/support/operator_http.rs, operator_reads_require_a_direct_operator_and_grant_no_other_access,
+    redelivery_requires_direct_recovery_without_other_authority. */}
 
 ```yaml title="casework.yaml" test-excerpt="casework.yaml"
 accessProfiles:

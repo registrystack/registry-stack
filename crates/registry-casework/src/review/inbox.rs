@@ -355,7 +355,8 @@ impl PostgresStore {
             CaseworkActsAs::Supervisor => "supervisor",
             CaseworkActsAs::Administrator
             | CaseworkActsAs::Requester
-            | CaseworkActsAs::Operator => {
+            | CaseworkActsAs::Operator
+            | CaseworkActsAs::Recovery => {
                 return Err(ReviewRuntimeError::Forbidden(FailedCheck::Operation));
             }
         };
@@ -453,7 +454,8 @@ impl PostgresStore {
             CaseworkActsAs::Supervisor => "supervisor",
             CaseworkActsAs::Administrator
             | CaseworkActsAs::Requester
-            | CaseworkActsAs::Operator => {
+            | CaseworkActsAs::Operator
+            | CaseworkActsAs::Recovery => {
                 return Err(ReviewRuntimeError::Forbidden(FailedCheck::Operation));
             }
         };

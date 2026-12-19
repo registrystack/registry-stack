@@ -239,7 +239,8 @@ fn dispatch_sql() -> DispatchSql {
             predicate: "TRUE",
         },
         expiry: None,
-        // Casework offers no operator replay or cancellation of a delivery.
+        // Casework commits a redelivery with its review idempotency receipt.
+        // The worker does not expose a separate replay or cancellation path.
         target: SelectSql {
             columns: "",
             joins: "",

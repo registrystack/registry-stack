@@ -192,6 +192,7 @@ for (const [method, jsonIndexes] of [
   ['operatorReviewRequest', []],
   ['completionDeliveries', [2]],
   ['completionDelivery', []],
+  ['redeliverCompletion', [5]],
   ['reviewPolicies', []],
   ['reviewPolicy', []],
   ['reviewTasks', [2]],

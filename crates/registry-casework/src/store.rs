@@ -608,7 +608,8 @@ impl PostgresStore {
             CaseworkActsAs::Supervisor => "supervisor",
             CaseworkActsAs::Administrator
             | CaseworkActsAs::Requester
-            | CaseworkActsAs::Operator => {
+            | CaseworkActsAs::Operator
+            | CaseworkActsAs::Recovery => {
                 return Err(StoreError::Forbidden(FailedCheck::Operation));
             }
         };

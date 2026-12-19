@@ -6,9 +6,9 @@
 //! broken exchange after the request was sent, or a 5xx answer) is resent,
 //! byte for byte and under the same key, at most
 //! `CaseworkClientConfig::with_maximum_mutation_retries` times (2 by default, 0
-//! disables it). Reads, unkeyed operations, and the review request create and
-//! cancel calls are never resent. A 5xx answer may follow a commit: when
-//! `CaseworkClientError::is_outcome_unknown` is still true, the safe recovery
+//! disables it). Reads, unkeyed operations, completion redelivery, and review
+//! request creation and cancellation are never resent. A 5xx may follow a commit.
+//! When `CaseworkClientError::is_outcome_unknown` is still true, the safe recovery
 //! is the same request under the same key, never a new key.
 
 #![deny(unsafe_code)]
@@ -36,19 +36,20 @@ pub use registry_casework_core::{
     BootstrapDirectoryRequest, CalendarPolicy, ClockNextEffect, ClockPolicy, ClockReassignment,
     ClockReminder, ClockRuntimeState, ClockStep, ClockStepAction, ClockStepInstant,
     CompletionDelivery, CompletionDeliveryPage, CompletionDeliveryState, CompletionFailureClass,
-    ContentDigest, Decision, DecisionKind, DelegateRequest, Description, DirectoryMember,
-    DirectoryResponse, DirectoryTargetPage, DirectoryTargetPurpose, DirectoryTargetsQuery,
-    DirectoryTeamUpdateRequest, ElapsedDuration, EqualsPredicate, HolidaySetDocument,
-    HolidaySetRevisionInput, HumanIdentity, IssuerPrincipal, OneOfPredicate, OperatorReviewRequest,
-    OperatorReviewRequestPage, OperatorReviewState, OwnReviewDecision, OwnReviewDecisionPage, Page,
-    PageStatus, PolicyBinding, PolicySelection, QueueRecord, ReviewAccountabilityRecord,
-    ReviewAnswerDocument, ReviewAnswerDownload, ReviewAsk, ReviewAskOnDue, ReviewAskState,
-    ReviewAskWant, ReviewCancelRequest, ReviewCancelResponse, ReviewCaseloadApplyRequest,
-    ReviewCaseloadMoveRequest, ReviewCaseloadPreview, ReviewCaseloadResult, ReviewCaseloadTask,
-    ReviewClockOccurrence, ReviewClockRecomputeApplyRequest, ReviewClockRecomputePreview,
-    ReviewClockRecomputeRequest, ReviewClockRecomputeResult, ReviewClockRecomputeTask,
-    ReviewClockState, ReviewCompletion, ReviewCompletionType, ReviewContext, ReviewContextAnswer,
-    ReviewContextAsk, ReviewContextCapability, ReviewContextContract, ReviewContextPolicy,
+    CompletionRedeliveryReason, CompletionRedeliveryRequest, ContentDigest, Decision, DecisionKind,
+    DelegateRequest, Description, DirectoryMember, DirectoryResponse, DirectoryTargetPage,
+    DirectoryTargetPurpose, DirectoryTargetsQuery, DirectoryTeamUpdateRequest, ElapsedDuration,
+    EqualsPredicate, HolidaySetDocument, HolidaySetRevisionInput, HumanIdentity, IssuerPrincipal,
+    OneOfPredicate, OperatorReviewRequest, OperatorReviewRequestPage, OperatorReviewState,
+    OwnReviewDecision, OwnReviewDecisionPage, Page, PageStatus, PolicyBinding, PolicySelection,
+    QueueRecord, ReviewAccountabilityRecord, ReviewAnswerDocument, ReviewAnswerDownload, ReviewAsk,
+    ReviewAskOnDue, ReviewAskState, ReviewAskWant, ReviewCancelRequest, ReviewCancelResponse,
+    ReviewCaseloadApplyRequest, ReviewCaseloadMoveRequest, ReviewCaseloadPreview,
+    ReviewCaseloadResult, ReviewCaseloadTask, ReviewClockOccurrence,
+    ReviewClockRecomputeApplyRequest, ReviewClockRecomputePreview, ReviewClockRecomputeRequest,
+    ReviewClockRecomputeResult, ReviewClockRecomputeTask, ReviewClockState, ReviewCompletion,
+    ReviewCompletionType, ReviewContext, ReviewContextAnswer, ReviewContextAsk,
+    ReviewContextCapability, ReviewContextContract, ReviewContextPolicy,
     ReviewContextProviderPolicy, ReviewCreateRequest, ReviewDecisionReceipt, ReviewDecisionType,
     ReviewHistoryAudience, ReviewHistoryEntry, ReviewHistoryPage, ReviewNegativeDecisionMode,
     ReviewNoteRequest, ReviewPolicy, ReviewPolicyClosure, ReviewPolicyDependencies, ReviewPurpose,

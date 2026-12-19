@@ -79,7 +79,7 @@ impl CaseworkClientConfig {
     /// How many times an idempotency-keyed mutation whose outcome is unknown
     /// is resent, identically and under the same key, before its error is
     /// returned. Defaults to 2, accepts at most 2, and 0 disables the
-    /// resend.
+    /// resend. Completion redelivery always sends once.
     #[must_use]
     pub fn with_maximum_mutation_retries(mut self, value: u8) -> Self {
         self.maximum_mutation_retries = value;

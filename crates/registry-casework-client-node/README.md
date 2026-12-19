@@ -65,8 +65,9 @@ for expiry, revocation, and changes that require another approval.
 A keyed mutation whose outcome is unknown (a timeout or broken exchange after
 it was sent, an unusable answer, or a 5xx) is resent identically under the same
 key up to `maximumMutationRetries` times: 0 to 2, default 2, and 0 sends it once.
-Reads, unkeyed operations, and review request create and cancel are never
-resent. When the returned `CaseworkClientError` still reports `outcomeUnknown`,
+Reads, unkeyed operations, `redeliverCompletion`, and review request creation
+and cancellation are never resent automatically.
+When the returned `CaseworkClientError` still reports `outcomeUnknown`,
 the mutation may have taken effect: recover by sending it again under the same
 key, because a new key could apply it twice. `outcomeUnknown` is false for a
 configuration or request defect, a connection never established, and every 4xx

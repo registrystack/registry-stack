@@ -59,7 +59,8 @@ const STAFF_DIRECTORY_ROLES: &[CaseworkActsAs] = &[
     CaseworkActsAs::Administrator,
 ];
 const ADMINISTRATOR_ROLES: &[CaseworkActsAs] = &[CaseworkActsAs::Administrator];
-const OPERATOR_ROLES: &[CaseworkActsAs] = &[CaseworkActsAs::Operator];
+const OPERATOR_ROLES: &[CaseworkActsAs] = &[CaseworkActsAs::Operator, CaseworkActsAs::Recovery];
+const RECOVERY_ROLES: &[CaseworkActsAs] = &[CaseworkActsAs::Recovery];
 
 const RETIRED_PROFILE_HEADERS: [&str; 2] = ["registry-casework-profile", "registry-review-profile"];
 
@@ -279,6 +280,10 @@ pub fn router_with_recorder(state: HttpState, recorder: Arc<RefusalRecorder>) ->
         .route(
             "/v1/operator/completion-deliveries/{event_id}",
             get(completion_delivery),
+        )
+        .route(
+            "/v1/operator/completion-deliveries/{event_id}/redeliver",
+            post(redeliver_completion),
         )
         .route("/.well-known/jwks.json", get(task_jwks))
         .route("/v1/task-grants/{grant_id}/assertion", post(task_assertion))
@@ -927,6 +932,38 @@ async fn completion_delivery(
     let (actor, _) =
         authenticate(&state, &headers, access_profile.as_deref(), OPERATOR_ROLES).await?;
     Ok(Json(state.service.completion_delivery(&actor, id).await?))
+}
+
+async fn redeliver_completion(
+    RequestState(state): RequestState,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    RouteQuery { access_profile, .. }: RouteQuery<OperatorDetailQuery>,
+    StrictJson(input): StrictJson<CompletionRedeliveryRequest>,
+) -> Result<StatusCode, HttpError> {
+    reject_source_profile(&headers)?;
+    let (actor, _) =
+        authenticate(&state, &headers, access_profile.as_deref(), RECOVERY_ROLES).await?;
+    for name in [IF_MATCH_HEADER, IDEMPOTENCY_KEY_HEADER] {
+        if headers.get_all(name).iter().nth(1).is_some() {
+            return Err(HttpError::Invalid);
+        }
+    }
+    let generation = if_match(&headers)?;
+    if header(&headers, IF_MATCH_HEADER)? != format!("\"{generation}\"") {
+        return Err(HttpError::Invalid);
+    }
+    state
+        .service
+        .redeliver_completion(
+            &actor,
+            id,
+            generation,
+            idempotency_key(&headers)?,
+            input.reason_code,
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn review_tasks(
@@ -2091,7 +2128,9 @@ async fn authenticate_with_fit<'a>(
         .map_err(HttpError::from)?;
     // Explicit selectors ordinarily defer role checks to the service. Keep
     // the deployment-wide operator separate even on project discovery routes.
-    if (actor.role == CaseworkActsAs::Operator) != (admitted_roles == OPERATOR_ROLES) {
+    if (OPERATOR_ROLES.contains(&actor.role) || admitted_roles.contains(&CaseworkActsAs::Recovery))
+        && !admitted_roles.contains(&actor.role)
+    {
         return Err(HttpError::ProfileNotAuthorized(FailedCheck::AccessProfile));
     }
     Ok((actor, token))

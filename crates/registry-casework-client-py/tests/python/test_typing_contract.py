@@ -597,7 +597,11 @@ class TypingContractTests(unittest.TestCase):
         self.assertEqual(fields("CompletionDelivery"), {
             "eventId": "Uuid", "requestId": "Uuid", "state": "CompletionDeliveryState",
             "attempts": "SafeInteger", "lastFailureClass": "NotRequired[CompletionFailureClass]",
+            "redeliveryGeneration": "NotRequired[int]",
             "completedAt": "str", "updatedAt": "str",
+        })
+        self.assertEqual(fields("CompletionRedeliveryRequest"), {
+            "reasonCode": "CompletionRedeliveryReason",
         })
         client = next(
             node for node in module.body

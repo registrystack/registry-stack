@@ -55,6 +55,17 @@ async fn every_casework_method_names_its_types(
         .await?;
     let _: CaseworkComplete<CompletionDelivery> =
         client.completion_delivery(auth(), event_id).await?;
+    let _: CaseworkComplete<()> = client
+        .redeliver_completion(
+            auth(),
+            event_id,
+            1,
+            key,
+            &CompletionRedeliveryRequest {
+                reason_code: CompletionRedeliveryReason::ResponseLost,
+            },
+        )
+        .await?;
     let _: CaseworkComplete<ReviewTaskPage> = client.review_tasks(auth(), staffing).await?;
     let _: CaseworkComplete<Option<ReviewTask>> = client.next_review_task(auth(), staffing).await?;
     let _: CaseworkComplete<ReviewTaskPage> = client.review_task_holdings(auth(), staffing).await?;

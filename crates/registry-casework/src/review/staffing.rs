@@ -635,7 +635,8 @@ async fn validate_caseload_set(
                 CaseworkActsAs::Supervisor => Some("supervisor".to_owned()),
                 CaseworkActsAs::Administrator
                 | CaseworkActsAs::Requester
-                | CaseworkActsAs::Operator => None,
+                | CaseworkActsAs::Operator
+                | CaseworkActsAs::Recovery => None,
             })
             .collect::<BTreeSet<_>>()
             .into_iter()

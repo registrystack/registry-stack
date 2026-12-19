@@ -5,6 +5,33 @@ import { Client, type Operations } from '../generated/casework.ts'
 
 const id = '00000000-0000-4000-8000-000000000001'
 const request = { requestId: id }
+test('redelivery targets one observed generation and never retries an uncertain write', async () => {
+  const sent: Request[] = []
+  const c = new Client(new Transport({
+    baseUrl: 'https://casework.example.test',
+    fetch: async (input, init) => {
+      sent.push(new Request(input, init))
+      return sent.length === 1
+        ? new Response(null, { status: 503, headers: { 'Retry-After': '0' } })
+        : new Response(null, { status: 204, headers: { traceparent } })
+    },
+  }))
+  const submit = () => c.call('redeliverCompletion', {
+    path: { eventId: id }, headers: { 'If-Match': '"3"' }, idempotencyKey: 'same-key',
+    body: { reasonCode: 'receiver-recovered' },
+  })
+  await assert.rejects(submit())
+  assert.equal(sent.length, 1)
+  assert.equal((await submit()).status, 204)
+  for (const req of sent) {
+    assert.equal(req.method, 'POST')
+    assert.equal(new URL(req.url).pathname, '/v1/operator/completion-deliveries/' + id + '/redeliver')
+    assert.equal(req.headers.get('If-Match'), '"3"')
+    assert.equal(req.headers.get('Idempotency-Key'), 'same-key')
+    assert.deepEqual(await req.json(), { reasonCode: 'receiver-recovered' })
+  }
+})
+
 test('operator reads send filters and the selected access profile to the operator routes', async () => {
   const paths: string[] = []
   const c = new Client(new Transport({

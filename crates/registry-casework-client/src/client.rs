@@ -47,7 +47,8 @@ use uuid::Uuid;
 use crate::{
     wire::ClientResponse, CaseworkAuth, CaseworkClientConfig, CaseworkClientError,
     CaseworkComplete, CaseworkProblemCode, CaseworkProtocolFailure, CompletionDelivery,
-    CompletionDeliveryPage, CompletionDeliveryQuery, DelegatedStaffReadAuth, OperatorReviewRequest,
+    CompletionDeliveryPage, CompletionDeliveryQuery, CompletionDeliveryState,
+    CompletionRedeliveryRequest, DelegatedStaffReadAuth, OperatorReviewRequest,
     OperatorReviewRequestPage, OperatorReviewRequestQuery, ReviewPageQuery, ReviewResultResponse,
     ReviewTaskAskRequest, ReviewTaskAsked, ReviewTaskDecisionRequest, SupervisoryReviewTaskQuery,
 };
@@ -351,7 +352,8 @@ impl CaseworkClient {
             query.limit,
             complete.value.next_cursor,
         ) || rows.iter().any(|row| {
-            query.state.is_some_and(|state| row.state != state)
+            row.redelivery_generation.is_some()
+                || query.state.is_some_and(|state| row.state != state)
                 || query.request_id.is_some_and(|id| row.request_id != id)
         }) {
             return Err(protocol(
@@ -382,7 +384,14 @@ impl CaseworkClient {
                 &[],
             )
             .await?;
-        if complete.value.event_id != event_id {
+        if complete.value.event_id != event_id
+            || complete
+                .value
+                .redelivery_generation
+                .is_some_and(|generation| {
+                    generation <= 0 || complete.value.state != CompletionDeliveryState::DeadLettered
+                })
+        {
             return Err(protocol(
                 StatusCode::OK,
                 CaseworkProtocolFailure::Body,
@@ -390,6 +399,36 @@ impl CaseworkClient {
             ));
         }
         Ok(complete)
+    }
+
+    /// Request redelivery once with the generation from an eligible delivery detail.
+    /// If the outcome is unknown, only the caller can repeat this exact command.
+    pub async fn redeliver_completion(
+        &self,
+        auth: CaseworkAuth<'_>,
+        event_id: Uuid,
+        generation: i64,
+        idempotency_key: &str,
+        request: &CompletionRedeliveryRequest,
+    ) -> Result<CaseworkComplete<()>, CaseworkClientError> {
+        reject_source_profile(&auth)?;
+        if generation <= 0 {
+            return Err(CaseworkClientError::invalid_request(
+                "the redelivery generation must be positive",
+            ));
+        }
+        validate_idempotency_key(idempotency_key)?;
+        let url = self.url(&[
+            "v1",
+            "operator",
+            "completion-deliveries",
+            &event_id.to_string(),
+            "redeliver",
+        ])?;
+        let request = self.authorized(self.http.post(url).json(request), &auth)?;
+        let request = self.mutation_headers(request, generation, idempotency_key)?;
+        let response = self.send(request).await?;
+        self.empty_answer(response, StatusCode::NO_CONTENT).await
     }
 
     pub async fn review_policies(

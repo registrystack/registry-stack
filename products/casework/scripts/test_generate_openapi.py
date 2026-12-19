@@ -32,6 +32,25 @@ class PackageVersionTests(unittest.TestCase):
 
 
 class PublishedReleaseContractTests(unittest.TestCase):
+    def test_single_redelivery_requires_a_reason_key_and_observed_generation(self):
+        doc = json.loads(GEN.OUTPUT.read_text())
+        route = "/v1/operator/completion-deliveries/{eventId}/redeliver"
+        op = doc["paths"][route]["post"]
+        self.assertEqual(op["operationId"], "redeliverCompletion")
+        self.assertIn("204", op["responses"])
+        self.assertEqual({p["name"] for p in op["parameters"] if p.get("required")},
+                         {"eventId", "Idempotency-Key", "If-Match"})
+        self.assertEqual(op["requestBody"]["content"]["application/json"]["schema"],
+                         GEN.ref("CompletionRedeliveryRequest"))
+        schema = doc["components"]["schemas"]["CompletionRedeliveryRequest"]
+        self.assertFalse(schema["additionalProperties"])
+        self.assertEqual(schema["required"], ["reasonCode"])
+        delivery = doc["components"]["schemas"]["CompletionDelivery"]
+        self.assertNotIn("redeliveryGeneration", delivery["required"])
+        generation = delivery["properties"]["redeliveryGeneration"]
+        self.assertEqual(generation["type"], "integer")
+        self.assertEqual(generation["minimum"], 1)
+
     def test_operator_reads_have_closed_filters_and_no_source_authority(self):
         paths = json.loads(GEN.OUTPUT.read_text())["paths"]
         for collection, key, state in (

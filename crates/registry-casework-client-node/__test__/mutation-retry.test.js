@@ -65,6 +65,35 @@ async function retrying(context, answers, config) {
   return { requests, client: new CaseworkClient({ baseUrl, ...config }) };
 }
 
+test('completion redelivery preserves the generation and sends only on explicit calls', async (context) => {
+  const { client, requests } = await retrying(context, [UNAVAILABLE, { status: 204, contentType: 'application/json' }], {});
+  const event = '00000000-0000-4000-8000-000000000002';
+  const body = { reasonCode: 'response-lost' };
+  const send = (generation, request = body) =>
+    client.redeliverCompletion('fixture', 'recovery', event, generation, 'wake', request);
+  for (const generation of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    await assert.rejects(send(generation), { kind: 'invalid-request' });
+  }
+  for (const request of [
+    { reasonCode: 'free-text' }, { ...body, url: 'unexpected' },
+    ['incident'], { reasonCode: { incident: null } },
+  ]) {
+    await assert.rejects(send(7, request), { kind: 'invalid-request' });
+  }
+  assert.equal(requests.length, 0);
+  await assert.rejects(send(7), { status: 503, outcomeUnknown: true });
+  assert.equal(requests.length, 1);
+  assert.equal((await send(7)).value, null);
+  assert.equal(requests.length, 2);
+  for (const call of requests) {
+    assert.equal(call.method, 'POST');
+    assert.equal(call.path, `/v1/operator/completion-deliveries/${event}/redeliver?accessProfile=recovery`);
+    assert.equal(call.headers['idempotency-key'], 'wake');
+    assert.equal(call.headers['if-match'], '"7"');
+    assert.deepEqual(JSON.parse(call.body), body);
+  }
+});
+
 test('an absence answered 503 is resent once under the same key and succeeds', async (context) => {
   const { client, requests } = await retrying(context, [UNAVAILABLE, CREATED], {});
 

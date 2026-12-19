@@ -105,6 +105,7 @@ pub struct CaseworkService {
     pub(crate) providers: Arc<BTreeMap<String, Arc<dyn ReviewContextProvider>>>,
     pub(crate) project: Arc<CaseworkProject>,
     pub(crate) task_authority: Option<Arc<crate::task_grants::TaskAuthority>>,
+    pub(crate) completion_destinations: Arc<[String]>,
     pub(crate) source_admitted: bool,
     pub(crate) pending_source: Option<PendingHumanSource>,
     pub(crate) session_source: Option<SessionHumanSource>,
@@ -155,11 +156,22 @@ impl CaseworkService {
             providers: Arc::new(registered),
             project: Arc::new(project),
             task_authority: None,
+            completion_destinations: Arc::default(),
             source_admitted: false,
             pending_source: None,
             session_source: None,
         })
     }
+    /// Only destinations configured on the current worker can accept a redelivery.
+    #[must_use]
+    pub fn with_completion_destinations(
+        mut self,
+        destinations: impl IntoIterator<Item = String>,
+    ) -> Self {
+        self.completion_destinations = destinations.into_iter().collect();
+        self
+    }
+
     pub fn store(&self) -> &PostgresStore {
         &self.store
     }

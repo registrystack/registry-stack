@@ -14,6 +14,7 @@ export declare class CaseworkClient {
   operatorReviewRequest(token: string, profile: string | undefined | null, requestId: string): Promise<CaseworkOutcome>
   completionDeliveries(token: string, profile?: string | undefined | null, query?: any | undefined | null): Promise<CaseworkOutcome>
   completionDelivery(token: string, profile: string | undefined | null, eventId: string): Promise<CaseworkOutcome>
+  redeliverCompletion(token: string, profile: string | undefined | null, eventId: string, generation: any, idempotencyKey: string, request: any): Promise<CaseworkOutcome>
   reviewPolicies(token: string, profile?: string | undefined | null): Promise<CaseworkOutcome>
   reviewPolicy(token: string, profile: string | undefined | null, policyId: string): Promise<CaseworkOutcome>
   reviewTasks(token: string, profile?: string | undefined | null, query?: any | undefined | null, sourceProfile?: string | undefined | null, sourceCredential?: HumanSourceCredential | undefined | null): Promise<CaseworkOutcome>
@@ -70,6 +71,7 @@ export interface CaseworkClientConfig {
   /**
    * How many times a keyed mutation whose outcome is unknown is resent under
    * the same idempotency key: 0 to 2, default 2, and 0 disables the resend.
+   * Completion redelivery always sends once.
    */
   maximumMutationRetries?: number
 }

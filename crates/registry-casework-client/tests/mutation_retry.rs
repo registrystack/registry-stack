@@ -14,10 +14,10 @@ use axum::Router;
 use chrono::{TimeZone as _, Utc};
 use registry_casework_client::{
     AbsenceInput, BearerToken, CaseworkAuth, CaseworkClient, CaseworkClientConfig,
-    CaseworkClientError, CaseworkProblemCode, DecisionKind, HolidaySetDocument,
-    HolidaySetRevisionInput, IssuerPrincipal, ReviewCaseloadApplyRequest,
-    ReviewClockRecomputeApplyRequest, ReviewHistoryAudience, ReviewNoteRequest,
-    ReviewTaskDecisionRequest, Uuid,
+    CaseworkClientError, CaseworkProblemCode, CompletionRedeliveryReason,
+    CompletionRedeliveryRequest, DecisionKind, HolidaySetDocument, HolidaySetRevisionInput,
+    IssuerPrincipal, ReviewCaseloadApplyRequest, ReviewClockRecomputeApplyRequest,
+    ReviewHistoryAudience, ReviewNoteRequest, ReviewTaskDecisionRequest, Uuid,
 };
 use registry_casework_core::CASEWORK_PROBLEM_TYPE_BASE;
 use registry_platform_httpsec::TraceContext;
@@ -263,6 +263,75 @@ fn assert_unavailable(error: &CaseworkClientError) {
         "{error:?}"
     );
     assert!(error.is_outcome_unknown(), "{error:?}");
+}
+
+#[tokio::test]
+async fn redelivery_is_a_single_exchange_even_when_the_outcome_is_unknown() {
+    let (address, script, server) = serve(&[
+        Answer::Problem(SERVICE_UNAVAILABLE, None),
+        Answer::Empty(StatusCode::NO_CONTENT),
+    ])
+    .await;
+    let token = token();
+    let client = client(config(&address));
+    let auth = || CaseworkAuth::new(&token, "recovery");
+    let body = CompletionRedeliveryRequest {
+        reason_code: CompletionRedeliveryReason::ReceiverRecovered,
+    };
+    for (authority, generation, key) in [
+        (auth(), 0, "wake"),
+        (auth(), -1, "wake"),
+        (auth(), 7, "bad key"),
+        (auth().with_source_profile("source"), 7, "wake"),
+        (
+            auth().with_source_credential(registry_casework_client::HumanSourceCredential::new(
+                &token, "source",
+            )),
+            7,
+            "wake",
+        ),
+    ] {
+        let result = client
+            .redeliver_completion(authority, item(), generation, key, &body)
+            .await;
+        assert!(matches!(
+            result,
+            Err(CaseworkClientError::InvalidRequest { .. })
+        ));
+    }
+    assert!(script.observations().is_empty());
+    let error = client
+        .redeliver_completion(auth(), item(), 7, "wake", &body)
+        .await
+        .unwrap_err();
+    assert_unavailable(&error);
+    let calls = script.observations();
+    assert_eq!(calls.len(), 1);
+    let call = &calls[0];
+    assert_eq!(call.method, Method::POST);
+    assert_eq!(
+        call.uri.to_string(),
+        format!(
+            "/v1/operator/completion-deliveries/{}/redeliver?accessProfile=recovery",
+            item()
+        )
+    );
+    assert_eq!(call.headers["if-match"], r#""7""#);
+    assert_eq!(call.headers["idempotency-key"], "wake");
+    assert!(call.headers.contains_key("authorization"));
+    assert!(!call.headers.contains_key("registry-source-profile"));
+    assert!(!call.headers.contains_key("registry-source-authorization"));
+    assert_eq!(
+        call.body.as_ref(),
+        br#"{"reasonCode":"receiver-recovered"}"#
+    );
+    let complete = client
+        .redeliver_completion(auth(), item(), 7, "wake", &body)
+        .await
+        .unwrap();
+    assert_eq!(complete.trace_id, TRACE_ID);
+    assert_identical_resends(&script.observations(), "wake");
+    server.abort();
 }
 
 #[tokio::test]
