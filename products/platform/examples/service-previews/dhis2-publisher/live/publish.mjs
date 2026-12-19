@@ -9,7 +9,18 @@ import { buildBundle, listen, publisherHost, statisticsBreg } from '../functions
 import { target } from './containers.mjs'
 import { seed } from './seed.mjs'
 
+function observerUrl(requestTarget, origin, dataSet) {
+  const [pathname] = requestTarget.split('?', 1)
+  const paths = ['/api/dataValueSets', '/api/me', '/api/system/info', '/api/dataSets/' + dataSet]
+  const path = paths.find(candidate => candidate === pathname)
+  assert.ok(path, 'Unexpected DHIS2 request path')
+  const url = new URL(path, origin)
+  url.search = requestTarget.slice(pathname.length)
+  return url
+}
+
 test('machine delivery to an empty DHIS2 with separate publisher and clerk accounts', async t => {
+  assert.throws(() => observerUrl('/api/./me', 'http://127.0.0.1', ids.dataSet), assert.AssertionError)
   const server = await target(t)
   const fixture = await seed(server.origin)
   const { mapping, token, other, read, edit } = fixture
@@ -27,12 +38,11 @@ test('machine delivery to an empty DHIS2 with separate publisher and clerk accou
   let failed
   const observer = await listen(async (request, response) => {
     try {
-      const url = new URL(request.url, server.origin)
       const restricted = request.headers.authorization === 'ApiToken ' + fixture.exactToken
       const destination = restricted ? exact : mapping
       const credential = restricted ? fixture.exactToken : token
+      const url = observerUrl(request.url, server.origin, destination.recipient.dataSet)
       assert.ok(url.origin === server.origin && request.headers.authorization === 'ApiToken ' + credential)
-      assert.ok(['/api/dataValueSets', '/api/me', '/api/system/info', '/api/dataSets/' + destination.recipient.dataSet].includes(url.pathname))
       if (url.pathname === '/api/dataValueSets' && request.method === 'GET') {
         assert.equal(url.searchParams.get('dataSet'), destination.recipient.dataSet)
       }
