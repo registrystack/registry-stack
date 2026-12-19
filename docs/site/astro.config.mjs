@@ -1068,6 +1068,7 @@ export default defineConfig({
                 { label: 'Overview', slug: 'security' },
                 { label: 'Threat model', slug: 'explanation/threat-model' },
                 { label: 'Known limitations', slug: 'explanation/known-limitations' },
+                { label: 'Post-quantum cryptography', slug: 'security/post-quantum-cryptography' },
                 { label: 'Report a vulnerability', slug: 'security/report-a-vulnerability' },
                 { label: 'Support window', slug: 'security/support-window' },
                 { label: 'Release trust', slug: 'security/openssf-evidence' },
