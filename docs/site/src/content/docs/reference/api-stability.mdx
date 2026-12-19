@@ -171,7 +171,7 @@ Upgrades are forward-only and usually one release at a time: each release reads 
   With credential status enabled, you must also preserve the PostgreSQL status ledger and the keys needed to use it.
   Follow [Restore Evidence](../../operate/advanced/back-up-and-restore/#restore-evidence) before resuming issuance.
 - **PostgreSQL-backed products**: BReg, Casework, Scheduling, Messaging, and Coordinator each migrate via `<product>ctl apply` (BReg skips rebuild/apply on releases that rebuild its sealed package to the same bytes and change no engine tables, checked by `bregctl plan` and `bregctl doctor`). Experimental surfaces keep a forward state path while shipped.
-- **Pre-1.0 fresh-install baselines (retain prior database and audit for reconciliation, deploy to a fresh database)**:
+- **Pre-1.0 fresh-install baselines and upgrade exceptions**. At a fresh baseline, keep the prior database and audit for reconciliation and deploy to a fresh database.
   - `v0.40.0`: stack-wide fresh baseline from `v0.39.0`.
   - `v0.42.0`: Evidence normalised project baseline, plus Messaging and Scheduling fresh schemas.
   - `v0.44.0`: Casework and Scheduling schema v200 baseline, and BReg fresh baseline (refuses `v0.43.0` attachment tables as `startup.database.pre-1-0-schema` / `apply.database.pre-1-0-schema`).
@@ -179,7 +179,9 @@ Upgrades are forward-only and usually one release at a time: each release reads 
   - `v0.46.0`: Casework and Scheduling fresh databases (neither reads `v0.45.0` state).
   - `v0.47.0`: BReg and Scheduling fresh databases, and Coordinator schema v6 on a fresh namespace.
   - `v0.49.0`: Evidence fresh authority root and audit stream cutover from `v0.48.0`, BReg fresh database (record file references), and Coordinator schema v7 on a fresh namespace.
-  - `v0.55.0`: BReg accepts `v0.54.0` and (one-time exception) `v0.53.0` packages directly ([v0.55.0 BReg upgrade](../../operate/advanced/upgrade-and-retire/#retain-breg-state-when-upgrading-to-v0550)).
+  - `v0.54.0`: BReg cannot take over a database activated by `v0.53.0`. Skip this release for that BReg deployment.
+  - `v0.55.0`: [Upgrade BReg](../../operate/advanced/upgrade-and-retire/#retain-breg-state-when-upgrading-to-v0550) from `v0.54.0` or, as a one-time exception, directly from `v0.53.0`.
+    The `v0.55.0` tools refuse packages with generated Record identifiers as predecessors. [Use `v0.55.1` with the original seal](../../operate/advanced/upgrade-and-retire/#recover-retained-breg-state-with-v0551).
   - `v0.57.0`: Coordinator schema v8 replaces v7 and earlier without conversion (`coordinator.command.schema-version` refusal).
   - `v0.60.0`: BReg accepts packages sealed by `v0.58.x` or `v0.59.x` in one activation ([upgrade BReg directly to v0.60.0](https://docs.registrystack.org/v/0.60.0/operate/advanced/upgrade-and-retire/#upgrade-breg-directly-to-v0600)). Complete any required intermediate upgrades for other products.
   - Casework review-only replacement and BReg native Record/Action/Proposal replacement: fresh databases without in-place conversion.
@@ -218,7 +220,8 @@ See [Upgrade and retire](../../operate/advanced/upgrade-and-retire/#upgrade-in-t
     crates/registry-bregctl/src/doctor.rs, startup.database.pre-1-0-schema;
     products/casework/CHANGELOG.md, products/breg/CHANGELOG.md;
     release/notes/v0.45.0.md; release/notes/v0.46.0.md; release/notes/v0.47.0.md;
-    release/notes/v0.49.0.md; release/notes/v0.57.0.md. */}
+    release/notes/v0.49.0.md; release/notes/v0.54.0.md; release/notes/v0.55.0.md;
+    release/notes/v0.55.1.md; release/notes/v0.57.0.md. */}
 
 ## Next
 
