@@ -73,7 +73,7 @@ test('source recipes archive is repeatable and excludes private local state', as
   }
 });
 
-test('the downloaded recipes can run with only rstack on the reader’s path', async (t) => {
+test('downloaded recipes select rstack evidence only when the standalone tool is absent and unpinned', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'managed-recipes-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const recipes = join(dirname(new URL(import.meta.url).pathname), '../../../products/evidence/source-recipes');

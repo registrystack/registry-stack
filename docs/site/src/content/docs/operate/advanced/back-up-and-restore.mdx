@@ -17,8 +17,8 @@ What you need to check depends on the service.
 - Prove that only one Base Registry Engine (BReg) instance serves the registry.
 - Reconcile Registry Casework decisions with the producer and source systems.
   Reading the source again cannot reconstruct lost reviews or decisions.
-- If Registry Evidence publishes credential status lists, recover the latest suspensions and
-  revocations before a verifier can read a list.
+- If Registry Evidence uses credential status, recover every committed change before issuing
+  credentials or serving lists again.
 - Compare Registry Messaging's queue with the sends and receipts the provider already holds.
 
 ## Know what a database backup leaves out
@@ -469,8 +469,16 @@ callback registrations. Keep the drill and its sinks unable to reach real provid
 or production systems. Test credentials alone do not prevent delivery to a real recipient.
 :::
 
+If you use credential status, issue two test credentials with status on an isolated Evidence instance.
+Record each credential's list URL and index.
+Take a [base backup of the ledger](#evidence-state).
+On that same instance, [suspend the first credential and revoke the second](../../evidence-credential-status/#change-a-status-as-an-operator).
+Save the transaction logs through both changes.
+Stop that isolated Evidence instance.
+
 1. Restore the latest BReg and Casework backups and [restore Evidence](#restore-evidence) on drill
    hosts using only what your backup store and secret escrow hold.
+   For credential status, restore the base backup and replay the transaction logs through both changes.
    A secret you have to fetch from a production host
    is a gap in the backup set. When Messaging runs, restore its dump into a fresh drill database,
    keep `messaging` stopped, and follow [Restore Registry Messaging](#restore-registry-messaging)
@@ -485,8 +493,10 @@ or production systems. Test credentials alone do not prevent delivery to a real 
 4. Read a known record through BReg, a known review task through Casework, and a synthetic assertion
    through Evidence. Read one encrypted field, when the project encrypts one, to prove the
    field-encryption key restored.
-   For credential status, suspend one test credential and revoke another after taking the base backup.
-   Check both entries on the restored lists.
+   For credential status, route the original list URLs only to the restored host inside the drill network.
+   Bypass caches and [check each recorded index on a fresh signed list](../../../configure/verify-an-evidence-answer/#check-a-credentials-status)
+   without submitting either change again.
+   Confirm that the first credential is suspended and the second is revoked.
 5. For Messaging, keep the restored runtime stopped until reconciliation succeeds. For an upgrade
    rehearsal, first make the project and runtime-file changes the target release's notes list on
    the drill copy, and build the package again with the target release's `messagingctl package`
