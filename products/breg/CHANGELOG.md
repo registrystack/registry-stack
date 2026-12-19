@@ -577,6 +577,12 @@
   with `config.removed-key`. `bregctl generate identity-facts` no longer refuses a renamed
   actor kind claim, because no setting can rename it.
 - When the issuer network policy refuses an issuer or a `jwksSource.uri`, BReg and `breg-mcp` startup now name the endpoint and the fix, never the address, instead of a generic OIDC refusal. A `jwksSource.uri` on a cloud metadata or link-local address now refuses startup instead of the first key fetch (#2138).
+- Changed: historical snapshot reads parse each stored revision once instead of
+  once per field, and only the revisions the snapshot selects, so a large
+  Record type stays within the 2-second statement budget for longer. An
+  unreadable older revision no longer fails a snapshot read that does not need
+  it. An unreadable selected revision still refuses the read with
+  `503 source.unavailable`.
 
 ## 0.60.0
 

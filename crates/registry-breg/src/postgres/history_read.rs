@@ -1012,7 +1012,8 @@ impl HistorySqlField {
         self.json_expression_from("revision")
     }
 
-    /// The field's JSON value in the revision row joined as `table`.
+    /// The field's JSON value in the revision row joined as `table`, whose
+    /// stored snapshot [`parsed_snapshot_sql`] joins.
     fn json_expression_from(&self, table: &str) -> Result<String, ReadServiceError> {
         if self.field_id == "id" {
             return Ok(format!("to_jsonb({table}.record_id::text)"));
@@ -1020,10 +1021,9 @@ impl HistorySqlField {
         let mut arms = Vec::new();
         for (package_revision, field) in &self.package_sources {
             let source = match &field.source {
-                HistoryValueSource::Retained(HistoryFieldSource::SnapshotKey { key }) => format!(
-                    "(convert_from({table}.snapshot, 'UTF8')::jsonb -> {})",
-                    sql_quote_literal(key)
-                ),
+                HistoryValueSource::Retained(HistoryFieldSource::SnapshotKey { key }) => {
+                    format!("(parsed_{table}.doc -> {})", sql_quote_literal(key))
+                }
                 HistoryValueSource::Retained(HistoryFieldSource::JournalRecordId) => {
                     format!("to_jsonb({table}.record_id::text)")
                 }
@@ -1046,14 +1046,36 @@ impl HistorySqlField {
     }
 }
 
-/// Name one recorded package revision whose stored snapshot does not carry a
-/// required key. The snapshot is read as JSON here, so a row the reader will
-/// not accept refuses the read as unreadable stored bytes.
-fn snapshot_key_present_predicate(package_revision: &str, key: &str) -> String {
+/// Join the stored snapshot of the revision row `table`, parsed as JSON once
+/// for all the fields a statement reads, as `parsed_{table}.doc`.
+///
+/// Two parts keep PostgreSQL from parsing more than that. `OFFSET 0` stops it
+/// from copying the parse into every use of `doc`. The condition names
+/// `selection`, the relation that picks the revisions, so PostgreSQL has to
+/// join it to `table` before it parses. The stored bytes of a revision the
+/// statement does not select are therefore never parsed, whichever plan runs.
+fn parsed_snapshot_sql(table: &str, selection: &str) -> String {
     format!(
-        "(revision.package_revision = {} AND NOT (convert_from(revision.snapshot, 'UTF8')::jsonb ? {}))",
+        "LATERAL (
+             SELECT convert_from({table}.snapshot, 'UTF8')::jsonb AS doc
+              WHERE {table}.record_revision = {selection}.record_revision
+             OFFSET 0
+         ) AS parsed_{table}"
+    )
+}
+
+/// Name one recorded package revision whose stored snapshot does not carry
+/// every required key. The snapshot is read as JSON here, so a row the reader
+/// will not accept refuses the read as unreadable stored bytes.
+fn snapshot_keys_missing_predicate(package_revision: &str, keys: &BTreeSet<&str>) -> String {
+    let keys = keys
+        .iter()
+        .map(|key| sql_quote_literal(key))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "(revision.package_revision = {} AND NOT (parsed_revision.doc ?& ARRAY[{keys}]))",
         sql_quote_literal(package_revision),
-        sql_quote_literal(key),
     )
 }
 
@@ -1063,52 +1085,9 @@ async fn ensure_required_snapshot_keys_present(
     position: i64,
     fields: &HistoryFieldSet,
 ) -> Result<(), ReadServiceError> {
-    let predicates = fields
-        .by_field
-        .values()
-        .filter(|field| field.field_id != "id")
-        .flat_map(|field| {
-            field
-                .package_sources
-                .iter()
-                .filter_map(|(package, source)| {
-                    let HistoryValueSource::Retained(HistoryFieldSource::SnapshotKey { key }) =
-                        &source.source
-                    else {
-                        return None;
-                    };
-                    Some(snapshot_key_present_predicate(package, key))
-                })
-        })
-        .collect::<Vec<_>>();
-    if predicates.is_empty() {
+    let Some(sql) = missing_snapshot_key_sql(fields) else {
         return Ok(());
-    }
-    let sql = format!(
-        "WITH latest AS (
-             SELECT DISTINCT ON (member.record_id)
-                    member.record_id, member.record_revision, member.commit_position
-               FROM registry_internal.registry_revision_commit_members AS member
-              WHERE member.entity_id = $1::text
-                AND member.commit_position <= $2::bigint
-              ORDER BY member.record_id, member.commit_position DESC,
-                       member.record_revision DESC
-         )
-         SELECT EXISTS (
-             SELECT 1
-               FROM latest
-               JOIN registry_internal.registry_revisions AS revision
-                 ON revision.entity_id = $1::text
-                AND revision.record_id = latest.record_id
-                AND revision.record_revision = latest.record_revision
-              WHERE revision.record_lifecycle = 'active'
-                AND revision.snapshot IS NOT NULL
-                AND revision.erased_at IS NULL
-                AND ({})
-              LIMIT 1
-         )",
-        predicates.join(" OR "),
-    );
+    };
     let missing: bool = transaction
         .query_one(&sql, &[&entity_id, &position])
         .await
@@ -1118,6 +1097,61 @@ async fn ensure_required_snapshot_keys_present(
         return Err(ReadServiceError::Unavailable);
     }
     Ok(())
+}
+
+/// The statement that reports whether a selected revision lacks a key its
+/// package revision requires, or `None` when no field reads a snapshot key.
+///
+/// It counts the incomplete revisions instead of asking whether one exists.
+/// There are none in a healthy registry, so every selected revision is read
+/// either way, and `EXISTS` makes PostgreSQL plan for an early match that does
+/// not come.
+fn missing_snapshot_key_sql(fields: &HistoryFieldSet) -> Option<String> {
+    let mut required_keys = BTreeMap::<&str, BTreeSet<&str>>::new();
+    for field in fields
+        .by_field
+        .values()
+        .filter(|field| field.field_id != "id")
+    {
+        for (package, source) in &field.package_sources {
+            if let HistoryValueSource::Retained(HistoryFieldSource::SnapshotKey { key }) =
+                &source.source
+            {
+                required_keys.entry(package).or_default().insert(key);
+            }
+        }
+    }
+    if required_keys.is_empty() {
+        return None;
+    }
+    let predicates = required_keys
+        .iter()
+        .map(|(package, keys)| snapshot_keys_missing_predicate(package, keys))
+        .collect::<Vec<_>>();
+    Some(format!(
+        "WITH latest AS (
+             SELECT DISTINCT ON (member.record_id)
+                    member.record_id, member.record_revision, member.commit_position
+               FROM registry_internal.registry_revision_commit_members AS member
+              WHERE member.entity_id = $1::text
+                AND member.commit_position <= $2::bigint
+              ORDER BY member.record_id, member.commit_position DESC,
+                       member.record_revision DESC
+         )
+         SELECT count(*) > 0
+           FROM latest
+           JOIN registry_internal.registry_revisions AS revision
+             ON revision.entity_id = $1::text
+            AND revision.record_id = latest.record_id
+            AND revision.record_revision = latest.record_revision
+           CROSS JOIN {}
+          WHERE revision.record_lifecycle = 'active'
+            AND revision.snapshot IS NOT NULL
+            AND revision.erased_at IS NULL
+            AND ({})",
+        parsed_snapshot_sql("revision", "latest"),
+        predicates.join(" OR "),
+    ))
 }
 
 fn snapshot_count_sql(
@@ -1219,6 +1253,7 @@ fn historical_cte(fields: &HistoryFieldSet) -> Result<String, ReadServiceError> 
         })
         .collect::<Result<Vec<_>, ReadServiceError>>()?
         .join("");
+    let parsed_revision = parsed_snapshot_sql("revision", "latest");
     if fields.current_state.is_empty() {
         return Ok(format!(
             "WITH latest AS (
@@ -1241,6 +1276,7 @@ fn historical_cte(fields: &HistoryFieldSet) -> Result<String, ReadServiceError> 
                      ON revision.entity_id = $1::text
                     AND revision.record_id = latest.record_id
                     AND revision.record_revision = latest.record_revision
+                   CROSS JOIN {parsed_revision}
                   WHERE revision.record_lifecycle = 'active'
                     AND revision.snapshot IS NOT NULL
                     AND revision.erased_at IS NULL
@@ -1264,6 +1300,7 @@ fn historical_cte(fields: &HistoryFieldSet) -> Result<String, ReadServiceError> 
         })
         .collect::<Result<Vec<_>, ReadServiceError>>()?
         .join("");
+    let parsed_newest_revision = parsed_snapshot_sql("newest_revision", "newest");
     Ok(format!(
         "WITH latest AS (
              SELECT DISTINCT ON (member.record_id)
@@ -1301,6 +1338,8 @@ fn historical_cte(fields: &HistoryFieldSet) -> Result<String, ReadServiceError> 
                  ON newest_revision.entity_id = $1::text
                 AND newest_revision.record_id = newest.record_id
                 AND newest_revision.record_revision = newest.record_revision
+               CROSS JOIN {parsed_revision}
+               LEFT JOIN {parsed_newest_revision} ON true
               WHERE revision.record_lifecycle = 'active'
                 AND revision.snapshot IS NOT NULL
                 AND revision.erased_at IS NULL
@@ -2324,7 +2363,7 @@ impl SnapshotReadFaultControl {
 
 #[cfg(all(test, feature = "postgres-test"))]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::BTreeSet;
 
     use crate::contract::FieldTypeSource;
     use crate::history_schema::{
@@ -2333,47 +2372,105 @@ mod tests {
     use crate::postgres::stored_bytes_probe::{expression_error, UNREADABLE};
 
     use super::{
-        snapshot_key_present_predicate, snapshot_read_error, stored_bytes, HistorySqlField,
-        ReadServiceError,
+        historical_cte, missing_snapshot_key_sql, parsed_snapshot_sql,
+        snapshot_keys_missing_predicate, snapshot_read_error, stored_bytes, HistoryFieldSet,
+        HistorySqlField, ReadServiceError,
     };
+
+    fn snapshot_key_field(field_id: &str, package_revisions: &[&str]) -> HistorySqlField {
+        let field_type = FieldTypeSource::String {
+            min_length: 0,
+            max_length: 32,
+        };
+        HistorySqlField {
+            field_id: field_id.to_owned(),
+            alias: field_id.replace('-', "_"),
+            field_type: field_type.clone(),
+            package_sources: package_revisions
+                .iter()
+                .map(|package_revision| {
+                    (
+                        (*package_revision).to_owned(),
+                        HistoryFieldCompatibility {
+                            field_id: field_id.to_owned(),
+                            active_api_name: field_id.to_owned(),
+                            source: HistoryValueSource::Retained(HistoryFieldSource::SnapshotKey {
+                                key: field_id.to_owned(),
+                            }),
+                            field_type: field_type.clone(),
+                            required: true,
+                            nullable: false,
+                            encrypted: false,
+                            retained_plaintext: false,
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    /// Every statement over the selected revisions parses a stored snapshot
+    /// once, however many fields and package revisions it reads. A parse per
+    /// field makes a large Record type outrun the statement budget.
+    #[test]
+    fn historical_statements_parse_each_selected_snapshot_once() {
+        let fields = HistoryFieldSet {
+            by_field: ["status", "household-code", "jurisdiction"]
+                .into_iter()
+                .map(|field_id| {
+                    (
+                        field_id.to_owned(),
+                        snapshot_key_field(field_id, &["package-1", "package-2"]),
+                    )
+                })
+                .collect(),
+            current_state: BTreeSet::new(),
+        };
+        let parses = |sql: &str| sql.matches("convert_from(").count();
+
+        let probe = missing_snapshot_key_sql(&fields).expect("the fields read snapshot keys");
+        assert_eq!(parses(&probe), 1, "{probe}");
+        let page = historical_cte(&fields).expect("the fields name two package revisions");
+        assert_eq!(parses(&page), 1, "{page}");
+
+        // A disclosure condition also reads the latest retained revision,
+        // which is another stored snapshot.
+        let fields = fields.with_current_state(BTreeSet::from([
+            "status".to_owned(),
+            "jurisdiction".to_owned(),
+        ]));
+        let page = historical_cte(&fields).expect("the fields name two package revisions");
+        assert_eq!(parses(&page), 2, "{page}");
+    }
+
+    /// The parse names the relation that picks the revisions. Without it,
+    /// PostgreSQL may parse every retained revision first, and an unreadable
+    /// older revision fails the read under some plans only.
+    #[test]
+    fn the_snapshot_parse_waits_for_the_revision_selection() {
+        let parsed = parsed_snapshot_sql("revision", "latest");
+        assert_eq!(
+            parsed.split_whitespace().collect::<Vec<_>>().join(" "),
+            "LATERAL ( SELECT convert_from(revision.snapshot, 'UTF8')::jsonb AS doc \
+             WHERE revision.record_revision = latest.record_revision OFFSET 0 ) \
+             AS parsed_revision"
+        );
+    }
 
     /// A stored snapshot the JSON reader will not accept must refuse the read
     /// as the unreadable row it is. Reporting it as an outage would leave the
     /// corrupted snapshot hidden behind a failure the caller retries.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn unreadable_stored_snapshots_refuse_the_historical_read_as_corruption() {
-        let field = HistorySqlField {
-            field_id: "probe-code".to_owned(),
-            alias: "probe_code".to_owned(),
-            field_type: FieldTypeSource::String {
-                min_length: 0,
-                max_length: 32,
-            },
-            package_sources: BTreeMap::from([(
-                "probe-package".to_owned(),
-                HistoryFieldCompatibility {
-                    field_id: "probe-code".to_owned(),
-                    active_api_name: "probeCode".to_owned(),
-                    source: HistoryValueSource::Retained(HistoryFieldSource::SnapshotKey {
-                        key: "probe-code".to_owned(),
-                    }),
-                    field_type: FieldTypeSource::String {
-                        min_length: 0,
-                        max_length: 32,
-                    },
-                    required: true,
-                    nullable: false,
-                    encrypted: false,
-                    retained_plaintext: false,
-                },
-            )]),
-        };
+        let field = snapshot_key_field("probe-code", &["probe-package"]);
+        let parsed = parsed_snapshot_sql("revision", "revision");
         let expressions = [
             field
                 .cte_json_expression()
                 .expect("the probe field names one recorded package revision"),
-            snapshot_key_present_predicate("probe-package", "probe-code"),
-        ];
+            snapshot_keys_missing_predicate("probe-package", &BTreeSet::from(["probe-code"])),
+        ]
+        .map(|expression| format!("(SELECT {expression} FROM {parsed})"));
         for expression in expressions {
             for stored in UNREADABLE {
                 let error = expression_error(&expression, stored, &[]).await;

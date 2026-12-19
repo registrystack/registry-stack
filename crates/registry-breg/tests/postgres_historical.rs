@@ -768,6 +768,114 @@ async fn snapshot_reads_a_later_optional_field_as_null_under_older_descriptors()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn snapshot_refuses_a_missing_key_in_either_of_two_package_revisions() {
+    let mut database = prepared_database().await;
+    retain_descriptor_predating_the_note(&database.migration, &database.compiled).await;
+    seed_note_records(&mut database.migration).await;
+    let app = snapshot_router(
+        database.pool.clone(),
+        database.compiled.clone(),
+        database.identity.clone(),
+        database.lock_key,
+        database.database.audit(database.audit_profile.clone()),
+        database.cursors.clone(),
+        None,
+    );
+    let uri = format!(
+        "/v1/records/memberships:snapshot?snapshot={}&validAt=2026-06-05&$select=householdCode&$orderby=householdCode&$count=true",
+        snapshot_ref(LATEST_REFERENCE_UUID)
+    );
+
+    for record_id in [NOTED, PREDATES_NOTE] {
+        let complete = send(&app, &uri, Some(history_claims(["zone-a"]))).await;
+        assert_eq!(complete.status(), StatusCode::OK);
+
+        let stored = retained_snapshot(&database.migration, record_id, 1).await;
+        let mut incomplete: Value =
+            serde_json::from_slice(&stored).expect("the retained snapshot is JSON");
+        incomplete
+            .as_object_mut()
+            .expect("the retained snapshot is an object")
+            .remove("household-code")
+            .expect("the retained snapshot carries the key");
+        let incomplete = canonicalize_json(&incomplete).expect("fixture snapshot canonicalizes");
+        overwrite_retained_snapshot(&database.migration, record_id, 1, &incomplete).await;
+
+        let refused = send(&app, &uri, Some(history_claims(["zone-a"]))).await;
+        assert_eq!(
+            refused.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "a key missing under one package revision refuses the read"
+        );
+        assert_eq!(body_json(refused).await["code"], "source.unavailable");
+
+        overwrite_retained_snapshot(&database.migration, record_id, 1, &stored).await;
+    }
+
+    database.cleanup().await;
+}
+
+/// Stored bytes the JSON reader cannot accept refuse every read that selects
+/// their revision, and no read that selects another revision of the record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn snapshot_reads_only_the_stored_bytes_of_the_revisions_it_selects() {
+    let database = prepared_database().await;
+    let app = snapshot_router(
+        database.pool.clone(),
+        database.compiled.clone(),
+        database.identity.clone(),
+        database.lock_key,
+        database.database.audit(database.audit_profile.clone()),
+        database.cursors.clone(),
+        None,
+    );
+    let uri = |reference: &str| {
+        format!(
+            "/v1/records/memberships:snapshot?snapshot={}&$select=householdCode&$orderby=householdCode&$count=true",
+            snapshot_ref(reference)
+        )
+    };
+
+    for unreadable in [&b"\xf0\x28\x8c\x28"[..], &b"{\"unterminated\""[..]] {
+        // Revision 1 is the one the older snapshot selects. Revision 2 was
+        // superseded inside the later commit, so no snapshot selects it.
+        for revision in [1, 2] {
+            overwrite_retained_snapshot(&database.migration, MEMBERSHIP, revision, unreadable)
+                .await;
+        }
+        let latest = send(
+            &app,
+            &uri(LATEST_REFERENCE_UUID),
+            Some(history_claims(["zone-a"])),
+        )
+        .await;
+        assert_eq!(
+            latest.status(),
+            StatusCode::OK,
+            "an unreadable older revision does not refuse a read that does not select it"
+        );
+        let latest = body_json(latest).await;
+        assert_eq!(item_ids(&latest), vec![MEMBERSHIP, LATER_VISIBLE]);
+        assert_eq!(latest["count"], 2);
+
+        let old = send(
+            &app,
+            &uri(OLD_REFERENCE_UUID),
+            Some(history_claims(["zone-a"])),
+        )
+        .await;
+        assert_eq!(
+            old.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the unreadable revision refuses the read that selects it"
+        );
+        assert_eq!(body_json(old).await["code"], "source.unavailable");
+    }
+
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn snapshot_valid_at_does_not_depend_on_the_database_time_zone() {
     let database = prepared_database().await;
     let database_name: String = database
@@ -1666,6 +1774,40 @@ async fn erase_retained_revision(migration: &Client, record_id: &str, revision: 
         .await
         .expect("retention erasure clears the retained snapshot");
     assert_eq!(erased, 1, "the erased fixture revision exists");
+}
+
+async fn retained_snapshot(migration: &Client, record_id: &str, revision: i64) -> Vec<u8> {
+    migration
+        .query_one(
+            "SELECT snapshot FROM registry_internal.registry_revisions
+              WHERE entity_id = 'membership'
+                AND record_id = $1::text::uuid
+                AND record_revision = $2::bigint",
+            &[&record_id, &revision],
+        )
+        .await
+        .expect("migration reads the retained snapshot")
+        .get(0)
+}
+
+async fn overwrite_retained_snapshot(
+    migration: &Client,
+    record_id: &str,
+    revision: i64,
+    stored: &[u8],
+) {
+    let overwritten = migration
+        .execute(
+            "UPDATE registry_internal.registry_revisions
+                SET snapshot = $3
+              WHERE entity_id = 'membership'
+                AND record_id = $1::text::uuid
+                AND record_revision = $2::bigint",
+            &[&record_id, &revision, &stored],
+        )
+        .await
+        .expect("migration overwrites the retained snapshot");
+    assert_eq!(overwritten, 1, "the overwritten fixture revision exists");
 }
 
 async fn send(
