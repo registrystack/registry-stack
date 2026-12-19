@@ -149,7 +149,7 @@ Rehearse these steps on restored copies first. Use the v0.61.0 tools for each se
    Use `registry_actor_kind`, `registry_purpose`, `registry_approver`, `registry_grant_id`, `registry_grant_source_issuer`,
    `registry_grant_client`, `registry_grant_resource`, `registry_grant_exp` and `registry_grant_bounds`.
    Remove `authentication.authorityClaims.contextual` from BReg and `offers.claims` from the wallet adapter.
-   Remove `authentication.oidc.claims` from Evidence targets and bundles.
+   Remove `authentication.oidc.claims` from the Evidence deployment target. Leave the installed bundle intact.
 2. Rename custom authority and row claims that use protocol or issuer-owned names at the issuer and in product files, exchange mappings and development plans.
    You can keep `sub` for the principal. Remove duplicate list values and run `rstack identity check identity-deployment.yaml`.
    If a ThunderID attribute changes from a string to a list, [regenerate and deploy the resources](../generate-identity-configuration/#change-an-attribute-from-a-string-to-a-list), restart ThunderID and convert existing values.
@@ -240,7 +240,7 @@ Run `documentsctl check PROJECT` and [repackage changed projects](../../document
 
 Drain Document Store before its backfill. One apply runs migrations 103 and 104.
 Run each applicable row with the migration credential available **even if the package digest is unchanged**.
-Allow a quiet window for the indexes. The five-second limit applies to each lock wait.
+Allow a quiet window for the indexes. The five-second timeout covers each migration lock wait. Casework and Messaging take activation locks before it applies.
 Confirm the active digest and schema version before restarting each service.
 
 | Service | Apply | Check | Schema field | Version |
@@ -270,8 +270,14 @@ Handle `409 booking.duplicate-active` when confirming an arrival-window hold. Th
    Retry a failed write with its original key.
 2. [Credential status](../../../reference/evidence-configuration/#credential-status) is optional. To enable it, first deploy v2 verification policies, provision the database and both key rings, and arrange list publication.
    Collect the separate command audit stream and [schedule reconciliation](../../evidence-credential-status/#reconcile-with-the-source) for mapped sources.
-   For every Evidence deployment, confirm the active sequence with `evidence authority history --runtime-config FILE`.
-   Run `evidence check --runtime-config FILE --require-runtime-dependencies` before startup.
+   If the Evidence package changed, install `DIR/bundle` at `package.root` outside `DIR` and install `DIR/runtime.yaml` as `FILE`.
+   Set `package.expectedDigest` to the new digest if pinned. Keep the intended authority root, target and audit paths.
+   Make the bundle and runtime file read-only for the service. Review the compiled authority, then run
+   `evidence authority activate --runtime-config FILE --document DIR/compiled-authority.yaml`.
+   Run `evidencectl --format json status --runtime-config FILE`. Confirm the new digest and require `activeBindsPackage` to be `true`.
+   If the package is unchanged, confirm the active sequence with `evidence authority history --runtime-config FILE`.
+   In both cases, run `evidence check --runtime-config FILE --require-runtime-dependencies`.
+   Start `evidence serve --runtime-config FILE` only after the check passes.
    Treat any non-zero start exit, including 3, as failure. With status enabled, check for `credentialStatus: current` on `/ready`.
    Match a synthetic assertion to its disclosure audit record before restarting the [wallet adapter](../../../configure/evidence-oid4vci/#check-offline-and-inspect-metadata).
 3. Regenerate and review [Coordinator bundles](https://github.com/registrystack/registry-stack/blob/main/deploy/OPERATIONS.md#include-coordinator-in-a-reviewed-service-bundle) made with the earlier chart.
@@ -284,6 +290,7 @@ Handle `409 booking.duplicate-active` when confirming an arrival-window hold. Th
    If a check fails, keep callers paused and [assess rollback](#roll-back).
 
 {/* Evidence: crates/registry-adapter-core/src/runtime.rs, AdapterAudit, crates/registry-adapter/src/serve.rs,
+    crates/registry-evidencectl/src/{build,status}.rs, crates/registry-evidence/src/{authority,check}.rs,
     crates/registry-evidence/src/main.rs, refuse_start, products/evidence/contracts/runtime.schema.yaml,
     crates/registry-evidence/src/status/publisher.rs, deploy/stack_operator.py, crates/registry-coordinator/src/cli.rs,
     crates/registry-session/src/store_postgres.rs, crates/registry-session/src/store_postgres/migrations.rs. */}

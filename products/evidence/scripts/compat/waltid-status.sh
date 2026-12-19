@@ -68,6 +68,7 @@ for image in "$waltid_image" "$verifier_image"; do
 done
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/waltid-status.XXXXXX")
+work=$(realpath "$work")
 chmod 700 "$work"
 project="$work/project"
 candidate="$work/candidate"
@@ -77,9 +78,12 @@ containers=()
 issuer_run=
 pids=()
 
-# rstack dev keeps its run state under XDG_STATE_HOME; keep it in the work
-# directory, and let it find the binaries built from this checkout.
-export XDG_STATE_HOME="$work/state"
+# Use source binaries even when the caller has a managed release selected.
+# Token and stop have no project to select their host, so keep Evidence first.
+mkdir "$work/install"
+dev=("$RSTACK_BIN" --install-root "$work/install" --format json dev)
+export RSTACK_DEV_STATE_DIR="$work/state"
+unset RSTACK_BREGCTL_BIN RSTACK_CASEWORKCTL_BIN
 export RSTACK_EVIDENCE_BIN="$EVIDENCE_BIN" RSTACK_EVIDENCECTL_BIN="$EVIDENCECTL_BIN"
 
 cleanup() {
@@ -92,7 +96,7 @@ cleanup() {
     wait "$pid" 2>/dev/null || true
   done
   if [[ -n "$issuer_run" ]]; then
-    "$RSTACK_BIN" dev stop --format json "$issuer_run" >/dev/null 2>&1 || true
+    "${dev[@]}" stop "$issuer_run" >/dev/null 2>&1 || printf 'Could not stop the test issuer\n' >&2
   fi
   printf 'Synthetic run material and logs: %s\n' "$work" >&2
 }
@@ -134,7 +138,7 @@ print(claims["iat"], value)
 printf '1. Prepare a status-enabled copy of the standalone example\n'
 "$EVIDENCECTL_BIN" init "$project" >"$work/init.log" 2>&1 ||
   fail "evidencectl init failed; see $work/init.log"
-issuer_report=$(cd "$project" && "$RSTACK_BIN" dev issuer --ttl 1h --format json .) ||
+issuer_report=$("${dev[@]}" issuer --ttl 1h "$project") ||
   fail "rstack dev issuer failed"
 issuer_run=$(jq -r .run_id <<<"$issuer_report")
 issuer=$(jq -r .issuer <<<"$issuer_report")
@@ -284,7 +288,7 @@ curl --silent --fail --retry 10 --retry-connrefused --retry-delay 1 --output /de
   "$provider_origin/.well-known/jwt-vc-issuer" || fail "Evidence is not reachable through the TLS terminator"
 
 printf '4. Issue one holder-bound SD-JWT VC that carries a status reference\n'
-header_file=$("$RSTACK_BIN" dev token --as caller --format json "$issuer_run" |
+header_file=$("${dev[@]}" token --as caller "$issuer_run" |
   jq -r '.credentials[] | select(.product == "evidence") | .header_file')
 "$EVIDENCECTL_BIN" keygen holder --output-dir "$work/holder" >"$work/holder.log" 2>&1
 request_nonce=$(openssl rand 32 | openssl base64 -A | tr '+/' '-_' | tr -d '=')
