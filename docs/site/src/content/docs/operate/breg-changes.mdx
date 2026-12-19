@@ -98,7 +98,10 @@ bregctl migration draft ./directory \
   --module directory --id describe-email-update
 ```
 
-(`draft` refuses with `nothing-to-review`, `sql-required`, `module-unknown`, `output-exists`,
+For a project that is one `registry.yaml` with no modules, leave out `--module`: the directory is
+named after the project id. Keep the output directory outside the project.
+
+(`draft` refuses with `nothing-to-review`, `sql-required`, `module-required`, `module-unknown`, `output-exists`,
 `id-invalid`, or `output-invalid` before opening the database.)
 
 For migrations requiring SQL steps, pre/post boolean assertions, or a destructive

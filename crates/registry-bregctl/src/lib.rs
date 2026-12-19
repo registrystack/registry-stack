@@ -1983,7 +1983,8 @@ enum MigrationCommand {
     /// additive plan. Any other change is refused. Measures the candidate on
     /// the disposable database the runtime configuration names, and writes
     /// descriptor.json and rehearsal.json
-    /// under <OUTPUT>/modules/<MODULE>/migrations/<ID>. Pass <OUTPUT> as
+    /// under <OUTPUT>/modules/<MODULE>/migrations/<ID>, where <MODULE> is the
+    /// project id for a project without modules. Pass <OUTPUT> as
     /// --reviewed-migrations to test and package. Never overwrites an existing
     /// migration.
     Draft(MigrationDraftArgs),
@@ -2053,9 +2054,9 @@ struct MigrationDraftArgs {
     #[arg(long, value_name = "ABSOLUTE_DIRECTORY")]
     output: PathBuf,
 
-    /// Module the migration directory belongs to.
+    /// Module the migration directory belongs to. Leave it out when the project has no modules.
     #[arg(long, value_name = "LOCAL_ID")]
-    module: String,
+    module: Option<String>,
 
     /// Identifier of the migration, also its directory name.
     #[arg(long, value_name = "LOCAL_ID")]
@@ -9283,7 +9284,7 @@ fn migration_draft(
             baseline_package: &args.baseline_package,
             runtime_config: &args.runtime_config,
             output: &args.output,
-            module: &args.module,
+            module: args.module.as_deref(),
             id: &args.id,
         },
     )?;
