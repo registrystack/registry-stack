@@ -212,27 +212,39 @@ fn field(
         value["reference"] = reference;
     }
     if let FieldTypeSource::VocabularyCode { vocabulary, values } = &logical.field_type {
-        let authored = projection(service, surface).and_then(|projection| {
-            projection
-                .vocabularies
-                .iter()
-                .find(|item| item.id == *vocabulary)
-        });
-        value["codeLabels"] = json!(values
-            .iter()
-            .map(|code| {
-                let label = authored
-                    .and_then(|vocabulary| {
-                        vocabulary.concepts.iter().find(|item| item.code == *code)
-                    })
-                    .and_then(|concept| concept.label.as_ref())
-                    .map(text_label)
-                    .unwrap_or_else(|| humanize(code));
-                (code.clone(), label)
-            })
-            .collect::<BTreeMap<_, _>>());
+        value["codeLabels"] = json!(code_labels(
+            projection(service, surface),
+            vocabulary,
+            values
+        ));
     }
     Some(value)
+}
+
+/// The label of each of `codes`: the one `projection` authors for the
+/// vocabulary, or the code in words where it authors none.
+pub(super) fn code_labels(
+    projection: Option<&CompiledManifestProjection>,
+    vocabulary: &str,
+    codes: &[String],
+) -> BTreeMap<String, String> {
+    let authored = projection.and_then(|projection| {
+        projection
+            .vocabularies
+            .iter()
+            .find(|item| item.id == vocabulary)
+    });
+    codes
+        .iter()
+        .map(|code| {
+            let label = authored
+                .and_then(|vocabulary| vocabulary.concepts.iter().find(|item| item.code == *code))
+                .and_then(|concept| concept.label.as_ref())
+                .map(text_label)
+                .unwrap_or_else(|| humanize(code));
+            (code.clone(), label)
+        })
+        .collect()
 }
 
 fn selectors(service: &HttpService, surface: &AuthorizedSurface<'_>) -> Vec<Value> {

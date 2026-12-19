@@ -169,6 +169,7 @@ class StatisticsTests(unittest.TestCase):
             "dimensions": [{
                 "field": "category", "vocabulary": "company-category",
                 "codes": ["Registered", "_U"],
+                "codeLabels": {"Registered": "Registered company"},
             }],
             "disclosure": {
                 "method": "minimum-count-and-rounding",

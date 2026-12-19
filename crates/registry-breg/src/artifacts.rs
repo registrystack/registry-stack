@@ -4697,7 +4697,12 @@ fn registry_metadata_statistical_dataset_schema() -> Value {
                     "properties": {
                         "field": non_empty_string,
                         "vocabulary": non_empty_string,
-                        "codes": string_list_schema(Some(1))
+                        "codes": string_list_schema(Some(1)),
+                        "codeLabels": {
+                            "type": "object",
+                            "description": "The label of each code of a vocabulary dimension. A label is current configuration: it is not part of a stored release and does not change the definition digest. `_U` and the codes of a boolean dimension have none.",
+                            "additionalProperties": {"type": "string"}
+                        }
                     }
                 }
             },

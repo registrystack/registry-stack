@@ -8596,6 +8596,141 @@ async fn table_not_published_404_metadata_disclosure_cell_cap_and_denied_access(
     cap_db.cleanup().await;
 }
 
+/// A `manifestProjection` for the statistics fixture that labels the codes of
+/// both vocabularies, projected under the publisher's profile alone.
+fn labelled_statistics_source() -> Value {
+    let mut source = statistics_registry_source();
+    source["recordTypes"]["record"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(
+            json!({"id":"verified","type":"boolean","required":false,"classification":"internal"}),
+        );
+    for profile in ["analyst", "analyst-wide", "publisher"] {
+        for member in ["readableFields", "filterableFields"] {
+            source["accessProfiles"][profile]["permissions"]["records"][0][member]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("verified"));
+        }
+    }
+    source["vocabularies"]["category"]["values"] = json!(["a", "b", "not-labelled"]);
+    source["statisticalDatasets"]["records-by-category"]["dimensions"] =
+        json!(["category", "verified"]);
+    source["statisticalDatasets"]["records-by-jurisdiction"] =
+        source["statisticalDatasets"]["records-by-category"].clone();
+    source["statisticalDatasets"]["records-by-jurisdiction"]["dimensions"] =
+        json!(["jurisdiction"]);
+    source["accessProfiles"]["publisher"]["permissions"]["datasets"]
+        .as_array_mut()
+        .unwrap()
+        .push(
+            json!({"dataset":"records-by-jurisdiction","operations":["publish","read-releases"]}),
+        );
+    source["manifestProjection"] = json!({
+        "accessProfile": "publisher",
+        "classificationCeiling": "internal",
+        "catalog": {
+            "baseUrl": "https://statistics.example.test",
+            "title": "Statistics",
+            "publisher": {"id": "statistics-office", "name": "Statistics office"}
+        },
+        "authorities": [{"id": "statistics-office", "name": "Statistics office"}],
+        "publicServices": [{"id": "statistics-service", "title": "Statistics", "competentAuthority": "statistics-office"}],
+        "datasets": [{"id": "statistics-http", "title": "Statistics", "owner": "Statistics office", "status": "active"}],
+        "dataServices": [{"id": "statistics-data-service", "title": "Statistics", "endpointUrl": "https://statistics.example.test", "servesDatasets": ["statistics-http"]}],
+        "vocabularies": [
+            {"id": "category", "schemeIri": "https://statistics.example.test/category", "concepts": [
+                {"code": "a", "label": "Health post"},
+                {"code": "b", "label": {"en": "District hospital"}}
+            ]},
+            {"id": "jurisdiction", "schemeIri": "https://statistics.example.test/jurisdiction", "concepts": [
+                {"code": "north", "label": "unreachable-label-canary"}
+            ]}
+        ]
+    });
+    source
+}
+
+/// A caller holding only `read-releases` reads the label of every authored
+/// code of its dataset's dimensions, and nothing about a dataset it cannot
+/// reach. Labels are configuration: they move neither the definition digest
+/// nor a stored release.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_release_reader_reads_the_labels_of_its_dataset_codes_only() {
+    let source = labelled_statistics_source();
+    let labelled = compile_statistics_registry(source.clone());
+    let mut unlabelled_source = source.clone();
+    unlabelled_source
+        .as_object_mut()
+        .unwrap()
+        .remove("manifestProjection");
+    let unlabelled = compile_statistics_registry(unlabelled_source);
+    assert_eq!(
+        labelled.statistical_datasets()["records-by-category"].definition_digest,
+        unlabelled.statistical_datasets()["records-by-category"].definition_digest,
+        "a label never enters the definition digest"
+    );
+
+    let (database, app, prior) = dry_run_fixture(source, "package-statistics-labels-1").await;
+    let metadata = get_json(
+        &app,
+        "/v1/registry?accessProfile=reader",
+        claims("reader", false),
+    )
+    .await;
+    assert_eq!(metadata["recordTypes"], json!([]), "no Record access");
+    let datasets = metadata["statisticalDatasets"].as_array().unwrap();
+    assert_eq!(datasets.len(), 1);
+    assert_eq!(datasets[0]["id"], "records-by-category");
+    assert_eq!(
+        datasets[0]["dimensions"],
+        json!([
+            {
+                "field": "category",
+                "vocabulary": "category",
+                "codes": ["a", "b", "not-labelled"],
+                "codeLabels": {
+                    "a": "Health post",
+                    "b": "District hospital",
+                    "not-labelled": "Not labelled"
+                }
+            },
+            {"field": "verified", "vocabulary": "boolean", "codes": ["false", "true", "_U"]}
+        ])
+    );
+    assert!(!metadata.to_string().contains("unreachable-label-canary"));
+
+    let publisher = get_json(
+        &app,
+        "/v1/registry?accessProfile=publisher",
+        claims("publisher", false),
+    )
+    .await;
+    assert!(
+        publisher.to_string().contains("unreachable-label-canary"),
+        "the fixture labels the dataset the reader cannot reach"
+    );
+
+    let published = publish(
+        &app,
+        &prior,
+        "labels-release",
+        "final",
+        claims("publisher", false),
+    )
+    .await;
+    assert_eq!(published.status(), StatusCode::CREATED);
+    let release = get_json(
+        &app,
+        &format!("/v1/statistics/records-by-category/releases/{prior}?accessProfile=reader"),
+        claims("reader", false),
+    )
+    .await;
+    assert!(!release.to_string().contains("Health post"), "{release}");
+    database.cleanup().await;
+}
+
 /// Half the pool computes statistics at once. The next computation answers
 /// 503 at once while a stored release still reads, and the permits return
 /// when the computations end.

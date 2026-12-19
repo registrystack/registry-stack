@@ -11,7 +11,7 @@ use crate::correlation::{statistics_problem, statistics_problem_with_detail, Req
 use crate::cursor::{
     CursorBinding, CursorContinuation, CursorError, CursorQuery, CursorQueryScope,
 };
-use crate::model::{CompiledStatisticalDataset, HttpMethod};
+use crate::model::{CompiledStatisticalDataset, CompiledStatisticalDimensionDomain, HttpMethod};
 use crate::postgres::{
     StatisticsDryRunRequest, StatisticsExactRequest, StatisticsLiveRequest,
     StatisticsPublishRequest, StatisticsReleaseDefinitionsRequest, StatisticsReleaseListCursor,
@@ -1927,10 +1927,24 @@ pub(super) fn metadata(
             let context = authorize(service, dataset, Kind::List, claims, selected)
                 .or_else(|| authorize(service, dataset, Kind::Live, claims, selected))
                 .or_else(|| authorize(service, dataset, Kind::Exact, claims, selected))?;
-            crate::statistical_artifacts::statistical_dataset_metadata_entry(
+            let mut entry = crate::statistical_artifacts::statistical_dataset_metadata_entry(
                 dataset,
                 context.selected_profile(),
-            )
+            )?;
+            // The grant on the dataset discloses these codes, so it discloses
+            // their labels, whichever profile the Manifest projection names.
+            for (index, dimension) in dataset.dimensions.iter().enumerate() {
+                if let CompiledStatisticalDimensionDomain::Vocabulary { vocabulary } =
+                    &dimension.domain
+                {
+                    entry["dimensions"][index]["codeLabels"] = json!(metadata::code_labels(
+                        service.registry.manifest_projection(),
+                        vocabulary,
+                        &dimension.codes,
+                    ));
+                }
+            }
+            Some(entry)
         })
         .collect()
 }
