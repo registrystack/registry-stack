@@ -1016,8 +1016,11 @@ impl ReviewAuthorityRegistry {
                 Ok(token) => token,
                 Err(_) => {
                     authority_unavailable = true;
+                    let Ok(client) = review_connection(pool).await else {
+                        continue;
+                    };
                     Self::back_off_token_failure(
-                        &**review_connection(pool).await?,
+                        &**client,
                         &authority.authority,
                         &["pending", "uncertain", "submitting"],
                     )
@@ -1049,12 +1052,11 @@ impl ReviewAuthorityRegistry {
                 Ok(token) => token,
                 Err(_) => {
                     authority_unavailable = true;
-                    Self::back_off_token_failure(
-                        &**review_connection(pool).await?,
-                        &authority.authority,
-                        &["cancelling"],
-                    )
-                    .await?;
+                    let Ok(client) = review_connection(pool).await else {
+                        continue;
+                    };
+                    Self::back_off_token_failure(&**client, &authority.authority, &["cancelling"])
+                        .await?;
                     continue;
                 }
             };
@@ -1145,7 +1147,10 @@ impl ReviewAuthorityRegistry {
                     // code on the one row it claimed. A later answered lookup
                     // (pending or 404) or reconciled result clears the code.
                     // Another worker's live lookup keeps its own schedule.
-                    review_connection(pool).await?
+                    let Ok(client) = review_connection(pool).await else {
+                        continue;
+                    };
+                    client
                         .execute(
                             "UPDATE registry_internal.registry_proposal_review_submissions s
                                 SET next_result_poll_at=transaction_timestamp()+interval '5 seconds',

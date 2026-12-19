@@ -1592,6 +1592,75 @@ async fn submission_allows_record_reads_during_token_fetch() {
     fixture.finish().await;
 }
 
+async fn wait_for_checkout_failure(fixture: &client_http::ClientFixture) {
+    // The only connection stays checked out. Start a second wait after
+    // the worker's. Both have the same pool timeout, so by the time the
+    // second one times out the first checkout has also failed.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fixture.pool.status().waiting == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("worker queued a checkout");
+    assert!(fixture.pool.get_for_test().await.is_err());
+}
+
+#[tokio::test]
+async fn failed_token_backoff_checkout_still_lets_the_next_authority_submit() {
+    struct UnavailableToken(Arc<AuthorityState>);
+    #[async_trait::async_trait]
+    impl registry_platform_httputil::TokenProvider for UnavailableToken {
+        async fn bearer_token(
+            &self,
+        ) -> Result<BearerToken, registry_platform_httputil::TokenError> {
+            if self.0.pause_token.swap(false, Ordering::SeqCst) {
+                self.0.token_gate.pause().await;
+            }
+            Err(registry_platform_httputil::TokenError::Unavailable)
+        }
+    }
+
+    let mut authority = Authority::start(false, true).await;
+    let first = "first-authority";
+    let unavailable =
+        authority.worker_client(first, Arc::new(UnavailableToken(authority.state.clone())));
+    let available = authority.worker_client(AUTHORITY, Arc::new(Token(authority.state.clone())));
+    authority.registry = Arc::new(
+        ReviewAuthorityRegistry::new(BTreeMap::from([
+            (first.into(), Arc::new(unavailable)),
+            (AUTHORITY.into(), Arc::new(available)),
+        ]))
+        .unwrap(),
+    );
+    let fixture = single_connection_fixture(&authority).await;
+    let delayed = submitted(&fixture, "blocked").await;
+    let ready = submitted(&fixture, "ready").await;
+    fixture
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_review_submissions
+            SET authority=$1, next_attempt_at=clock_timestamp()-interval '1 minute'
+          WHERE proposal_id=$2",
+            &[&first, &delayed],
+        )
+        .await
+        .unwrap();
+    authority.state.pause_token.store(true, Ordering::SeqCst);
+    let task = run_worker(&fixture, &authority);
+    authority.state.token_gate.reached().await;
+    let held = fixture.pool.get_for_test().await.unwrap();
+    authority.state.token_gate.release.notify_one();
+    wait_for_checkout_failure(&fixture).await;
+    drop(held);
+    let outcome = task.await.unwrap();
+    assert_eq!(job(&fixture, ready).await["state"], "accepted");
+    assert_eq!(job(&fixture, delayed).await["state"], "pending");
+    assert!(outcome.unwrap());
+    fixture.finish().await;
+}
+
 #[tokio::test]
 async fn submission_retries_settlement_without_repeating_the_call() {
     let authority = Authority::start(true, true).await;
@@ -1601,8 +1670,7 @@ async fn submission_retries_settlement_without_repeating_the_call() {
     authority.state.gates[0].reached().await;
     let held = fixture.pool.get_for_test().await.unwrap();
     authority.state.gates[0].release.notify_one();
-    // Outlast the test pool's two-second checkout wait within the same lease.
-    tokio::time::sleep(Duration::from_millis(2200)).await;
+    wait_for_checkout_failure(&fixture).await;
     drop(held);
     assert!(worker.await.unwrap().unwrap());
     assert_eq!(job(&fixture, id).await["state"], "accepted");
@@ -1655,6 +1723,16 @@ async fn submission_recovers_one_acceptance_after_settlement_pool_timeout() {
     drop(held);
     assert_eq!(job(&fixture, id).await["state"], "submitting");
     let accepted = authority.state.accepted.lock().unwrap().clone().unwrap();
+    fixture
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_review_submissions
+            SET lease_until=clock_timestamp()-interval '1 second' WHERE proposal_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap();
     let second = run_worker(&fixture, &authority);
     authority.state.gates[1].reached().await;
     authority.state.gates[1].release.notify_one();
