@@ -140,6 +140,8 @@ pub mod model;
 pub mod mutation;
 pub mod odrl_export;
 #[cfg(feature = "runtime")]
+pub mod open_work_report;
+#[cfg(feature = "runtime")]
 pub mod outbox;
 #[cfg(feature = "runtime")]
 pub mod package;

@@ -2315,6 +2315,7 @@ async fn finish_prepared_server(
     let telemetry_metrics = config.metrics_listener().map(|_| {
         let mut registry = Metrics::new(telemetry_pool)
             .with_active_package(startup.package().package_digest())
+            .with_proposal_actions(startup.package().registry())
             .with_worker_progress(ProgressWorker::Hook, hook_progress);
         if let Some(worker) = &record_timer_worker {
             registry =

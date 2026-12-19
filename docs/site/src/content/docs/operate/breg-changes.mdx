@@ -212,19 +212,43 @@ Operational checks before and after `apply`:
 Automated pipelines may run `apply` unattended only when `plan` reports `pending: true` and
 `appliesUnattended: true` (`unattendedReasons` empty), which holds only for an unchanged rebuild or
 purely additive plain optional fields / encrypted-field vocabulary or length widenings with no
-affected Proposal Actions, no table-locking constraints, and no compiler schema drift (apply a
-no-change rebuild first when crossing compiler releases, runtime-file changes always need a person).
+open submitted Proposal that apply would block, no table-locking constraints, and no compiler
+schema drift (apply a no-change rebuild first when crossing compiler releases, runtime-file changes
+always need a person).
 
 | `breg.unattended.*` code | Why a person decides |
 | --- | --- |
 | `initial-activation`, `role-mode-change`, `interrupted-activation`, `package-not-servable` | First apply, role/grant change, interrupted maintenance, or catalog/maintenance fault |
 | `reviewed-migration`, `data-backfill-required`, `destructive-or-irreversible`, `unsupported-change` | Non-additive or reviewed migration |
 | `access-or-disclosure-change`, `derived-sql-changed`, `record-type-added` | Alters access, disclosure, derived SQL, or Record types |
-| `frozen-proposals-affected` | A Proposal Action changed against the active package in a way that may block its submitted Proposals as `package-changed` and withdraw their Reviews. A Plan, input, message or display change that keeps the written Record shapes and the Action's write and read ceiling does not raise it, nor does a revision that only a new release computes differently |
+| `frozen-proposals-affected` | `openProposals` counts at least one open submitted Proposal that apply would block as `package-changed`, withdrawing its Review |
 | `lock-or-rewrite-risk`, `unrecognised-statement`, `engine-schema-change` | Table-locking constraint/index, non-trivial DDL, or engine schema change |
 | `timezone-changed`, `timer-change`, `statistical-release-hidden`, `unclassified-change` | Timezone, timer, statistical dataset definition, or other model change |
 
+Only `plan` gives this answer, and `apply` does not compute it again. A Proposal submitted between
+`plan` and `apply` is not in it.
+
+### Read what a plan does to open Proposals
+
+`plan` and `apply` list each changed Proposal Action in `openProposals`:
+
+- `carried` and `blocked` count its open submitted Proposals by the rule activation applies (see
+  [what an activation carries](../../configure/breg-proposals/#package-activation-blocks-and-apply-authority)),
+  and `blockedByDetail` splits the blocked ones by detail code. A Proposal an earlier activation already blocked is in neither.
+- Both commands count before the reviewed migrations run. A Proposal whose target Record has moved
+  counts as carried, and activation then blocks it as `target-changed`.
+- `evidenceRevisionChanged` counts carried Proposals submitted under another Evidence configuration
+  revision than the package names. The warning `apply.proposals.evidence-revision-changed` says they
+  cannot continue under this change. `openWork: resubmit` tells their applicants now.
+- An Evidence change that BReg has not exported again is invisible to `plan`, and new work fails
+  too in that window.
+
+After activation, watch the [drained gauges](../breg-monitor/#watch-the-background-workers).
+
 {/* Evidence: crates/registry-breg/src/migration.rs; crates/registry-breg/src/unattended.rs;
+    crates/registry-breg/src/open_work_report.rs, open_proposal_impacts;
+    crates/registry-breg/tests/postgres_proposal_open_work.rs;
+    crates/registry-breg/tests/postgres_proposal_guard_failure.rs;
     crates/registry-breg/src/tooling.rs; crates/registry-breg/src/package.rs;
     crates/registry-breg/src/proposal_retention.rs;
     crates/registry-breg/tests/postgres_proposal_shape_activation.rs;

@@ -245,6 +245,7 @@ mod tests {
                 contract_fingerprint: None,
                 effect_digest: None,
                 blocked_reason: blocked_reason.map(str::to_owned),
+                blocked_detail: blocked_reason.map(|_| "shape-changed".to_owned()),
                 carried_action_revision: carried.map(str::to_owned),
             }
         };
@@ -268,7 +269,9 @@ mod tests {
         };
         let json = serde_json::to_value(&outcome).unwrap();
         assert_eq!(json["proposals"][0]["blockedReason"], "package-changed");
+        assert_eq!(json["proposals"][0]["blockedDetail"], "shape-changed");
         assert!(json["proposals"][1].get("blockedReason").is_none());
+        assert!(json["proposals"][1].get("blockedDetail").is_none());
         assert_eq!(
             json["proposals"][1]["carriedActionRevision"],
             format!("sha256:{}", "c".repeat(64))

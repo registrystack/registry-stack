@@ -158,6 +158,25 @@
   `before-first-period`, a release of a definition with another granularity,
   and a release stored under a minimum count of 2. The same withdrawal request
   sent again answers with its stored outcome.
+- Added: `bregctl plan` and `bregctl apply` report `openProposals`, for each
+  changed Proposal Action how many open submitted Proposals the activation
+  carries and how many it blocks, the blocked ones split by detail code. The
+  counts use the rule activation applies, before the reviewed migrations
+  run. A warning, `apply.proposals.evidence-revision-changed`, names an
+  Action whose carried submissions froze another Evidence configuration
+  revision than the package names; it refuses nothing.
+- Changed: `breg.unattended.frozen-proposals-affected` follows those counts.
+  `bregctl plan` raises it, at path `openProposals`, only when apply would
+  block at least one open submitted Proposal. It no longer stands for a
+  change that could block one, so a package that changes a Record type a
+  Proposal Action writes can apply unattended when none is open. A Proposal
+  submitted between plan and apply is not counted.
+- Added: `bregctl proposal-retention list` shows `blockedDetail` beside
+  `blockedReason` for a Proposal an activation blocked.
+- Added: the metrics `breg_proposal_prior_revision_open` and
+  `breg_proposal_prior_revision_oldest_age_seconds` give, for each Proposal
+  Action, the open submitted Proposals frozen under another Action revision
+  and the age of the oldest. Zero means drained.
 - Added: a statistical dataset can declare `hooks` that notify a url
   destination when one of its releases is published or withdrawn. The event
   is captured in the release transaction, so a refused, rolled-back or

@@ -216,7 +216,7 @@ A submission that did not stand under the replaced activation is blocked too.
 Without the verified archive every Action counts as changed.
 Drafts are never blocked: a draft takes the current revision.
 Such a carried submission's document states the current revision as `actionRevision` and the revision it was submitted under as `submittedActionRevision`, also once it is applied or cancelled, until a later activation.
-Blocking marks a submitted Proposal `package-changed`, records why in `blocked_detail` on its state row (for example `statement-missing`, `shape-changed` or `outside-ceiling`), closes its queued or blocked application jobs, and withdraws its open Review in the same transaction.
+Blocking marks a submitted Proposal `package-changed`, records why in `blocked_detail` on its state row (for example `statement-missing`, `shape-changed` or `outside-ceiling`; `bregctl proposal-retention list` shows it as `blockedDetail`), closes its queued or blocked application jobs, and withdraws its open Review in the same transaction.
 The block stays: a later activation never lifts it, even one that restores the Action, so the requester must Rebase and Submit (or Cancel).
 A Proposal already blocked by an application refusal keeps that block, its Review, and its Revise path when it is carried; when it is blocked, `package-changed` replaces the application block and the `proposal.blocked` event names the earlier reason as `fromBlockedReason`.
 Each Proposal an activation newly blocks advances its revision and emits one `proposal.blocked` lifecycle event with authority kind `system`; a hook without a `transitions` filter receives it.

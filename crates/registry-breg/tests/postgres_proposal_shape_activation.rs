@@ -358,8 +358,8 @@ async fn shape_journey(change: Change) {
     let candidate = shape_package::candidate(&fixture, &source, Posture::Production).await;
     if matches!(change, Change::OptionalFieldOnly) {
         // The change set holds one optional field and nothing else, the case
-        // the unattended answer must still send to a person, because the
-        // Action that writes `target` gets another definition revision.
+        // the unattended answer must still send to a person, because both
+        // open Proposals on the Action that writes `target` block.
         let codes: Vec<_> = candidate
             .manifest()
             .migration_plan
@@ -402,12 +402,12 @@ async fn shape_journey(change: Change) {
     )
     .with_destructive_backup_evidence(&evidence)
     .with_verified_predecessor(&archive);
-    plan_verified_package(plan)
+    let planned = plan_verified_package(plan)
         .await
         .expect("shape successor plans without changing waiting work");
     let before: i64 = fixture.database.admin.query_one("SELECT count(*) FROM registry_internal.registry_proposal_state WHERE blocked_reason IS NOT NULL", &[]).await.unwrap().get(0);
     assert_eq!(before, 0, "planning does not block requests");
-    let active = apply_verified_package(
+    let applied = apply_verified_package_with_report(
         ApplyVerifiedPackageRequest::new(
             &fixture.database.migration_config,
             &candidate,
@@ -427,6 +427,7 @@ async fn shape_journey(change: Change) {
     )
     .await
     .expect("valid shape successor activates");
+    let active = applied.identity;
     let current = successor_client(
         &fixture,
         candidate.registry().clone(),
@@ -455,6 +456,31 @@ async fn shape_journey(change: Change) {
         | Change::Classification => Some("shape-changed"),
         Change::PolicyOnly | Change::DisplayOnly | Change::EventRecordOnly => None,
     };
+    assert_eq!(
+        planned.open_proposals, applied.open_proposals,
+        "{change:?}: apply reports the counts plan reported"
+    );
+    let blocked: BTreeMap<_, _> = planned
+        .open_proposals
+        .iter()
+        .flat_map(|impact| impact.blocked_by_detail.clone())
+        .collect();
+    assert_eq!(
+        blocked,
+        detail
+            .map(|detail| (detail.to_owned(), 2))
+            .into_iter()
+            .collect(),
+        "{change:?}: the plan counts what activation blocks"
+    );
+    #[cfg(feature = "tooling")]
+    assert_eq!(
+        registry_breg::unattended::unattended_reasons(&planned, &candidate, Some(&archive))
+            .iter()
+            .any(|reason| reason.code == "breg.unattended.frozen-proposals-affected"),
+        shape_changed,
+        "{change:?}: a plan that blocks Proposals needs a person"
+    );
     for original in [&approved, &reviewing] {
         let request = current
             .client

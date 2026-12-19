@@ -2832,3 +2832,84 @@ async fn automatic_apply_on_a_concealed_target_reads_the_same_as_an_unmet_predic
     drop(zone_b);
     harness.finish().await;
 }
+
+/// A carried submission froze its Evidence rule, so the plan counts it when
+/// the candidate names another configuration revision for the same
+/// capability, and only then. Nothing asks Evidence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_open_proposal_report_counts_a_changed_evidence_configuration_revision() {
+    use proposal_commit_evidence::{ProposalCommitEvidenceHarness, FARMER_NUMBER};
+    use registry_breg::migration_plan::{OpenWorkMode, OpenWorkStatement};
+    use registry_breg::open_work_report::open_proposal_impacts;
+    use registry_breg::package::CompiledRegistryMigrationBaseline;
+    use registry_breg::CompiledRegistry;
+
+    let harness = ProposalCommitEvidenceHarness::start(false).await;
+    let (draft, _) = harness
+        .create_and_start(FARMER_NUMBER, "evidence-report")
+        .await;
+    harness
+        .submit(&draft, "evidence-report-submit")
+        .await
+        .expect("submit succeeds");
+    let fixture = &harness.fixture;
+    let predecessor = CompiledRegistryMigrationBaseline::from_compiled(
+        &fixture.identity.package_digest,
+        &fixture.registry,
+    );
+    let statements = BTreeMap::from([(
+        "correct-name".to_owned(),
+        OpenWorkStatement {
+            action: "correct-name".to_owned(),
+            mode: OpenWorkMode::Continue,
+            revisions: None,
+        },
+    )]);
+    let edited = |edit: &dyn Fn(&mut Value)| -> CompiledRegistry {
+        let mut model = serde_json::to_value(&*fixture.registry).unwrap();
+        let action = model["actionInventory"]["actions"]
+            .as_array_mut()
+            .expect("the compiled model lists its Actions")
+            .iter_mut()
+            .find(|action| action["id"] == "correct-name")
+            .unwrap();
+        action["definitionRevision"] = json!(format!("sha256:{}", "e".repeat(64)));
+        edit(action);
+        serde_json::from_value(model).unwrap()
+    };
+    for (name, candidate, affected) in [
+        ("the same Evidence rule", edited(&|_| {}), 0),
+        (
+            "another configuration revision",
+            edited(&|action| {
+                action["commitEvidence"][0]["capability"]["definition"]["configurationRevision"] =
+                    json!(format!("sha256:{}", "d".repeat(64)));
+            }),
+            1,
+        ),
+        (
+            "the capability no longer declared",
+            edited(&|action| action["commitEvidence"] = json!([])),
+            0,
+        ),
+    ] {
+        let impacts = open_proposal_impacts(
+            &fixture.database.admin,
+            &candidate,
+            Some(&predecessor),
+            &fixture.identity,
+            &statements,
+        )
+        .await
+        .unwrap();
+        assert_eq!(impacts.len(), 1, "{name}");
+        assert_eq!(impacts[0].carried, 1, "{name}: {impacts:?}");
+        assert_eq!(impacts[0].blocked, 0, "{name}: {impacts:?}");
+        assert_eq!(
+            impacts[0].evidence_revision_changed, affected,
+            "{name}: {impacts:?}"
+        );
+    }
+    assert_eq!(harness.provider.calls(), 0);
+    harness.fixture.finish().await;
+}
