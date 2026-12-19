@@ -82,9 +82,13 @@ fn project(pin: char) -> String {
 }
 
 fn write_project(parent: &Path, name: &str, pin: char) -> PathBuf {
+    write_source(parent, name, &project(pin))
+}
+
+fn write_source(parent: &Path, name: &str, source: &str) -> PathBuf {
     let root = parent.join(name);
     fs::create_dir_all(root.join("tests")).expect("project directories create");
-    fs::write(root.join("registry.yaml"), project(pin)).expect("project writes");
+    fs::write(root.join("registry.yaml"), source).expect("project writes");
     fs::write(root.join("tests/journeys.yaml"), JOURNEYS).expect("journeys write");
     root
 }
@@ -274,6 +278,42 @@ fn a_metadata_only_review_that_states_the_mode_passes_the_open_work_check() {
                 "{mode}: the review passed and a later input refused: {output:?}"
             );
         }
+    }
+}
+
+/// Activation blocks every open submission across a switch between automatic
+/// and manual application, so `continue` is refused before anything is built.
+#[test]
+fn a_switch_to_manual_application_refuses_continue_and_names_the_switch() {
+    let directory = TestDirectory::create();
+    let baseline = publish_baseline(&directory.path);
+    let retention = "        retention:\n          mode: retain\n";
+    let automatic = project('b');
+    assert_eq!(automatic.matches(retention).count(), 1);
+    let manual = automatic.replace(
+        retention,
+        &format!("        application:\n          mode: manual\n{retention}"),
+    );
+    let candidate = write_source(&directory.path, "candidate", &manual);
+    let review = write_review(
+        &directory.path,
+        &baseline,
+        Some(json!([{"action": ACTION, "mode": "continue"}])),
+    );
+    for output in successor_runs(&directory.path, &candidate, &baseline, &review) {
+        assert!(!output.status.success(), "{output:?}");
+        let diagnostic = first_diagnostic(&output);
+        assert_eq!(
+            diagnostic["code"], "breg.migration.open-work-continue-refused",
+            "{diagnostic}"
+        );
+        let message = diagnostic["message"].as_str().expect("message is text");
+        assert!(message.contains("`correct-name`"), "{message}");
+        assert!(
+            message.contains("switches between manual and automatic application"),
+            "{message}"
+        );
+        assert!(message.contains("`openWork: resubmit`"), "{message}");
     }
 }
 

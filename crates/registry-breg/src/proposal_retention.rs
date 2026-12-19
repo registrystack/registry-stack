@@ -1275,17 +1275,21 @@ impl<'a> OpenWorkChecks<'a> {
             .map_err(map_retention_error)?;
         for row in open {
             let id: String = row.get(0);
-            let action = self
+            // An open Proposal on an Action the candidate no longer runs as a
+            // Proposal refuses the activation, so there is no block to count.
+            let Some(action) = self
                 .candidate
                 .actions()
                 .actions
                 .iter()
-                .find(|action| action.id == id);
-            let rows = match action {
-                Some(action) if action.execution.is_proposal() => {
-                    self.query(client, action, |detail| {
-                        format!(
-                            "SELECT detail,count(*)::bigint FROM (
+                .find(|action| action.id == id && action.execution.is_proposal())
+            else {
+                continue;
+            };
+            let rows = self
+                .query(client, action, |detail| {
+                    format!(
+                        "SELECT detail,count(*)::bigint FROM (
                                SELECT ({detail}) AS detail
                                  FROM registry_internal.registry_proposal_state s
                                  JOIN registry_internal.registry_proposal_submissions p
@@ -1293,28 +1297,9 @@ impl<'a> OpenWorkChecks<'a> {
                                 WHERE s.action_id=$1 AND s.state='submitted'
                                   AND s.blocked_reason IS DISTINCT FROM 'package-changed') d
                              WHERE detail IS NOT NULL GROUP BY detail"
-                        )
-                    })
-                    .await?
-                }
-                _ => {
-                    let detail = if action.is_some() {
-                        BlockDetail::NotProposalMode
-                    } else {
-                        BlockDetail::ActionRemoved
-                    };
-                    client
-                        .query(
-                            "SELECT $2::text,count(*)::bigint
-                               FROM registry_internal.registry_proposal_state
-                              WHERE action_id=$1 AND state='submitted'
-                                AND blocked_reason IS DISTINCT FROM 'package-changed'",
-                            &[&id, &detail.code()],
-                        )
-                        .await
-                        .map_err(map_retention_error)?
-                }
-            };
+                    )
+                })
+                .await?;
             for row in rows {
                 let count = stored_count(&row, 1)?;
                 if count > 0 {
@@ -1387,8 +1372,7 @@ impl<'a> OpenWorkChecks<'a> {
                     .find(|before| before.id == action.id)
             })
             .is_some_and(|before| {
-                !crate::migration_plan::open_work::open_work_changes(before, Some(action))
-                    .is_empty()
+                !crate::migration_plan::open_work::open_work_changes(before, action).is_empty()
             });
         Ok(stranded
             .into_iter()

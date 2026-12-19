@@ -181,6 +181,19 @@ fn renamed_action_source(source: &Value) -> Value {
     .unwrap()
 }
 
+fn immediate_action_source(source: &Value) -> Value {
+    let mut source = source.clone();
+    source["actions"]["correct-name"]["execution"] = json!({"mode":"immediate"});
+    source["recordTypes"]["target"]
+        .as_object_mut()
+        .unwrap()
+        .remove("mutationPolicy");
+    let permissions = &mut source["accessProfiles"]["clerk"]["permissions"];
+    permissions["actions"][0]["operations"] = json!(["invoke"]);
+    permissions.as_object_mut().unwrap().remove("proposals");
+    source
+}
+
 fn unrecoverable(open: u64, gap: ProposalRecoveryGap) -> ProposalRetentionError {
     ProposalRetentionError::ActiveProposalRecoveryUnavailable(vec![UnrecoverableProposals {
         action_id: "correct-name".into(),
@@ -937,18 +950,24 @@ async fn successor_without_the_action_of_open_proposals_is_refused() {
         .actions
         .iter()
         .all(|action| action.id != "correct-name"));
-    assert_eq!(
-        registry_breg::proposal_retention::guard_successor_activation(
-            &fixture.database.admin,
-            &renamed,
-            None,
-            None,
-            &registry_breg::proposal_retention::OpenWorkStatements::new()
-        )
-        .await,
-        Err(unrecoverable(1, ProposalRecoveryGap::ActionRemoved)),
-        "a removed Action leaves its open Proposals with no recovery path"
-    );
+    let immediate = compile(&immediate_action_source(&source));
+    for (candidate, gap) in [
+        (&renamed, ProposalRecoveryGap::ActionRemoved),
+        (&immediate, ProposalRecoveryGap::NotProposalMode),
+    ] {
+        assert_eq!(
+            registry_breg::proposal_retention::guard_successor_activation(
+                &fixture.database.admin,
+                candidate,
+                None,
+                None,
+                &registry_breg::proposal_retention::OpenWorkStatements::new()
+            )
+            .await,
+            Err(unrecoverable(1, gap)),
+            "such a candidate leaves the open Proposals with no recovery path"
+        );
+    }
 
     fixture.finish().await;
 }

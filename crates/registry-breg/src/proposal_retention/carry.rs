@@ -25,8 +25,8 @@ use serde_json::{json, Map, Value};
 use super::ProposalRetentionError;
 use crate::contract::Operation;
 use crate::migration_plan::open_work::{
-    changed_inputs, changed_promotions, decide_open_work, open_work_changes, OpenWorkDecision,
-    OpenWorkRefusal,
+    application_mode_switches, changed_inputs, changed_promotions, decide_open_work,
+    open_work_changes, OpenWorkDecision, OpenWorkRefusal,
 };
 use crate::migration_plan::{OpenWorkStatement, ValidatedReviewedMigrationPlan};
 use crate::model::{
@@ -68,15 +68,14 @@ pub enum BlockDetail {
     /// No verified predecessor archive was supplied, so every Action counts
     /// as changed.
     PredecessorUnverified,
-    ActionRemoved,
-    NotProposalMode,
     /// The Action moved between manual and automatic application.
     ApplicationModeChanged,
     /// A change needs an `openWork` statement and the migration gives none.
     StatementMissing,
     StatementResubmit,
     /// The submission did not stand under the replaced activation: it is
-    /// frozen under neither the archived revision nor a carry row.
+    /// frozen under neither the archived revision nor a carry row, or the
+    /// archive holds no such Proposal Action.
     NotCarriedForward,
     ReviewAuthorityAbsent,
     /// The candidate names another exact review pin, and the review request
@@ -103,10 +102,8 @@ pub enum BlockDetail {
 }
 
 impl BlockDetail {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 14] = [
         Self::PredecessorUnverified,
-        Self::ActionRemoved,
-        Self::NotProposalMode,
         Self::ApplicationModeChanged,
         Self::StatementMissing,
         Self::StatementResubmit,
@@ -125,8 +122,6 @@ impl BlockDetail {
     pub fn code(self) -> &'static str {
         match self {
             Self::PredecessorUnverified => "predecessor-unverified",
-            Self::ActionRemoved => "action-removed",
-            Self::NotProposalMode => "not-proposal-mode",
             Self::ApplicationModeChanged => "application-mode-changed",
             Self::StatementMissing => "statement-missing",
             Self::StatementResubmit => "statement-resubmit",
@@ -378,7 +373,7 @@ impl<'a> ActivationCarry<'a> {
             .iter()
             .find(|previous| previous.id == action.id)
         else {
-            return Err(BlockDetail::ActionRemoved);
+            return Err(BlockDetail::NotCarriedForward);
         };
         let resubmit_revisions = action_block(before, action, statement)?;
         let ceiling = ceiling(action, self.candidate.entities());
@@ -425,12 +420,12 @@ fn action_block(
         CompiledActionExecution::Proposal { proposal: next },
     ) = (&before.execution, &after.execution)
     else {
-        return Err(BlockDetail::NotProposalMode);
+        return Err(BlockDetail::NotCarriedForward);
     };
-    if std::mem::discriminant(&prior.application) != std::mem::discriminant(&next.application) {
+    if application_mode_switches(prior, next) {
         return Err(BlockDetail::ApplicationModeChanged);
     }
-    match decide_open_work(&open_work_changes(before, Some(after)), statement) {
+    match decide_open_work(&open_work_changes(before, after), statement) {
         OpenWorkDecision::NoStatementNeeded
         | OpenWorkDecision::Continue
         | OpenWorkDecision::Refused(OpenWorkRefusal::StatementUnused) => Ok(None),

@@ -2,15 +2,16 @@
 //! What a successor does with the open Proposals on an Action whose
 //! authority over submitted work changes.
 //!
-//! A frozen submission keeps its inputs, inspected effects and target
-//! revisions, but the commit guards, commit evidence rules, review
-//! requirement and application policy that decide it are read from the
-//! active package. A successor that changes one of those says, in its
-//! reviewed migration's `openWork`, whether open Proposals continue under the
-//! new rule or are blocked. Grants, retention, hooks, submit guards, review
-//! context, messages and display always come from the current package, and a
-//! Plan or input change never reinterprets frozen work, so open Proposals
-//! continue across those with no statement.
+//! A frozen submission keeps its inputs, inspected effects, target revisions
+//! and the commit guards, commit evidence rules, review requirement and
+//! application policy it was submitted with. A successor that changes one of
+//! those four says, in its reviewed migration's `openWork`, whether open
+//! Proposals continue and are decided under the rules they were submitted
+//! with, or are blocked, so they are submitted again under the new rule.
+//! Grants, retention, hooks, submit guards, review context, messages and
+//! display always come from the current package, and a Plan or input change
+//! never reinterprets frozen work, so open Proposals continue across those
+//! with no statement.
 //!
 //! The classification is pure. It reads the change list the package
 //! comparison already produced and refines only `action-changed` by
@@ -31,19 +32,19 @@ use crate::package::{
 use crate::CompiledRegistry;
 
 /// The remedy every missing statement names.
-pub const OPEN_WORK_REMEDY: &str = "state `openWork: continue` to keep open Proposals under the new rule, or `openWork: resubmit` to block them";
+pub const OPEN_WORK_REMEDY: &str = "state `openWork: continue` to keep open Proposals and decide them under the rules they were submitted with, or `openWork: resubmit` to block them, so they are submitted again under the new rule";
 
 /// What one change code means for the open Proposals of the predecessor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OpenWorkCodeBucket {
     /// The change never alters what decides submitted work: grants, Record
     /// schema and disclosure are read from the current package, and the
-    /// frozen target snapshot fences Record changes.
+    /// frozen target snapshot fences Record changes. A removed Action is
+    /// here because activation refuses the removal while any Proposal on it
+    /// is open.
     Carries,
     /// An Action changed; which of its parts changed decides.
     ActionParts,
-    /// The Action is gone, so only `resubmit` can decide its open Proposals.
-    ActionRemoved,
     /// A Record type is gone, so an Action whose stored input targets name
     /// it can only resubmit.
     RecordTypeRemoved,
@@ -56,7 +57,6 @@ pub fn open_work_code_bucket(code: CompiledRegistryChangeCode) -> OpenWorkCodeBu
     use OpenWorkCodeBucket as Bucket;
     match code {
         Code::ActionChanged => Bucket::ActionParts,
-        Code::ActionRemoved => Bucket::ActionRemoved,
         Code::EntityRemoved => Bucket::RecordTypeRemoved,
         Code::RegistryIdentityChanged
         | Code::RegistryVersionChanged
@@ -123,6 +123,7 @@ pub fn open_work_code_bucket(code: CompiledRegistryChangeCode) -> OpenWorkCodeBu
         | Code::TimerRemoved
         | Code::TimerChanged
         | Code::ActionAdded
+        | Code::ActionRemoved
         | Code::ConsentRecordChanged
         | Code::RecipientOrganizationAdded
         | Code::RecipientOrganizationRemoved
@@ -144,12 +145,13 @@ pub enum OpenWorkChange {
     CommitEvidence,
     Review,
     Application,
+    /// The Action moves between manual and automatic application. A
+    /// submission was accepted for one way of applying, so none continues.
+    ApplicationMode,
     /// Another member of the compiled Action, named by its path. Members the
     /// classification does not name need a statement, so a new member fails
     /// safe.
     Other(String),
-    ActionRemoved,
-    ProposalModeRemoved,
     TargetRecordTypeRemoved(String),
     /// A reference input, named by its id, points at another Record type or
     /// is gone. Frozen work keeps the Record it names, so this needs no
@@ -163,12 +165,11 @@ impl OpenWorkChange {
         !matches!(self, Self::ReferenceInputMoved(_))
     }
 
-    /// Whether open Proposals can continue across this change. Nothing
-    /// continues on an Action or Record type that no longer exists.
+    /// Whether open Proposals can continue across this change.
     pub fn allows_continue(&self) -> bool {
         !matches!(
             self,
-            Self::ActionRemoved | Self::ProposalModeRemoved | Self::TargetRecordTypeRemoved(_)
+            Self::ApplicationMode | Self::TargetRecordTypeRemoved(_)
         )
     }
 
@@ -179,9 +180,10 @@ impl OpenWorkChange {
             Self::CommitEvidence => "its commit evidence rules changed".to_owned(),
             Self::Review => "its review requirement changed".to_owned(),
             Self::Application => "its application policy changed".to_owned(),
+            Self::ApplicationMode => {
+                "it switches between manual and automatic application".to_owned()
+            }
             Self::Other(member) => format!("its `{member}` changed"),
-            Self::ActionRemoved => "the Action is removed".to_owned(),
-            Self::ProposalModeRemoved => "the Action no longer runs as a Proposal".to_owned(),
             Self::TargetRecordTypeRemoved(record_type) => {
                 format!("its input targets name Record type `{record_type}`, which is removed")
             }
@@ -235,7 +237,7 @@ impl OpenWorkRefusal {
                 change.describe()
             ),
             Self::StatementUnused => format!(
-                "the `openWork` statement for Action `{action}` is unused: the successor makes no change to that Proposal Action that needs one. Remove the statement"
+                "the `openWork` statement for Action `{action}` is unused: the successor makes no change to that Proposal Action that needs one, or has no such Proposal Action. Remove the statement"
             ),
         }
     }
@@ -255,10 +257,11 @@ fn changes_allow_continue(refusal: &OpenWorkRefusal) -> bool {
 pub enum OpenWorkDecision {
     /// Only Plan, input, message, display or carried-grant parts changed.
     NoStatementNeeded,
-    /// Keep open Proposals and decide them under the new rule.
+    /// Keep open Proposals and decide them under the rules they were
+    /// submitted with.
     Continue,
-    /// Block open Proposals so none is decided under the new rule: those
-    /// frozen with one of `revisions`, or every one when absent.
+    /// Block open Proposals, so they are submitted again under the new rule:
+    /// those frozen with one of `revisions`, or every one when absent.
     Resubmit {
         revisions: Option<Vec<String>>,
     },
@@ -290,33 +293,39 @@ pub fn review_authority_absent_warning(
 
 /// Classify every predecessor Proposal Action the change list touches, and
 /// every Action a statement names. Actions absent from the result have no
-/// change and no statement.
+/// change and no statement, or are no longer Proposal Actions: activation
+/// refuses a candidate that drops one while any Proposal on it is open, so
+/// there is nothing to state.
 pub fn classify_open_work(
     prior: &CompiledRegistryMigrationBaseline,
     candidate: &CompiledRegistry,
     changes: &[CompiledRegistryChange],
     statements: &[OpenWorkStatement],
 ) -> BTreeMap<String, OpenWorkDecision> {
-    let prior_proposals = prior
-        .actions
+    let candidate_proposals = candidate
+        .actions()
         .actions
         .iter()
         .filter(|action| action.execution.is_proposal())
         .map(|action| (action.id.as_str(), action))
         .collect::<BTreeMap<_, _>>();
-    let candidate_actions = candidate
-        .actions()
+    let prior_proposals = prior
+        .actions
         .actions
         .iter()
-        .map(|action| (action.id.as_str(), action))
+        .filter(|action| action.execution.is_proposal())
+        .filter_map(|before| {
+            let after = candidate_proposals.get(before.id.as_str())?;
+            Some((before.id.as_str(), (before, *after)))
+        })
         .collect::<BTreeMap<_, _>>();
 
     let mut touched = BTreeMap::<&str, BTreeSet<OpenWorkChange>>::new();
     for change in changes {
         match open_work_code_bucket(change.code) {
             OpenWorkCodeBucket::Carries => {}
-            OpenWorkCodeBucket::ActionParts | OpenWorkCodeBucket::ActionRemoved => {
-                let Some((id, before)) = change
+            OpenWorkCodeBucket::ActionParts => {
+                let Some((id, (before, after))) = change
                     .target
                     .member_id
                     .as_deref()
@@ -324,16 +333,16 @@ pub fn classify_open_work(
                 else {
                     continue;
                 };
-                touched.entry(id).or_default().extend(open_work_changes(
-                    before,
-                    candidate_actions.get(id).copied(),
-                ));
+                touched
+                    .entry(id)
+                    .or_default()
+                    .extend(open_work_changes(before, after));
             }
             OpenWorkCodeBucket::RecordTypeRemoved => {
                 let Some(record_type) = change.target.record_type_id.as_deref() else {
                     continue;
                 };
-                for (id, before) in &prior_proposals {
+                for (id, (before, _)) in &prior_proposals {
                     if stored_target_record_types(before).contains(record_type) {
                         touched.entry(id).or_default().insert(
                             OpenWorkChange::TargetRecordTypeRemoved(record_type.to_owned()),
@@ -355,11 +364,9 @@ pub fn classify_open_work(
         .collect::<BTreeMap<_, _>>();
     let mut actions = touched.keys().copied().collect::<BTreeSet<_>>();
     actions.extend(stated.keys().copied());
-    actions.extend(
-        prior_proposals.iter().filter_map(|(id, action)| {
-            absent_authority(action, &candidate_authorities).map(|_| *id)
-        }),
-    );
+    actions.extend(prior_proposals.iter().filter_map(|(id, (before, _))| {
+        absent_authority(before, &candidate_authorities).map(|_| *id)
+    }));
 
     actions
         .into_iter()
@@ -367,7 +374,7 @@ pub fn classify_open_work(
             let parts = touched.remove(id).unwrap_or_default();
             let decision = match prior_proposals
                 .get(id)
-                .and_then(|action| absent_authority(action, &candidate_authorities))
+                .and_then(|(before, _)| absent_authority(before, &candidate_authorities))
             {
                 Some(authority) => OpenWorkDecision::BlockReviewAuthorityAbsent {
                     authority: authority.to_owned(),
@@ -463,29 +470,21 @@ fn stored_target_record_types(action: &CompiledAction) -> BTreeSet<&str> {
 }
 
 /// The changes from a predecessor Action to its candidate that need or allow
-/// an `openWork` statement ([`OpenWorkChange::needs_statement`]); `after` is
-/// `None` when the candidate removes the Action. Always
-/// empty for an Immediate predecessor, which has no Proposals. A Record type
-/// the Action's stored inputs or targets name being removed is found from the
-/// package change list by [`classify_open_work`], not here.
+/// an `openWork` statement ([`OpenWorkChange::needs_statement`]). Always empty
+/// unless both run as Proposals: an Immediate predecessor has no Proposals,
+/// and activation refuses to leave Proposal mode while one is open. A Record
+/// type the Action's stored inputs or targets name being removed is found from
+/// the package change list by [`classify_open_work`], not here.
 pub fn open_work_changes(
     before: &CompiledAction,
-    after: Option<&CompiledAction>,
+    after: &CompiledAction,
 ) -> BTreeSet<OpenWorkChange> {
     let mut changes = BTreeSet::new();
-    if !before.execution.is_proposal() {
-        return changes;
-    }
-    let Some(after) = after else {
-        changes.insert(OpenWorkChange::ActionRemoved);
-        return changes;
-    };
     let (
         CompiledActionExecution::Proposal { proposal: prior },
         CompiledActionExecution::Proposal { proposal: next },
     ) = (&before.execution, &after.execution)
     else {
-        changes.insert(OpenWorkChange::ProposalModeRemoved);
         return changes;
     };
     // A guard compares a read input by its type, so retyping or removing one
@@ -519,7 +518,9 @@ pub fn open_work_changes(
     if prior.review != next.review {
         changes.insert(OpenWorkChange::Review);
     }
-    if application(prior) != application(next) {
+    if application_mode_switches(prior, next) {
+        changes.insert(OpenWorkChange::ApplicationMode);
+    } else if application(prior) != application(next) {
         changes.insert(OpenWorkChange::Application);
     }
     changes.extend(
@@ -623,6 +624,14 @@ fn commit_evidence(action: &CompiledAction) -> Vec<Value> {
         .collect()
 }
 
+/// Whether the Action moves between manual and automatic application.
+pub(crate) fn application_mode_switches(
+    before: &crate::model::CompiledProposalPolicy,
+    after: &crate::model::CompiledProposalPolicy,
+) -> bool {
+    std::mem::discriminant(&before.application) != std::mem::discriminant(&after.application)
+}
+
 /// The application policy: the mode and whether a system executor applies.
 /// The executor grant's targets and revisions are derived from what the Plan
 /// writes and the guards read, so they move with those and are left out.
@@ -637,9 +646,15 @@ fn application(proposal: &crate::model::CompiledProposalPolicy) -> Value {
 /// classification names is set to its predecessor value: the Plan, inputs,
 /// messages and display (they never reinterpret frozen work), the grants,
 /// retention, hooks, submit guards, review context and attachment slots
-/// (always read from the current package), and the parts compared above.
+/// (always read from the current package), the module, routes and concurrency
+/// (no part of a Proposal Action's revision, so open submissions stand under
+/// it unchanged), and the parts compared above.
 fn unnamed_members(before: &CompiledAction, after: &CompiledAction) -> Vec<String> {
     let mut after = after.clone();
+    after.source_module = before.source_module.clone();
+    after.route = before.route.clone();
+    after.condition_route = before.condition_route.clone();
+    after.concurrency = before.concurrency;
     after.handler = before.handler.clone();
     after.effects = before.effects.clone();
     after.result_effects = before.result_effects.clone();
