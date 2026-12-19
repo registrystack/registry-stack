@@ -857,8 +857,8 @@ impl ReviewAuthorityRegistry {
         let mut unavailable = review.is_err();
         for authority in self.authorities.values() {
             let key = format!("asks:{}", authority.authority);
-            let mut client = review_connection(pool).await?;
             if self.feed_due(&key) {
+                let mut client = review_connection(pool).await?;
                 let outcome = asks::consume_feed(&mut client, authority, mutations).await;
                 self.record_feed_outcome(&key, outcome.is_ok());
                 match outcome {
@@ -869,7 +869,7 @@ impl ReviewAuthorityRegistry {
                     }
                 }
             }
-            match asks::deliver_one(&mut client, authority).await {
+            match asks::deliver_one(pool, authority).await {
                 Ok(work) => changed |= work,
                 Err(_) => unavailable = true,
             }

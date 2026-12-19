@@ -42,11 +42,13 @@ fn outcome(reply: Result<ReviewAskAnswerResponse, ReviewClientError>) -> Outcome
 }
 
 pub(crate) async fn deliver_one(
-    client: &mut tokio_postgres::Client,
+    pool: &RuntimePool,
     authority: &ReviewAuthorityClient,
 ) -> Result<bool, MutationError> {
+    let client = review_connection(pool).await?;
     let expired = client.execute("UPDATE registry_internal.registry_proposal_review_ask_answers SET delivery_state='refused',last_error_code=CASE WHEN delivery_deadline<=transaction_timestamp() THEN 'answer-delivery-expired' ELSE 'answer-delivery-attempts-exhausted' END,claim_token=NULL,lease_until=NULL WHERE authority=$1 AND delivery_state='pending' AND (delivery_deadline<=transaction_timestamp() OR attempt_count>=1000) AND (lease_until IS NULL OR lease_until<transaction_timestamp())",&[&authority.authority]).await.map_err(|_| MutationError::Unavailable)?;
     let claim = Uuid::new_v4();
+    let started = tokio::time::Instant::now();
     let row = client.query_opt("UPDATE registry_internal.registry_proposal_review_ask_answers a SET claim_token=$3,lease_until=transaction_timestamp()+($4::bigint*interval '1 second'),attempt_count=attempt_count+1 WHERE (a.authority,a.review_request_id,a.ask_id)=(SELECT j.authority,j.review_request_id,j.ask_id FROM registry_internal.registry_proposal_review_ask_answers j JOIN registry_internal.registry_proposal_review_submissions s USING(action_id,proposal_id,submission_version) JOIN registry_internal.registry_proposal_state p USING(action_id,proposal_id,submission_version) WHERE j.authority=$1 AND s.authority=j.authority AND s.producer_id=$2 AND s.accepted_binding->>'requestId'=j.review_request_id::text AND s.state='accepted' AND NOT s.withdrawn AND p.state='submitted' AND p.blocked_reason IS NULL AND j.delivery_state='pending' AND j.delivery_deadline>transaction_timestamp() AND j.attempt_count<1000 AND j.next_attempt_at<=transaction_timestamp() AND (j.lease_until IS NULL OR j.lease_until<transaction_timestamp()) ORDER BY j.next_attempt_at,j.answered_at,j.ask_id FOR UPDATE OF j SKIP LOCKED LIMIT 1) RETURNING a.action_id,a.proposal_id,a.submission_version,a.review_request_id,a.ask_id,a.answered_at,a.delivery_key,a.attempt_count",&[&authority.authority,&authority.producer_id,&claim,&authority.lease_seconds]).await.map_err(|_| MutationError::Unavailable)?;
     let Some(row) = row else {
         return Ok(expired > 0);
@@ -61,6 +63,7 @@ pub(crate) async fn deliver_one(
     let attempts: i32 = row.get(7);
     // The claim is committed before token acquisition or authority calls.
     let accepted: ReviewRequestAccepted=serde_json::from_value(client.query_one("SELECT accepted_binding FROM registry_internal.registry_proposal_review_submissions WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3",&[&action,&proposal,&version]).await.map_err(|_| MutationError::Unavailable)?.get(0)).map_err(|_| MutationError::Unavailable)?;
+    drop(client);
     let token = authority.token_provider.bearer_token().await.ok();
     let delivery = match &token {
         Some(token) => outcome(
@@ -92,6 +95,7 @@ pub(crate) async fn deliver_one(
             }
         }
     }
+    let mut client = settlement_connection(pool, started, authority.lease_seconds).await?;
     let tx = client
         .transaction()
         .await
