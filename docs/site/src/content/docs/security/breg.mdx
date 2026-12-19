@@ -547,8 +547,8 @@ Ordered by operator impact, each with condition, consequence, mitigation, and re
 
 ### `BREG-RES-07`: statistical datasets give no confidentiality guarantee
 
-- **Condition / consequence**: independent `minimum-count-and-rounding` suppression/rounding allows reconstruction from totals, zero-cell disclosure, cross-release differencing, and unlimited queries with no privacy budget (no cell-key perturbation). Withdrawal erases stored content only, keeping headers and withdrawal reasons, and release hook deliveries, which carry identifiers only.
-- **Mitigation**: review populations, dimensions, cadence, and release policy (obligation 12). The compiler refuses an authored `minimumCount` below 3 (`BREG-SEC-309`) and reports a `roundingBase` above twice `minimumCount`, which can publish rounded zeros. Related: `BREG-SEC-150` to `BREG-SEC-160`.
+- **Condition / consequence**: independent `minimum-count-and-rounding` suppression/rounding allows reconstruction from totals, zero-cell disclosure, cross-release differencing, and unlimited queries with no privacy budget (no cell-key perturbation). Withdrawal erases stored content only, keeping headers and withdrawal reasons, and release hook deliveries, which carry identifiers only. Tightening a rule does not retire earlier releases: they stay readable by `definitionDigest` until withdrawn. `minimumCount` counts Records under `contributor: each-record` and distinct contributors under a contributor field, and a count withheld under a contributor field stays inside published rounded totals, so its size is not fully hidden. Every reader of a dataset sees the labels of its codes.
+- **Mitigation**: review populations, dimensions, cadence, release policy, and the choice of `contributor` (obligation 12). Withdraw earlier releases that must not be served, and keep confidential labels out of the vocabularies datasets use. The compiler refuses an authored `minimumCount` below 3 (`BREG-SEC-309`) and reports a `roundingBase` above twice `minimumCount`, which can publish rounded zeros. Related: `BREG-SEC-150` to `BREG-SEC-160`.
 
 ### `BREG-RES-08`: the instance id is not durably bound
 

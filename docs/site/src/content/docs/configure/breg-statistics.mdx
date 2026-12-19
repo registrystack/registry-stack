@@ -103,10 +103,13 @@ measures (IDs, order, parameters), referenced field/derived SQL inputs, publishe
 disclosure settings except `dominancePercent` (other profiles' grants, `exactReads`, `firstPeriod`,
 and labels do not change it). Changing what a dataset computes starts a new release series. Reads
 serve the active definition unless the reader names another:
-`GET /v1/statistics/<dataset>/releases:definitions` lists every definition that has stored
+`GET /v1/statistics/<dataset>/releases:definitions` lists up to 100 definitions that have stored
 releases, and `definitionDigest=<digest>` on the release list and the release reads serves that
 definition's releases. `firstPeriod` bounds the active definition only. A publisher can withdraw
-any stored release, whatever the active definition or `firstPeriod`. When upgrading legacy projects
+any stored release, whatever the active definition or `firstPeriod`. Before v0.61.0, changing a
+definition or moving `firstPeriod` hid the earlier releases. After that upgrade every current reader
+of the dataset can read them, except releases under a `minimumCount` below 3. List
+`releases:definitions` and withdraw each release that must not be served. When upgrading legacy projects
 (`unit` -> `recordType`, list measures -> map), `bregctl plan` previews any digest change that
 starts a new series under `statisticalReleaseImpacts`.
 
@@ -270,8 +273,11 @@ Author-owned limits:
 
 - `minimumCount` counts Records under `contributor: each-record` and distinct contributors under a
   contributor field.
-- A suppressed cell holds `1 .. minimumCount - 1`. The compiler refuses a `minimumCount` below 3
-  (`breg.statistical-dataset.disclosure-minimum-count`): at 2, a suppressed cell would always be 1.
+- Under `each-record` a suppressed cell holds `1 .. minimumCount - 1`. The compiler refuses a
+  `minimumCount` below 3 (`breg.statistical-dataset.disclosure-minimum-count`): at 2, it would always
+  be 1. Under a contributor field a suppressed cell can hold any number of Records, and the rule
+  protects less: totals that contain the cell are still published, rounded, and its status says that
+  few contributors stand behind it. Decide whether that is acceptable before the first release.
   Changing `minimumCount` or `roundingBase` starts a new release series. Releases under the old
   definition are then read only by naming its `definitionDigest`, and a release stored under a
   `minimumCount` below 3 is never served. To publish a period again, first withdraw its releases under the old
@@ -351,8 +357,9 @@ Wire and operational rules:
   SDMX REST or JSON-stat.
 - A computation has the request's time limit less 0.5 seconds: 9.5 seconds at the default
   `operationalTimeouts.httpRequestMilliseconds` of 10,000, and never more than 29.5. As a guide, one
-  release of 10,000 cells over one million Records took 1.1 seconds for a count and 4.0 seconds
-  for a count and a median on one development machine (PostgreSQL 18, default `work_mem`).
+  release of 10,000 cells over one million Records under `each-record` took 1.1 seconds for a count
+  and 4.0 seconds for a count and a median on one development machine (PostgreSQL 18, default
+  `work_mem`). A contributor field has not been measured.
 - At most half of `database.pool.maximumConnections` (at least one) computations run at once, live
   and exact reads, dry runs, and publications together. One more answers `503 source.unavailable`
   with `Retry-After: 1`. Stored releases are read without this limit.
@@ -507,7 +514,9 @@ and `.../versions/1` returns version 1 at any later time (synthetic values, shor
 - `contentDigest` identifies the exact bytes. It appears in the release listing and in a series
   period's `version`, never inside the document, and a direct read carries `Repr-Digest` over the
   same bytes. To pin a release, keep the dataset id, period, version, `definitionDigest`, and
-  `contentDigest`, and check the SHA-256 of the bytes as received, before any reformatting.
+  `contentDigest`, and check the SHA-256 of the bytes as received, before any reformatting. A
+  release stored before tables existed cannot be checked this way: its `contentDigest` names the
+  stored bytes, not the tabled form a read returns.
 
 ### Periods and the registry's today
 
@@ -631,6 +640,8 @@ or derived, and its Records count in every table without that dimension. A reade
 with `read-releases` only sees each dimension's field id, vocabulary id, codes, and `codeLabels` in
 the dataset's entry of `GET /v1/registry`. A label is the one `manifestProjection.vocabularies`
 gives the code, or the code in words. It is current configuration, not part of a stored release.
+Every reader of the dataset sees it, whichever access profile the projection names, so keep a
+confidential label out of that vocabulary.
 The reader cannot see what a code stands for, the administrative level of a dimension, or which
 identifier scheme organisation codes follow.
 

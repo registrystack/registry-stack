@@ -36,8 +36,7 @@
   definition digest. Refs #3374.
 
 - Added (`registry-breg-client`, Node.js and Python clients): the statistical
-  dimension descriptor carries the code labels. A server that does not send them
-  gives an empty map in Rust. Refs #3374.
+  dimension descriptor carries the code labels. Refs #3374.
 
 - Changed: at most half of `database.pool.maximumConnections` (at least one)
   statistics computations run at once, so live reads, exact reads, publications
@@ -60,8 +59,18 @@
   `statistics_releases` accepts optional `definition_digest`,
   `statistics_release_definitions` reads stored release definitions, shorthand
   reads refuse `Csv`, and `statistics.table-not-published` plus the `table` and
-  `definitionDigest` locations and new refusal codes are registered. Refs
-  #3372, #3373, #3374.
+  `definitionDigest` locations and new refusal codes are registered. The
+  clients require the new metadata members: an earlier client cannot read
+  `GET /v1/registry` from this release when it shows the caller a statistical
+  dataset, and this client cannot read it from an earlier server, so upgrade
+  both together. Refs #3372, #3373, #3374.
+- Added (`@registrystack/client`): the TypeScript generator accepts
+  `GET /v1/statistics/{dataset}/releases:definitions`. Refs #3373.
+- Added: `bregctl statistics publish` names the refusals
+  `code-removed-from-list`, `period-served-by-earlier-series`, and
+  `code-outside-period-list`, each with its next step, instead of the generic
+  release refusal. Refs #3372, #3374.
+
 - BREAKING (`registry-breg-client-node`): `statisticalDatasetDescriptors`
   exposes `unitType`, `disclosure`, and `list-release-definitions`,
   `StatisticsRead` adds `table` and `definitionDigest`, `STATISTICS_TOTAL_TABLE`
@@ -85,7 +94,10 @@
   `firstPeriod` bounds the active definition only. A series read of an earlier
   definition loads stored documents up to 8 MiB and refuses a longer range. A
   release stored under a minimum count below 3 is listed and can be withdrawn,
-  and is not served. Refs #3373.
+  and is not served. An earlier release hid the releases of a replaced
+  definition and those before a moved `firstPeriod`, and every current reader
+  can now read them. After upgrading, list `releases:definitions` and withdraw
+  each release that must not be served. Refs #3373.
 
 - BREAKING: every statistics document now carries `format`
   (`id.registrystack.org/formats/breg/statistics/v2`), groups cells into
@@ -106,9 +118,10 @@
 
 - BREAKING: a statistical dataset's definition digest no longer hashes dimension
   member codes, so adding a value to a vocabulary keeps the active series and
-  each release header records the code lists it used in `code_lists`. Because
-  the digest of every dataset with a dimension changes, releases stored before
-  this change form an earlier series. A protected dataset under
+  each release header records the code lists it used in `code_lists`. The
+  digest changes once for every dataset with a dimension or another vocabulary
+  field, and for every `minimum-count-and-rounding` dataset, whose `contributor`
+  now enters it. Releases stored before this change then form an earlier series. A protected dataset under
   `minimum-count-and-rounding` must withdraw any unwithdrawn release of a period
   from an earlier series before publishing that period under the new series.
   Refs #3373.
@@ -173,8 +186,8 @@
   gives the dataset a new definition digest and a new release series. A package
   sealed with 2 still reads as the predecessor for that upgrade and stored
   releases still verify, but the runtime does not serve it. Releases published
-  under 2 are no longer served and cannot be withdrawn, so publish again each
-  period you still serve. A `roundingBase` above twice `minimumCount` is
+  under 2 are listed and can be withdrawn, and are not served. Withdraw each
+  one, then publish again each period you still serve. A `roundingBase` above twice `minimumCount` is
   reported as the finding
   `breg.statistical-dataset.disclosure-rounding-hides-counts`. Fixes #1901.
 - BREAKING: BReg no longer reads a package sealed by v0.58.x directly, unless
@@ -202,8 +215,8 @@
   reads together predict more than 10,000 cells before any read runs. The
   Rust and Python clients add `statistics_read` and `statistics_batch_read`,
   and the Node client `statisticsRead` and `statisticsBatchRead`. Both
-  request and response shapes sit on the experimental statistics surface and
-  are expected to change in the next version. Fixes #3050. Fixes #3049.
+  request and response shapes sit on the experimental statistics surface.
+  Fixes #3050. Fixes #3049.
 - Added: `bregctl data status-extract` writes the status reconciliation
   extract Evidence checks its credential status ledger against. It reads
   every live Record of one type from one snapshot, under one export-enabled
