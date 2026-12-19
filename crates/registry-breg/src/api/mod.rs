@@ -7195,6 +7195,9 @@ fn mutation_problem_response(error: MutationError) -> Response {
             fixed_problem(ProblemCode::ActingForTransferRefused)
         }
         MutationError::ProposalSubjectChanged => fixed_problem(ProblemCode::ProposalSubjectChanged),
+        MutationError::ProposalStartAuthorityRefused => {
+            fixed_problem(ProblemCode::ProposalStartAuthorityRefused)
+        }
         MutationError::ProposalMessageLimitReached => {
             fixed_problem(ProblemCode::ProposalMessageLimitReached)
         }

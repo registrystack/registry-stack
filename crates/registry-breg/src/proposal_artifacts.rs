@@ -1193,11 +1193,13 @@ pub(super) fn append_operation_problems(operation: &mut Value, method: &str) {
     if matches!(id.as_str(), "proposals.submit" | "proposals.apply") {
         codes.push(ProblemCode::ActingForTransferRefused);
     }
-    // Submit binds the subject of an Action that declares one.
+    // Submit binds the subject of an Action that declares one, and checks the
+    // Records its stored input names under the active Action.
     if id == "proposals.submit" {
         codes.extend([
             ProblemCode::ProposalSubjectNotCaller,
             ProblemCode::ProposalSubjectChanged,
+            ProblemCode::ProposalStartAuthorityRefused,
         ]);
     }
     append_problem_codes(operation, &codes);

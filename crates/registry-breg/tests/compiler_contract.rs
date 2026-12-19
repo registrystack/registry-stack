@@ -7372,6 +7372,7 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
             "proposal.message-limit-reached",
             "proposal.rejected",
             "proposal.review-result-mismatch",
+            "proposal.start-authority-refused",
             "proposal.subject-changed",
             "proposal.subject-not-caller",
             "proposal.submission-expired",

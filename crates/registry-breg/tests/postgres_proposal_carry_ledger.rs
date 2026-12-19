@@ -1932,6 +1932,204 @@ async fn a_draft_is_never_blocked_and_follows_the_candidate_revision() {
     fixture.finish().await;
 }
 
+/// Submit a draft as the clerk through the real route, under the ETag Get
+/// answers.
+async fn http_submit(
+    service: Arc<registry_breg::api::HttpService>,
+    id: &str,
+    idempotency: &str,
+) -> (StatusCode, Value) {
+    let path = format!("/v1/proposals/{id}");
+    let (status, headers, observed) = clerk_request(service.clone(), "GET", &path, &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{observed}");
+    let etag = headers["etag"].to_str().unwrap().to_owned();
+    let (status, _, answer) = clerk_request(
+        service,
+        "POST",
+        &format!("{path}/submit"),
+        &[("if-match", &etag), ("idempotency-key", idempotency)],
+        Some(json!({})),
+    )
+    .await;
+    (status, answer)
+}
+
+/// The input targets a Proposal stores, as `[record type, record id]` pairs.
+async fn stored_input_targets(fixture: &client_http::ClientFixture, id: &str) -> Value {
+    fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT input_targets FROM registry_internal.registry_proposal_state
+              WHERE proposal_id=$1",
+            &[&uuid::Uuid::parse_str(id).unwrap()],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// Activation moves a draft to the candidate's revision without reading its
+/// input, so Submit holds the stored input to the pattern Start would.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn submit_refuses_a_draft_whose_input_misses_the_candidate_pattern() {
+    let source = registry_source(false);
+    let mut candidate = source.clone();
+    candidate["actions"]["correct-name"]["inputs"][1]["pattern"] = json!("^[0-9]+$");
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let record = create_target(&fixture.http, "pattern").await;
+    let draft = start(&fixture.http, "correct-name", &record, "pattern").await;
+    let (package, identity) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &candidate,
+    )
+    .await;
+    let service = successor_service(&fixture, package.registry(), &identity);
+    let (status, answer) = http_submit(service, draft.id(), "pattern-submit").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(answer["code"], "request.invalid");
+    assert!(
+        answer.to_string().contains("/input/value"),
+        "the refusal names the input: {answer}"
+    );
+    assert!(
+        !answer.to_string().contains("After"),
+        "the refusal does not repeat the value: {answer}"
+    );
+    assert_eq!(stored_state(&fixture, draft.id()).await.0, "draft");
+    fixture.finish().await;
+}
+
+/// Submit saves the targets its input names under the current Action, so
+/// what later reads check is what the submission froze.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn submit_saves_the_targets_its_input_names() {
+    let (fixture, _) = proposal_activation::start_over_published_package(
+        &registry_source(false),
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let record = create_target(&fixture.http, "targets").await;
+    let draft = start(&fixture.http, "correct-name", &record, "targets").await;
+    fixture
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_state SET input_targets='[]'
+              WHERE proposal_id=$1",
+            &[&uuid::Uuid::parse_str(draft.id()).unwrap()],
+        )
+        .await
+        .unwrap();
+    let service = successor_service(&fixture, &fixture.registry, &fixture.identity);
+    let (status, answer) = http_submit(service, draft.id(), "targets-submit").await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        stored_input_targets(&fixture, draft.id()).await,
+        json!([["target", record]])
+    );
+    fixture.finish().await;
+}
+
+/// `correct-name` with an optional `related` reference to `record_type`, over
+/// a registry that declares the `target` and `other` Record types.
+fn with_related_input(record_type: &str) -> Value {
+    let mut source = with_unwritten_type(&registry_source(false));
+    source["recordTypes"]["other"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"jurisdiction","type":"string","required":true,"maximumLength":64,"classification":"internal"}));
+    source["actions"]["correct-name"]["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"related","type":"reference","target":record_type,"required":false,"classification":"internal"}));
+    let boundary = json!([{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]);
+    let permissions = &mut source["accessProfiles"]["clerk"]["permissions"];
+    if record_type == "other" {
+        for grant in ["actions", "proposals"] {
+            permissions[grant][0]["targets"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"recordType":"other","rowBoundaries":boundary}));
+        }
+    }
+    permissions["proposals"][0]["readableInputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("related"));
+    source
+}
+
+/// A reference input that points at another Record type after an activation
+/// names a Record nobody checked. Submit recomputes the targets and refuses
+/// the one Start would refuse, without saying why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn submit_refuses_a_draft_whose_reference_input_moved_to_a_type_without_that_record() {
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &with_related_input("target"),
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let record = create_target(&fixture.http, "moved").await;
+    let related = create_target(&fixture.http, "moved-related").await;
+    let initial = successor_service(&fixture, &fixture.registry, &fixture.identity);
+    let (status, _, draft) = clerk_request(
+        initial,
+        "POST",
+        "/v1/actions/correct-name/proposals",
+        &[("idempotency-key", "moved-start")],
+        Some(json!({"input":{"target":record,"value":"After","related":related}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{draft}");
+    let id = draft["id"].as_str().unwrap();
+    let before = stored_input_targets(&fixture, id).await;
+    assert!(before
+        .as_array()
+        .unwrap()
+        .contains(&json!(["target", related])));
+
+    let (package, identity) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &published.predecessor(),
+        &with_related_input("other"),
+    )
+    .await;
+    assert_eq!(stored_input_targets(&fixture, id).await, before);
+    let service = successor_service(&fixture, package.registry(), &identity);
+    let (status, answer) = http_submit(service, id, "moved-submit").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(answer["code"], "proposal.start-authority-refused");
+    for hidden in [record.as_str(), related.as_str(), "fieldPath"] {
+        assert!(
+            !answer.to_string().contains(hidden),
+            "the refusal names no cause: {answer}"
+        );
+    }
+    assert_eq!(stored_state(&fixture, id).await.0, "draft");
+    assert_eq!(
+        stored_input_targets(&fixture, id).await,
+        before,
+        "the refused Submit rolls its target save back"
+    );
+    fixture.finish().await;
+}
+
 /// One gate decides for Apply, the automatic worker and the target row
 /// policies: a carried submission is admitted only while it is not blocked
 /// and a row of the active activation binds its exact frozen effects.

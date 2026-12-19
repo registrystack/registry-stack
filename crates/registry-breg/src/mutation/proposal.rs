@@ -241,6 +241,19 @@ fn proposal_mutation_target_error(
     }
 }
 
+/// Submit names a refused start-authority check, with one answer for a missing
+/// Record, one outside the caller's row boundary or membership, and a Record
+/// type the grant does not target. A Record outside the recorded party keeps
+/// its own answer, given only once the caller's grant admits every target.
+fn submit_start_error(error: MutationError) -> MutationError {
+    match error {
+        MutationError::PreconditionFailed | MutationError::MembershipPreconditionFailed => {
+            MutationError::ProposalStartAuthorityRefused
+        }
+        error => error,
+    }
+}
+
 /// The answer to a target context the database refused to install. A context
 /// `install_target` rejects means the caller may not read that target. A
 /// store failure means nobody knows yet, so it answers 503 instead of being
@@ -2160,6 +2173,35 @@ impl MutationTransaction {
                             .as_ref()
                             .ok_or(MutationError::PreconditionFailed)?;
                         proposal_prepare::validate_inputs(registry, action, values)?;
+                        // Activation moves a draft to the active Action's
+                        // revision without reading its input, so Submit runs
+                        // the checks that admitted the input again. The fixed
+                        // inputs of `writableInputs` are not among them:
+                        // Submit writes no input, and another role may have
+                        // set one the submitter cannot write.
+                        super::check_action_input_constraints(tx, action, values).await?;
+                        proposal_store::save_input_targets(
+                            tx,
+                            &action.id,
+                            id,
+                            &input_targets(action, values)?,
+                        )
+                        .await?;
+                        let document = &proposal_store::load_document(
+                            tx,
+                            id,
+                            proposal_store::DocumentLock::None,
+                        )
+                        .await?;
+                        self.authorize_start_inputs(
+                            tx,
+                            registry,
+                            action,
+                            document,
+                            input.authority,
+                        )
+                        .await
+                        .map_err(submit_start_error)?;
                         let CompiledActionExecution::Proposal { proposal: policy } =
                             &action.execution
                         else {

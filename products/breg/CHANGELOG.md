@@ -158,6 +158,14 @@
   `before-first-period`, a release of a definition with another granularity,
   and a release stored under a minimum count of 2. The same withdrawal request
   sent again answers with its stored outcome.
+- Changed: Submit checks a draft's stored input again under the active
+  Action: input patterns and polygon topology, and the Records its reference
+  inputs name, which it recomputes and saves first. An activation could
+  change an input's pattern or Record type under a draft, and Submit froze
+  what Start would refuse. A Record that is absent or outside the caller's
+  Submit grant answers the new problem code
+  `409 proposal.start-authority-refused`, which does not say which. Clients
+  that match problem codes exhaustively add it.
 - Changed: an Action input's `pattern` is part of the Action's revision, so
   an Action that declares one gets another revision from this release. Open
   submitted Proposals carry across that, and drafts follow the new revision.

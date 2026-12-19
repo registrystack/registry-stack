@@ -89,6 +89,7 @@ pub enum ProblemCode {
     ProposalMessageLimitReached,
     ProposalRejected,
     ProposalReviewResultMismatch,
+    ProposalStartAuthorityRefused,
     ProposalSubjectChanged,
     ProposalSubjectNotCaller,
     ProposalSubmissionExpired,
@@ -158,6 +159,7 @@ impl ProblemCode {
         Self::ProposalMessageLimitReached,
         Self::ProposalRejected,
         Self::ProposalReviewResultMismatch,
+        Self::ProposalStartAuthorityRefused,
         Self::ProposalSubjectChanged,
         Self::ProposalSubjectNotCaller,
         Self::ProposalSubmissionExpired,
@@ -228,6 +230,7 @@ impl ProblemCode {
         Self::ProposalMessageLimitReached,
         Self::ProposalRejected,
         Self::ProposalReviewResultMismatch,
+        Self::ProposalStartAuthorityRefused,
         Self::ProposalSubjectChanged,
         Self::ProposalSubjectNotCaller,
         Self::ProposalSubmissionExpired,
@@ -299,6 +302,7 @@ impl ProblemCode {
             Self::ProposalReviewResultMismatch => "proposal.review-result-mismatch",
             Self::ProposalSubjectChanged => "proposal.subject-changed",
             Self::ProposalSubjectNotCaller => "proposal.subject-not-caller",
+            Self::ProposalStartAuthorityRefused => "proposal.start-authority-refused",
             Self::ProposalSubmissionExpired => "proposal.submission-expired",
             Self::QueryCursorInvalid => "query.cursor-invalid",
             Self::QueryFilterRequired => "query.filter-required",
@@ -368,6 +372,7 @@ impl ProblemCode {
             | Self::ActingForTransferRefused
             | Self::ActingForTargetOutsideParty
             | Self::ProposalSubjectChanged
+            | Self::ProposalStartAuthorityRefused
             | Self::StatisticalDatasetVersionConflict => 409,
             Self::IdempotencyExpired
             | Self::IngestionReceiptErased
@@ -482,6 +487,7 @@ impl ProblemCode {
             Self::ActingForTransferRefused => "A change acting for a party cannot move that party's records to another party. Make the move as its own change, acting for neither party.",
             Self::ActingForTargetOutsideParty => "A change acting for a party cannot reach a record outside that party.",
             Self::ProposalSubjectChanged => "The person this Proposal is about changed since it was first submitted. Cancel it and file a new Proposal.",
+            Self::ProposalStartAuthorityRefused => "This draft's input names a record your access profile cannot use for this Action, or one that does not exist. Edit the draft to name another, or cancel it.",
             Self::ProposalSubjectNotCaller => "This Proposal names someone other than you as the person it is about, and your access profile files only for yourself.",
             Self::PreconditionRequired => "The mutation precondition is required.",
             Self::ProfileNotAuthorized => "No access profile admits this caller for this request.",

@@ -184,6 +184,11 @@
 //! Statistical code labels in the dataset metadata schema likewise change only
 //! the generated OpenAPI document and artifact revisions. SQL and Action pins
 //! stay fixed.
+//! The `proposal.start-authority-refused` Problem in the shared OpenAPI Problem
+//! schema likewise moves all four compiled artifact revisions. An Action
+//! input's `pattern` joins the Action definition fingerprint only when it is
+//! declared, and no fixture here declares one, so DDL digests and Action
+//! definition fingerprints stay fixed.
 
 use registry_breg::compiler::{compile_project, compile_project_with_assets, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
@@ -216,8 +221,8 @@ const FIXTURES: &[Fixture] = &[
         module: Some(include_bytes!(
             "../../../products/breg/fixtures/asset-registration-actions/modules/asset-registration-actions-core/module.yaml"
         )),
-        ddl_sha256: "1686684e16ddb9356d96eb1c423198c12b86a62a7aad2a77aeca52c87721f777",
-        revision: "sha256:9858a47c6f5de3e8a7927be950e1a21a67a1396ff1bfcd98ebb3709de3449c06",
+        ddl_sha256: "43acdae956eb2f932fb22a2cccc5cee5ed19cf806f2f28bbc677eff219d00b99",
+        revision: "sha256:b970c5fd063de5e91798e392bde5025091be418697044447cb501ba7144ee96c",
     },
     Fixture {
         name: "facility-registry-actions",
@@ -227,8 +232,8 @@ const FIXTURES: &[Fixture] = &[
         module: Some(include_bytes!(
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
-        ddl_sha256: "17ef9a0e4055b18060957ba9bc285251dda8b62192ee7c508aaa6b84bca8445d",
-        revision: "sha256:86e4bb43d1ed8a9bfa9f860566992c3bb133c5ca6c270cb6e64b7ef326a04d22",
+        ddl_sha256: "6439a877ee6508b999a77242542695d8ccddc6d80518699d90eddc32b305780b",
+        revision: "sha256:8bae2885cdc6028e6f58c707e1be424717047c9bd42c1791d5a751bebf362744",
     },
     Fixture {
         name: "household-contact-actions",
@@ -238,8 +243,8 @@ const FIXTURES: &[Fixture] = &[
         module: Some(include_bytes!(
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
-        ddl_sha256: "b26399ef0490f27519a5779d4f0be202474978cd0d041fb53b73992498e8822d",
-        revision: "sha256:7ed3dfe33969d39fffd173f7baf6534fbf2e6c86e257ee5be8bfd3d48db12760",
+        ddl_sha256: "f82f2f8376df97fb184c04d31c8e42c291f7a03dbd909828e1bf61612106de35",
+        revision: "sha256:5a1f30351c1ff5b58d5dab3b4cce44ff5e328f9fa459e562bd53e20b1c7f0ac5",
     },
 ];
 
