@@ -921,6 +921,101 @@ async fn hold_registry_lock(
     (client, task, transaction_id)
 }
 
+async fn hold_shared_registry_lock(fixture: &client_http::ClientFixture) {
+    let key = registry_breg::postgres::RegistryLockKey::derive(fixture.registry.registry_id())
+        .unwrap()
+        .get();
+    fixture.database.admin.batch_execute("BEGIN").await.unwrap();
+    fixture
+        .database
+        .admin
+        .execute("SELECT pg_advisory_xact_lock_shared($1)", &[&key])
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn retention_list_and_preview_finish_beside_a_shared_holder() {
+    let fixture =
+        client_http::ClientFixture::start(registry(false), claims("author", "zone-a")).await;
+    let proposal = applied(&fixture, "preview").await;
+    let operator = cleanup(&fixture, AttachmentStorage::Database);
+    hold_shared_registry_lock(&fixture).await;
+    let (list, preview) = tokio::join!(
+        operator.list(None, None, 10),
+        operator.dry_run(scope(&proposal))
+    );
+    fixture
+        .database
+        .admin
+        .batch_execute("COMMIT")
+        .await
+        .unwrap();
+    assert!(list.is_ok() && preview.is_ok(), "{list:?}, {preview:?}");
+    let page = list.unwrap();
+    assert_eq!(page.proposals.len(), 1);
+    assert!(page.proposals[0].eligible_for_erasure);
+    assert!(preview.unwrap().eligible_for_erasure);
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn retention_list_and_preview_refuse_an_exclusive_holder() {
+    use registry_breg::proposal_retention::ProposalRetentionError::MigrationLockHeld;
+    let fixture =
+        client_http::ClientFixture::start(registry(false), claims("author", "zone-a")).await;
+    let proposal = applied(&fixture, "exclusive").await;
+    let operator = cleanup(&fixture, AttachmentStorage::Database);
+    let (client, task, _) = hold_registry_lock(&fixture).await;
+    let (list, preview) = tokio::join!(
+        operator.list(None, None, 10),
+        operator.dry_run(scope(&proposal))
+    );
+    client.batch_execute("ROLLBACK").await.unwrap();
+    drop(client);
+    task.abort();
+    assert_eq!(list, Err(MigrationLockHeld));
+    assert_eq!(preview, Err(MigrationLockHeld));
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn retention_erase_waits_for_a_shared_holder() {
+    let fixture =
+        client_http::ClientFixture::start(registry(false), claims("author", "zone-a")).await;
+    let proposal = applied(&fixture, "erase").await;
+    let operator = cleanup(&fixture, AttachmentStorage::Database);
+    hold_shared_registry_lock(&fixture).await;
+    let admin = &fixture.database.admin;
+    let release = async {
+        loop {
+            let waiting: bool = admin
+                .query_one(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory'
+                    AND mode='ExclusiveLock' AND NOT granted
+                    AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        admin.batch_execute("COMMIT").await.unwrap();
+    };
+    let erase = operator.erase(scope(&proposal));
+    tokio::pin!(erase);
+    tokio::select! {
+        result = &mut erase => panic!("erase finished while the shared lock was held: {result:?}"),
+        () = release => {}
+    }
+    assert_eq!(erase.await.unwrap().erasure.proposal_snapshots, 1);
+    fixture.finish().await;
+}
+
 /// Threat: an erasure whose COMMIT returned an error is recorded as this
 /// invocation's erasure when a re-erase or a concurrent operator erased the
 /// detail, or when a transaction id reused after a failover reports

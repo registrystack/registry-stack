@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Proposal retention lists, erasure previews and external attachment cleanup
+  share the registry lock with Record requests. An upload of the same file
+  still waits for deletion. Erasing Proposal detail still requires the
+  exclusive lock.
 - The review worker returns its database connection before fetching a token
   or calling a review authority. Record reads can use the connection while
   the worker waits. A late result cannot replace another worker's claim.

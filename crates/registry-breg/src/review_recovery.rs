@@ -24,6 +24,7 @@ use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::history_maintenance::RegistryLockMode;
 use crate::proposal_retention::{ProposalRetentionError, ProposalRetentionOperatorService};
 use crate::review_store::{PREVIOUS_REVIEW_INITIATOR, REVIEW_RESULT_RECORDED};
 
@@ -483,7 +484,7 @@ impl ReviewRecoveryOperatorService {
             .map_err(unavailable)?;
         let transaction = self
             .verified
-            .begin_verified_transaction(&mut client)
+            .begin_verified_transaction(&mut client, RegistryLockMode::Exclusive)
             .await
             .map_err(unavailable)?;
         let row = transaction
@@ -621,7 +622,7 @@ impl ReviewRecoveryOperatorService {
             .map_err(unavailable)?;
         let transaction = self
             .verified
-            .begin_verified_transaction(&mut client)
+            .begin_verified_transaction(&mut client, RegistryLockMode::Exclusive)
             .await
             .map_err(unavailable)?;
         if operation == Operation::RetryApplication {
