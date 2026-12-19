@@ -208,13 +208,8 @@ fn tls_connector(
     config: &DatabaseConfig,
     secrets: &SecretResolver,
 ) -> Result<tokio_postgres_rustls::MakeRustlsConnect, StatusError> {
-    let refused = StatusError::Configuration("the credentialStatus database trust is refused");
-    let provider = rustls::crypto::ring::default_provider();
-    if provider.install_default().is_err()
-        && rustls::crypto::CryptoProvider::get_default().is_none()
-    {
-        return Err(refused);
-    }
+    let refused = || StatusError::Configuration("the credentialStatus database trust is refused");
+    registry_platform_crypto::tls::install_default_provider().map_err(|_| refused())?;
     if let Some(reference) = &config.ca_bundle_ref {
         let certificate = secrets.resolve_public_document(reference).map_err(|_| {
             StatusError::Configuration("the credentialStatus caBundleRef could not be resolved")
@@ -230,6 +225,28 @@ fn tls_connector(
     } else {
         tokio_postgres_rustls::MakeRustlsConnect::with_native_certs()
             .map(|connector| connector.0)
-            .map_err(|_| refused)
+            .map_err(|_| refused())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use registry_platform_config::SecretProvider;
+
+    #[test]
+    fn the_ledger_connector_installs_the_shared_hybrid_first_provider() {
+        let config: DatabaseConfig = serde_json::from_value(serde_json::json!({
+            "runtimeUrlRef": "secret:env/STATUS_RUNTIME_URL",
+            "migrationUrlRef": "secret:env/STATUS_MIGRATION_URL",
+        }))
+        .expect("database block");
+        let secrets = SecretResolver::new([SecretProvider::Environment], "").expect("resolver");
+        assert!(tls_connector(&config, &secrets).is_ok());
+        let installed = rustls::crypto::CryptoProvider::get_default().expect("a provider");
+        assert_eq!(
+            installed.kx_groups.first().map(|group| group.name()),
+            Some(registry_platform_crypto::tls::PREFERRED_KEY_EXCHANGE_GROUP)
+        );
     }
 }
