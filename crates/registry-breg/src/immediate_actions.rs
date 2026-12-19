@@ -4598,10 +4598,16 @@ pub(crate) fn definition_revision(
         .inputs
         .iter()
         .map(|input| {
-            json!({
+            let mut contract = json!({
                 "id":input.id,"apiName":input.api_name,"fieldType":input.field_type,
                 "required":input.required,"classification":input.classification,
-            })
+            });
+            // A pattern decides which values Submit accepts. Omission keeps
+            // the revision of every Action without one unchanged.
+            if let Some(pattern) = &input.pattern {
+                contract["pattern"] = json!(pattern);
+            }
+            contract
         })
         .collect::<Vec<_>>();
     let function = action.handler.as_ref().map(|function| {

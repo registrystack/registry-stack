@@ -183,3 +183,30 @@ fn a_reusable_value_type_cannot_carry_a_pattern() {
     };
     assert!(refused, "a shared type must not carry a native pattern");
 }
+
+/// A pattern decides which input Submit accepts, so it belongs to the
+/// Action's identity. An Action without one keeps the revision it had.
+#[test]
+fn an_input_pattern_moves_only_the_revision_of_the_action_that_declares_it() {
+    let revision = |registry: &CompiledRegistry, id: &str| {
+        registry
+            .actions()
+            .actions
+            .iter()
+            .find(|action| action.id == id)
+            .unwrap()
+            .definition_revision
+            .clone()
+    };
+    let plain = compile_with_postal_input(POSTAL_INPUT).unwrap();
+    let patterned = compile_with_postal_input(&with_pattern(PATTERN)).unwrap();
+    let tighter = compile_with_postal_input(&with_pattern("^[1-9][0-9]{4}$")).unwrap();
+    for action in ["register-facility", "correct-address"] {
+        assert_ne!(revision(&plain, action), revision(&patterned, action));
+        assert_ne!(revision(&patterned, action), revision(&tighter, action));
+    }
+    assert_eq!(
+        revision(&plain, "deactivate-facility"),
+        revision(&patterned, "deactivate-facility")
+    );
+}
