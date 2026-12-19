@@ -579,7 +579,7 @@ class PostgresRunnerTests(unittest.TestCase):
             ci_changes.BREG_CONTRACTS_LANES,
         )
         self.assertEqual(
-            "${{ matrix.lane == 'contracts' && 30 || 40 }}",
+            "${{ matrix.lane == 'contracts' && 30 || 55 }}",
             job["timeout-minutes"],
         )
         self.assertFalse(job["strategy"]["fail-fast"])
