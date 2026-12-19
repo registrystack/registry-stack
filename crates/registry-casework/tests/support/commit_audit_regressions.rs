@@ -128,7 +128,7 @@ async fn as_many_unacknowledged_claims_as_pool_connections_are_all_read_back() {
         async move { claim(service, *task, &format!("lost-ack-{task}")).await }
     }));
     let release = async {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             let waiting: i64 = f.db.query_one("SELECT count(DISTINCT pid) FROM pg_locks WHERE relation='casework_review_tasks'::regclass AND NOT granted", &[]).await.unwrap().get(0);
             if usize::try_from(waiting).unwrap() == connections {

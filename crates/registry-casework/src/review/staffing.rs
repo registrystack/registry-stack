@@ -588,8 +588,9 @@ impl PostgresStore {
 /// Check the supervisor's team before the named holder's caseload is read.
 /// Every claimed task the move names must be on a queue a team of the
 /// supervisor serves, as the read of each task requires. A holder without
-/// such a task must be a member of one of those teams. A holder who left the
-/// team still passes while they hold its tasks.
+/// such a task must be a member of one of those teams. If the move names a
+/// queue, that team must serve it. A holder who left the team still passes
+/// while they hold its tasks.
 async fn ensure_supervisor_staffs_holder(
     client: &deadpool_postgres::Object,
     actor: &ActorContext,
