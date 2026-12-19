@@ -172,9 +172,8 @@ fn blocked_refusal(
 }
 
 async fn send(fixture: &client_http::ClientFixture, authority: &Authority) {
-    let mut client = fixture.pool.get_for_test().await.unwrap();
     assert!(run_one_submission(
-        &mut client,
+        &fixture.pool,
         AUTHORITY,
         &authority.client,
         "producer",
@@ -492,9 +491,8 @@ async fn activation_cancels_unsent_review_before_worker_delivery() {
     let (fixture, source) = automatic_fixture(&authority).await;
     let id = submitted(&fixture, "activation-pending-canary").await;
     let _ = activate(&fixture, &source).await;
-    let mut client = fixture.pool.get_for_test().await.unwrap();
     let ran = run_one_submission(
-        &mut client,
+        &fixture.pool,
         AUTHORITY,
         &authority.client,
         "producer",
@@ -508,7 +506,6 @@ async fn activation_cancels_unsent_review_before_worker_delivery() {
     assert!(authority.state.creates.lock().unwrap().is_empty());
     assert_eq!(job(&fixture, id).await["state"], "cancelled");
     assert!(application_jobs(&fixture, id).await.is_empty());
-    drop(client);
     fixture.finish().await;
 }
 
@@ -2287,9 +2284,8 @@ async fn activation_fences_inflight_submission_and_recovers_only_to_cancel() {
         let review = authority.client.clone();
         let mutations = fixture.mutations.clone();
         tokio::spawn(async move {
-            let mut client = pool.get_for_test().await.unwrap();
             run_one_submission(
-                &mut client,
+                &pool,
                 AUTHORITY,
                 &review,
                 "producer",
@@ -4031,9 +4027,8 @@ async fn a_review_request_that_may_have_been_sent_carries_and_the_worker_settles
     let (_, mutations) =
         active_package_service(&fixture, package.registry(), &identity, &authority);
     let settle = || async {
-        let mut client = fixture.pool.get_for_test().await.unwrap();
         assert!(run_one_submission(
-            &mut client,
+            &fixture.pool,
             AUTHORITY,
             &authority.client,
             "producer",
@@ -4093,9 +4088,8 @@ async fn an_operator_resubmission_carries_across_a_changed_pin_and_is_sent() {
     assert_eq!(job(&fixture, id).await["state"], "uncertain");
     let (_, mutations) =
         active_package_service(&fixture, package.registry(), &identity, &authority);
-    let mut client = fixture.pool.get_for_test().await.unwrap();
     assert!(run_one_submission(
-        &mut client,
+        &fixture.pool,
         AUTHORITY,
         &authority.client,
         "producer",
@@ -4105,7 +4099,6 @@ async fn an_operator_resubmission_carries_across_a_changed_pin_and_is_sent() {
     )
     .await
     .unwrap());
-    drop(client);
     assert_eq!(job(&fixture, id).await["state"], "accepted");
     fixture.finish().await;
 }

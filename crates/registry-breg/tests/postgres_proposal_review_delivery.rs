@@ -99,13 +99,16 @@ fn verify_completion(
         .map(|(authority, _)| authority.to_owned())
 }
 
-struct Token;
+struct Token(Arc<AuthorityState>);
 #[async_trait::async_trait]
 impl registry_platform_httputil::TokenProvider for Token {
     async fn bearer_token(
         &self,
     ) -> Result<registry_platform_httputil::BearerToken, registry_platform_httputil::TokenError>
     {
+        if self.0.pause_token.swap(false, Ordering::SeqCst) {
+            self.0.token_gate.pause().await;
+        }
         BearerToken::new(OUTGOING_TOKEN)
     }
 }
@@ -138,6 +141,8 @@ enum ResultReply {
 }
 
 struct AuthorityState {
+    pause_token: AtomicBool,
+    token_gate: Gate,
     asks: Mutex<asks::FeedState>,
     gates: [Gate; 2],
     gated: bool,
@@ -172,6 +177,8 @@ impl Authority {
         result_replies: [ResultReply; 2],
     ) -> Self {
         let state = Arc::new(AuthorityState {
+            pause_token: false.into(),
+            token_gate: Gate::default(),
             asks: Mutex::new(Default::default()),
             gates: [Gate::default(), Gate::default()],
             gated,
@@ -217,7 +224,7 @@ impl Authority {
                         endpoint.parse().unwrap(),
                     ))
                     .unwrap(),
-                    Arc::new(Token),
+                    Arc::new(Token(state.clone())),
                     "producer".into(),
                     PRODUCER.into(),
                     7,
@@ -516,6 +523,32 @@ async fn fixture(authority: &Authority) -> client_http::ClientFixture {
     })
     .await
 }
+async fn single_connection_fixture(authority: &Authority) -> client_http::ClientFixture {
+    let bindings = authority.registry.clone();
+    client_http::ClientFixture::start_with_pool(registry(), claims(), 1, move |service| {
+        service.with_review_result_source(bindings)
+    })
+    .await
+}
+
+fn run_worker(
+    fixture: &client_http::ClientFixture,
+    authority: &Authority,
+) -> tokio::task::JoinHandle<Result<bool, MutationError>> {
+    let pool = fixture.pool.clone();
+    let registry = authority.registry.clone();
+    let mutations = fixture.mutations.clone();
+    tokio::spawn(
+        async move { run_review_authority_once_for_test(&pool, &registry, &mutations).await },
+    )
+}
+
+async fn read_during_call(fixture: &client_http::ClientFixture, gate: &Gate) {
+    gate.reached().await;
+    read_raw(fixture, "/v1/records/targets?accessProfile=clerk").await;
+    gate.release.notify_one();
+}
+
 async fn submitted(fixture: &client_http::ClientFixture, key_name: &str) -> Uuid {
     Uuid::parse_str(submitted_proposal(fixture, key_name).await.id()).unwrap()
 }
@@ -673,9 +706,8 @@ async fn configured_source_namespace_settles_new_and_legacy_submissions() {
                 &[&id, &stored_digest.as_str()],
             ).await.unwrap();
         }
-        let mut client = fixture.pool.get_for_test().await.unwrap();
         let delivered = run_one_submission(
-            &mut client,
+            &fixture.pool,
             AUTHORITY,
             &authority.client,
             "producer",
@@ -684,7 +716,6 @@ async fn configured_source_namespace_settles_new_and_legacy_submissions() {
             &fixture.mutations,
         )
         .await;
-        drop(client);
         if variant == "corrupt" {
             assert!(matches!(delivered, Err(MutationError::PreconditionFailed)));
             assert_eq!(authority.state.requests.load(Ordering::SeqCst), 0);
@@ -787,9 +818,8 @@ async fn uncertain_legacy_digest_recovers_remote_acceptance_without_rewriting_it
         .unwrap()
         .get(0);
 
-    let mut client = fixture.pool.get_for_test().await.unwrap();
     assert!(run_one_submission(
-        &mut client,
+        &fixture.pool,
         AUTHORITY,
         &authority.client,
         "producer",
@@ -823,7 +853,6 @@ async fn uncertain_legacy_digest_recovers_remote_acceptance_without_rewriting_it
         authority.state.creates.lock().unwrap().as_slice(),
         &[(idempotency_key, request)]
     );
-    drop(client);
     fixture.finish().await;
 }
 
@@ -933,9 +962,8 @@ async fn operator_reset_preserves_a_possibly_delivered_legacy_digest() {
         .unwrap()
         .get(0);
 
-    let mut client = fixture.pool.get_for_test().await.unwrap();
     assert!(run_one_submission(
-        &mut client,
+        &fixture.pool,
         AUTHORITY,
         &authority.client,
         "producer",
@@ -969,7 +997,6 @@ async fn operator_reset_preserves_a_possibly_delivered_legacy_digest() {
         authority.state.creates.lock().unwrap().as_slice(),
         &[(idempotency_key, request)]
     );
-    drop(client);
     fixture.finish().await;
 }
 
@@ -988,9 +1015,8 @@ async fn accepted_legacy_digest_recovers_then_cancels_without_rewriting_its_clos
         })
         .await;
     let id = submitted(&fixture, "accepted-legacy-cancellation").await;
-    let mut client = fixture.pool.get_for_test().await.unwrap();
     assert!(run_one_submission(
-        &mut client,
+        &fixture.pool,
         AUTHORITY,
         &authority.client,
         "producer",
@@ -1053,7 +1079,7 @@ async fn accepted_legacy_digest_recovers_then_cancels_without_rewriting_its_clos
         .unwrap()
         .get(0);
     let recovered = run_one_submission(
-        &mut client,
+        &fixture.pool,
         AUTHORITY,
         &authority.client,
         "producer",
@@ -1095,7 +1121,6 @@ async fn accepted_legacy_digest_recovers_then_cancels_without_rewriting_its_clos
         .get(0);
     assert_eq!(after, immutable);
     drop(cancel_client);
-    drop(client);
     fixture.finish().await;
 }
 
@@ -1113,9 +1138,8 @@ async fn compatible_activation_preserves_application_refused_review_delivery() {
         })
         .await;
     let id = submitted(&fixture, "compatible-activation-refusal").await;
-    let mut client = fixture.pool.get_for_test().await.unwrap();
     assert!(run_one_submission(
-        &mut client,
+        &fixture.pool,
         AUTHORITY,
         &authority.client,
         "producer",
@@ -1269,7 +1293,6 @@ async fn compatible_activation_preserves_application_refused_review_delivery() {
         "restoring the frozen Action keeps the package block"
     );
     assert_eq!(restored.get::<_, Value>(1), withdrawn);
-    drop(client);
     fixture.finish().await;
 }
 
@@ -1280,10 +1303,9 @@ async fn submission_logs_identify_first_delivery_retry_and_settlement_without_va
     let id = submitted(&fixture, "delivery-log-canary").await;
     let logs = CapturedDiagnosticLogs::default();
     let subscriber = logs.subscriber();
-    let mut client = fixture.pool.get_for_test().await.unwrap();
     for _ in 0..2 {
         assert!(run_one_submission(
-            &mut client,
+            &fixture.pool,
             AUTHORITY,
             &authority.client,
             "producer",
@@ -1299,7 +1321,6 @@ async fn submission_logs_identify_first_delivery_retry_and_settlement_without_va
             &[&id],
         ).await.unwrap();
     }
-    drop(client);
     let output = logs.text();
     let entries = output
         .lines()
@@ -1533,6 +1554,98 @@ async fn a_completion_signed_during_rotation_is_accepted_once() {
 }
 
 #[tokio::test]
+async fn submission_allows_record_reads_during_token_fetch() {
+    let authority = Authority::start(false, true).await;
+    let fixture = single_connection_fixture(&authority).await;
+    let id = submitted(&fixture, "token").await;
+    authority.state.pause_token.store(true, Ordering::SeqCst);
+    let worker = run_worker(&fixture, &authority);
+    read_during_call(&fixture, &authority.state.token_gate).await;
+    assert!(worker.await.unwrap().unwrap());
+    assert_eq!(job(&fixture, id).await["state"], "accepted");
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn submission_retries_settlement_without_repeating_the_call() {
+    let authority = Authority::start(true, true).await;
+    let fixture = single_connection_fixture(&authority).await;
+    let id = submitted(&fixture, "retry").await;
+    let worker = run_worker(&fixture, &authority);
+    authority.state.gates[0].reached().await;
+    let held = fixture.pool.get_for_test().await.unwrap();
+    authority.state.gates[0].release.notify_one();
+    // Outlast the test pool's two-second checkout wait within the same lease.
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    drop(held);
+    assert!(worker.await.unwrap().unwrap());
+    assert_eq!(job(&fixture, id).await["state"], "accepted");
+    assert_eq!(authority.state.creates.lock().unwrap().len(), 1);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn submission_allows_record_reads_during_delivery() {
+    let authority = Authority::start(true, true).await;
+    let fixture = single_connection_fixture(&authority).await;
+    let id = submitted(&fixture, "submission").await;
+    let worker = run_worker(&fixture, &authority);
+    read_during_call(&fixture, &authority.state.gates[0]).await;
+    assert!(worker.await.unwrap().unwrap());
+    assert_eq!(job(&fixture, id).await["state"], "accepted");
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn submission_recovers_one_acceptance_after_settlement_pool_timeout() {
+    let authority = Authority::start(true, true).await;
+    let fixture = single_connection_fixture(&authority).await;
+    let id = submitted(&fixture, "recover").await;
+    let pool = fixture.pool.clone();
+    let review = authority.client.clone();
+    let mutations = fixture.mutations.clone();
+    let first = tokio::spawn(async move {
+        run_one_submission(
+            &pool,
+            AUTHORITY,
+            &review,
+            "producer",
+            &BearerToken::new(OUTGOING_TOKEN).unwrap(),
+            1,
+            &mutations,
+        )
+        .await
+    });
+    authority.state.gates[0].reached().await;
+    let held = fixture.pool.get_for_test().await.unwrap();
+    authority.state.gates[0].release.notify_one();
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(4), first)
+            .await
+            .unwrap()
+            .unwrap(),
+        Err(MutationError::Unavailable)
+    ));
+    drop(held);
+    assert_eq!(job(&fixture, id).await["state"], "submitting");
+    let accepted = authority.state.accepted.lock().unwrap().clone().unwrap();
+    let second = run_worker(&fixture, &authority);
+    authority.state.gates[1].reached().await;
+    authority.state.gates[1].release.notify_one();
+    assert!(second.await.unwrap().unwrap());
+    let settled = job(&fixture, id).await;
+    assert_eq!(settled["state"], "accepted");
+    assert_eq!(settled["binding"], json!(accepted));
+    {
+        let creates = authority.state.creates.lock().unwrap();
+        assert_eq!(creates.len(), 2);
+        assert_eq!(creates[0].0, creates[1].0);
+        assert_eq!(json!(creates[0].1), json!(creates[1].1));
+    }
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn native_submission_reclaims_exact_work_and_fences_late_success_and_failure() {
     for first_succeeds in [false, true] {
         let authority = Authority::start(true, first_succeeds).await;
@@ -1543,12 +1656,12 @@ async fn native_submission_reclaims_exact_work_and_fences_late_success_and_failu
             if index == 1 {
                 fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_review_submissions SET lease_until=transaction_timestamp()-interval '1 second' WHERE proposal_id=$1", &[&id]).await.unwrap();
             }
-            let mut client = fixture.pool.get_for_test().await.unwrap();
+            let pool = fixture.pool.clone();
             let review = authority.client.clone();
             let mutations = fixture.mutations.clone();
             workers.push(tokio::spawn(async move {
                 run_one_submission(
-                    &mut client,
+                    &pool,
                     AUTHORITY,
                     &review,
                     "producer",
@@ -2035,9 +2148,8 @@ async fn first_acceptance_refuses_wrong_policy_id_or_exact_pin() {
         // concrete policy differs, so this exercises the Review client's
         // selection check before BReg can persist an accepted binding.
         *authority.state.accepted.lock().unwrap() = Some(accepted.clone());
-        let mut client = fixture.pool.get_for_test().await.unwrap();
         assert!(run_one_submission(
-            &mut client,
+            &fixture.pool,
             AUTHORITY,
             &authority.client,
             "producer",
@@ -2081,7 +2193,6 @@ async fn first_acceptance_refuses_wrong_policy_id_or_exact_pin() {
         let creates = authority.state.creates.lock().unwrap().clone();
         assert_eq!(creates.len(), 1);
         assert_eq!(creates[0].1, request);
-        drop(client);
         fixture.finish().await;
     }
 }
@@ -2100,10 +2211,9 @@ async fn current_policy_delivery_recovers_original_request_without_rewriting_fro
     let before: Value = fixture.database.admin.query_one(
         "SELECT jsonb_build_object('request',create_request,'digest',expected_submission_digest,'proposalDigest',proposal_digest,'policy',expected_policy) FROM registry_internal.registry_proposal_review_submissions WHERE proposal_id=$1", &[&id]
     ).await.unwrap().get(0);
-    let mut client = fixture.pool.get_for_test().await.unwrap();
     // The provider retains acceptance but returns an unavailable response.
     assert!(run_one_submission(
-        &mut client,
+        &fixture.pool,
         AUTHORITY,
         &authority.client,
         "producer",
@@ -2116,7 +2226,7 @@ async fn current_policy_delivery_recovers_original_request_without_rewriting_fro
     assert_ne!(job(&fixture, id).await["state"], "accepted");
     fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_review_submissions SET next_attempt_at=transaction_timestamp()-interval '1 second' WHERE proposal_id=$1", &[&id]).await.unwrap();
     assert!(run_one_submission(
-        &mut client,
+        &fixture.pool,
         AUTHORITY,
         &authority.client,
         "producer",
@@ -2143,7 +2253,6 @@ async fn current_policy_delivery_recovers_original_request_without_rewriting_fro
         creates[0], creates[1],
         "unknown-response recovery sends the same key and selector"
     );
-    drop(client);
     fixture.finish().await;
 }
 
@@ -2164,10 +2273,9 @@ async fn operator_resubmit_preserves_acceptance_and_refuses_replacement_after_pr
         )
         .await;
         let id = submitted(&fixture, changed).await;
-        let mut client = fixture.pool.get_for_test().await.unwrap();
         let token = BearerToken::new(OUTGOING_TOKEN).unwrap();
         assert!(run_one_submission(
-            &mut client,
+            &fixture.pool,
             AUTHORITY,
             &authority.client,
             "producer",
@@ -2218,7 +2326,7 @@ async fn operator_resubmit_preserves_acceptance_and_refuses_replacement_after_pr
         }
         *authority.state.accepted.lock().unwrap() = Some(response);
         assert!(run_one_submission(
-            &mut client,
+            &fixture.pool,
             AUTHORITY,
             &authority.client,
             "producer",
@@ -2253,7 +2361,6 @@ async fn operator_resubmit_preserves_acceptance_and_refuses_replacement_after_pr
         assert_eq!(creates.len(), 2);
         assert_eq!(creates[0], creates[1]);
         assert_eq!(result_count(&fixture).await, 0);
-        drop(client);
         fixture.finish().await;
     }
 }
@@ -2293,9 +2400,8 @@ async fn native_submission_remote_refusal_warns_the_operator_without_values() {
     .unwrap();
     let logs = CapturedDiagnosticLogs::default();
     let subscriber = logs.subscriber_with_max_level(tracing::Level::DEBUG);
-    let mut client = fixture.pool.get_for_test().await.unwrap();
     assert!(run_one_submission(
-        &mut client,
+        &fixture.pool,
         AUTHORITY,
         &refusing,
         "producer",
@@ -2333,7 +2439,6 @@ async fn native_submission_remote_refusal_warns_the_operator_without_values() {
             "remote-refusal log disclosed {canary}"
         );
     }
-    drop(client);
     fixture.finish().await;
 }
 
@@ -2419,9 +2524,8 @@ async fn review_status_reports_the_handoff_state_before_and_after_acceptance() {
         endpoint.parse().unwrap(),
     ))
     .unwrap();
-    let mut client = fixture.pool.get_for_test().await.unwrap();
     assert!(run_one_submission(
-        &mut client,
+        &fixture.pool,
         AUTHORITY,
         &refusing,
         "producer",
@@ -2432,7 +2536,6 @@ async fn review_status_reports_the_handoff_state_before_and_after_acceptance() {
     .await
     .unwrap());
     server.abort();
-    drop(client);
     let status = review_status(&fixture, id).await;
     assert_eq!(
         status["handoff"],
@@ -2602,9 +2705,8 @@ async fn native_submission_remote_refusal_names_only_an_allowlisted_reason_on_th
             endpoint.parse().unwrap(),
         ))
         .unwrap();
-        let mut client = fixture.pool.get_for_test().await.unwrap();
         assert!(run_one_submission(
-            &mut client,
+            &fixture.pool,
             AUTHORITY,
             &refusing,
             "producer",
@@ -2614,7 +2716,6 @@ async fn native_submission_remote_refusal_names_only_an_allowlisted_reason_on_th
         )
         .await
         .unwrap());
-        drop(client);
         server.abort();
         assert_eq!(job(&fixture, id).await["error"], "remote-refused");
 
@@ -2719,9 +2820,8 @@ async fn deliver(
     review_client: &ReviewClient,
     profile: &str,
 ) {
-    let mut client = fixture.pool.get_for_test().await.unwrap();
     assert!(run_one_submission(
-        &mut client,
+        &fixture.pool,
         AUTHORITY,
         review_client,
         profile,
