@@ -330,7 +330,7 @@
   (`evidence-input-changed`). Retyping an input a commit guard or commit
   evidence rule reads is a guard change that needs an `openWork`
   statement. Apply verifies a carried submission against its frozen commit
-  Evidence rules and the timestamp inputs Submit now freezes with them.
+  guards and commit Evidence rules and the timestamp inputs Submit now freezes with them.
 - Fixed: the field encryption checks that look for frozen Proposal
   snapshots still holding a field's plaintext now read the effect target
   key the snapshot stores, so they see a frozen Create or Patch that sets
