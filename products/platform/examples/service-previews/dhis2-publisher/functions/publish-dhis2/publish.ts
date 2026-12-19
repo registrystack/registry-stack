@@ -318,6 +318,9 @@ class Run {
         const read = await this.read(receipt.period, pinned)
         if (!('refused' in read)) {
           if (!receipt.pending) return
+          // The notification may arrive while an older send is pending.
+          // Let the header scan deliver a newer final in this same run.
+          if (await this.latestFinal(receipt.period) > pinned) return
           const desired: Desired = new Map(Object.entries(receipt.pending.values))
           for (const owned of Object.keys(receipt.values)) if (!desired.has(owned)) desired.set(owned, null)
           const { action, contentDigest } = receipt.pending
@@ -361,9 +364,20 @@ function answer(status: number, body: Record<string, unknown>): Response {
  * overlapping run, and 422 a run in which some period needs the owner.
  */
 export async function publish(request: Request, ctx: Context, dependencies: Dependencies): Promise<Response> {
-  if (ctx.caller.kind !== 'service' || ctx.caller.via !== 'machine') return new Response(null, { status: 403 })
+  const webhook = ctx.caller.kind === 'service' && ctx.caller.via === 'webhook' && ctx.webhook?.delivery === 'inline'
+  if (!webhook && (ctx.caller.kind !== 'service' || ctx.caller.via !== 'machine' || ctx.caller.role !== 'dhis2-publisher')) {
+    return new Response(null, { status: 403 })
+  }
   if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } })
+  // Session authenticates the bytes. No event field selects a period, a
+  // version, an authority or a deletion. Only a finished scan is acknowledged.
+  const result = await reconcile(ctx, dependencies, webhook)
+  if (!webhook) return result
+  if (result.ok && (await result.json()).status === 'complete') return new Response(null, { status: 204 })
+  return new Response(null, { status: 503, headers: { 'Retry-After': '60' } })
+}
 
+async function reconcile(ctx: Context, dependencies: Dependencies, webhook: boolean): Promise<Response> {
   let mapping: Mapping
   let origin: string
   try {
@@ -395,7 +409,8 @@ export async function publish(request: Request, ctx: Context, dependencies: Depe
 
     await run.recheck(runs)
 
-    const progress = await runs.get('progress')
+    // A prompt starts at the newest page and never displaces the cron cursor.
+    const progress = webhook ? null : await runs.get('progress')
     let cursor = (progress?.value as { cursor?: string | null } | undefined)?.cursor ?? null
     let acted = 0
     let more = true
@@ -442,7 +457,7 @@ export async function publish(request: Request, ctx: Context, dependencies: Depe
       if (!finished) break
       cursor = headers.nextCursor
       if (cursor === null) more = false
-      await runs.put('progress', { cursor })
+      if (!webhook) await runs.put('progress', { cursor })
     }
     const status = run.needsOwner ? 'attention' : more ? 'more' : 'complete'
     return answer(run.needsOwner ? 422 : 200, { status, periods: run.outcomes })

@@ -101,6 +101,28 @@ means a period, or the whole run, needs the owner. The `code` says why, for
 example `ownership-uncertain`, `import-refused` (with DHIS2 error codes),
 `definition-drift` or `release-state-uncertain`.
 
+## Wake the same function on a signed release event
+
+After `npm ci`, run `node configure.mjs signed ../births-signed` to prepare
+a separate copy for review. Install the same client archive there. Use this
+configuration for the publisher **and** its regular cron. Keep one store,
+one identity and one set of receipts. The default preview stays machine-only.
+
+The copy subscribes to publication and withdrawal on `births`. Bind BReg's
+[`births-observer` destination](https://docs.registrystack.org/configure/breg-statistics/#notify-a-subscriber-when-a-release-changes)
+to the service's HTTPS origin and `/api/webhooks/functions/publish-dhis2`.
+Give BReg's signing reference and Session's `webhook-births-notice` file the
+same dedicated 32 to 64 raw key bytes. For a preview, Session reads
+`fixture/births-notice` (mode 600). The function never sees that key.
+
+Session verifies Standard Webhooks before calling the function. Every
+admitted copy starts a fresh scan. No event field directs a change. The
+function answers 204 only for a complete scan. Busy, incomplete or refused
+runs answer 503 and a transport failure can also cause a retry. The event
+may reach BReg's retry limit. Cron retains its own cursor and catches up
+even after missed events. Keep this inline example small enough to finish
+in four pages and within the sender's timeout.
+
 ## Recovery rules
 
 - Receipts are keyed by dataset, DHIS2 origin, data set, mapping revision and
@@ -173,4 +195,3 @@ on exit. It needs no deployment secrets.
 ## Not in this example
 
 - The restricted `read-exact` configuration for ended periods.
-- Signed release notifications as a trigger (#3362, #2998).
