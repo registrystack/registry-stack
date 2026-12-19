@@ -232,45 +232,40 @@ fn changes_record_shape(code: CompiledRegistryChangeCode) -> bool {
     }
 }
 
-/// What activation does with the open submissions of one candidate
-/// Proposal Action.
-#[derive(Clone, Debug)]
-enum ActionCarry {
-    /// Every open submission not frozen under the candidate's revision
-    /// blocks.
-    BlockAll(BlockDetail),
-    /// Open submissions carry when they pass these checks.
-    Carry(Box<SubmissionChecks>),
-}
-
-/// The per-submission checks of a carried Action, as SQL parameters.
-#[derive(Clone, Debug)]
-struct SubmissionChecks {
+/// What activation checks on the open submissions of one candidate Proposal
+/// Action, as the SQL predicate and its bound parameters.
+#[derive(Default)]
+pub(crate) struct SubmissionChecks {
+    /// The detail that blocks every open submission not frozen under the
+    /// candidate's revision. The checks below it are then never read.
+    block: Option<&'static str>,
+    /// The candidate's review context schema revision, whatever `block` says.
+    context_schema_revision: Option<String>,
     /// The revision the archive stored for the Action.
-    pub archived_revision: String,
+    archived_revision: Option<String>,
     /// Frozen revisions the reviewed migration asks to resubmit.
-    pub resubmit_revisions: Option<Vec<String>>,
+    resubmit_revisions: Option<Vec<String>>,
     /// Record types whose shape differs from the predecessor baseline.
-    pub changed_shapes: Vec<String>,
+    changed_shapes: Vec<String>,
     /// `{"write":{type:{operation:[field]}},"read":{type:true|[field]}}`:
     /// what the candidate's Action may write and read. `true` reads any
     /// field of the type.
-    pub ceiling: Value,
+    ceiling: Value,
     /// The review authorities the candidate declares.
-    pub authorities: Vec<String>,
+    authorities: Vec<String>,
     /// The candidate Action's exact review pin, when it names one.
-    pub review_pin: Option<Value>,
+    review_pin: Option<Value>,
     /// Inputs of the predecessor's Action whose type changed or that the
     /// candidate's Action no longer declares.
-    pub changed_inputs: Vec<String>,
+    changed_inputs: Vec<String>,
     /// `{type:[field]}`: fields removed or changed in contract since the
     /// predecessor baseline.
-    pub changed_fields: Value,
+    changed_fields: Value,
     /// The Proposal slots whose promotions the candidate's Action changes.
-    pub changed_promotions: Vec<String>,
+    changed_promotions: Vec<String>,
     /// The tables, by Record type, of the types the candidate's Action may
     /// write and the predecessor already stored under the same table.
-    pub stored_tables: BTreeMap<String, String>,
+    stored_tables: BTreeMap<String, String>,
 }
 
 /// What one activation compares every Proposal Action against: the
@@ -347,15 +342,23 @@ impl<'a> ActivationCarry<'a> {
         &self,
         action: &CompiledAction,
         statement: Option<&OpenWorkStatement>,
-    ) -> Result<BoundChecks, ProposalRetentionError> {
+    ) -> Result<SubmissionChecks, ProposalRetentionError> {
         let context = crate::compiler::review_context::compile_schema(self.candidate, action)
             .map_err(|_| ProposalRetentionError::Unavailable)?;
-        Ok(self
+        let checks = self
             .classify(action, statement)
-            .bound(context.map(|context| context.revision)))
+            .unwrap_or_else(|detail| SubmissionChecks {
+                block: Some(detail.code()),
+                ..SubmissionChecks::default()
+            });
+        Ok(SubmissionChecks {
+            context_schema_revision: context.map(|context| context.revision),
+            ..checks
+        })
     }
 
-    /// Classify one candidate Proposal Action.
+    /// Classify one candidate Proposal Action, or answer the detail that
+    /// blocks all its open submissions.
     ///
     /// The per-submission state predicate after migrations runs on top of
     /// this classification: a check added for it belongs in
@@ -365,9 +368,9 @@ impl<'a> ActivationCarry<'a> {
         &self,
         action: &CompiledAction,
         statement: Option<&OpenWorkStatement>,
-    ) -> ActionCarry {
+    ) -> Result<SubmissionChecks, BlockDetail> {
         let Some(predecessor) = self.predecessor else {
-            return ActionCarry::BlockAll(BlockDetail::PredecessorUnverified);
+            return Err(BlockDetail::PredecessorUnverified);
         };
         let Some(before) = predecessor
             .actions
@@ -375,12 +378,9 @@ impl<'a> ActivationCarry<'a> {
             .iter()
             .find(|previous| previous.id == action.id)
         else {
-            return ActionCarry::BlockAll(BlockDetail::ActionRemoved);
+            return Err(BlockDetail::ActionRemoved);
         };
-        let resubmit_revisions = match action_block(before, action, statement) {
-            Err(block) => return ActionCarry::BlockAll(block),
-            Ok(revisions) => revisions,
-        };
+        let resubmit_revisions = action_block(before, action, statement)?;
         let ceiling = ceiling(action, self.candidate.entities());
         let stored_tables = ceiling["write"]
             .as_object()
@@ -392,8 +392,8 @@ impl<'a> ActivationCarry<'a> {
                     .then(|| (entity.clone(), table.clone()))
             })
             .collect();
-        ActionCarry::Carry(Box::new(SubmissionChecks {
-            archived_revision: before.definition_revision.clone(),
+        Ok(SubmissionChecks {
+            archived_revision: Some(before.definition_revision.clone()),
             resubmit_revisions,
             changed_shapes: self.changed_shapes.clone(),
             ceiling,
@@ -403,7 +403,8 @@ impl<'a> ActivationCarry<'a> {
             changed_fields: self.changed_fields.clone(),
             changed_promotions: changed_promotions(before, action),
             stored_tables,
-        }))
+            ..SubmissionChecks::default()
+        })
     }
 }
 
@@ -566,7 +567,7 @@ pub(crate) const SUBMISSION_CHECK_PARAMETERS: usize = 13;
 /// revision is checked for its review context alone: an additional form's
 /// inputs are part of that schema and not of the Action revision. The other
 /// parameters, numbered from
-/// `first`, in `BoundChecks` order: the Action-level block (text, NULL to go
+/// `first`, in `SubmissionChecks::params` order: the Action-level block (text, NULL to go
 /// on), the frozen revisions to resubmit (text[]), the archived revision,
 /// the replaced activation's package digest and id, the changed shapes
 /// (text[]), the ceiling (jsonb), the declared review authorities (text[]),
@@ -706,23 +707,7 @@ fn submission_block_detail_sql(first: usize, stored_tables: &BTreeMap<String, St
     )
 }
 
-/// The checks of one Action as the SQL predicate and its bound parameters.
-pub(crate) struct BoundChecks {
-    block: Option<&'static str>,
-    resubmit_revisions: Option<Vec<String>>,
-    archived_revision: Option<String>,
-    changed_shapes: Vec<String>,
-    ceiling: Value,
-    authorities: Vec<String>,
-    changed_inputs: Vec<String>,
-    changed_fields: Value,
-    review_pin: Option<Value>,
-    context_schema_revision: Option<String>,
-    changed_promotions: Vec<String>,
-    stored_tables: BTreeMap<String, String>,
-}
-
-impl BoundChecks {
+impl SubmissionChecks {
     /// The checks without the record reads `target-changed` needs. Record
     /// tables force row-level security on the migration role, so only the
     /// activation transaction, which lifts that force for [`Self::tables`],
@@ -766,43 +751,6 @@ impl BoundChecks {
             &self.context_schema_revision,
             &self.changed_promotions,
         ]
-    }
-}
-
-impl ActionCarry {
-    /// `context_schema_revision` is the candidate's, whatever the Action-level
-    /// answer is.
-    fn bound(self, context_schema_revision: Option<String>) -> BoundChecks {
-        match self {
-            Self::BlockAll(detail) => BoundChecks {
-                block: Some(detail.code()),
-                resubmit_revisions: None,
-                archived_revision: None,
-                changed_shapes: Vec::new(),
-                ceiling: json!({"write": {}, "read": {}}),
-                authorities: Vec::new(),
-                changed_inputs: Vec::new(),
-                changed_fields: json!({}),
-                review_pin: None,
-                context_schema_revision,
-                changed_promotions: Vec::new(),
-                stored_tables: BTreeMap::new(),
-            },
-            Self::Carry(checks) => BoundChecks {
-                block: None,
-                resubmit_revisions: checks.resubmit_revisions,
-                archived_revision: Some(checks.archived_revision),
-                changed_shapes: checks.changed_shapes,
-                ceiling: checks.ceiling,
-                authorities: checks.authorities,
-                changed_inputs: checks.changed_inputs,
-                changed_fields: checks.changed_fields,
-                review_pin: checks.review_pin,
-                context_schema_revision,
-                changed_promotions: checks.changed_promotions,
-                stored_tables: checks.stored_tables,
-            },
-        }
     }
 }
 
