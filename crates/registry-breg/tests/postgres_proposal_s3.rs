@@ -275,7 +275,9 @@ struct Objects {
     requests: AtomicUsize,
     puts: AtomicUsize,
     deletes: AtomicUsize,
-    // 1 unavailable, 2 corrupt body, 3 short body, 4 interrupted upload.
+    delete_entered: tokio::sync::Notify,
+    delete_release: tokio::sync::Notify,
+    // 1 unavailable, 2 corrupt body, 3 short body, 4 interrupted upload, 5 pause first delete.
     mode: AtomicUsize,
     // External verifier: approve, reject, exceed its transport deadline, or
     // (3) signal `verifier_entered` and approve once `verifier_release` is
@@ -343,7 +345,10 @@ async fn object_request(
             StatusCode::OK.into_response()
         }
         Method::DELETE => {
-            state.deletes.fetch_add(1, Ordering::SeqCst);
+            if state.deletes.fetch_add(1, Ordering::SeqCst) == 0 && mode == 5 {
+                state.delete_entered.notify_one();
+                state.delete_release.notified().await;
+            }
             state.bytes.lock().await.remove(&path);
             StatusCode::NO_CONTENT.into_response()
         }
@@ -373,11 +378,23 @@ struct S3Fixture {
     server: tokio::task::JoinHandle<()>,
 }
 impl S3Fixture {
-    async fn new() -> Self {
-        Self::with_verifier_timeout(100).await
+    async fn wait_for_delete(&self) {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            self.state.delete_entered.notified(),
+        )
+        .await
+        .expect("cleanup reached the object store");
     }
 
-    async fn with_verifier_timeout(verifier_timeout_milliseconds: u32) -> Self {
+    async fn new() -> Self {
+        Self::with_timeouts(2_000, 100).await
+    }
+
+    async fn with_timeouts(
+        storage_timeout_milliseconds: u32,
+        verifier_timeout_milliseconds: u32,
+    ) -> Self {
         let state = Arc::new(Objects::default());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -405,7 +422,7 @@ impl S3Fixture {
             }
         }
         let raw = format!(
-            "{}\nattachmentStorage:\n  type: s3\n  url: {endpoint}\n  bucket: synthetic-proposal\n  region: us-east-1\n  accessKeyIdRef: secret:file/access\n  secretAccessKeyRef: secret:file/key\n  attemptTimeoutMilliseconds: 2000\nattachmentVerification:\n  type: http\n  url: {endpoint}/verify\n  policyId: synthetic-policy\n  authorizationRef: secret:file/verifier\n  attemptTimeoutMilliseconds: {verifier_timeout_milliseconds}\n",
+            "{}\nattachmentStorage:\n  type: s3\n  url: {endpoint}\n  bucket: synthetic-proposal\n  region: us-east-1\n  accessKeyIdRef: secret:file/access\n  secretAccessKeyRef: secret:file/key\n  attemptTimeoutMilliseconds: {storage_timeout_milliseconds}\nattachmentVerification:\n  type: http\n  url: {endpoint}/verify\n  policyId: synthetic-policy\n  authorizationRef: secret:file/verifier\n  attemptTimeoutMilliseconds: {verifier_timeout_milliseconds}\n",
             valid_runtime(secrets.path(), secrets.path())
         );
         let config = parse_runtime_config(
@@ -490,6 +507,171 @@ async fn raw_download(
         .send()
         .await
         .unwrap()
+}
+
+async fn pending_delete() -> (
+    S3Fixture,
+    client_http::ClientFixture,
+    registry_breg_client::BRegProposal,
+) {
+    // Keep the delete open past the deadline for observing lock waiters.
+    let s3 = S3Fixture::with_timeouts(10_000, 100).await;
+    let storage = s3.storage.clone();
+    let fixture = client_http::ClientFixture::start_with_mutations(
+        registry(false),
+        claims("synthetic-author", "zone-a"),
+        move |mutations| mutations.with_attachment_storage(storage),
+    )
+    .await;
+    let draft = start(&fixture, "After", "delete-start").await;
+    let client = &fixture.http.client;
+    let uploaded = client
+        .upload_proposal_attachment(
+            &draft,
+            "support",
+            "text/plain",
+            b"same-file",
+            &key("upload"),
+        )
+        .await
+        .unwrap()
+        .value;
+    let removed = client
+        .delete_proposal_attachment(&uploaded, "support", &key("remove"))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(s3.state.bytes.lock().await.len(), 1);
+    s3.state.mode.store(5, Ordering::SeqCst);
+    (s3, fixture, removed)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn record_read_finishes_during_external_delete() {
+    let (s3, fixture, _) = pending_delete().await;
+    let operator = cleanup(&fixture, s3.storage.clone());
+    let read = async {
+        s3.wait_for_delete().await;
+        let response = registry_platform_httputil::reqwest_client()
+            .get(format!(
+                "{}/v1/records/targets?accessProfile=clerk",
+                fixture.http.base_url
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["items"].as_array().unwrap().len(), 1);
+        s3.state.delete_release.notify_one();
+    };
+    let (result, ()) = tokio::join!(operator.cleanup_attachments(), read);
+    assert_eq!(
+        result.unwrap().external_deletion_tombstones,
+        1,
+        "the read must finish before the delete times out"
+    );
+    fixture.finish().await;
+}
+
+// The fixture has one blob. Check the wait on its hash, since waiting for
+// the registry lock would also keep a second request out of the store.
+async fn wait_for_file_lock(fixture: &client_http::ClientFixture, waiters: i64) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let count: i64 = fixture
+                .database
+                .admin
+                .query_one(
+                    "SELECT count(*) FROM pg_locks
+                  WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database())
+                    AND locktype='advisory' AND NOT granted AND mode='ExclusiveLock'
+                    AND (classid::bigint << 32 | objid::bigint) =
+                        (SELECT hashtextextended(sha256,960)
+                           FROM registry_internal.registry_attachment_blobs)",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if count == waiters {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("waiting for the attachment hash lock");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_cleanups_confirm_one_tombstone_for_the_same_file() {
+    let (s3, fixture, _) = pending_delete().await;
+    let operator = cleanup(&fixture, s3.storage.clone());
+    let second = async {
+        s3.wait_for_delete().await;
+        operator.cleanup_attachments().await
+    };
+    let release = async {
+        wait_for_file_lock(&fixture, 1).await;
+        assert_eq!(s3.state.deletes.load(Ordering::SeqCst), 1);
+        s3.state.delete_release.notify_one();
+    };
+    let (first, second, ()) = tokio::join!(operator.cleanup_attachments(), second, release);
+    for result in [first, second] {
+        let counts = result.unwrap();
+        assert_eq!(counts.pending_external_deletions, 0);
+        assert_eq!(counts.external_deletion_tombstones, 1);
+    }
+    // A confirmed tombstone is rechecked in case a delayed PUT arrived.
+    assert_eq!(s3.state.deletes.load(Ordering::SeqCst), 2);
+    assert!(s3.state.bytes.lock().await.is_empty());
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn upload_waits_for_delete_and_a_queued_cleanup_spares_the_reused_file() {
+    let (s3, fixture, draft) = pending_delete().await;
+    let operator = cleanup(&fixture, s3.storage.clone());
+    let client = &fixture.http.client;
+    let upload = async {
+        s3.wait_for_delete().await;
+        client
+            .upload_proposal_attachment(
+                &draft,
+                "support",
+                "text/plain",
+                b"same-file",
+                &key("reuse"),
+            )
+            .await
+            .unwrap()
+            .value
+    };
+    let second = async {
+        wait_for_file_lock(&fixture, 1).await;
+        operator.cleanup_attachments().await.unwrap()
+    };
+    let release = async {
+        wait_for_file_lock(&fixture, 2).await;
+        assert_eq!(s3.state.puts.load(Ordering::SeqCst), 1);
+        s3.state.delete_release.notify_one();
+    };
+    let (first, reused, _, ()) =
+        tokio::join!(operator.cleanup_attachments(), upload, second, release);
+    first.unwrap();
+    assert_eq!(s3.state.deletes.load(Ordering::SeqCst), 1);
+    assert_eq!(s3.state.puts.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        client
+            .download_proposal_attachment(&reused, "support")
+            .await
+            .unwrap()
+            .value
+            .as_bytes(),
+        b"same-file"
+    );
+    fixture.finish().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1993,7 +2175,7 @@ async fn verification_runs_on_the_shared_dispatch_job_table() {
 async fn a_verdict_for_an_upload_retired_mid_verify_is_discarded() {
     // The verifier holds its answer until the test releases it, so the
     // timeout must outlast the retirement below.
-    let s3 = S3Fixture::with_verifier_timeout(20_000).await;
+    let s3 = S3Fixture::with_timeouts(2_000, 20_000).await;
     let (fixture, verification, audit, capture) = verification_fixture(&s3).await;
     let (draft, retired_id) =
         upload_for_verification(&fixture, "mid-verify", b"mid-verify-first").await;

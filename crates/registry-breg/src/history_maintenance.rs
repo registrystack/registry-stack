@@ -107,6 +107,11 @@ pub(crate) async fn set_local_timeouts(
     Ok(())
 }
 
+pub(crate) enum RegistryLockMode {
+    Shared,
+    Exclusive,
+}
+
 /// Take the exclusive Registry advisory lock for the rest of the
 /// transaction. A wait the lock timeout ends means another session holds the
 /// lock; every other failure is an outage.
@@ -114,11 +119,20 @@ pub(crate) async fn lock_registry(
     transaction: &tokio_postgres::Transaction<'_>,
     lock_key: RegistryLockKey,
 ) -> Result<(), HistoryMaintenanceError> {
+    lock_registry_in_mode(transaction, lock_key, RegistryLockMode::Exclusive).await
+}
+
+pub(crate) async fn lock_registry_in_mode(
+    transaction: &tokio_postgres::Transaction<'_>,
+    lock_key: RegistryLockKey,
+    mode: RegistryLockMode,
+) -> Result<(), HistoryMaintenanceError> {
+    let sql = match mode {
+        RegistryLockMode::Shared => "SELECT pg_catalog.pg_advisory_xact_lock_shared($1)",
+        RegistryLockMode::Exclusive => "SELECT pg_catalog.pg_advisory_xact_lock($1)",
+    };
     transaction
-        .execute(
-            "SELECT pg_catalog.pg_advisory_xact_lock($1)",
-            &[&lock_key.get()],
-        )
+        .execute(sql, &[&lock_key.get()])
         .await
         .map_err(|error| {
             if lock_wait_ended(&error) {

@@ -22,7 +22,9 @@ use uuid::Uuid;
 
 use crate::audit::{terminal_entry, RegistryAudit, TerminalAudit, TerminalAuditOutcome};
 use crate::correlation::RequestCorrelation;
-use crate::history_maintenance::{lock_registry, HistoryMaintenanceError};
+use crate::history_maintenance::{
+    lock_registry_in_mode, HistoryMaintenanceError, RegistryLockMode,
+};
 use crate::model::{
     CompiledActionExecution, CompiledProposalRetentionMode, CompiledRegistry, HttpMethod,
 };
@@ -349,7 +351,9 @@ impl ProposalRetentionContext {
             .get()
             .await
             .map_err(|_| ProposalRetentionError::Unavailable)?;
-        let transaction = self.begin_verified_transaction(&mut client).await?;
+        let transaction = self
+            .begin_verified_transaction(&mut client, RegistryLockMode::Shared)
+            .await?;
         let plan = load_erasure_plan(&transaction, &self.registry, scope.clone(), false).await?;
         transaction
             .commit()
@@ -395,6 +399,7 @@ impl ProposalRetentionContext {
     async fn begin_verified_transaction<'a>(
         &self,
         client: &'a mut deadpool_postgres::Client,
+        mode: RegistryLockMode,
     ) -> Result<tokio_postgres::Transaction<'a>> {
         let pg_client: &mut tokio_postgres::Client = client;
         verify_migration_role(pg_client, &self.migration_role)
@@ -406,7 +411,7 @@ impl ProposalRetentionContext {
             .map_err(|_| ProposalRetentionError::Unavailable)?;
         set_local_timeout(&transaction, "lock_timeout", self.lock_timeout).await?;
         set_local_timeout(&transaction, "statement_timeout", self.statement_timeout).await?;
-        lock_registry(&transaction, self.lock_key)
+        lock_registry_in_mode(&transaction, self.lock_key, mode)
             .await
             .map_err(|error| match error {
                 HistoryMaintenanceError::MigrationLockHeld => {
@@ -566,7 +571,9 @@ impl ProposalRetentionOperatorService {
             .get()
             .await
             .map_err(|_| ProposalRetentionError::Unavailable)?;
-        let transaction = self.begin_verified_transaction(&mut client).await?;
+        let transaction = self
+            .begin_verified_transaction(&mut client, RegistryLockMode::Shared)
+            .await?;
         let page_limit = i64::from(limit) + 1;
         let rows = transaction
             .query(
@@ -795,7 +802,9 @@ impl ProposalRetentionOperatorService {
         AuditEntry,
         std::result::Result<(), String>,
     )> {
-        let transaction = self.begin_verified_transaction(client).await?;
+        let transaction = self
+            .begin_verified_transaction(client, RegistryLockMode::Exclusive)
+            .await?;
         let plan =
             load_erasure_plan(&transaction, &self.context.registry, scope.clone(), true).await?;
         let erasure = erase_proposal_detail_in_transaction(
@@ -837,7 +846,9 @@ impl ProposalRetentionOperatorService {
         // The verified transaction proves this process may act on the
         // managed catalog before the request entry is written; it holds no
         // audit state.
-        let transaction = self.begin_verified_transaction(&mut client).await?;
+        let transaction = self
+            .begin_verified_transaction(&mut client, RegistryLockMode::Shared)
+            .await?;
         transaction.commit().await.map_err(map_retention_error)?;
         let record = |phase: &str, outcome: &str| {
             serde_json::json!({
@@ -896,7 +907,9 @@ impl ProposalRetentionOperatorService {
         client: &mut deadpool_postgres::Client,
     ) -> Result<(u64, u64)> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-        let transaction = self.begin_verified_transaction(client).await?;
+        let transaction = self
+            .begin_verified_transaction(client, RegistryLockMode::Shared)
+            .await?;
         let candidates = transaction
             .query(
                 "SELECT sha256,backend_id FROM registry_internal.registry_attachment_blobs
@@ -928,7 +941,9 @@ impl ProposalRetentionOperatorService {
                 break;
             }
         }
-        let transaction = self.begin_verified_transaction(client).await?;
+        let transaction = self
+            .begin_verified_transaction(client, RegistryLockMode::Shared)
+            .await?;
         let row = transaction
             .query_one(
                 "SELECT count(*) FILTER (WHERE state IN ('staged','delete_pending')),
@@ -954,7 +969,11 @@ impl ProposalRetentionOperatorService {
         backend: &str,
         deadline: tokio::time::Instant,
     ) -> Result<()> {
-        let transaction = self.begin_verified_transaction(client).await?;
+        let transaction = self
+            .begin_verified_transaction(client, RegistryLockMode::Shared)
+            .await?;
+        // The shared registry lock excludes activation. Serialize by hash
+        // before rechecking eligibility against uploads and other cleanups.
         crate::attachment_store::lock_hash(&transaction, hash)
             .await
             .map_err(|_| ProposalRetentionError::Unavailable)?;
@@ -1036,8 +1055,9 @@ impl ProposalRetentionOperatorService {
     pub(crate) async fn begin_verified_transaction<'a>(
         &self,
         client: &'a mut deadpool_postgres::Client,
+        mode: RegistryLockMode,
     ) -> Result<tokio_postgres::Transaction<'a>> {
-        self.context.begin_verified_transaction(client).await
+        self.context.begin_verified_transaction(client, mode).await
     }
 }
 
@@ -2877,7 +2897,10 @@ impl ProposalRetentionOperatorService {
         transaction_id: &str,
     ) -> Option<bool> {
         let mut client = pool.get().await.ok()?;
-        let transaction = self.begin_verified_transaction(&mut client).await.ok()?;
+        let transaction = self
+            .begin_verified_transaction(&mut client, RegistryLockMode::Exclusive)
+            .await
+            .ok()?;
         let plan = load_erasure_plan(&transaction, &self.context.registry, scope, false)
             .await
             .ok()?;

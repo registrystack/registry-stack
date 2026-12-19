@@ -154,7 +154,10 @@ If a live row was altered outside BReg's write path, rebaseline refuses with `hi
 Only Actions with `execution.proposal.retention.mode: operator-erase` allow detail erasure (`retain` refuses `--apply` with `proposal-retention.mode.retain`).
 Finished submissions (`cancelled`, `applied`, or `rejected`) are eligible, while current `draft` or `submitted` versions stay pinned (`proposal-retention.detail.pinned` on `--apply`).
 
-List retained Proposals, then preview one submission version (preview takes the migration lock without auditing or retrying external deletions, exits `0` even when ineligible, and omits external-storage counts):
+List retained Proposals, then preview one submission version.
+Both commands share the registry lock with Record requests.
+The preview locks the selected Proposal rows and exits `0` even when the version is ineligible.
+It writes no audit entry, skips external deletions and omits external storage counts.
 
 ```sh test-skip="needs an active registry and its migration credential"
 bregctl proposal-retention list \
@@ -181,11 +184,13 @@ bregctl proposal-retention erase \
   --apply
 ```
 
-`--apply` writes paired `breg-audit/v3` entries under `proposals.retention.erase` (`proposal-retention.operation.refused` if audit cannot open), commits erasure, and then retries pending external deletions (reporting `pendingExternalDeletions` and `externalDeletionTombstones`).
+With `--apply`, BReg takes the exclusive registry lock to erase the detail and releases it at commit.
+It writes paired `breg-audit/v3` entries under `proposals.retention.erase` (`proposal-retention.operation.refused` if audit cannot open).
+After commit it retries pending external deletions and reports `pendingExternalDeletions` and `externalDeletionTombstones`.
 Files promoted to live records remain readable through those records, and unresolved remote Reviews keep only the recovery metadata they need.
 
 {/* Evidence: crates/registry-breg/src/proposal_retention.rs, detail_is_pinned, dry_run_loaded_config,
-    CompanionAuditMode, RetainMode, ActiveDetailPinned;
+    CompanionAuditMode, RetainMode, ActiveDetailPinned, load_erasure_plan, erase_in_transaction;
     crates/registry-bregctl/src/lib.rs, ProposalRetentionCommand, ProposalRetentionExactArgs;
     crates/registry-breg/tests/postgres_native_retention.rs;
     crates/registry-breg/tests/postgres_record_attachments.rs. */}
@@ -193,6 +198,10 @@ Files promoted to live records remain readable through those records, and unreso
 ## Retry external attachment cleanup
 
 Failed external-storage deletions stay queued as durable work.
+Record requests can continue while cleanup waits for the object store.
+An upload of the same file waits for the delete and can reach its lock timeout (5 seconds by default).
+Package activation also waits for the delete, and later requests queue behind the waiting activation.
+Allow up to 15 seconds per object for the delete call.
 This command executes immediately without `--apply` because it completes already-recorded deletions:
 
 :::caution[Cleanup removes attachment bytes for good]
@@ -207,8 +216,12 @@ bregctl proposal-retention cleanup-attachments \
 
 Rerun until `pending external deletions` reaches zero (fixing any storage backend or credential refusal first).
 
-{/* Evidence: crates/registry-breg/src/proposal_retention.rs;
-    crates/registry-breg/src/attachment_store.rs;
+{/* Evidence: crates/registry-breg/src/proposal_retention.rs, retry_external_deletion;
+    crates/registry-breg/src/attachment_store.rs, stage_external, lock_hash;
+    crates/registry-breg/src/postgres/interlock.rs, DedicatedApplyConnection;
+    crates/registry-breg/src/runtime_config.rs, DEFAULT_RECORD_LOCK_MILLISECONDS;
+    crates/registry-breg/tests/postgres_proposal_s3.rs, record_read_finishes_during_external_delete,
+    upload_waits_for_delete_and_a_queued_cleanup_spares_the_reused_file;
     crates/registry-bregctl/src/lib.rs, ProposalRetentionCommand and AttachmentCleanupArgs. */}
 
 ## Erase expired Evidence uses
