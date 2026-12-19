@@ -3281,6 +3281,50 @@ mod source_owned_review_tests {
             .is_none());
     }
 
+    #[test]
+    fn a_v061_submission_snapshot_restores_with_its_original_digest() {
+        // Produced by the Proposal workflow as released in v0.61.0, with a
+        // required Review, a submit guard, the submitting profile, the review
+        // context revision, and one frozen guard of every kind beside an
+        // Evidence rule. Its `outcomes` are read in `commit_guard`.
+        const FIXTURE: &str = include_str!("../tests/fixtures/proposal-snapshot-v061.json");
+        assert_eq!(
+            format!(
+                "sha256:{}",
+                Sha256::digest(FIXTURE.as_bytes())
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>()
+            ),
+            "sha256:dc439efcf4390386a1239757ddd542b1bfd40bf28c5feda3de98e409df556708",
+            "the v0.61.0 fixture is never regenerated; add a fixture for the new release instead"
+        );
+        let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
+        let stored = fixture["snapshot"].clone();
+        let key = ProposalKey::new(
+            entity(fixture["actionId"].as_str().unwrap()),
+            record(fixture["proposalId"].as_str().unwrap()),
+        );
+        let snapshot: ProposalSnapshot = serde_json::from_value(stored.clone()).unwrap();
+        snapshot
+            .validate_restored(&key)
+            .expect("v0.61.0 snapshot restores");
+        snapshot
+            .verify_digest(&key)
+            .expect("v0.61.0 snapshot verifies its original digest");
+        assert_eq!(
+            snapshot.effect_digest().as_str(),
+            fixture["effectDigest"].as_str().unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&snapshot).unwrap(),
+            stored,
+            "restoring keeps every frozen member"
+        );
+        // v0.61.0 freezes under the baseline evaluation contract.
+        assert!(stored.get("evaluationContract").is_none());
+    }
+
     /// The evaluation contract is bound by the effect digest. Submit freezes
     /// the baseline, which leaves the member out.
     #[test]

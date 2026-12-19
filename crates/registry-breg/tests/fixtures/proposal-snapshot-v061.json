@@ -1,0 +1,418 @@
+{
+  "actionId": "placement-correction-request",
+  "effectDigest": "sha256:88df80fef927dbe8420e01c0c5e66ee337ff040ee81dd01dd1f98706e4a16188",
+  "outcomes": [
+    {
+      "case": "every bound is inclusive",
+      "current": {
+        "capacity": 5,
+        "holder": "holder-1",
+        "inspected-at": "2026-12-01T09:00:00Z",
+        "state": "open",
+        "valid-from": "2026-12-31",
+        "valid-through": "2026-12-12"
+      },
+      "matches": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "now": "2026-12-19T12:00:00Z",
+      "timezone": "UTC"
+    },
+    {
+      "case": "every value is just outside",
+      "current": {
+        "capacity": 4,
+        "holder": "holder-2",
+        "inspected-at": "2026-12-01T08:59:59Z",
+        "state": "closed",
+        "valid-from": "2027-01-20",
+        "valid-through": "2026-12-11"
+      },
+      "matches": [
+        false,
+        false,
+        false,
+        true,
+        false,
+        false,
+        false,
+        false
+      ],
+      "now": "2026-12-19T12:00:00Z",
+      "timezone": "UTC"
+    },
+    {
+      "case": "an upper bound, a month offset and an instant in another offset",
+      "current": {
+        "capacity": 11,
+        "holder": "holder-1",
+        "inspected-at": "2026-12-01T10:00:00+01:00",
+        "state": "open",
+        "valid-from": "2027-01-19",
+        "valid-through": "2026-12-12"
+      },
+      "matches": [
+        true,
+        true,
+        true,
+        false,
+        true,
+        true,
+        true,
+        false
+      ],
+      "now": "2026-12-19T12:00:00Z",
+      "timezone": "UTC"
+    },
+    {
+      "case": "today is the registry's calendar date",
+      "current": {
+        "capacity": 5,
+        "holder": "holder-1",
+        "inspected-at": "2026-12-01T09:00:00Z",
+        "state": "open",
+        "valid-from": "2026-12-31",
+        "valid-through": "2026-12-12"
+      },
+      "matches": [
+        true,
+        true,
+        true,
+        true,
+        false,
+        true,
+        true,
+        true
+      ],
+      "now": "2026-12-19T23:30:00Z",
+      "timezone": "Asia/Tokyo"
+    },
+    {
+      "case": "a field without a value",
+      "current": {
+        "capacity": null,
+        "holder": null,
+        "inspected-at": null,
+        "state": null,
+        "valid-from": null,
+        "valid-through": null
+      },
+      "matches": [
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "now": "2026-12-19T12:00:00Z",
+      "timezone": "UTC"
+    },
+    {
+      "case": "a field the row does not release",
+      "current": {},
+      "matches": [
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "now": "2026-12-19T12:00:00Z",
+      "timezone": "UTC"
+    }
+  ],
+  "proposalId": "request-1",
+  "snapshot": {
+    "applicationPolicy": {
+      "mode": "manual"
+    },
+    "applicationPreconditions": {
+      "contract": [
+        {
+          "atLeast": null,
+          "atMost": null,
+          "currentDate": null,
+          "field": "",
+          "input": "placement",
+          "recordType": "asset-placement",
+          "revisionUnchanged": true
+        },
+        {
+          "atLeast": null,
+          "atMost": null,
+          "currentDate": null,
+          "equals": "open",
+          "field": "state",
+          "input": "placement",
+          "recordType": "asset-placement",
+          "revisionUnchanged": false
+        },
+        {
+          "atLeast": null,
+          "atMost": null,
+          "currentDate": null,
+          "equalsInput": "holder",
+          "field": "holder",
+          "input": "placement",
+          "recordType": "asset-placement",
+          "revisionUnchanged": false
+        },
+        {
+          "atLeast": 5,
+          "atMost": null,
+          "currentDate": null,
+          "field": "capacity",
+          "input": "placement",
+          "recordType": "asset-placement",
+          "revisionUnchanged": false
+        },
+        {
+          "atLeast": null,
+          "atMost": 10,
+          "currentDate": null,
+          "field": "capacity",
+          "input": "placement",
+          "recordType": "asset-placement",
+          "revisionUnchanged": false
+        },
+        {
+          "atLeast": null,
+          "atMost": null,
+          "currentDate": "on-or-after",
+          "currentDateOffsetDays": -7,
+          "field": "valid-through",
+          "input": "placement",
+          "recordType": "asset-placement",
+          "revisionUnchanged": false
+        },
+        {
+          "atLeast": null,
+          "atMost": null,
+          "currentDate": "on-or-before",
+          "currentDateOffsetMonths": 1,
+          "field": "valid-from",
+          "input": "placement",
+          "recordType": "asset-placement",
+          "revisionUnchanged": false
+        },
+        {
+          "atLeast": null,
+          "atLeastInput": "inspected-from",
+          "atMost": null,
+          "currentDate": null,
+          "field": "inspected-at",
+          "input": "placement",
+          "recordType": "asset-placement",
+          "revisionUnchanged": false
+        },
+        {
+          "atLeast": null,
+          "atMost": null,
+          "atMostInput": "starts-by",
+          "currentDate": null,
+          "field": "valid-from",
+          "input": "placement",
+          "recordType": "asset-placement",
+          "revisionUnchanged": false
+        }
+      ],
+      "evidence": [
+        {
+          "capability": {
+            "assuranceProfile": "local",
+            "audience": "urn:example:audience",
+            "contractFingerprint": "sha256:closed",
+            "definition": {
+              "concepts": [
+                {
+                  "concept": "urn:example:active",
+                  "form": {
+                    "type": "boolean"
+                  },
+                  "handle": "active",
+                  "required": true
+                },
+                {
+                  "concept": "urn:example:recorded-at",
+                  "form": {
+                    "type": "string"
+                  },
+                  "handle": "recorded-at",
+                  "required": true
+                }
+              ],
+              "configurationRevision": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "evidenceType": "urn:example:type",
+              "handle": "site-status",
+              "kind": "criterion",
+              "purpose": "registration",
+              "referenceFrameworks": [],
+              "requirement": "urn:example:requirement",
+              "responseFormats": [
+                "signed-jws"
+              ],
+              "subjects": [
+                {
+                  "cardinality": "one",
+                  "role": "subject",
+                  "selector": {
+                    "fields": [
+                      {
+                        "maximumBytes": 64,
+                        "minimumBytes": 1,
+                        "name": "reference",
+                        "type": "string"
+                      }
+                    ],
+                    "maximumAggregateBytes": 64,
+                    "profile": "exact",
+                    "valueOrigin": "request"
+                  }
+                }
+              ]
+            },
+            "id": "site-status",
+            "issuedBy": "urn:example:issuer",
+            "maximumObservationAgeSeconds": 60,
+            "outputs": [
+              "active",
+              "recorded-at"
+            ],
+            "providedBy": "urn:example:provider",
+            "provider": "provider",
+            "subjectResolution": "trusted-provider-exact-selector"
+          },
+          "requires": [
+            {
+              "expected": {
+                "kind": "literal",
+                "value": true
+              },
+              "output": "active"
+            },
+            {
+              "expected": {
+                "input": "inspected-from",
+                "kind": "from-input"
+              },
+              "output": "recorded-at"
+            }
+          ],
+          "subjects": {
+            "subject": {
+              "profile": "exact",
+              "selectors": {
+                "reference": {
+                  "field": "holder",
+                  "input": "placement",
+                  "type": "target-field"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "evidenceTimestampInputs": [
+        "inspected-from"
+      ],
+      "inputValues": {
+        "holder": "holder-1",
+        "inspected-from": "2026-12-01T09:00:00Z",
+        "placement": "placement-1",
+        "starts-by": "2026-12-31"
+      },
+      "targets": [
+        {
+          "entityId": "asset-placement",
+          "expectedRevision": 3,
+          "id": "placement",
+          "recordId": "placement-1",
+          "values": {
+            "capacity": 5,
+            "holder": "holder-1",
+            "inspected-at": "2026-12-01T09:00:00Z",
+            "state": "open",
+            "valid-from": "2026-12-31",
+            "valid-through": "2026-12-12"
+          }
+        }
+      ]
+    },
+    "combinedSnapshotBytes": 3582,
+    "contextSchemaRevision": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "contractFingerprint": "sha256:contract",
+    "effectDigest": "sha256:88df80fef927dbe8420e01c0c5e66ee337ff040ee81dd01dd1f98706e4a16188",
+    "effects": [
+      {
+        "fieldChanges": [
+          {
+            "after": {
+              "kind": "present",
+              "value": "site-b"
+            },
+            "before": {
+              "kind": "present",
+              "value": "site-a"
+            },
+            "field": "site"
+          }
+        ],
+        "id": "patch-placement",
+        "operation": "patch",
+        "target": {
+          "base_revision": 3,
+          "entity_id": "asset-placement",
+          "kind": "existing",
+          "record_id": "placement-1"
+        }
+      }
+    ],
+    "inputRevision": 7,
+    "inputTargets": [],
+    "inputs": {},
+    "originatingPackage": "3b0c7a52-5d1e-4f6a-8b9c-0d1e2f3a4b01",
+    "planningBinding": {
+      "abiIdentifier": "registry.action-plan/v1",
+      "kind": "declarative"
+    },
+    "reviewRequirement": {
+      "authority": "casework-main",
+      "policy": {
+        "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "id": "request-review",
+        "version": "7"
+      },
+      "source": "breg",
+      "type": "required"
+    },
+    "submissionVersion": 1,
+    "submitGuards": [
+      {
+        "basis": "attested",
+        "id": "applicant-identity",
+        "kind": "identity",
+        "label": "Applicant identity",
+        "sourceLabel": "Institutional intake"
+      }
+    ],
+    "submittedAt": "2026-12-19T00:00:00Z",
+    "submittedBy": "submitter",
+    "submittedProfile": "protection-officer"
+  },
+  "timestampFields": [
+    "inspected-at"
+  ]
+}
