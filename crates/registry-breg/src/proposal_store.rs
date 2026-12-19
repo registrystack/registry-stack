@@ -589,14 +589,6 @@ impl std::fmt::Debug for ProposalWorkflowHeader {
     }
 }
 
-impl ProposalWorkflowHeader {
-    #[must_use]
-    #[allow(dead_code)]
-    pub(crate) fn is_terminal(&self) -> bool {
-        matches!(self.state.as_str(), "cancelled" | "applied" | "rejected")
-    }
-}
-
 /// Called in the same transaction as the intake CREATE, including batch CREATE.
 pub(crate) async fn initialize_draft(
     transaction: &Transaction<'_>,
@@ -2169,7 +2161,6 @@ mod tests {
         assert_eq!(header.submission_version, 1);
         assert_eq!(header.workflow_revision, 1);
         assert!(!header.current_proposal_erased);
-        assert!(!header.is_terminal());
         transaction.commit().await.expect("load draft commits");
 
         let submitted = workflow(proposal_id)
@@ -2251,7 +2242,6 @@ mod tests {
             .expect("erased draft header loads without restored workflow");
         assert_eq!(header.state, "cancelled");
         assert!(header.current_proposal_erased);
-        assert!(header.is_terminal());
         transaction
             .commit()
             .await
