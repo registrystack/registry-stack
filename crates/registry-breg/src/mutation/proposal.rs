@@ -1944,11 +1944,7 @@ impl MutationTransaction {
                     &values,
                 )
                 .await?;
-                let targets = input_targets(action, &values)?;
-                proposal_store::save_input_targets(tx, &action.id, id, &targets).await?;
-                let document =
-                    proposal_store::load_document(tx, id, proposal_store::DocumentLock::None)
-                        .await?;
+                let document = bind_input_targets(tx, action, id, &values).await?;
                 self.authorize_start_inputs(tx, registry, action, &document, input.authority)
                     .await?;
                 (id, "none".to_owned(), "started")
@@ -2180,19 +2176,7 @@ impl MutationTransaction {
                         // Submit writes no input, and another role may have
                         // set one the submitter cannot write.
                         super::check_action_input_constraints(tx, action, values).await?;
-                        proposal_store::save_input_targets(
-                            tx,
-                            &action.id,
-                            id,
-                            &input_targets(action, values)?,
-                        )
-                        .await?;
-                        let document = &proposal_store::load_document(
-                            tx,
-                            id,
-                            proposal_store::DocumentLock::None,
-                        )
-                        .await?;
+                        let document = &bind_input_targets(tx, action, id, values).await?;
                         self.authorize_start_inputs(
                             tx,
                             registry,
@@ -2526,19 +2510,7 @@ impl MutationTransaction {
                             check_current_proposal_grant(start)?;
                             proposal_store::clear_rebase_block(tx, &action.id, id).await?;
                         }
-                        proposal_store::save_input_targets(
-                            tx,
-                            &action.id,
-                            id,
-                            &input_targets(action, &values)?,
-                        )
-                        .await?;
-                        let replacement = proposal_store::load_document(
-                            tx,
-                            id,
-                            proposal_store::DocumentLock::None,
-                        )
-                        .await?;
+                        let replacement = bind_input_targets(tx, action, id, &values).await?;
                         self.authorize_start_inputs(
                             tx,
                             registry,
@@ -6266,6 +6238,18 @@ fn input_targets(
             ))
         })
         .collect()
+}
+/// Save the Records `input` names on the draft and read the document back with
+/// them, as the caller's start authority is then checked against.
+async fn bind_input_targets(
+    tx: &Transaction<'_>,
+    action: &CompiledAction,
+    proposal_id: Uuid,
+    input: &Map<String, Value>,
+) -> Result<ProposalDocument, MutationError> {
+    let targets = input_targets(action, input)?;
+    proposal_store::save_input_targets(tx, &action.id, proposal_id, &targets).await?;
+    proposal_store::load_document(tx, proposal_id, proposal_store::DocumentLock::None).await
 }
 /// The profile whose disclosure conditions the write rule checks on a Proposal
 /// write. A manual application is checked as the applier. An automatic
