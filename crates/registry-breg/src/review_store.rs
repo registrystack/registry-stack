@@ -1098,6 +1098,7 @@ impl ReviewAuthorityRegistry {
             )
             .await
             .map_err(|_| MutationError::Unavailable)?;
+        drop(connection);
         for row in rows {
             let authority_id = row.get::<_, String>(0);
             let Some(authority) = self.authorities.get(authority_id.as_str()) else {
@@ -1108,7 +1109,7 @@ impl ReviewAuthorityRegistry {
             let (outcome, outage_code) = match authority.token_provider.bearer_token().await {
                 Ok(token) => (
                     poll_one_result(
-                        client,
+                        pool,
                         &authority.authority,
                         &authority.client,
                         &authority.profile,
@@ -1139,7 +1140,7 @@ impl ReviewAuthorityRegistry {
                     // code on the one row it claimed. A later answered lookup
                     // (pending or 404) or reconciled result clears the code.
                     // Another worker's live lookup keeps its own schedule.
-                    client
+                    review_connection(pool).await?
                         .execute(
                             "UPDATE registry_internal.registry_proposal_review_submissions s
                                 SET next_result_poll_at=transaction_timestamp()+interval '5 seconds',
@@ -3318,7 +3319,7 @@ pub async fn reconcile_result(
 }
 
 pub async fn poll_one_result(
-    client: &mut tokio_postgres::Client,
+    pool: &RuntimePool,
     authority_id: &str,
     review_client: &ReviewClient,
     profile: &str,
@@ -3333,6 +3334,8 @@ pub async fn poll_one_result(
     // authority lost (a restored or replaced review environment) cannot hold
     // back live ones. Every due review is still reached in turn. A completed
     // exchange releases its claim; next_result_poll_at owns the backoff.
+    let client = review_connection(pool).await?;
+    let started = tokio::time::Instant::now();
     let Some(row) = client
         .query_opt(
             "UPDATE registry_internal.registry_proposal_review_submissions s
@@ -3374,10 +3377,12 @@ pub async fn poll_one_result(
     let accepted: ReviewRequestAccepted =
         serde_json::from_value(row.get(4)).map_err(|_| MutationError::Unavailable)?;
     let lease_until: chrono::DateTime<chrono::Utc> = row.get(5);
-    let response = match review_client
+    drop(client);
+    let response = review_client
         .result(ReviewAuth::new(token, profile), &accepted)
-        .await
-    {
+        .await;
+    let mut client = settlement_connection(pool, started, lease_seconds).await?;
+    let response = match response {
         Ok(response) => response,
         Err(_) => {
             // A failed lookup leaves row-level evidence and spends the give-up
@@ -3416,6 +3421,25 @@ pub async fn poll_one_result(
                 mutations,
             )
             .await?;
+            // Reconciliation locks the lifecycle before the submission and
+            // leaves the claim intact. Fence all its effects in that order.
+            let updated = transaction
+                .execute(
+                    "UPDATE registry_internal.registry_proposal_review_submissions
+                        SET lease_until=NULL
+                      WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3
+                        AND state='accepted' AND lease_until=$4",
+                    &[&entity_id, &proposal_id, &version, &lease_until],
+                )
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
+            if updated == 0 {
+                transaction
+                    .rollback()
+                    .await
+                    .map_err(|_| MutationError::Unavailable)?;
+                return Ok(true);
+            }
             transaction
                 .commit()
                 .await
