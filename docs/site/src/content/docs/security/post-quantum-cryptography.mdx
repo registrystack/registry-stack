@@ -1,0 +1,104 @@
+---
+title: Post-quantum cryptography
+description: How Registry Stack protects registry traffic against future quantum computers, what stays classical and why, and what your deployment needs.
+status: current
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: unreviewed
+doc_type: explanation
+locale: en
+standards_referenced: []
+---
+
+A civil registry keeps records for decades.
+Someone who records encrypted registry traffic today could store it and decrypt it once a large quantum computer exists.
+This is known as "harvest now, decrypt later".
+
+Registry Stack protects its connections against that today.
+Every TLS connection a Registry Stack service, operator tool or client library opens offers a hybrid post-quantum key exchange first.
+A peer that does not support it still connects with a classical key exchange.
+The `rstack` launcher is the one exception, described [below](#what-stays-classical-and-why).
+
+## What is protected today
+
+| Where | Algorithm | Default |
+| --- | --- | --- |
+| TLS connections Registry Stack opens | `X25519MLKEM768` (hybrid X25519 and ML-KEM-768), then classical groups | On |
+| SFTP job sources | `mlkem768x25519-sha256`, then classical key exchanges | On |
+| Session call contexts (`Txn-Token`) | ML-DSA-65 ([RFC 9964](https://www.rfc-editor.org/rfc/rfc9964.html)) or ES256 | ES256, ML-DSA-65 is an opt-in |
+| Encrypted Base Registry Engine (BReg) fields and sealed values | AES-256-GCM, XChaCha20-Poly1305 | On |
+| Webhook and callback signatures | HMAC-SHA-256 | On |
+
+A hybrid key exchange combines a classical algorithm (X25519) with ML-KEM-768, the key encapsulation mechanism standardised in FIPS 203.
+An attacker has to break both to read the traffic.
+If a weakness is found in the newer algorithm, the connection is still as strong as a classical one.
+
+Symmetric encryption and message authentication with 256-bit keys are not the concern.
+Known quantum attacks weaken them, but not enough to matter at that key size.
+
+{/* Evidence: crates/registry-platform-crypto/src/tls.rs provider(), PREFERRED_KEY_EXCHANGE_GROUP;
+    crates/registry-platform-crypto/tests/tls_key_exchange.rs;
+    crates/registry-adapter-job/src/sftp_source.rs ACCEPTED_KEX;
+    crates/registry-platform-crypto/tests/ml_dsa.rs;
+    crates/registry-platform-crypto/src/field_encryption.rs FIELD_ENCRYPTION_ALGORITHM;
+    crates/registry-platform-crypto/src/xchacha_seal.rs;
+    crates/registry-platform-crypto/src/delivery_signature.rs */}
+
+## What stays classical, and why
+
+Some signatures and encryption must use what the other party can check.
+Registry Stack keeps the classical algorithm there until those parties support a post-quantum one.
+
+- **Evidence credentials and assertions** are signed with ES256. Digital wallets and verifiers support only classical algorithms today.
+- **Encrypted wallet responses** to Evidence use ECDH-ES over P-256, as wallets require.
+  They travel inside the TLS connection, which has the hybrid key exchange.
+- **Render document seals** use the PDF signature formats that PDF readers can validate.
+- **The `rstack` launcher** downloads releases with a classical key exchange and checks each download against its published digest.
+- **Tokens from your identity provider** are signed with the algorithm your provider chooses.
+  Registry Stack skips a key in its key set that it cannot use, such as an ML-DSA key, and keeps the others.
+
+A quantum computer threatens a signature only when it exists.
+It cannot forge a signature that was checked before then.
+The risk is to signed documents that someone still needs to verify years from now.
+
+{/* Evidence: crates/registry-evidence-verifier/src/verifier.rs (ES256-only contract);
+    crates/registry-platform-sdjwt/src/lib.rs validate_key_binding_jwt;
+    crates/registry-evidence-oid4vp/src/config.rs ResponseEncryption;
+    crates/registry-platform-crypto/src/jwe.rs;
+    crates/registry-render/src/seal.rs;
+    crates/registry-rstack/Cargo.toml (ureq on ring);
+    crates/registry-platform-oidc/src/lib.rs */}
+
+## What your deployment needs
+
+{/* Evidence: crates/registry-session/src/gateway/verify.rs standalone TLS listener, tested in crates/registry-session/tests/binary.rs;
+    crates/registry-platform-crypto/src/tls.rs (FIPS groups). */}
+
+Registry Stack controls the connections it opens.
+Connections that other software accepts or opens need that software to support the hybrid group too.
+
+- **Ingress**: browser traffic gets the hybrid group only if your ingress offers it. Traefik built with Go 1.24 or later does by default.
+- **Envoy**: Envoy does not offer the hybrid group by default. The listener that Session generates sets it for you. Add `ecdh_curves: [X25519MLKEM768, X25519, P-256]` to any other Envoy listener you run.
+- **PostgreSQL**: PostgreSQL 17 uses a classical group. PostgreSQL 18 can use the hybrid group when `ssl_groups` lists it and its OpenSSL is 3.5 or later.
+- **FIPS builds** offer `X25519MLKEM768`, P-256 and P-384, without X25519.
+
+The [hardening checklist](../hardening-checklist/#transport-edge-and-incident-response) lists these with the rest of your transport settings.
+
+## Check a connection
+
+With OpenSSL 3.5 or later, ask your ingress for the hybrid group only:
+
+```sh
+openssl s_client -connect <host>:443 -servername <host> -groups X25519MLKEM768 </dev/null
+```
+
+Replace `<host>` with the public name of your ingress.
+If the ingress supports the group, the output includes the line `Negotiated TLS1.3 group: X25519MLKEM768`.
+If it does not, the handshake fails, because the command offered no other group.
+
+## Sign call contexts with ML-DSA
+
+Session signs a call context for each request it forwards to a product.
+To sign them with ML-DSA-65, generate a key with `registry-session call-context generate-key --output <file> --algorithm ml-dsa-65` and follow [Configure call context signing](../../configure/session/#configure-call-context-signing).
+Products that verify call contexts accept ES256 and ML-DSA-65 keys in their pinned key set.
