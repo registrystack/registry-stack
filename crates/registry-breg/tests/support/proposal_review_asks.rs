@@ -2306,6 +2306,54 @@ async fn due_and_closed_asks_have_typed_receipt_only_links_and_refuse_fresh_comm
     fixture.finish().await;
 }
 
+/// An approval leaves the question unanswered. The submission waits for its
+/// application, so the link sends the caller to refresh, never to a Revise
+/// the same document refuses.
+#[tokio::test]
+async fn an_approved_submission_closes_its_ask_until_the_application() {
+    let authority = Authority::start(false, true).await;
+    let fixture = answer_fixture(&authority).await;
+    let id = submitted(&fixture, "answer-approved").await;
+    let binding = retained_binding(&fixture, id).await;
+    accept(&fixture, id, &binding).await;
+    let (ask, _) = announce(&authority, &binding);
+    worker(&fixture, &authority).await.unwrap();
+    let approved = result(&binding, Uuid::new_v4(), ReviewResultStatus::Approved);
+    fixture.database.admin.execute("INSERT INTO registry_internal.registry_proposal_review_results (action_id,proposal_id,submission_version,authority,result_id,result,status,completed_at,available_until) VALUES ('correct-name',$1,1,$2,$3,$4,'approved',$5,$6)",&[&id,&AUTHORITY,&approved.result_id,&json!(approved),&approved.completed_at,&approved.available_until]).await.unwrap();
+    let (_, headers, document) = request(
+        &fixture,
+        "GET",
+        &format!("/v1/proposals/{id}"),
+        None,
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(document["status"], "approved");
+    for link in [
+        &document["asks"][0]["links"]["answer"],
+        &document["links"]["revise"],
+    ] {
+        assert_eq!(link["availability"]["available"], false, "{link}");
+        assert_eq!(
+            link["availability"]["reason"], "application-pending",
+            "{link}"
+        );
+        assert_eq!(link["availability"]["recovery"], "refresh", "{link}");
+    }
+    let (status, _, refused) = request(
+        &fixture,
+        "POST",
+        &format!("/v1/proposals/{id}/asks/{ask}/answer"),
+        Some(headers["etag"].to_str().unwrap()),
+        Some("answer-after-approval"),
+        json!({"text":"valid"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{refused}");
+    fixture.finish().await;
+}
+
 #[tokio::test]
 async fn expired_answer_deadlines_refuse_without_sending_or_erasing_local_detail() {
     let authority = Authority::start(false, true).await;

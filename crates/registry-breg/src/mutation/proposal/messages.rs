@@ -354,7 +354,7 @@ impl MutationTransaction {
         let side = Side::of(authority.party);
         let refusal = match document.header.state.as_str() {
             "applied" => Some(LinkRefusal::AlreadyApplied),
-            "rejected" => Some(LinkRefusal::ReviewRejected),
+            "rejected" => Some(LinkRefusal::Rejected),
             "cancelled" => Some(LinkRefusal::WrongState),
             _ if !proposal_messages::opened(tx, &document.action_id, document.proposal_id)
                 .await? =>

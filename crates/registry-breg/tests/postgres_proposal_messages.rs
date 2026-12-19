@@ -1785,6 +1785,16 @@ async fn the_thread_is_closed_before_the_first_submit_and_after_cancel_or_reject
     )
     .await;
     decide(&fixture, rejected, "rejected").await;
+    // A rejection is final, so no link names a way back.
+    let (_, _, document) = get(&fixture, citizen(CITIZEN), rejected).await;
+    for link in [
+        &document["messages"]["links"]["message"],
+        &document["links"]["revise"],
+    ] {
+        assert_eq!(link["availability"]["available"], false, "{link}");
+        assert_eq!(link["availability"]["reason"], "review-rejected", "{link}");
+        assert_eq!(link["availability"]["recovery"], "receipt-only", "{link}");
+    }
     let (status, _, refused) = write(
         &fixture,
         citizen(CITIZEN),
