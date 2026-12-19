@@ -414,6 +414,7 @@ impl CaseworkService {
             return Err(ReviewRuntimeError::Forbidden(FailedCheck::Operation));
         }
         let client = self.store.client().await?;
+        ensure_supervisor_staffs_holder(&client, actor, &request).await?;
         let rows=client.query("SELECT task_id FROM casework_review_tasks WHERE state='claimed' AND holder_issuer=$1 AND holder_subject=$2 AND ($3::text IS NULL OR queue_id=$3) ORDER BY task_id LIMIT 101",&[&request.from.issuer,&request.from.subject,&request.queue]).await?;
         // Give the connection back before the reads below take their own. The
         // list is only a candidate set: the transaction that stores the preview
@@ -582,6 +583,49 @@ impl PostgresStore {
             serde_json::from_value(row.get(1))?,
             row.get(2),
         ))
+    }
+}
+/// Check the supervisor's team before the named holder's caseload is read.
+/// Every claimed task the move names must be on a queue a team of the
+/// supervisor serves, as the read of each task requires. A holder without
+/// such a task must be a member of one of those teams. A holder who left the
+/// team still passes while they hold its tasks.
+async fn ensure_supervisor_staffs_holder(
+    client: &deadpool_postgres::Object,
+    actor: &ActorContext,
+    movement: &ReviewCaseloadMoveRequest,
+) -> Result<(), ReviewRuntimeError> {
+    let staffed: bool = client
+        .query_one(
+            "WITH supervised AS (
+                 SELECT team_id FROM casework_memberships
+                 WHERE issuer=$4 AND subject=$5 AND membership_kind='supervisor'),
+             served AS (
+                 SELECT queue_id,team_id FROM casework_queue_service JOIN supervised USING(team_id)),
+             held AS (
+                 SELECT queue_id FROM casework_review_tasks
+                 WHERE state='claimed' AND holder_issuer=$1 AND holder_subject=$2
+                   AND ($3::text IS NULL OR queue_id=$3))
+             SELECT NOT EXISTS(SELECT 1 FROM held WHERE queue_id NOT IN(SELECT queue_id FROM served))
+                AND (EXISTS(SELECT 1 FROM held)
+                     OR EXISTS(SELECT 1 FROM casework_memberships m JOIN supervised USING(team_id)
+                               WHERE m.issuer=$1 AND m.subject=$2
+                                 AND ($3::text IS NULL OR EXISTS(
+                                     SELECT 1 FROM served s WHERE s.queue_id=$3 AND s.team_id=m.team_id))))",
+            &[
+                &movement.from.issuer,
+                &movement.from.subject,
+                &movement.queue,
+                &actor.principal.issuer,
+                &actor.principal.subject,
+            ],
+        )
+        .await?
+        .get(0);
+    if staffed {
+        Ok(())
+    } else {
+        Err(ReviewRuntimeError::NotFound)
     }
 }
 async fn validate_caseload_set(

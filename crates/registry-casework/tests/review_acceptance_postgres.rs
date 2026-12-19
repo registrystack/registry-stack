@@ -1045,6 +1045,88 @@ async fn as_many_caseload_previews_as_pool_connections_all_finish() {
         assert_eq!(preview.tasks[0].task_id, task);
     }
 }
+#[tokio::test]
+async fn a_caseload_preview_checks_the_team_before_it_reads_the_caseload() {
+    let f = Fixture::new(project_value(false, false)).await;
+    f.db.batch_execute(
+        "INSERT INTO casework_teams(team_id,revision) VALUES('other-team',1);
+         INSERT INTO casework_queue_service(queue_id,team_id,revision) VALUES('other','other-team',1);
+         INSERT INTO casework_memberships(team_id,issuer,subject,membership_kind) VALUES
+             ('other-team','https://issuer.test','other-none','staff'),
+             ('other-team','https://issuer.test','other-some','staff'),
+             ('other-team','https://issuer.test','other-many','staff');",
+    )
+    .await
+    .unwrap();
+    for index in 0..102 {
+        let accepted = f.create(&format!("caseload-{index}")).await;
+        f.claim(f.task(accepted.request_id).await, "a").await;
+    }
+    // Hand `tasks` of the claimed tasks to one person on one queue.
+    let hold = |subject: &'static str, queue: &'static str, tasks: i64| {
+        let db = &f.db;
+        async move {
+            db.execute(
+                "UPDATE casework_review_tasks SET holder_subject=$1,queue_id=$2 WHERE task_id IN
+                     (SELECT task_id FROM casework_review_tasks ORDER BY task_id LIMIT $3)",
+                &[&subject, &queue, &tasks],
+            )
+            .await
+            .unwrap();
+        }
+    };
+    let supervisor = actor("supervisor", CaseworkActsAs::Supervisor);
+    let preview = |from: &str, queue: Option<&str>| {
+        let movement = ReviewCaseloadMoveRequest {
+            from: actor(from, CaseworkActsAs::Staff).principal,
+            to: actor(if from == "b" { "a" } else { "b" }, CaseworkActsAs::Staff).principal,
+            queue: queue.map(Into::into),
+            reason: "Balance today's caseload".into(),
+        };
+        f.service
+            .preview_review_caseload(&supervisor, None, "", movement)
+    };
+
+    // The supervisor's own team: too broad, some, and none.
+    assert!(matches!(
+        preview("a", None).await,
+        Err(ReviewRuntimeError::QueryTooBroad)
+    ));
+    hold("other-many", "other", 101).await;
+    assert_eq!(preview("a", None).await.unwrap().tasks.len(), 1);
+    assert!(preview("b", None).await.unwrap().tasks.is_empty());
+
+    // A person outside the team is not found.
+    for (from, queue) in [
+        ("nobody", None),
+        ("other-none", None),
+        ("other-many", None),
+        ("other-many", Some("other")),
+    ] {
+        assert!(
+            matches!(
+                preview(from, queue).await,
+                Err(ReviewRuntimeError::NotFound)
+            ),
+            "{from} {queue:?}"
+        );
+    }
+    hold("other-some", "other", 1).await;
+    assert!(matches!(
+        preview("other-some", None).await,
+        Err(ReviewRuntimeError::NotFound)
+    ));
+
+    // A person who left the team still holds its tasks, so the supervisor
+    // can still move them.
+    f.db.execute(
+        "DELETE FROM casework_memberships WHERE subject='a' AND team_id='review-team'",
+        &[],
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview("a", None).await.unwrap().tasks.len(), 1);
+}
 /// Seconds between a staffing preview's `applied_at` and its `expires_at`.
 async fn applied_retention_seconds(f: &Fixture, preview_id: Uuid) -> f64 {
     f.db.query_one("SELECT extract(epoch FROM expires_at-applied_at)::float8 FROM casework_review_staffing_previews WHERE preview_id=$1",&[&preview_id]).await.unwrap().get(0)
