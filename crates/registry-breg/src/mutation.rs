@@ -5474,6 +5474,16 @@ impl From<HistoryCommitError> for MutationError {
 mod tests {
     use super::*;
 
+    /// Activation refuses to record a replaced block its event cannot name.
+    #[test]
+    fn a_blocked_event_names_every_stored_application_refusal() {
+        use std::collections::BTreeSet;
+        assert_eq!(
+            BTreeSet::from(crate::proposal_hooks::PROPOSAL_EVENT_REPLACED_BLOCK_REASONS),
+            BTreeSet::from(ApplicationRefusal::ALL.map(ApplicationRefusal::storage_code))
+        );
+    }
+
     /// Every refusal Retry cannot cure keeps its code from the error to the
     /// stored block and back, and names its next step; an outage names none.
     #[test]
