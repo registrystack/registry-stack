@@ -8575,6 +8575,13 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
             DiagnosticArtifact::VerifiedPackage,
             SuggestedAction::CorrectPackageBuild,
         ),
+        ApplyLifecycleError::TargetPackage(PackageError::RetiredApiVersion) => (
+            "apply.package.refused",
+            "package",
+            registry_breg::package::RETIRED_PACKAGE_PATH,
+            DiagnosticArtifact::VerifiedPackage,
+            SuggestedAction::CorrectPackageBuild,
+        ),
         ApplyLifecycleError::TargetPackage(error) => (
             "apply.package.refused",
             "package",
@@ -22421,6 +22428,44 @@ fn apply_reports_an_unavailable_database_before_maintenance_as_retryable() {
         "{}",
         diagnostic.message
     );
+}
+
+#[cfg(test)]
+#[test]
+fn a_retired_activation_target_and_active_package_keep_distinct_diagnostics() {
+    for command in ["apply", "plan"] {
+        for (error, path, code) in [
+            (
+                ApplyLifecycleError::CurrentPackage(PackageError::RetiredApiVersion),
+                "package.root",
+                "apply.package.retired-api-version",
+            ),
+            (
+                ApplyLifecycleError::TargetPackage(PackageError::RetiredApiVersion),
+                "package",
+                "apply.package.refused",
+            ),
+        ] {
+            let report = lifecycle_failure(command, error);
+            assert_eq!(report.command, command);
+            assert!(!report.ok);
+            let diagnostic = &report.diagnostics[0];
+            assert_eq!(diagnostic.code, code);
+            assert_eq!(diagnostic.path, path);
+            assert_eq!(diagnostic.artifact, DiagnosticArtifact::VerifiedPackage);
+            assert_eq!(
+                diagnostic.suggested_action,
+                SuggestedAction::CorrectPackageBuild
+            );
+            assert!(
+                diagnostic
+                    .message
+                    .contains(registry_breg::package::RETIRED_PACKAGE_PATH),
+                "{}",
+                diagnostic.message
+            );
+        }
+    }
 }
 
 #[cfg(test)]
