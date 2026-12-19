@@ -58,11 +58,10 @@ issuer:
 personAudience: https://api.example.org/person
 gateway:
   service:
-    host: session.example.org
+    host: 127.0.0.1
     publicPort: 8120
     checkPort: 8121
   checkTimeoutMilliseconds: 3000
-  hostFilters: [envoy.filters.http.cors]
 modules:
   - id: breg
     product: breg
@@ -303,6 +302,7 @@ registry-session --runtime-config /etc/registry-session/runtime.yaml check \
 
 ## 3. Generate and verify Envoy configuration
 
+Standalone mode requires a numeric loopback address for `gateway.service.host` and no `gateway.hostFilters`.
 For a single host (Envoy, Session, and upstreams on loopback), generate and validate a standalone
 Envoy file (tested with Envoy 1.39.6, add `--tls-certificate`, `--tls-key`, and
 `--route-inventory-out ... --checked-route breg` on `https://127.0.0.1:8443` when exporting a

@@ -167,9 +167,11 @@ Rehearse these steps on restored copies first. Use the v0.61.0 tools for each se
    Run `rstack service check service.yaml` and rebuild with `rstack dev start PROJECT`.
    Confirm that you can sign in and that the host applied the expected migration versions.
 5. Run `registry-session --runtime-config FILE check` offline.
+   For standalone Envoy, set `gateway.service.host` to a numeric loopback address and omit `gateway.hostFilters`.
    [Regenerate the gateway](../../../configure/session/#3-generate-and-verify-envoy-configuration) with `registry-session --runtime-config FILE gateway envoy`.
    Check the assembled file with `--verify-assembled` and `envoy --mode validate`.
-   Check that the [Session runtime role](../../../configure/session/#set-up-the-session-database) has schema usage and can read `sessions`, `pending_sign_ins` and `review_tokens` in the migration schema.
+   Check that the [Session runtime role](../../../configure/session/#set-up-the-session-database) has schema usage and finds all three tables in the migration schema.
+   With the runtime connection settings, run `psql -c 'SELECT 1 FROM sessions, pending_sign_ins, review_tokens LIMIT 0'`. Expect zero rows and no error.
    A generated TLS listener needs an Envoy build with `X25519MLKEM768`.
 
 {/* Evidence: crates/registry-platform-oidc/src/authorization_claims.rs, ClaimNames,
@@ -182,7 +184,7 @@ Rehearse these steps on restored copies first. Use the v0.61.0 tools for each se
     crates/registry-documents/src/store.rs, deploy/postgres/postgres.yaml,
     clients/typescript/preview/migrations.mjs, clients/typescript/functions/store.ts,
     deploy/examples/business-registration/host.mjs, crates/registry-rstack-dev/src/lib.rs,
-    crates/registry-session/src/gateway/verify.rs, crates/registry-cli-docs/catalog.json. */}
+    crates/registry-session/src/gateway/verify.rs, crates/registry-session/src/store_postgres.rs, crates/registry-cli-docs/catalog.json. */}
 
 ### Prepare the BReg successor
 
@@ -202,7 +204,8 @@ Rehearse these steps on restored copies first. Use the v0.61.0 tools for each se
 4. For existing and possible new blocks, grant Get on the Action and grant Cancel with Get or List.
    Cover stored input targets and bind destinations for `blocked` events.
    [Test on a disposable database](../../breg-changes/#test-and-package-the-successor).
-   Package with that receipt, the same `--baseline-package` and the same reviewed migrations.
+   Package with that receipt and the same `--baseline-package`.
+   Only pass `--reviewed-migrations` to `test` and `package` if you have a reviewed migration. Use the same directory for both.
    Time the `index-added` changes on the restored copy. Activation stops reads and writes across the registry.
    Raise `operationalTimeouts.migrationStatementMilliseconds` above the longest statement if 60 seconds is too short.
 
@@ -214,17 +217,18 @@ If you run BReg, activate it before starting its callers.
 
 1. Keep the BReg runtime file on the original package through [plan and apply](../../breg-changes/#activate-the-successor).
    Pass the successor **package digest** from `bregctl package` as `--expected-digest` to both commands.
-   Inspect `openProposals` in `bregctl plan`. Only `bregctl apply` checks live targets, so it can find more blocks.
+   Look for **Open submitted Proposals by Action** in `bregctl plan`. The command omits this section when nothing is affected.
+   Only `bregctl apply` checks live targets, so it can find more blocks.
 2. Switch the package path and digest, run `bregctl verify --runtime-config FILE` and restart BReg.
    Confirm the active digest with `bregctl status --runtime-config FILE` and read a retained Record.
-   Before reopening statistics, list `GET /v1/statistics/<dataset>/releases:definitions` for each dataset.
+   Before reopening statistics, call `GET /v1/statistics/<dataset>/releases:definitions` for each dataset. Add `?accessProfile=<profile>` if several profiles qualify.
    Readers can now see earlier series. [Withdraw](../../../configure/breg-statistics/#publish-read-and-withdraw-releases) releases that must stay hidden and those published with `minimumCount: 2`.
    Republish the periods you still need under the new definition.
 
 {/* Evidence: crates/registry-breg/src/consent.rs, crates/registry-breg/src/access.rs,
     crates/registry-breg/src/api/{acting_for,proposals}.rs, crates/registry-breg/src/compiler.rs, boundary_field_sets,
-    crates/registry-breg/src/compiler/statistics.rs, crates/registry-breg/src/postgres/statistics.rs,
-    crates/registry-breg/src/migration_plan/open_work.rs, crates/registry-breg/src/proposal_retention.rs,
+    crates/registry-breg/src/{compiler,postgres,api}/statistics.rs, crates/registry-bregctl/src/lib.rs, push_open_proposals,
+    crates/registry-breg/src/migration_plan/open_work.rs, crates/registry-breg/src/{open_work_report,proposal_retention}.rs,
     crates/registry-breg/src/proposal_retention/carry.rs, crates/registry-bregctl/src/apply_lifecycle.rs,
     crates/registry-session/src/store_postgres/migrations/0002_sign_out.sql. */}
 
@@ -239,13 +243,13 @@ Run each applicable row with the migration credential available **even if the pa
 Allow a quiet window for the indexes. The five-second limit applies to each lock wait.
 Confirm the active digest and schema version before restarting each service.
 
-| Service | Apply | Check | Schema version |
-| --- | --- | --- | --- |
-| [Casework](../../casework/#plan-apply-and-serve) | `caseworkctl apply --runtime-config FILE` | `caseworkctl status --runtime-config FILE` | 204 |
-| [Document Store](../../documents/#check-apply-and-start) | `documentsctl apply --runtime-config FILE` | `documentsctl status --runtime-config FILE` | 104 |
-| [Messaging](../../messaging/#record-and-serve-the-package) | `messagingctl apply --runtime-config FILE` | `messagingctl status --runtime-config FILE` | 103 |
+| Service | Apply | Check | Schema field | Version |
+| --- | --- | --- | --- | --- |
+| [Casework](../../casework/#plan-apply-and-serve) | `caseworkctl apply --runtime-config FILE` | `caseworkctl status --runtime-config FILE` | `activation.schemaVersion` | 204 |
+| [Document Store](../../documents/#check-apply-and-start) | `documentsctl apply --runtime-config FILE` | `documentsctl status --runtime-config FILE` | `schema version` | 104 |
+| [Messaging](../../messaging/#record-and-serve-the-package) | `messagingctl apply --runtime-config FILE` | `messagingctl status --runtime-config FILE` | `schema version` | 103 |
 
-[Scheduling](../../scheduling/#upgrade) stays at 201. Run `schedulingctl status --runtime-config FILE`.
+[Scheduling](../../scheduling/#upgrade) stays at 201. Run `schedulingctl status --runtime-config FILE` and check `schemaVersion`.
 If the ledger is unreadable, restore grants with `schedulingctl apply --runtime-config FILE` and check again.
 After an unacknowledged swap, repeat `schedulingctl records apply --runtime-config FILE RECORDS` with the same records file.
 Handle `409 booking.duplicate-active` when confirming an arrival-window hold. The hold stays active.
@@ -254,7 +258,8 @@ Handle `409 booking.duplicate-active` when confirming an arrival-window hold. Th
     crates/registry-casework/src/{store,activation}.rs, crates/registry-documents/src/{store,activation}.rs,
     crates/registry-documents/migrations/0104_verification_job_part.sql, crates/registry-messaging/src/{store,activation}.rs,
     crates/registry-scheduling/src/store.rs, crates/registry-scheduling/src/store/activation.rs,
-    crates/registry-schedulingctl/src/records.rs. */}
+    crates/registry-caseworkctl/src/{lib,report}.rs, crates/registry-documentsctl/src/lib.rs,
+    crates/registry-messagingctl/src/lib.rs, crates/registry-schedulingctl/src/{lib,activation,records}.rs. */}
 
 ### Check the remaining services before reopening traffic
 
