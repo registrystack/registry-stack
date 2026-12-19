@@ -57,7 +57,8 @@
   `/v1/operator/credential-status/` when the runtime file lists clients in
   `credentialStatus.operatorClients`. Only a person through a listed client
   that the issuer's `clientActorKinds` declares human is admitted, and the
-  ledger records the verified subject. A change takes an `Idempotency-Key`.
+  ledger records the verified subject. A change takes an `Idempotency-Key`,
+  and a repeat within 24 hours gets the first answer.
   `check` refuses a listed client no issuer declares human with
   `evidence.runtime.status-operator-not-human`.
 - `evidence credential-status reconcile` compares one requirement's entries
@@ -68,7 +69,10 @@
   `--accept-guard <count>`, an upper bound for that one run, removes the
   extract when a run ends and writes one run audit record.
   `confirm-revoked-run` and `reinstate-run` record a person's decision on
-  what a run suspended.
+  what a run suspended. The report lists, by entry, credentials issued after
+  the extract was published, which a run leaves as they are, and entries that
+  were already suspended when the source said revoked, which a person
+  revokes one by one.
 - Signed source changes at `POST /status/v1/source-changes`, from publishers
   listed in `credentialStatus.hookSources`, revoke only for a value the
   mapping names `revoked`. A tombstone only suspends, and no source change
@@ -77,6 +81,12 @@
   when the serving process registers its mapping, so a deployment whose
   reconciliation never completes reports `credentialStatus: stale` once
   `stalenessBoundHours` passes.
+- Once an hour, the serving process deletes a subject's source observations
+  once the subject holds no live credential and
+  `credentialStatus.observationRetentionDays` has passed, 30 days by default,
+  and request idempotency claims after 24 hours. Startup and `check` refuse a
+  retention below what the deployment's extracts need with
+  `evidence.runtime.observation-retention-below-floor`.
 - The deployment target takes an optional `credentialStatus` block, which
   `evidencectl package` projects unchanged into the runtime file, so a
   requirement that declares status packages from its target.
