@@ -1092,10 +1092,18 @@ fn bounded_atom(value: &str) -> bool {
     (1..=256).contains(&value.len()) && !value.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
+/// The one issuer-owned claim a plan may give a person, as a first-party
+/// assertion carries it.
+const PERSON_IDENTITY_CLAIM: &str = "identity";
+
 /// The shared protocol and issuer-owned claims, and `registry_principal`,
-/// which the development issuer mints itself.
+/// which the development issuer mints itself. The string literals in this
+/// body are the plan's own reserved names: the identity surface page lists
+/// them.
 pub(super) fn reserved_claim(claim: &str) -> bool {
-    is_protocol_claim(claim) || is_issuer_owned_claim(claim) || claim == "registry_principal"
+    is_protocol_claim(claim)
+        || (is_issuer_owned_claim(claim) && claim != PERSON_IDENTITY_CLAIM)
+        || claim == "registry_principal"
 }
 
 fn browser_host_claim(claim: &str) -> bool {
@@ -6363,14 +6371,13 @@ signIns:
             "scp",
             "cnf",
             "sid",
-            "identity",
             "registry_approver",
             "registry_grant_id",
             "registry_principal",
         ] {
             assert!(reserved_claim(claim), "{claim}");
         }
-        for claim in ["acr", "amr", "auth_time", "household_id"] {
+        for claim in ["acr", "amr", "auth_time", "household_id", "identity"] {
             assert!(!reserved_claim(claim), "{claim}");
         }
     }

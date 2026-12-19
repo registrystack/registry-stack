@@ -500,9 +500,6 @@ pub(crate) fn configure_run_oidc(
         oidc["principalClaim"] = json!("sub");
         oidc["requesterTagsClaim"] = json!("evidence_tags");
         oidc["evidenceAudienceClaim"] = json!("evidence_audience");
-        if let Some(settings) = oidc.as_object_mut() {
-            settings.remove("claims");
-        }
     }
     Ok(())
 }
@@ -629,7 +626,6 @@ mod tests {
             "principalClaim": "client_id",
             "requesterTagsClaim": "roles",
             "evidenceAudienceClaim": "aud_evidence",
-            "claims": {"actorKind": "kind", "purpose": "why"},
         })
     }
 
