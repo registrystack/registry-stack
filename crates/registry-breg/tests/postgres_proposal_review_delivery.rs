@@ -2030,11 +2030,26 @@ async fn native_failed_lookup_releases_claim_before_repoll_is_due() {
 }
 
 #[tokio::test]
+async fn result_poll_allows_record_reads_and_releases_the_completed_claim() {
+    let authority = Authority::start_with_results(true, true, [ResultReply::Approved; 2]).await;
+    let fixture = single_connection_fixture(&authority).await;
+    let id = submitted(&fixture, "result").await;
+    accepted_due(&fixture, &authority, id).await;
+    let worker = run_worker(&fixture, &authority);
+    read_during_call(&fixture, &authority.state.gates[0]).await;
+    assert!(worker.await.unwrap().unwrap());
+    assert_eq!(result_count(&fixture).await, 1);
+    assert!(result_poll_job(&fixture, id).await["lease"].is_null());
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn native_stale_result_lookup_preserves_replacement_claim_and_schedule() {
     for reply in [
         ResultReply::Pending,
         ResultReply::Unknown,
         ResultReply::Failed,
+        ResultReply::Approved,
     ] {
         let authority =
             Authority::start_with_results(true, true, [reply, ResultReply::Pending]).await;
@@ -2077,6 +2092,11 @@ async fn native_stale_result_lookup_preserves_replacement_claim_and_schedule() {
         } else {
             assert!(old.unwrap());
         }
+        assert_eq!(
+            result_count(&fixture).await,
+            0,
+            "a stale poll cannot store a result"
+        );
         assert_eq!(result_poll_job(&fixture, id).await, replacement, "a stale completed lookup and its worker fallback preserve the replacement lease and schedule");
         authority.state.gates[1].release.notify_one();
         assert!(
