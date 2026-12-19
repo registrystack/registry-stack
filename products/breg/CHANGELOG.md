@@ -448,6 +448,9 @@
   gains `operator`, and a `blocked` event may carry `fromBlockedReason`. Receivers that filter on `transitions` see no change.
   Hooks without a filter receive `blocked`, and receivers that validate
   `data` against a copy of the lifecycle schema must refresh that copy.
+- Fixed: Cancel no longer answers `503` for a Proposal whose stored input
+  target names a Record type no Action writes any more. Cancel checks the
+  caller's current boundaries on each target without locking its row.
 - Changed: `plan` and `apply` refuse with
   `apply.proposals.event-destination-required` when activation would block
   a Proposal whose Action has a `url` hook receiving `blocked` and the

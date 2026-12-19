@@ -407,6 +407,28 @@ async fn concealed_target_is_not_a_recovery_block(deleted: bool) {
         refused.problem_code(),
         Some(BRegProblemCode::PreconditionFailed)
     );
+    // Cancel locks no target row, yet it answers a target out of reach alike.
+    let refused = fixture
+        .http
+        .client
+        .execute_proposal(
+            &fixture
+                .http
+                .client
+                .prepare_proposal(
+                    &proposal,
+                    "cancel",
+                    json!({}),
+                    &key("concealed-target-cancel"),
+                )
+                .unwrap(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.problem_code(),
+        Some(BRegProblemCode::PreconditionFailed)
+    );
     let read = registry_platform_httputil::reqwest_client()
         .get(format!(
             "{}/v1/proposals/{}?accessProfile=clerk",
