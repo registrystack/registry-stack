@@ -472,6 +472,8 @@ refuse() { printf '%s\n' "$1" >&2; exit 1; }
             root = Path(scratch)
             (root / "coordinator-receipt.json").write_text('{"state":"finished"}')
             (root / "browser-receipt.json").write_text('{}')
+            timeout = {"status": 504, "outcomeUnknown": True, "committed": 1, "replayed": True}
+            (root / "door-proof.json").write_text(json.dumps({"committedTimeout": timeout}))
             prelude = r'''#!/usr/bin/env bash
 set -euo pipefail
 profile=coordinator
@@ -515,6 +517,7 @@ restarted=false
                 self.assertEqual(proof["service_runtime"], {
                     "image_id": IMAGE_ID, "bundle_sha256": "a" * 64, "manifest_sha256": "b" * 64,
                     "declaration_sha256": "c" * 64, "functions_restarted": True, "peers_unchanged": True,
+                    "committed_timeout": timeout,
                 })
 
     def test_only_the_local_coordinator_proof_accepts_an_inspected_immutable_image(self):
