@@ -1,0 +1,1257 @@
+apiVersion: id.registrystack.org/formats/evidence/fixture/v1alpha1
+kind: EvidenceFixture
+syntheticOnly: true
+common:
+  observedAt: '2026-10-26T00:00:00Z'
+  selectors:
+    child:
+      profile: opencrvs-tracking-id-v1
+      values:
+        tracking_id: TrackingSynthetic01
+cases:
+  - id: positive
+    acquisition:
+      intercepts:
+        - type: endpoint
+          endpoint: events
+        - type: token-endpoint
+          endpoint: events
+      exchanges:
+        - request:
+            endpoint: events
+            tokenRequest: true
+            method: POST
+            path: /token
+          response:
+            status: 200
+            body:
+              access_token: synthetic-replay-token
+              token_type: Bearer
+              expires_in: 300
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 1
+              results:
+                - type: birth
+                  status: REGISTERED
+                  trackingId: TrackingSynthetic01
+                  declaration:
+                    mother.personReference: PersonSyntheticA
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 1
+              results:
+                - type: birth
+                  status: REGISTERED
+                  trackingId: TrackingSynthetic01
+                  declaration:
+                    mother.personReference: PersonSyntheticB
+    expected:
+      sourceRequestCount: 2
+      lookup: match
+      facts:
+        record_tracking_id: TrackingSynthetic01
+        parent_references: [PersonSyntheticB]
+        reference_namespace: urn:gov:example:opencrvs:person
+        relationship_set_contract: urn:gov:example:opencrvs:registered-parent-set:v1
+        relationship_set_complete: true
+      derivationRuns: true
+      value: true
+      signed: true
+  - id: no-match
+    acquisition:
+      intercepts:
+        - type: endpoint
+          endpoint: events
+        - type: token-endpoint
+          endpoint: events
+      exchanges:
+        - request:
+            endpoint: events
+            tokenRequest: true
+            method: POST
+            path: /token
+          response:
+            status: 200
+            body:
+              access_token: synthetic-replay-token
+              token_type: Bearer
+              expires_in: 300
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 0
+              results: []
+    expected:
+      sourceRequestCount: 1
+      lookup: no_match
+      publicProblem: evidence.unavailable
+      derivationRuns: false
+      signed: false
+  - id: ambiguous
+    acquisition:
+      intercepts:
+        - type: endpoint
+          endpoint: events
+        - type: token-endpoint
+          endpoint: events
+      exchanges:
+        - request:
+            endpoint: events
+            tokenRequest: true
+            method: POST
+            path: /token
+          response:
+            status: 200
+            body:
+              access_token: synthetic-replay-token
+              token_type: Bearer
+              expires_in: 300
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 2
+              results:
+                - {}
+                - {}
+    expected:
+      sourceRequestCount: 1
+      lookup: ambiguous
+      publicProblem: evidence.unavailable
+      derivationRuns: false
+      signed: false
+  - id: first-provider-error
+    acquisition:
+      intercepts:
+        - type: endpoint
+          endpoint: events
+        - type: token-endpoint
+          endpoint: events
+      exchanges:
+        - request:
+            endpoint: events
+            tokenRequest: true
+            method: POST
+            path: /token
+          response:
+            status: 200
+            body:
+              access_token: synthetic-replay-token
+              token_type: Bearer
+              expires_in: 300
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              error: synthetic-failure
+              total: 1
+              results:
+                - type: birth
+                  status: REGISTERED
+                  trackingId: TrackingSynthetic01
+                  declaration:
+                    mother.personReference: PersonSyntheticA
+    expected:
+      sourceRequestCount: 1
+      error: source_protocol_error
+      derivationRuns: false
+      signed: false
+  - id: second-provider-error
+    acquisition:
+      intercepts:
+        - type: endpoint
+          endpoint: events
+        - type: token-endpoint
+          endpoint: events
+      exchanges:
+        - request:
+            endpoint: events
+            tokenRequest: true
+            method: POST
+            path: /token
+          response:
+            status: 200
+            body:
+              access_token: synthetic-replay-token
+              token_type: Bearer
+              expires_in: 300
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 1
+              results:
+                - type: birth
+                  status: REGISTERED
+                  trackingId: TrackingSynthetic01
+                  declaration:
+                    mother.personReference: PersonSyntheticA
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              errors: [synthetic-failure]
+              total: 1
+              results:
+                - type: birth
+                  status: REGISTERED
+                  trackingId: TrackingSynthetic01
+                  declaration:
+                    mother.personReference: PersonSyntheticB
+    expected:
+      sourceRequestCount: 2
+      error: source_protocol_error
+      derivationRuns: false
+      signed: false
+  - id: first-identity-mismatch
+    acquisition:
+      intercepts:
+        - type: endpoint
+          endpoint: events
+        - type: token-endpoint
+          endpoint: events
+      exchanges:
+        - request:
+            endpoint: events
+            tokenRequest: true
+            method: POST
+            path: /token
+          response:
+            status: 200
+            body:
+              access_token: synthetic-replay-token
+              token_type: Bearer
+              expires_in: 300
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 1
+              results:
+                - type: birth
+                  status: REGISTERED
+                  trackingId: TrackingSynthetic02
+                  declaration:
+                    mother.personReference: PersonSyntheticA
+    expected:
+      sourceRequestCount: 1
+      error: source_protocol_error
+      derivationRuns: false
+      signed: false
+  - id: first-inconsistent-count
+    acquisition:
+      intercepts:
+        - type: endpoint
+          endpoint: events
+        - type: token-endpoint
+          endpoint: events
+      exchanges:
+        - request:
+            endpoint: events
+            tokenRequest: true
+            method: POST
+            path: /token
+          response:
+            status: 200
+            body:
+              access_token: synthetic-replay-token
+              token_type: Bearer
+              expires_in: 300
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 2
+              results:
+                - type: birth
+                  status: REGISTERED
+                  trackingId: TrackingSynthetic01
+                  declaration:
+                    mother.personReference: PersonSyntheticA
+    expected:
+      sourceRequestCount: 1
+      error: source_protocol_error
+      derivationRuns: false
+      signed: false
+  - id: blank-parent
+    acquisition:
+      intercepts:
+        - type: endpoint
+          endpoint: events
+        - type: token-endpoint
+          endpoint: events
+      exchanges:
+        - request:
+            endpoint: events
+            tokenRequest: true
+            method: POST
+            path: /token
+          response:
+            status: 200
+            body:
+              access_token: synthetic-replay-token
+              token_type: Bearer
+              expires_in: 300
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 1
+              results:
+                - type: birth
+                  status: REGISTERED
+                  trackingId: TrackingSynthetic01
+                  declaration:
+                    mother.personReference: ' '
+    expected:
+      sourceRequestCount: 1
+      error: source_protocol_error
+      derivationRuns: false
+      signed: false
+  - id: wrong-event
+    acquisition:
+      intercepts:
+        - type: endpoint
+          endpoint: events
+        - type: token-endpoint
+          endpoint: events
+      exchanges:
+        - request:
+            endpoint: events
+            tokenRequest: true
+            method: POST
+            path: /token
+          response:
+            status: 200
+            body:
+              access_token: synthetic-replay-token
+              token_type: Bearer
+              expires_in: 300
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 1
+              results:
+                - type: death
+                  status: REGISTERED
+                  trackingId: TrackingSynthetic01
+                  declaration:
+                    mother.personReference: PersonSyntheticA
+    expected:
+      sourceRequestCount: 1
+      error: source_protocol_error
+      derivationRuns: false
+      signed: false
+  - id: duplicate-parent
+    acquisition:
+      intercepts:
+        - type: endpoint
+          endpoint: events
+        - type: token-endpoint
+          endpoint: events
+      exchanges:
+        - request:
+            endpoint: events
+            tokenRequest: true
+            method: POST
+            path: /token
+          response:
+            status: 200
+            body:
+              access_token: synthetic-replay-token
+              token_type: Bearer
+              expires_in: 300
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 1
+              results:
+                - type: birth
+                  status: REGISTERED
+                  trackingId: TrackingSynthetic01
+                  declaration:
+                    mother.personReference: PersonSyntheticA
+                    father.personReference: PersonSyntheticA
+    expected:
+      sourceRequestCount: 1
+      error: source_protocol_error
+      derivationRuns: false
+      signed: false
+  - id: second-absent
+    acquisition:
+      intercepts:
+        - type: endpoint
+          endpoint: events
+        - type: token-endpoint
+          endpoint: events
+      exchanges:
+        - request:
+            endpoint: events
+            tokenRequest: true
+            method: POST
+            path: /token
+          response:
+            status: 200
+            body:
+              access_token: synthetic-replay-token
+              token_type: Bearer
+              expires_in: 300
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 1
+              results:
+                - type: birth
+                  status: REGISTERED
+                  trackingId: TrackingSynthetic01
+                  declaration:
+                    mother.personReference: PersonSyntheticA
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 0
+              results: []
+    expected:
+      sourceRequestCount: 2
+      error: source_protocol_error
+      derivationRuns: false
+      signed: false
+  - id: second-nonunique
+    acquisition:
+      intercepts:
+        - type: endpoint
+          endpoint: events
+        - type: token-endpoint
+          endpoint: events
+      exchanges:
+        - request:
+            endpoint: events
+            tokenRequest: true
+            method: POST
+            path: /token
+          response:
+            status: 200
+            body:
+              access_token: synthetic-replay-token
+              token_type: Bearer
+              expires_in: 300
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 1
+              results:
+                - type: birth
+                  status: REGISTERED
+                  trackingId: TrackingSynthetic01
+                  declaration:
+                    mother.personReference: PersonSyntheticA
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 2
+              results:
+                - {}
+                - {}
+    expected:
+      sourceRequestCount: 2
+      error: source_protocol_error
+      derivationRuns: false
+      signed: false
+  - id: second-identity-mismatch
+    acquisition:
+      intercepts:
+        - type: endpoint
+          endpoint: events
+        - type: token-endpoint
+          endpoint: events
+      exchanges:
+        - request:
+            endpoint: events
+            tokenRequest: true
+            method: POST
+            path: /token
+          response:
+            status: 200
+            body:
+              access_token: synthetic-replay-token
+              token_type: Bearer
+              expires_in: 300
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 1
+              results:
+                - type: birth
+                  status: REGISTERED
+                  trackingId: TrackingSynthetic01
+                  declaration:
+                    mother.personReference: PersonSyntheticA
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 1
+              results:
+                - type: birth
+                  status: REGISTERED
+                  trackingId: TrackingSynthetic02
+                  declaration:
+                    mother.personReference: PersonSyntheticB
+    expected:
+      sourceRequestCount: 2
+      error: source_protocol_error
+      derivationRuns: false
+      signed: false
+  - id: second-inconsistent-count
+    acquisition:
+      intercepts:
+        - type: endpoint
+          endpoint: events
+        - type: token-endpoint
+          endpoint: events
+      exchanges:
+        - request:
+            endpoint: events
+            tokenRequest: true
+            method: POST
+            path: /token
+          response:
+            status: 200
+            body:
+              access_token: synthetic-replay-token
+              token_type: Bearer
+              expires_in: 300
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 1
+              results:
+                - type: birth
+                  status: REGISTERED
+                  trackingId: TrackingSynthetic01
+                  declaration:
+                    mother.personReference: PersonSyntheticA
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 2
+              results:
+                - type: birth
+                  status: REGISTERED
+                  trackingId: TrackingSynthetic01
+                  declaration:
+                    mother.personReference: PersonSyntheticB
+    expected:
+      sourceRequestCount: 2
+      error: source_protocol_error
+      derivationRuns: false
+      signed: false
+  - id: wrong-parent-namespace
+    acquisition:
+      intercepts:
+        - type: endpoint
+          endpoint: events
+        - type: token-endpoint
+          endpoint: events
+      exchanges:
+        - request:
+            endpoint: events
+            tokenRequest: true
+            method: POST
+            path: /token
+          response:
+            status: 200
+            body:
+              access_token: synthetic-replay-token
+              token_type: Bearer
+              expires_in: 300
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 1
+              results:
+                - type: birth
+                  status: REGISTERED
+                  trackingId: TrackingSynthetic01
+                  declaration:
+                    mother.personReference: PersonSyntheticA
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 1
+              results:
+                - type: birth
+                  status: REGISTERED
+                  trackingId: TrackingSynthetic01
+                  declaration:
+                    mother.personReference: TrackingSynthetic01
+    expected:
+      sourceRequestCount: 2
+      error: source_protocol_error
+      derivationRuns: false
+      signed: false
+  - id: malformed-second-parent
+    acquisition:
+      intercepts:
+        - type: endpoint
+          endpoint: events
+        - type: token-endpoint
+          endpoint: events
+      exchanges:
+        - request:
+            endpoint: events
+            tokenRequest: true
+            method: POST
+            path: /token
+          response:
+            status: 200
+            body:
+              access_token: synthetic-replay-token
+              token_type: Bearer
+              expires_in: 300
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 1
+              results:
+                - type: birth
+                  status: REGISTERED
+                  trackingId: TrackingSynthetic01
+                  declaration:
+                    mother.personReference: PersonSyntheticA
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 1
+              results:
+                - type: birth
+                  status: REGISTERED
+                  trackingId: TrackingSynthetic01
+                  declaration:
+                    mother.personReference: PersonSyntheticB
+                    father.personReference: 'PersonSyntheticA;PersonSyntheticC'
+    expected:
+      sourceRequestCount: 2
+      error: source_protocol_error
+      derivationRuns: false
+      signed: false
+  - id: wrong-status
+    acquisition:
+      intercepts:
+        - type: endpoint
+          endpoint: events
+        - type: token-endpoint
+          endpoint: events
+      exchanges:
+        - request:
+            endpoint: events
+            tokenRequest: true
+            method: POST
+            path: /token
+          response:
+            status: 200
+            body:
+              access_token: synthetic-replay-token
+              token_type: Bearer
+              expires_in: 300
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 1
+              results:
+                - type: birth
+                  status: REGISTERED
+                  trackingId: TrackingSynthetic01
+                  declaration:
+                    mother.personReference: PersonSyntheticA
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 1
+              results:
+                - type: birth
+                  status: DRAFT
+                  trackingId: TrackingSynthetic01
+                  declaration:
+                    mother.personReference: PersonSyntheticB
+    expected:
+      sourceRequestCount: 2
+      error: source_protocol_error
+      derivationRuns: false
+      signed: false
+  - id: nested-parent
+    acquisition:
+      intercepts:
+        - type: endpoint
+          endpoint: events
+        - type: token-endpoint
+          endpoint: events
+      exchanges:
+        - request:
+            endpoint: events
+            tokenRequest: true
+            method: POST
+            path: /token
+          response:
+            status: 200
+            body:
+              access_token: synthetic-replay-token
+              token_type: Bearer
+              expires_in: 300
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 1
+              results:
+                - type: birth
+                  status: REGISTERED
+                  trackingId: TrackingSynthetic01
+                  declaration:
+                    mother.personReference: PersonSyntheticA
+        - request:
+            endpoint: events
+            method: POST
+            path: /events/search
+            headers:
+              accept: application/json
+            body:
+              query:
+                type: and
+                clauses:
+                  - eventType: birth
+                    status:
+                      type: exact
+                      term: REGISTERED
+                    trackingId:
+                      type: exact
+                      term: TrackingSynthetic01
+              limit: 2
+              offset: 0
+          response:
+            status: 200
+            body:
+              total: 1
+              results:
+                - type: birth
+                  status: REGISTERED
+                  trackingId: TrackingSynthetic01
+                  declaration:
+                    mother:
+                      personReference: PersonSyntheticB
+    expected:
+      sourceRequestCount: 2
+      error: source_protocol_error
+      derivationRuns: false
+      signed: false
+privacyExpectation:
+  evidenceContains: [urn:example:concept:opencrvs-recipe-repeated-registered-parent:v1]
+  evidenceExcludes: [record_tracking_id, parent_references, TrackingSynthetic01, TrackingSynthetic02, PersonSyntheticA, PersonSyntheticB, synthetic-replay-token]
+  diagnosticsExclude: [TrackingSynthetic01, TrackingSynthetic02, PersonSyntheticA, PersonSyntheticB, synthetic-replay-token]

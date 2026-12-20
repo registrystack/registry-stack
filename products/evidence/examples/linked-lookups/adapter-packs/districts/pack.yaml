@@ -1,0 +1,92 @@
+apiVersion: id.registrystack.org/formats/adapter/pack/v1alpha1
+kind: AdapterPack
+id: districts
+version: "1"
+testedVersions: []
+capabilities:
+  components: [http]
+  languages: [jsonpath, exchangeProperty, rhai]
+  eips: [setProperty, to, validate, setBody, handoff]
+endpoints:
+  - id: people
+    component: http
+    authentication:
+      type: static-authorization
+    attemptTimeoutMilliseconds: 2000
+    maximumResponseBytes: 4096
+    operations:
+      - id: resolve
+        safeUpstream: true
+  - id: districts
+    component: http
+    authentication:
+      type: static-authorization
+    attemptTimeoutMilliseconds: 2000
+    maximumResponseBytes: 4096
+    operations:
+      - id: read
+        safeUpstream: true
+scripts:
+  - path: scripts/lookup.rhai
+    digest: sha256:524f71a8b102acf0a9cc8f1425323cb8ab3a77c2780b310564b742e857058117
+  - path: scripts/follow.rhai
+    digest: sha256:9a224ffa59269acfd72dad24e521c8325e46fae20f07405fff1cb877b2efcecf
+sourceRoutes:
+  - id: district
+    evidence:
+      inputsSchema:
+        path: schemas/inputs.json
+        digest: sha256:20ee232ee61942c8cd65e73dd0f35faf42e72a39d15215e44f1bafd7a72fe049
+      factsSchema:
+        path: schemas/facts.json
+        digest: sha256:785bd3eb1717f12ae6ac0b8c7cec66c2f2a02ad23d3467d99b0d4f1714be67ad
+      acquisitionPosture: record-transformed
+    steps:
+      - setProperty:
+          name: requested
+          value:
+            jsonpath: $.recordId
+      - to:
+          uri: http:people
+          parameters:
+            operation: resolve
+            httpMethod: GET
+            path: /people/{{record-id}}
+            pathParameters:
+              record-id:
+                exchangeProperty: requested
+      - validateSchema:
+          path: schemas/search.json
+          digest: sha256:ba6cd245023faf46b3a8b21ad696e9a7af5ac9995246616e2d95e06afbd2f64c
+      - setBody:
+          rhai:
+            file: scripts/lookup.rhai
+            entrypoint: resolve
+      - handoff:
+          from: district_id
+          to: districtId
+          slot:
+            path: district-id
+          helper:
+            file: scripts/follow.rhai
+            entrypoint: next_inputs
+      - setProperty:
+          name: resolved
+          value:
+            jsonpath: $.districtId
+      - to:
+          uri: http:districts
+          parameters:
+            operation: read
+            httpMethod: GET
+            path: /districts/{{district-id}}
+            pathParameters:
+              district-id:
+                exchangeProperty: resolved
+      - validateSchema:
+          path: schemas/response.json
+          digest: sha256:adbaca826051df25ddb1a479dac3f692cb013ad550d1be9f760f832ea2871e06
+      - setBody:
+          rhai:
+            file: scripts/lookup.rhai
+            entrypoint: extract

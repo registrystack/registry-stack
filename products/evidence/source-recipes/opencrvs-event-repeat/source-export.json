@@ -1,0 +1,21 @@
+{
+  "apiVersion": "id.registrystack.org/formats/breg/evidence-source-export/v1alpha1",
+  "kind": "BRegEvidenceSourceExport",
+  "sourceId": "opencrvs-event-repeat",
+  "provenance": {
+    "producer": "Registry Stack maintained source recipes",
+    "providerContract": "Synthetic repeated OpenCRVS registered birth search",
+    "revision": "2026-12-20",
+    "validation": "checked Adapter pack closure and local synthetic fixture replay"
+  },
+  "artifacts": [
+    {"path": "adapter-packs/opencrvs-event-repeat/pack.yaml", "digest": "sha256:58ec3761fb28d2b33a6c1788102fe2d6e240248132deeb70bd36cbc510b61480"},
+    {"path": "adapter-packs/opencrvs-event-repeat/schemas/facts.json", "digest": "sha256:37f89329993b405d472a344ed695d5e83de4977c3809b4af9af4eb68267a14f2"},
+    {"path": "adapter-packs/opencrvs-event-repeat/schemas/inputs.json", "digest": "sha256:f9131a5d82ff9497aacf0a94063852c14d85216d82d932945805eee09344ab24"},
+    {"path": "adapter-packs/opencrvs-event-repeat/schemas/provider-response.json", "digest": "sha256:4fd5c883b258afc473f06c92469fcd9af4ef504eb95d5e4352fc52440a138636"},
+    {"path": "adapter-packs/opencrvs-event-repeat/scripts/follow.rhai", "digest": "sha256:9a224ffa59269acfd72dad24e521c8325e46fae20f07405fff1cb877b2efcecf"},
+    {"path": "adapter-packs/opencrvs-event-repeat/scripts/source-recipe.rhai", "digest": "sha256:642e220aa740113447692d4470db2a9fed1b832a0b4f445469904737e9082f0b"},
+    {"path": "selectors/opencrvs-tracking-id-v1.yaml", "digest": "sha256:503f0a471107052f7253071f9d9ce4ac1fbc42ab17da019bb88b791229455109"},
+    {"path": "sources/opencrvs-event-repeat.yaml", "digest": "sha256:48fd15770407df38fc8b56557b6d2c98908840afdf84c3b914ddf7f3f0deb876"}
+  ]
+}

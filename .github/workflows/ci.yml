@@ -3330,6 +3330,13 @@ jobs:
             -- --ignored --exact \
             | tee "${RUNNER_TEMP}/evidence-source-recipes.log"
           grep -q 'test result: ok\. 1 passed' "${RUNNER_TEMP}/evidence-source-recipes.log" || { echo "::error::expected exactly one passing test for curated_source_recipes_import_check_and_run_the_existing_evaluator"; exit 1; }
+          for case_name in replay_rejects_wrong_private_facts_even_when_the_boolean_is_unchanged \
+            reviewed_status_code_update_preserves_the_request_and_outcomes; do
+            log="${RUNNER_TEMP}/evidence-${case_name}.log"
+            CARGO_TERM_COLOR=never cargo test --locked -p registry-evidencectl \
+              --test linked_source_recipes "${case_name}" -- --ignored --exact | tee "${log}"
+            grep -qx 'test result: ok\. 1 passed; 0 failed;.*' "${log}" || { printf '::error::expected one passing test for %s\n' "${case_name}"; exit 1; }
+          done
 
       - name: Test opt-in Evidence authoring cases
         shell: bash

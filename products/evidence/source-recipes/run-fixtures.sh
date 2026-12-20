@@ -30,7 +30,27 @@ if ! command -v "${evidence_tool[0]}" >/dev/null 2>&1; then
 	fi
 fi
 
-for recipe_name in dhis2-tracker opencrvs-event-search; do
+recipes=(dhis2-tracker opencrvs-event-search dhis2-tracker-linked opencrvs-event-repeat)
+destination=
+if [[ $# -gt 0 ]]; then
+	if [[ $# -ne 3 || "$1" != --prepare || -z "$3" ]]; then
+		printf 'Usage: bash run-fixtures.sh [--prepare RECIPE NEW_DIRECTORY]\n' >&2
+		exit 1
+	fi
+	for recipe in "${recipes[@]}"; do
+		if [[ "$2" == "$recipe" ]]; then
+			recipes=("$recipe")
+			destination=$3
+			break
+		fi
+	done
+	if [[ -z "$destination" || -e "$destination" || -L "$destination" ]]; then
+		printf 'Choose a recipe listed in README.md and a project directory that does not exist yet.\n' >&2
+		exit 1
+	fi
+fi
+
+for recipe_name in "${recipes[@]}"; do
 	recipe_dir="$catalog_dir/$recipe_name"
 	project_dir="$work_root/$recipe_name"
 	seed_file="$recipe_dir/fixture-validation/evidence.yaml"
@@ -64,6 +84,13 @@ for recipe_name in dhis2-tracker opencrvs-event-search; do
     { print }
   ' "$project_dir/evidence.yaml" >"$project_dir/evidence.complete.yaml"
 	mv "$project_dir/evidence.complete.yaml" "$project_dir/evidence.yaml"
+
+	if [[ -n "$destination" ]]; then
+		mkdir -m 700 -- "$destination"
+		cp -R "$project_dir/." "$destination/"
+		printf 'Prepared the synthetic project. Run evidencectl check and test with local-target.yaml before use.\n'
+		exit 0
+	fi
 
 	"${evidence_tool[@]}" check "$project_dir" --target "$project_dir/local-target.yaml"
 	"${evidence_tool[@]}" test "$project_dir" --target "$project_dir/local-target.yaml"

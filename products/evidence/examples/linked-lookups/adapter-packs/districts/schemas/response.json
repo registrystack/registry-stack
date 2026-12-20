@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "district_id",
+    "code"
+  ],
+  "properties": {
+    "district_id": {
+      "type": "string",
+      "pattern": "^D-[0-9]$"
+    },
+    "code": {
+      "type": "string",
+      "enum": [
+        "N",
+        "S"
+      ]
+    }
+  }
+}

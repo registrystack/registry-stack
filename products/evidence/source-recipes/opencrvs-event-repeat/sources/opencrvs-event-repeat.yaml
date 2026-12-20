@@ -1,0 +1,14 @@
+apiVersion: id.registrystack.org/formats/evidence/source/v1alpha1
+kind: EvidenceSource
+pack:
+  id: opencrvs-event-repeat
+  version: '1'
+route: repeat-registered-parent
+connection: opencrvs-event-repeat
+acquisitionPosture: record-transformed
+inputs:
+  trackingId:
+    selector:
+      role: child
+      profile: opencrvs-tracking-id-v1
+      field: tracking_id

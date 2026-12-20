@@ -1,0 +1,104 @@
+apiVersion: id.registrystack.org/formats/adapter/pack/v1alpha1
+kind: AdapterPack
+id: opencrvs-event-repeat
+version: '1'
+testedVersions: []
+endpoints:
+- id: events
+  component: http
+  authentication:
+    type: oauth2-client-credentials
+  attemptTimeoutMilliseconds: 3000
+  maximumResponseBytes: 262144
+  requestHeaders: [accept]
+  responseHeaders: []
+  operations:
+    - id: registered-event-lookup
+      safeUpstream: true
+  testedVersions: []
+sourceRoutes:
+- id: repeat-registered-parent
+  evidence:
+    inputsSchema:
+      path: schemas/inputs.json
+      digest: sha256:f9131a5d82ff9497aacf0a94063852c14d85216d82d932945805eee09344ab24
+    factsSchema:
+      path: schemas/facts.json
+      digest: sha256:37f89329993b405d472a344ed695d5e83de4977c3809b4af9af4eb68267a14f2
+    acquisitionPosture: record-transformed
+  steps:
+  - setProperty:
+      name: requestedTrackingId
+      value:
+        jsonpath: '$.trackingId'
+  - setHeader:
+      name: Accept
+      value:
+        constant: application/json
+  - to:
+      uri: http:events
+      parameters:
+        httpMethod: POST
+        path: /events/search
+        operation: registered-event-lookup
+        body:
+          rhai:
+            file: scripts/source-recipe.rhai
+            entrypoint: prepare_query
+  - setBody:
+      rhai:
+        file: scripts/source-recipe.rhai
+        entrypoint: project_response
+  - validateSchema:
+      path: schemas/provider-response.json
+      digest: sha256:4fd5c883b258afc473f06c92469fcd9af4ef504eb95d5e4352fc52440a138636
+  - setBody:
+      rhai:
+        file: scripts/source-recipe.rhai
+        entrypoint: lookup_link
+  - handoff:
+      from: record_tracking_id
+      to: trackingId
+      slot:
+        body: /query/clauses/0/trackingId/term
+      helper:
+        file: scripts/follow.rhai
+        entrypoint: next_inputs
+  - setProperty:
+      name: requestedTrackingId
+      value:
+        jsonpath: '$.trackingId'
+  - setHeader:
+      name: Accept
+      value:
+        constant: application/json
+  - to:
+      uri: http:events
+      parameters:
+        httpMethod: POST
+        path: /events/search
+        operation: registered-event-lookup
+        body:
+          rhai:
+            file: scripts/source-recipe.rhai
+            entrypoint: prepare_query
+  - setBody:
+      rhai:
+        file: scripts/source-recipe.rhai
+        entrypoint: project_response
+  - validateSchema:
+      path: schemas/provider-response.json
+      digest: sha256:4fd5c883b258afc473f06c92469fcd9af4ef504eb95d5e4352fc52440a138636
+  - setBody:
+      rhai:
+        file: scripts/source-recipe.rhai
+        entrypoint: lookup_repeat
+scripts:
+- path: scripts/follow.rhai
+  digest: sha256:9a224ffa59269acfd72dad24e521c8325e46fae20f07405fff1cb877b2efcecf
+- path: scripts/source-recipe.rhai
+  digest: sha256:642e220aa740113447692d4470db2a9fed1b832a0b4f445469904737e9082f0b
+capabilities:
+  components: [http]
+  languages: [constant, jsonpath, rhai]
+  eips: [handoff, setBody, setHeader, setProperty, to, validate]

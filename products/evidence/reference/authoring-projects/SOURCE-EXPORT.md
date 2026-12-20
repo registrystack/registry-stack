@@ -143,6 +143,72 @@ files for review. It copies no secret directory, target, access state, local
 requests, audit history, or running-service state. Candidates are bounded to
 4096 authored files, 64 MiB total, and 16 directory levels.
 
+## Review a linked lookup
+
+Use `evidencectl explain ./evidence` to read the current project offline. Before
+accepting a new export, compare it with the current authored files. When an
+operator has an earlier target, compare the destinations in the same review.
+
+```sh
+evidencectl source diff --export ./exports/linked-next ./evidence
+evidencectl source diff --export ./exports/linked-next \
+  --target ./targets/next.yaml --previous-target ./targets/current.yaml ./evidence
+```
+
+For a route with a `handoff`, read `lookupReview` before the file inventory.
+Start with the differences and unresolved checks. An initial import has no
+earlier project route. After a conflict, resolve the files and compare again.
+If the old pack is missing or unreadable, a valid replacement can repair
+the local project. A linked replacement reports `prior-unavailable`. Review
+both reads in full before using it. The replacement must still pass validation.
+The report compares the proposed project with the current local route, including
+customizations. The artifact inventory separately compares upstream baselines.
+
+* **Examples.** A structural diff runs no fixtures. With `--target`, the normal
+  target check runs the project's configured examples. Check which definitions
+  actually have fixtures. A passing example covers its recorded requests and
+  replies only.
+* **Project.** Trace the subject role and input field through the first read.
+  Check which returned field supplies the second request and where it goes.
+  Compare the endpoint, operation, method, path, scope and outgoing fields on
+  each read. The listed definitions use this source. Their derivation inputs
+  are declared separately from the fields sent for acquisition. Compare the
+  maximum data attempts, including retries after credential refresh, with
+  the target's operation budget. Token requests have a separate limit.
+  Both replies share a byte budget. If the first reply uses it all, the
+  second request never leaves. Any remaining capacity allows the request,
+  but a reply that exceeds that capacity stops the lookup without an answer.
+* **Selected environment.** The operator must supply missing endpoint bindings
+  and confirm the intended recipient and purpose for each read. Use
+  `--previous-target` to compare each selected endpoint entry, including
+  authentication and trust profile references. Check the referenced trust
+  settings, credential rotation records and connection network policy separately.
+  An unchanged address cannot establish who receives the data. Stop before
+  live use until the owner approves what each recipient may receive.
+  Offline examples remain available.
+
+Only reviewed public request templates show fixed paths and literal query
+values. For any other template, inspect the indicated fields in the pack.
+For example, in the linked Tracker recipe the two reads use distinct
+programmes with `orgUnitMode` fixed to `SELECTED`. If the diff flags a change
+to `read 2 query.orgUnitMode`, ask which additional units the new search
+can reach. A new `read 2 query.originalId` could reveal the first identifier
+to the second programme. Ask the pack owner to remove it until approved.
+Both changes matter even when the business answer stays the same.
+
+An `exact-copy` review covers the pinned helper's precise bytes and entry
+point. It says only that the helper copies one field. Changed helper code
+requires manual review. Ask the pack owner for evidence that each reply is
+complete, each identity matches, the link is unique, status codes are handled
+correctly and a scripted body contains only approved fields. A function name
+alone establishes none of these facts.
+
+`--previous-target` requires `--target`. Both files must be readable targets
+for this project even if no linked source changed. The command compares
+linked endpoint entries in memory and stores neither target in the import baseline. Both definition
+revision calculations still use the selected target. Successful validation or
+local application grants no permission to contact a provider.
+
 ## Finish a customization conflict
 
 Write an explicit resolution file and supply it to diff or update. A

@@ -68,6 +68,8 @@ mod certificate_test_support;
 #[cfg(test)]
 mod holder_presented_tests;
 #[cfg(test)]
+mod linked_lookups_tests;
+#[cfg(test)]
 mod normalized_tests;
 #[cfg(test)]
 mod public_check_tests;

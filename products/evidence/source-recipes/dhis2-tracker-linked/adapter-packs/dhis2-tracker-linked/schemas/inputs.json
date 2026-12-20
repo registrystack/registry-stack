@@ -1,0 +1,8 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["recordReference"],
+  "properties": {
+    "recordReference": {"type": "string", "pattern": "^TeiSynthetic[0-9]{2}$", "minLength": 1, "maxLength": 64}
+  }
+}

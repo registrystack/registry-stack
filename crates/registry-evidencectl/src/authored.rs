@@ -288,6 +288,12 @@ fn compiler_action(code: &str) -> &'static str {
         "evidence.target.publication-invalid" => {
             "Correct the publication member as the runtime's diagnosis describes, then check the project again."
         }
+        "evidence.target.source-connection-missing" => {
+            "Ask the operator to configure the approved destination and authentication under connections in the selected target, then rerun evidencectl check."
+        }
+        "evidence.target.source-authentication-missing" => {
+            "Ask the operator to set the endpoint's authentication type to the type declared in the reviewed pack, then rerun evidencectl check."
+        }
         other => finding_action(other.rsplit('.').next().unwrap_or_default()),
     }
 }

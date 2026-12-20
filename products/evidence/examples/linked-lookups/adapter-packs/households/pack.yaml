@@ -1,0 +1,91 @@
+apiVersion: id.registrystack.org/formats/adapter/pack/v1alpha1
+kind: AdapterPack
+id: households
+version: "1"
+testedVersions: []
+capabilities:
+  components: [http]
+  languages: [jsonpath, exchangeProperty, rhai]
+  eips: [setProperty, to, validate, setBody, handoff]
+endpoints:
+  - id: households
+    component: http
+    authentication:
+      type: static-authorization
+    attemptTimeoutMilliseconds: 2000
+    maximumResponseBytes: 4096
+    operations:
+      - id: resolve
+        safeUpstream: true
+  - id: rosters
+    component: http
+    authentication:
+      type: static-authorization
+    attemptTimeoutMilliseconds: 2000
+    maximumResponseBytes: 4096
+    operations:
+      - id: read
+        safeUpstream: true
+scripts:
+  - path: scripts/lookup.rhai
+    digest: sha256:e17d97ebd47e181a159ee6232a9103417c0cd7b988ca7744d793bf77a6c773a1
+  - path: scripts/follow.rhai
+    digest: sha256:9a224ffa59269acfd72dad24e521c8325e46fae20f07405fff1cb877b2efcecf
+sourceRoutes:
+  - id: members
+    evidence:
+      inputsSchema:
+        path: schemas/inputs.json
+        digest: sha256:e3f9a96b5d88cccfae86602ba62f99448ecb339c3096fb767d3343dcdf3f2901
+      factsSchema:
+        path: schemas/facts.json
+        digest: sha256:7085a6dd1ec7b14a43ad1f0d598036b16dd826432936d97fc88016eb45e0b153
+      acquisitionPosture: record-transformed
+    steps:
+      - setProperty:
+          name: requested
+          value:
+            jsonpath: $.householdRef
+      - to:
+          uri: http:households
+          parameters:
+            operation: resolve
+            httpMethod: POST
+            path: /households/search
+            body:
+              jsonpath: "$"
+      - validateSchema:
+          path: schemas/search.json
+          digest: sha256:b7ff7d2a5486c309735ef5fc94d3e6051aad2ce175343324bee0aa175fe25773
+      - setBody:
+          rhai:
+            file: scripts/lookup.rhai
+            entrypoint: resolve
+      - handoff:
+          from: household_id
+          to: householdId
+          slot:
+            path: household-id
+          helper:
+            file: scripts/follow.rhai
+            entrypoint: next_inputs
+      - setProperty:
+          name: resolved
+          value:
+            jsonpath: $.householdId
+      - to:
+          uri: http:rosters
+          parameters:
+            operation: read
+            httpMethod: GET
+            path: /households/{{household-id}}/members
+            pathParameters:
+              household-id:
+                exchangeProperty: resolved
+      - validateSchema:
+          path: schemas/response.json
+          digest: sha256:2237cc9ec3511fbcc759c3ad2d40e637956f6e933b4c7934df548e200698a74f
+      - setBody:
+          rhai:
+            file: scripts/lookup.rhai
+            entrypoint: extract

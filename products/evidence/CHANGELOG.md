@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Import and review a linked Tracker status lookup separately from the
+  existing single-read recipe. Synthetic examples also cover a repeated
+  event search, household membership and residence across two registers.
+  The public request and verification protocol are unchanged.
+
 - The wallet delivery guide records how walt.id 1.3.1 and Inji Mobile
   v1.0.0-rc.1 handle suspended and revoked SD-JWT VC credentials.
 - On PostgreSQL, the OID4VCI adapter refreshes the store-entries gauge every 30 s during periodic cleanup rather than on every request.

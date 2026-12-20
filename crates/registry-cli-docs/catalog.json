@@ -25419,6 +25419,15 @@
                   "environment": null
                 },
                 {
+                  "display": "--previous-target <FILE>",
+                  "description": "Compare linked lookup destinations with this earlier local target. Requires --target",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
                   "display": "--posture <POSTURE>",
                   "description": "Declared posture: development or production. Unset means production",
                   "always_required": false,
@@ -25452,7 +25461,15 @@
                   "environment": null
                 }
               ],
-              "constraints": [],
+              "constraints": [
+                {
+                  "kind": "requires-all",
+                  "when": "--previous-target <FILE>",
+                  "arguments": [
+                    "--target <TARGET>"
+                  ]
+                }
+              ],
               "subcommands": []
             },
             {
@@ -25503,6 +25520,15 @@
                   "environment": null
                 },
                 {
+                  "display": "--previous-target <FILE>",
+                  "description": "Compare linked lookup destinations with this earlier local target. Requires --target",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
                   "display": "--posture <POSTURE>",
                   "description": "Declared posture: development or production. Unset means production",
                   "always_required": false,
@@ -25536,7 +25562,15 @@
                   "environment": null
                 }
               ],
-              "constraints": [],
+              "constraints": [
+                {
+                  "kind": "requires-all",
+                  "when": "--previous-target <FILE>",
+                  "arguments": [
+                    "--target <TARGET>"
+                  ]
+                }
+              ],
               "subcommands": []
             },
             {
@@ -25587,6 +25621,15 @@
                   "environment": null
                 },
                 {
+                  "display": "--previous-target <FILE>",
+                  "description": "Compare linked lookup destinations with this earlier local target. Requires --target",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
                   "display": "--posture <POSTURE>",
                   "description": "Declared posture: development or production. Unset means production",
                   "always_required": false,
@@ -25620,7 +25663,15 @@
                   "environment": null
                 }
               ],
-              "constraints": [],
+              "constraints": [
+                {
+                  "kind": "requires-all",
+                  "when": "--previous-target <FILE>",
+                  "arguments": [
+                    "--target <TARGET>"
+                  ]
+                }
+              ],
               "subcommands": []
             },
             {
