@@ -30,6 +30,7 @@ export const REPOSITORY_ROOTS = [
   'clients',
   'crates',
   'products',
+  'prototypes',
   'release',
   'docs',
   'docker',
