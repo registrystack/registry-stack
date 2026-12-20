@@ -1,0 +1,31 @@
+apiVersion: id.registrystack.org/formats/evidence/target-authority/v1alpha1
+kind: EvidenceTargetAuthority
+target: local
+project: linked-lookups
+accessProfiles:
+  standalone-service:
+    authority: organizational
+    actorKind: service
+    requesterTags: [standalone-service]
+    grants:
+      - definition: household-membership
+        purpose: membership-check
+        audienceFrom: authenticated-requester
+        representations: [signed-jws]
+        subjectBinding: audience-scoped
+        subjects:
+          - role: household
+            lookup: household-by-ref
+            valueOrigin: request
+          - role: candidate
+            lookup: member-by-id
+            valueOrigin: request
+      - definition: residence-region
+        purpose: residence-check
+        audienceFrom: authenticated-requester
+        representations: [signed-jws]
+        subjectBinding: audience-scoped
+        subjects:
+          - role: subject
+            lookup: record-by-id
+            valueOrigin: request

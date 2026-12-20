@@ -1,0 +1,29 @@
+  repeated-registered-parent:
+    question: Does the second read of the synthetic registered birth event contain a configured parent reference?
+    semantics:
+      requirement: urn:example:requirement:opencrvs-recipe-repeated-registered-parent:v1
+      kind: criterion
+      evidenceType: urn:example:evidence-type:opencrvs-recipe-repeated-registered-parent:v1
+      referenceFrameworks: [urn:example:framework:source-recipe-validation:v1]
+    purpose: source-recipe-validation
+    grantCeiling:
+      authorities: [organizational]
+      actorKinds: [service]
+      valueOrigins: [request]
+      audiences: [urn:example:audience:source-recipe-validator]
+    subjects:
+    - role: child
+      selectors: [opencrvs-tracking-id-v1]
+    acquisition:
+      source: opencrvs-event-repeat
+    derive:
+      derivation: derive-repeated-registered-parent
+    outputs:
+      registered-parent-present:
+        concept: urn:example:concept:opencrvs-recipe-repeated-registered-parent:v1
+        type: boolean
+    validitySeconds: 60
+    subjectBinding: audience-scoped
+    representations: [signed-jws]
+    observationTimezone: UTC
+    fixtures: fixtures/repeated-registered-parent.yaml

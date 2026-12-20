@@ -478,6 +478,7 @@ pub(crate) fn render_human_with_settings(
     if let Some(target) = report["target"].as_str() {
         writeln!(out, "Target: {target}")?;
     }
+    crate::source_import::write_reviews(report, out)?;
     if report["deploymentInputs"]["complete"] == false {
         let missing = report["deploymentInputs"]["missing"]
             .as_array()

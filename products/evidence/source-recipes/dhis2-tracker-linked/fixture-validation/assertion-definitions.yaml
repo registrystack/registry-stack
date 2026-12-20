@@ -1,0 +1,29 @@
+  linked-active-status:
+    question: Does the linked synthetic tracked entity carry the configured active status?
+    semantics:
+      requirement: urn:example:requirement:dhis2-recipe-linked-active-status:v1
+      kind: criterion
+      evidenceType: urn:example:evidence-type:dhis2-recipe-linked-active-status:v1
+      referenceFrameworks: [urn:example:framework:source-recipe-validation:v1]
+    purpose: source-recipe-validation
+    grantCeiling:
+      authorities: [organizational]
+      actorKinds: [service]
+      valueOrigins: [request]
+      audiences: [urn:example:audience:source-recipe-validator]
+    subjects:
+    - role: subject
+      selectors: [dhis2-tracked-entity-id-v1]
+    acquisition:
+      source: dhis2-tracker-linked
+    derive:
+      derivation: derive-linked-active-status
+    outputs:
+      active:
+        concept: urn:example:concept:dhis2-recipe-linked-active-status:v1
+        type: boolean
+    validitySeconds: 60
+    subjectBinding: audience-scoped
+    representations: [signed-jws]
+    observationTimezone: UTC
+    fixtures: fixtures/linked-active-status.yaml

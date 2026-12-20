@@ -1,0 +1,21 @@
+{
+  "apiVersion": "id.registrystack.org/formats/breg/evidence-source-export/v1alpha1",
+  "kind": "BRegEvidenceSourceExport",
+  "sourceId": "dhis2-tracker-linked",
+  "provenance": {
+    "producer": "Registry Stack maintained source recipes",
+    "providerContract": "Synthetic linked DHIS2 Tracker collection reads",
+    "revision": "2026-12-20",
+    "validation": "checked Adapter pack closure and local synthetic fixture replay"
+  },
+  "artifacts": [
+    {"path": "adapter-packs/dhis2-tracker-linked/pack.yaml", "digest": "sha256:2c894df3ec9778cd8c3bee920d3351b372c6380aa802befd08a086f5efc6989c"},
+    {"path": "adapter-packs/dhis2-tracker-linked/schemas/facts.json", "digest": "sha256:75ae709dcfdff5c41b9ce83fc645b0388c879e4f1bae7b496d81906b1637abd8"},
+    {"path": "adapter-packs/dhis2-tracker-linked/schemas/inputs.json", "digest": "sha256:4ffcd1f01fc1000b393beb3cc97b13eda879b4ee642722173661c1dd4b72b247"},
+    {"path": "adapter-packs/dhis2-tracker-linked/schemas/provider-response.json", "digest": "sha256:c69e7d62f3bc76d3558a06f91902a4dd7bb4e3ad8312f59a442aa342acad12f3"},
+    {"path": "adapter-packs/dhis2-tracker-linked/scripts/follow.rhai", "digest": "sha256:9a224ffa59269acfd72dad24e521c8325e46fae20f07405fff1cb877b2efcecf"},
+    {"path": "adapter-packs/dhis2-tracker-linked/scripts/source-recipe.rhai", "digest": "sha256:5eeedb3dd44caba338330d881d88347ff54d0297cf5e71087c3feaba8076b7f9"},
+    {"path": "selectors/dhis2-tracked-entity-id-v1.yaml", "digest": "sha256:c152fb71986096a57cc4cba8f7b1b590112e9098177c11418396d540ba1ae9cc"},
+    {"path": "sources/dhis2-tracker-linked.yaml", "digest": "sha256:c925b498755390cd86e785a52b6f1ed27154323c47f2773669b941eae44ef2cf"}
+  ]
+}

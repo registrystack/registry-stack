@@ -194,6 +194,19 @@ pub(crate) fn read_pack_routes(
                 &registry_platform_yaml::Expect::one(&format),
             )?
             .value;
+        if let Some((index, route)) = pack
+            .source_routes
+            .iter()
+            .enumerate()
+            .find(|(_, route)| route.id == source.route)
+        {
+            registry_adapter_core::check_handoff_steps(&pack, &route.steps, route.evidence.is_some())
+                .map_err(|reason| crate::authoring::AuthoredDiagnostic {
+                    code: "evidence.pack.handoff".to_owned(),
+                    path: format!("{pack_relative}:/sourceRoutes/{index}/steps"),
+                    message: format!("Invalid handoff. {reason}. Ask the pack owner to correct the two reads and their binding."),
+                })?;
+        }
         let document = serde_json::to_value(&pack).context("Adapter pack cannot be represented")?;
         let pack_root = pack_path
             .parent()
@@ -422,7 +435,7 @@ pub(crate) fn safe_asset(root: &Path, relative: &str) -> Result<PathBuf> {
     Ok(path)
 }
 pub(crate) fn compile(root: &Path) -> Result<(EvidenceProject, CompiledProject)> {
-    let (decoded, compiled) = compile_decoded_with_pack_root(root, root, None)?;
+    let (decoded, compiled, _) = compile_decoded_with_pack_root(root, root, None)?;
     Ok((decoded.value, compiled))
 }
 
@@ -430,7 +443,11 @@ fn compile_decoded_with_pack_root(
     root: &Path,
     pack_root: &Path,
     snapshot: Option<&ProjectSnapshot>,
-) -> Result<(Decoded<EvidenceProject>, CompiledProject)> {
+) -> Result<(
+    Decoded<EvidenceProject>,
+    CompiledProject,
+    Vec<CheckedPackRoute>,
+)> {
     let (decoded, scripts) = read_decoded(root, snapshot)?;
     let pack_routes = read_pack_routes(pack_root, &decoded.value)?;
     let compiled = compile::compile_with_pack_routes(&decoded.value, &scripts, &pack_routes)
@@ -441,16 +458,16 @@ fn compile_decoded_with_pack_root(
                     .map(|finding| finding_diagnostic(&decoded.document, "project", finding)),
             )
         })?;
-    Ok((decoded, compiled))
+    Ok((decoded, compiled, pack_routes))
 }
 
 pub(crate) fn inspect(root: &Path, target: Option<&Path>, command: &str) -> Result<Checked> {
     let target = target.map(crate::target::target_path);
     let snapshot = crate::project_snapshot::capture_project(root)?;
-    let (decoded, mut compiled) =
+    let (decoded, mut compiled, routes) =
         compile_decoded_with_pack_root(snapshot.root(), root, Some(&snapshot))
             .map_err(|error| authored::project_refusal(error, snapshot.root(), root))?;
-    let diagnostics = authored::rebase(decoded.document.warnings(), root);
+    let mut diagnostics = authored::rebase(decoded.document.warnings(), root);
     let project = decoded.value;
     for function in &mut compiled.functions {
         let path = function["source"]
@@ -463,6 +480,7 @@ pub(crate) fn inspect(root: &Path, target: Option<&Path>, command: &str) -> Resu
         function["digest"] = json!(registry_platform_config::sha256_uri(&script));
     }
     let mut authority = Value::Null;
+    let mut selected = None;
     if let Some(path) = target.as_deref() {
         let bytes = authored::read_authored_file(path, "Evidence target")?;
         let target =
@@ -506,16 +524,26 @@ pub(crate) fn inspect(root: &Path, target: Option<&Path>, command: &str) -> Resu
         }
         let effective = canonicalize_json(&grants).context("canonicalizing effective grants")?;
         authority = json!({"target":target.id,"effectiveGrantDigest":registry_platform_config::sha256_uri(&effective),"authorityRevision":format!("sha256:{}", hex::encode(domain_separated_sha256(b"registry.evidence.target-authority/v1\0", &canonical))),"digest":registry_platform_config::sha256_uri(&canonical),"accessProfiles":document["accessProfiles"],"effectiveCeilings":project.assertion_definitions.iter().map(|(id,d)| (id.as_str(),json!({"grantCeiling":d.grant_ceiling,"purpose":d.purpose,"subjects":d.subjects,"representations":d.representations,"subjectBinding":d.subject_binding}))).collect::<BTreeMap<_,_>>()});
+        selected = Some((target, decoded.value));
     }
     let definitions = project.assertion_definitions.iter().map(|(id, definition)| json!({"id":id,"label":definition.label,"description":definition.description,"question":definition.question,"requirement":definition.semantics.requirement,"acquisition":definition.acquisition,"derive":definition.derive,"outputs":definition.outputs,"grantCeiling":definition.grant_ceiling,"representations":definition.representations,"subjectBinding":definition.subject_binding,"validitySeconds":definition.validity_seconds})).collect::<Vec<_>>();
-    Ok(Checked {
+    let validation = target
+        .as_deref()
+        .filter(|_| command == "check")
+        .map(|file| (file, &mut diagnostics));
+    let reviews = crate::source_import::project_reviews(&project, &routes, selected, validation)?;
+    let mut checked = Checked {
         report: crate::report::success(
             command,
             "complete",
             json!({"project":root,"target":target.as_deref(),"proof":"authoring","diagnostics":diagnostics.to_json_value(),"projectPresentation":{"id":project.project.id,"version":project.project.version,"label":project.project.label,"description":project.project.description},"lookups":project.selector_profiles,"capabilityCeilings":{"maximumHolderBoundBatchSize":project.maximum_holder_bound_batch_size},"assertionDefinitions":definitions,"sources":project.sources.iter().map(|(id,source)| json!({"id":id,"label":source.label,"description":source.description,"pack":source.pack,"route":source.route,"connection":source.connection,"inputs":source.inputs,"acquisitionPosture":source.acquisition_posture,"projection":source.projection.as_ref().map(|projection| json!({"source":projection.source,"entrypoint":projection.entrypoint,"schema":projection.schema,"digest":compiled.model["sources"][id.as_str()]["projection"]["digest"]})),"facts":compiled.source_facts.get(id.as_str())})).collect::<Vec<_>>(),"derivations":compiled.functions,"authority":authority,"offline":true,"networkAccess":false,"secretResolution":false,"fixtureExecution":false}),
         ),
         diagnostics,
-    })
+    };
+    if !reviews.is_empty() {
+        checked.report["lookupReview"] = Value::Array(reviews);
+    }
+    Ok(checked)
 }
 
 #[derive(Debug, clap::Args)]

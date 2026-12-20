@@ -1,0 +1,128 @@
+apiVersion: id.registrystack.org/formats/evidence/project/v1alpha1
+kind: EvidenceProject
+project:
+  id: linked-lookups
+  version: "1"
+lookups:
+  household-by-ref:
+    maximumAggregateBytes: 4
+    fields:
+      household-ref:
+        type: string
+        minimumBytes: 4
+        maximumBytes: 4
+  member-by-id:
+    maximumAggregateBytes: 4
+    fields:
+      member-id:
+        type: string
+        minimumBytes: 4
+        maximumBytes: 4
+  record-by-id:
+    maximumAggregateBytes: 64
+    fields:
+      record-id:
+        type: string
+        minimumBytes: 1
+        maximumBytes: 64
+derivations:
+  membership:
+    interface: assertion-derive/v1
+    source: functions/membership.rhai
+  residence:
+    interface: assertion-derive/v1
+    source: functions/residence.rhai
+sources:
+  household-members:
+    pack:
+      id: households
+      version: "1"
+    route: members
+    connection: household-registers
+    acquisitionPosture: record-transformed
+    inputs:
+      householdRef:
+        selector:
+          role: household
+          profile: household-by-ref
+          field: household-ref
+  person-district:
+    pack:
+      id: districts
+      version: "1"
+    route: district
+    connection: residence-registers
+    acquisitionPosture: record-transformed
+    inputs:
+      recordId:
+        selector:
+          role: subject
+          profile: record-by-id
+          field: record-id
+assertionDefinitions:
+  household-membership:
+    question: Is the candidate on this household's complete roster?
+    semantics:
+      requirement: urn:example:requirement:household-membership:v1
+      kind: criterion
+      evidenceType: urn:example:evidence-type:household-membership:v1
+      referenceFrameworks: [urn:example:framework:standalone:v1]
+    purpose: membership-check
+    grantCeiling:
+      authorities: [organizational]
+      actorKinds: [service]
+      valueOrigins: [request]
+      audiences: [urn:example:audience:standalone-app]
+    subjects:
+      - role: household
+        selectors: [household-by-ref]
+      - role: candidate
+        selectors: [member-by-id]
+    acquisition:
+      source: household-members
+    derive:
+      derivation: membership
+      selectorInputs:
+        - role: candidate
+          alternatives:
+            - profile: member-by-id
+              fields: [member-id]
+    outputs:
+      is-member:
+        concept: urn:example:concept:household-membership:v1
+        type: boolean
+    validitySeconds: 300
+    subjectBinding: audience-scoped
+    representations: [signed-jws]
+    observationTimezone: UTC
+    fixtures: fixtures/household-membership.yaml
+  residence-region:
+    question: Which reviewed region contains the subject residence?
+    semantics:
+      requirement: urn:example:requirement:residence-region:v1
+      kind: information-requirement
+      evidenceType: urn:example:evidence-type:residence-region:v1
+      referenceFrameworks: [urn:example:framework:standalone:v1]
+    purpose: residence-check
+    grantCeiling:
+      authorities: [organizational]
+      actorKinds: [service]
+      valueOrigins: [request]
+      audiences: [urn:example:audience:standalone-app]
+    subjects:
+      - role: subject
+        selectors: [record-by-id]
+    acquisition:
+      source: person-district
+    derive:
+      derivation: residence
+    outputs:
+      region:
+        concept: urn:example:concept:residence-region:v1
+        type: controlled-category
+        values: [north, south]
+    validitySeconds: 300
+    subjectBinding: audience-scoped
+    representations: [signed-jws]
+    observationTimezone: UTC
+    fixtures: fixtures/residence-region.yaml

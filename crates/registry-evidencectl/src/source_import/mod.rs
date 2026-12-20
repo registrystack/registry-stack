@@ -3,7 +3,10 @@
 
 mod export;
 mod files;
+mod lookup_review;
 mod resolution;
+
+pub(crate) use lookup_review::{project_reviews, write_reviews};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -61,6 +64,8 @@ pub(crate) struct ImportArgs {
     /// fixtures during the comparison.
     #[arg(long)]
     pub target: Option<PathBuf>,
+    #[arg(long, requires = "target")]
+    pub previous_target: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -1274,7 +1279,11 @@ fn affected_definitions(
                 signature(&after_project, after, &id),
             ) {
                 (Ok(before), Ok(after)) => (before != after).then_some(Ok(id)),
-                (Err(error), _) | (_, Err(error)) => Some(Err(error)),
+                // A repaired pack may have no usable prior signature.
+                // Conservatively include every such definition. The new
+                // dependency closure must always be readable and pinned.
+                (Err(_), Ok(_)) => Some(Ok(id)),
+                (_, Err(error)) => Some(Err(error)),
             }
         })
         .collect()

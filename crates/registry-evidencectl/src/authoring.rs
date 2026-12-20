@@ -536,8 +536,8 @@ fn validate_production_sources(
 /// for it to one authentication type, for every assurance profile. The runtime
 /// refuses a connection whose pack, credential and reviewed policy disagree,
 /// but only at serve, so the disagreement is refused here with the fix named.
-/// An endpoint with no policy in the target is left to the production check
-/// and the runtime loaders; this compares only what both sides declare.
+/// Linked reads need both destinations before use. Other routes leave absent
+/// endpoint policies to the production check and the runtime loaders.
 fn validate_source_authentication(
     bundle: &Value,
     generated_artifacts: &BTreeMap<String, Vec<u8>>,
@@ -564,6 +564,13 @@ fn validate_source_authentication(
             .get(&pack_artifact)
             .ok_or_else(|| anyhow!("pack Source requires its checked pack artifact"))?;
         let pack = checked_adapter_pack(&pack_artifact, pack_bytes)?;
+        let linked = pack.source_routes.get(route).is_some_and(|route| {
+            route
+                .steps
+                .iter()
+                .any(|step| matches!(step, registry_adapter_core::Step::Handoff(_)))
+        });
+        let binding = bundle.pointer(&format!("/sourceConnections/{connection}"));
         for operation in production_route_operations(&pack, route)
             .with_context(|| format!("checking the authentication of source `{source_id}`"))?
         {
@@ -581,18 +588,47 @@ fn validate_source_authentication(
             else {
                 continue;
             };
-            let selected = bundle
-                .pointer(&format!("/sourceConnections/{connection}/endpoints"))
+            let policy = binding
+                .and_then(|binding| binding.get("endpoints"))
                 .and_then(Value::as_array)
                 .and_then(|policies| {
                     policies.iter().find(|policy| {
                         policy.get("endpoint").and_then(Value::as_str)
                             == Some(operation.endpoint.as_str())
                     })
-                })
+                });
+            let selected = policy
                 .and_then(|policy| policy.pointer("/authentication/type"))
                 .and_then(Value::as_str);
             let declared = endpoint.authentication.kind();
+            if linked && selected.is_none() {
+                let endpoint = &operation.endpoint;
+                let root = format!("target.yaml:/connections/{connection}");
+                let (code, path, missing) = if binding.is_none() {
+                    (
+                        "evidence.target.source-connection-missing",
+                        root,
+                        format!("connection `{connection}`"),
+                    )
+                } else if policy.is_none() {
+                    (
+                        "evidence.target.source-connection-missing",
+                        format!("{root}/endpoints/{endpoint}"),
+                        format!("endpoint `{endpoint}` in connection `{connection}`"),
+                    )
+                } else {
+                    ("evidence.target.source-authentication-missing", format!("{root}/endpoints/{endpoint}/authentication/type"),
+                     format!("authentication type `{declared}` for endpoint `{endpoint}` in connection `{connection}`"))
+                };
+                return Err(AuthoredDiagnostic {
+                    code: code.to_owned(),
+                    path,
+                    message: format!(
+                        "Source `{source_id}` needs {missing}. Ask the operator to configure it in the selected target."
+                    ),
+                }
+                .into());
+            }
             if let Some(selected) = selected.filter(|selected| *selected != declared) {
                 return Err(AuthoredDiagnostic {
                     code: "evidence.source.authentication-mismatch".to_owned(),
@@ -2282,6 +2318,77 @@ mod tests {
     }
 
     #[test]
+    fn linked_lookup_distinguishes_missing_connection_endpoint_and_authentication() {
+        let artifacts = BTreeMap::from([(
+            "adapter-packs/districts/pack.yaml".to_owned(),
+            include_bytes!("../../../products/evidence/examples/linked-lookups/adapter-packs/districts/pack.yaml").to_vec(),
+        )]);
+        let mut bundle = json!({
+            "sources": {"subject": {
+                "pack": {"artifactPrefix": "adapter-packs/districts"},
+                "route": "district",
+                "connection": "local"
+            }},
+            "sourceConnections": {}
+        });
+        let check = |bundle: &Value, code: &str, path: &str| {
+            let error = validate_source_authentication(bundle, &artifacts).unwrap_err();
+            let diagnostic = error.downcast_ref::<AuthoredDiagnostic>().unwrap();
+            assert_eq!(diagnostic.code, code);
+            assert_eq!(diagnostic.path, path);
+            assert!(diagnostic.message.contains("operator"));
+            assert!(!diagnostic.message.contains("target new"));
+        };
+        check(
+            &bundle,
+            "evidence.target.source-connection-missing",
+            "target.yaml:/connections/local",
+        );
+        bundle["sourceConnections"]["local"] = json!({
+            "endpoints": [{"endpoint":"people", "authentication":{"type":"static-authorization"}}]
+        });
+        check(
+            &bundle,
+            "evidence.target.source-connection-missing",
+            "target.yaml:/connections/local/endpoints/districts",
+        );
+        bundle["sourceConnections"]["local"]["endpoints"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"endpoint":"districts", "authentication":{}}));
+        check(
+            &bundle,
+            "evidence.target.source-authentication-missing",
+            "target.yaml:/connections/local/endpoints/districts/authentication/type",
+        );
+    }
+
+    #[test]
+    fn one_read_keeps_the_missing_connection_diagnostic_with_and_without_a_target() {
+        let mut bundle =
+            production_source_bundle("https://registry.example.invalid", json!({"type":"basic"}));
+        bundle["sourceConnections"] = json!({});
+        let artifacts = direct_http_pack(json!({"type":"basic"}));
+        validate_source_authentication(&bundle, &artifacts)
+            .expect("the existing package check owns a one-read missing connection");
+        for (target, path) in [
+            (true, "target.yaml:/publication"),
+            (false, "evidence.yaml:/publication"),
+        ] {
+            let error = refuse_undeclared_connections(&bundle, target).unwrap_err();
+            let diagnostic = error.downcast_ref::<AuthoredDiagnostic>().unwrap();
+            assert_eq!(diagnostic.code, "evidence.target.publication-invalid");
+            assert_eq!(diagnostic.path, path);
+            assert!(diagnostic
+                .message
+                .contains("evidencectl target new --local"));
+            if !target {
+                assert!(!diagnostic.message.contains("selected target"));
+            }
+        }
+    }
+
+    #[test]
     fn source_authentication_refuses_a_pack_and_target_that_disagree_for_any_profile() {
         // A BReg export defaults to `static-authorization`; a target that
         // reaches the registry with a private-key JWT must say so in the pack
@@ -2526,6 +2633,7 @@ mod tests {
             .downcast_ref::<AuthoredDiagnostic>()
             .expect("the refusal stays a field-addressed authored diagnostic");
         assert_eq!(diagnostic.code, "evidence.target.publication-invalid");
+        assert_eq!(diagnostic.path, "target.yaml:/publication");
         assert!(
             diagnostic.message.starts_with(
                 "source `record-status` uses connection `starter-source`, which target.yaml does not declare"

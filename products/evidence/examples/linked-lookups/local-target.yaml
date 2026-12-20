@@ -1,0 +1,77 @@
+apiVersion: id.registrystack.org/formats/evidence/target/v1alpha1
+kind: EvidenceTarget
+id: local
+project: linked-lookups
+package:
+  root: .generated/package
+authority: dev-authority.yaml
+service:
+  providerId: urn:example:provider:standalone-evidence
+  issuer: urn:example:issuer:standalone-evidence
+  publicOrigin: http://127.0.0.1:8080
+  trustDomain: urn:example:trust:standalone-evidence
+listener:
+  bind: 127.0.0.1:8080
+  trustProxyIdentityHeaders: false
+authentication:
+  oidc:
+    issuers:
+      primary:
+        issuer: http://127.0.0.1:8082
+        audience: urn:example:resource:standalone-evidence
+        accessTokenType: at+jwt
+        algorithms:
+          - RS256
+        jwksSource:
+          type: uri
+          uri: http://127.0.0.1:8082/oauth2/jwks
+        maximumTokenLifetimeSeconds: 300
+    principalClaim: sub
+    requesterTagsClaim: evidence_tags
+    evidenceAudienceClaim: evidence_audience
+    requiredScopes:
+      - evidence:request
+connections:
+  household-registers:
+    endpoints:
+      households:
+        origin: http://127.0.0.1:8081
+        authentication:
+          type: static-authorization
+          tokenRef: secret:file/households-token
+      rosters:
+        origin: http://127.0.0.1:8083
+        authentication:
+          type: static-authorization
+          tokenRef: secret:file/rosters-token
+  residence-registers:
+    endpoints:
+      people:
+        origin: http://127.0.0.1:8084
+        authentication:
+          type: static-authorization
+          tokenRef: secret:file/people-token
+      districts:
+        origin: http://127.0.0.1:8085
+        authentication:
+          type: static-authorization
+          tokenRef: secret:file/districts-token
+secretProviders:
+  file:
+    root: .generated/secrets
+signer:
+  type: local-jwk
+  algorithm: ES256
+  privateKeyRef: secret:file/signing-p256-private-jwk
+  publicJwkFile: .generated/secrets/signing-p256-public.jwk.json
+subjectBinding:
+  secretRef: secret:file/subject-binding-hmac-key
+  keyVersion: 1
+audit:
+  path: .generated/audit/evidence.jsonl
+  hashKeyRef: secret:file/audit-hmac-key
+  hashKeyVersion: 1
+rateLimits:
+  requestsPerPrincipalPerMinute: 60
+  burstPerPrincipal: 16
+  failedSelectorAttemptsPerPrincipalAuthorityPerMinute: 10

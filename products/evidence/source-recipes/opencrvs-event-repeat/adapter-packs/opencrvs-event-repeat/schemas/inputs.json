@@ -1,0 +1,8 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["trackingId"],
+  "properties": {
+    "trackingId": {"type": "string", "pattern": "^TrackingSynthetic[0-9]{2}$", "minLength": 1, "maxLength": 64}
+  }
+}

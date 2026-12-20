@@ -2756,7 +2756,7 @@ fn local_procedure_policy_document(
     }
 }
 
-fn local_procedure_policy(
+pub(crate) fn local_procedure_policy(
     procedure: &LocalRelyingProcedure,
     request_nonce: &str,
     now: DateTime<Utc>,
@@ -15046,7 +15046,7 @@ fn make_read_only(path: &Path) {
 }
 
 #[cfg(unix)]
-fn make_writable(path: &Path) {
+pub(crate) fn make_writable(path: &Path) {
     use std::os::unix::fs::PermissionsExt as _;
 
     fs::set_permissions(path, fs::Permissions::from_mode(0o755))
