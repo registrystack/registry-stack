@@ -1,0 +1,86 @@
+[
+  {
+    "scenario": "control",
+    "checks": ["admission", "search", "fetch", "release"],
+    "outcome": "allowed",
+    "source": ["search", "fetch"]
+  },
+  {
+    "scenario": "withdrawn",
+    "checks": ["admission"],
+    "outcome": "withdrawn",
+    "source": []
+  },
+  {
+    "scenario": "before-search",
+    "checks": ["admission", "search"],
+    "outcome": "withdrawn",
+    "source": []
+  },
+  {
+    "scenario": "before-fetch",
+    "checks": ["admission", "search", "fetch"],
+    "outcome": "withdrawn",
+    "source": ["search"]
+  },
+  {
+    "scenario": "before-resend",
+    "checks": ["admission", "search", "resend"],
+    "outcome": "withdrawn",
+    "source": ["search"]
+  },
+  {
+    "scenario": "resend-control",
+    "checks": ["admission", "search", "resend", "fetch", "release"],
+    "outcome": "allowed",
+    "source": ["search", "resend", "fetch"]
+  },
+  {
+    "scenario": "before-release",
+    "checks": ["admission", "search", "fetch", "release"],
+    "outcome": "withdrawn",
+    "source": ["search", "fetch"]
+  },
+  {
+    "scenario": "stale",
+    "checks": ["admission", "search", "fetch"],
+    "outcome": "stale",
+    "source": ["search"]
+  },
+  {
+    "scenario": "unavailable",
+    "checks": ["admission", "search", "fetch"],
+    "outcome": "unavailable",
+    "source": ["search"]
+  },
+  {
+    "scenario": "wrong-agreement",
+    "checks": ["admission", "search", "fetch"],
+    "outcome": "mismatch",
+    "source": ["search"]
+  },
+  {
+    "scenario": "bad-signature",
+    "checks": ["admission", "search", "fetch"],
+    "outcome": "invalid",
+    "source": ["search"]
+  },
+  {
+    "scenario": "wrong-participant",
+    "checks": ["admission"],
+    "outcome": "mismatch",
+    "source": []
+  },
+  {
+    "scenario": "no-local-grant",
+    "checks": ["admission"],
+    "outcome": "allowed",
+    "source": []
+  },
+  {
+    "scenario": "audit-unavailable",
+    "checks": ["admission"],
+    "outcome": "allowed",
+    "source": []
+  }
+]

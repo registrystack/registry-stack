@@ -86,6 +86,7 @@ use registry_evidence_verifier::model::{
 mod discovery_channel_tests;
 #[path = "evidence_source_tests.rs"]
 mod evidence_source_tests;
+mod external_authorization_tests;
 #[path = "refusal_recording_tests.rs"]
 mod refusal_recording_tests;
 #[path = "../tests/support/shared_extract.rs"]
@@ -147,6 +148,7 @@ enum AcceptancePackVariant {
     MalformedLookupResult,
     PathBound,
     SearchThenFetch,
+    SearchThenFetchOAuth,
     SearchThenFetchMissingProperty,
     SelectorSubset,
     SignedEvidence,
@@ -13213,6 +13215,7 @@ fn install_acceptance_source_pack(
             ("scripts/exact-registry-lookup.rhai", EXACT_REGISTRY_LOOKUP),
         ]),
         AcceptancePackVariant::SearchThenFetch
+        | AcceptancePackVariant::SearchThenFetchOAuth
         | AcceptancePackVariant::SearchThenFetchMissingProperty => scripts.extend([
             ("scripts/search-request.rhai", SEARCH_REQUEST),
             ("scripts/search-unresolved.rhai", SEARCH_UNRESOLVED),
@@ -13437,6 +13440,7 @@ fn install_acceptance_source_pack(
             {"setBody": {"rhai": {"file": "scripts/adult-lookup.rhai", "entrypoint": "adult_lookup"}}}
         ]),
         AcceptancePackVariant::SearchThenFetch
+        | AcceptancePackVariant::SearchThenFetchOAuth
         | AcceptancePackVariant::SearchThenFetchMissingProperty => {
             let record_property = if matches!(
                 variant,
@@ -13568,6 +13572,7 @@ fn install_acceptance_source_pack(
         AcceptancePackVariant::PathBound => vec!["setBody", "setHeader", "setProperty", "to"],
         AcceptancePackVariant::SelectorSubset => vec!["setBody", "setHeader", "to"],
         AcceptancePackVariant::SearchThenFetch
+        | AcceptancePackVariant::SearchThenFetchOAuth
         | AcceptancePackVariant::SearchThenFetchMissingProperty
         | AcceptancePackVariant::FetchSet
         | AcceptancePackVariant::FetchSetWide => vec![
@@ -13586,6 +13591,7 @@ fn install_acceptance_source_pack(
     let adult_acquisition_posture = if matches!(
         variant,
         AcceptancePackVariant::SearchThenFetch
+            | AcceptancePackVariant::SearchThenFetchOAuth
             | AcceptancePackVariant::SearchThenFetchMissingProperty
             | AcceptancePackVariant::FetchSet
             | AcceptancePackVariant::FetchSetWide
@@ -13731,6 +13737,9 @@ fn install_acceptance_source_pack(
             "testedVersions": []
         })
     };
+    if matches!(variant, AcceptancePackVariant::SearchThenFetchOAuth) {
+        adult_endpoint["authentication"] = json!({"type": "oauth2-client-credentials"});
+    }
     let pack = json!({
         "apiVersion": "id.registrystack.org/formats/adapter/pack/v1alpha1",
         "kind": "AdapterPack",
@@ -13856,6 +13865,10 @@ fn install_acceptance_source_pack(
     .expect("acceptance configuration parses");
     let source_a_policy = if matches!(variant, AcceptancePackVariant::Sqlite) {
         "    endpoints: []\n".to_owned()
+    } else if matches!(variant, AcceptancePackVariant::SearchThenFetchOAuth) {
+        format!(
+            "    endpoints:\n      - {{endpoint: source-a, baseUrl: {source_origin}, clientIdentity: forbidden, authentication: {{type: oauth2-client-credentials, tokenEndpoint: {source_origin}/token, scope: evidence.read, credentialPlacement: form-body}}}}\n"
+        )
     } else {
         format!(
             "    endpoints:\n      - {{endpoint: source-a, baseUrl: {source_origin}, clientIdentity: forbidden, authentication: {{type: static-authorization}}}}\n"
@@ -13881,6 +13894,7 @@ fn install_acceptance_source_pack(
     let adult_posture = if matches!(
         variant,
         AcceptancePackVariant::SearchThenFetch
+            | AcceptancePackVariant::SearchThenFetchOAuth
             | AcceptancePackVariant::SearchThenFetchMissingProperty
             | AcceptancePackVariant::FetchSet
             | AcceptancePackVariant::FetchSetWide
@@ -14790,6 +14804,10 @@ fn runtime_config(
     let source_connections = {
         let source_a_endpoints = if matches!(source_pack, AcceptancePackVariant::Sqlite) {
             "    endpoints: []\n".to_owned()
+        } else if matches!(source_pack, AcceptancePackVariant::SearchThenFetchOAuth) {
+            format!(
+                "    endpoints:\n      - endpoint: source-a\n        baseUrl: {source_origin}\n        credential: {{type: oauth2-client-credentials, tokenEndpoint: {source_origin}/token, clientIdRef: secret:file/source-c-username, clientSecretRef: secret:file/source-c-password, scope: evidence.read, credentialPlacement: form-body, maximumCacheSeconds: 60}}\n"
+            )
         } else {
             format!(
                 "    endpoints:\n      - endpoint: source-a\n        baseUrl: {source_origin}\n        credential: {{type: static-authorization, tokenRef: secret:file/source-a-token}}\n"
