@@ -618,6 +618,14 @@ impl Exchange {
         )
     }
 
+    /// Start a fresh message and property bag without touching any
+    /// host-owned exchange state, such as the trusted trace context.
+    pub(crate) fn replace_visible_state(&mut self, body: Value) {
+        self.message = Message::default();
+        self.message.body = body;
+        self.properties.clear();
+    }
+
     /// The `exchange` argument of a Rhai entrypoint:
     /// `#{body, headers, properties}` with lowercased header names and a
     /// null body as `()`.

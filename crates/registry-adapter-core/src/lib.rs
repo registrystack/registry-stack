@@ -35,6 +35,7 @@ mod consultation;
 mod diagnostics;
 mod envelope;
 mod fixture;
+mod handoff;
 mod job;
 mod mapping;
 mod model;
@@ -58,6 +59,7 @@ pub use consultation::*;
 pub use diagnostics::*;
 pub use envelope::*;
 pub use fixture::*;
+pub use handoff::check_handoff_steps;
 pub use job::*;
 pub use mapping::*;
 pub use model::*;
@@ -73,3 +75,6 @@ pub use route::*;
 pub use runtime::*;
 pub use state::*;
 pub use write::*;
+
+/// Default Evidence data-operation budget shared by review, execution and replay.
+pub const DEFAULT_MAXIMUM_DATA_OPERATIONS: u64 = 5;

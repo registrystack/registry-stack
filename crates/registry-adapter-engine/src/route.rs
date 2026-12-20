@@ -250,6 +250,8 @@ fn check_steps(
                 check_predicate_expression("validate", &validate.expression)?
             }
             Step::ValidateSchema(_) => {}
+            Step::Handoff(_) if evidence_route => {}
+            Step::Handoff(_) => return Err("handoff requires an Evidence source route".to_owned()),
             Step::Stop(_) => {}
             Step::ThrowException(throw) => {
                 if let Some(data) = &throw.data {
@@ -2054,6 +2056,7 @@ async fn run_route_within_profile<'a>(
         exception_clause_depth: 0,
         token_budget: TokenBudget::new_exchange(),
         evidence,
+        handoff: None,
         deferred_write_completion: None,
         failure_handled_for_completion: false,
         deadline: absolute_deadline,
@@ -2069,8 +2072,22 @@ async fn run_route_within_profile<'a>(
         .await
         .unwrap_or_else(|_| Err(RouteFailure::of(ErrorClass::BudgetExhausted)));
     if result.is_ok() {
+        // Absence in the second read is a failed dependency. Only the
+        // first lookup can resolve the original selector as absent.
         if let Err(class) = run.exchange.ensure_bounded_within(maximum_exchange_bytes) {
             result = Err(RouteFailure::of(class));
+        } else if run.handoff.is_some()
+            && run
+                .exchange
+                .message
+                .body
+                .get("lookup")
+                .and_then(Value::as_str)
+                != Some("matched")
+        {
+            result = Err(evidence_terminal_failure(
+                crate::evidence::EvidenceTerminalError::Protocol,
+            ));
         }
     }
     // A proven source acceptance outranks every later local completion
@@ -2162,6 +2179,7 @@ pub(crate) struct Run<'a, 'c> {
     /// runs. Its token allowance and data-operation count survive repeated
     /// route calls in the same lookup.
     evidence: Option<&'a crate::evidence::EvidenceAcquisition>,
+    pub(crate) handoff: Option<processor::handoff::Guard>,
     /// A default `completionEager: false` idempotent consumer completes only
     /// after the whole top-level route, its timeout, and its final exchange
     /// bound. The durable completion call itself is outside that timeout.
@@ -2656,6 +2674,8 @@ impl Run<'_, '_> {
             Step::Filter(filter) => processor::filter::run(self, filter).await,
             Step::Validate(validate) => processor::validate::run(self, validate),
             Step::ValidateSchema(schema) => processor::validate_schema::run(self, schema),
+            Step::Handoff(binding) if self.evidence.is_some() && self.handoff.is_none() => processor::handoff::run(self, binding),
+            Step::Handoff(_) => Err(RouteFailure::of(ErrorClass::EgressRefused)),
             Step::Stop(_) => Ok(Flow::Stop),
             Step::ThrowException(throw) => {
                 let data = match &throw.data {
@@ -3180,18 +3200,40 @@ impl Run<'_, '_> {
         } else {
             ("GET", crate::evidence::EvidenceSendMethod::Get)
         };
-        if let Some(acquisition) = self.evidence {
+        // Both physical attempts use the same rendered request. Check the
+        // original fact and remaining capacity before each credential hook.
+        let acquisition = self.evidence;
+        let handoff = self.handoff.as_ref();
+        let before_attempt = async || {
+            let Some(acquisition) = acquisition else {
+                return Ok(());
+            };
+            if let Some(guard) = handoff {
+                let refused = || RouteFailure::of(ErrorClass::EgressRefused);
+                guard.verify(
+                    parameters
+                        .and_then(|p| p.path.as_deref())
+                        .ok_or_else(refused)?,
+                    link.strip_prefix(endpoint.base.as_str())
+                        .ok_or_else(refused)?,
+                    post_body.as_deref(),
+                )?;
+                if acquisition.remaining_response_bytes().await == 0 {
+                    return Err(RouteFailure::of(ErrorClass::BudgetExhausted));
+                }
+            }
             acquisition
                 .before_data_send(crate::evidence::EvidenceSendIntent {
                     endpoint: to.uri.id.as_str().to_owned(),
                     operation: parameters
-                        .and_then(|parameters| parameters.operation.as_ref())
-                        .map(|operation| operation.as_str().to_owned()),
+                        .and_then(|p| p.operation.as_ref())
+                        .map(|op| op.as_str().to_owned()),
                     method: evidence_method,
                 })
                 .await
-                .map_err(evidence_terminal_failure)?;
-        }
+                .map_err(evidence_terminal_failure)
+        };
+        before_attempt().await?;
         // The named connection's physical permit is acquired only after the
         // durable Evidence intent and before any credential material is read.
         // Waiting remains inside the acquisition deadline, and the owned
@@ -3375,9 +3417,9 @@ impl Run<'_, '_> {
             {
                 return Err(RouteFailure::of(ErrorClass::EgressRefused));
             }
-            let projection_acquisition = self
+            let bounded_acquisition = self
                 .evidence
-                .filter(|acquisition| acquisition.projection_http.is_some());
+                .filter(|acquisition| acquisition.projection_http.is_some() || handoff.is_some());
             let reply = if let Some(prepared) = prepared_protocol.take() {
                 let crate::host_protocol::PreparedHostProtocolParts {
                     body,
@@ -3499,7 +3541,7 @@ impl Run<'_, '_> {
                     )
                 }
             } else {
-                let maximum_response_bytes = if let Some(acquisition) = projection_acquisition {
+                let maximum_response_bytes = if let Some(acquisition) = bounded_acquisition {
                     endpoint
                         .maximum_response_bytes
                         .min(acquisition.remaining_response_bytes().await)
@@ -3614,18 +3656,7 @@ impl Run<'_, '_> {
                     return Err(RouteFailure::of(ErrorClass::BudgetExhausted));
                 }
                 self.ensure_deadline()?;
-                if let Some(acquisition) = self.evidence {
-                    acquisition
-                        .before_data_send(crate::evidence::EvidenceSendIntent {
-                            endpoint: to.uri.id.as_str().to_owned(),
-                            operation: parameters
-                                .and_then(|parameters| parameters.operation.as_ref())
-                                .map(|operation| operation.as_str().to_owned()),
-                            method: evidence_method,
-                        })
-                        .await
-                        .map_err(evidence_terminal_failure)?;
-                }
+                before_attempt().await?;
                 if let (Some(protocol), Some(body)) = (&host_protocol, &protocol_route_body) {
                     prepared_protocol = Some(
                         protocol

@@ -841,36 +841,36 @@ pub fn path_parameter_faults(
     faults
 }
 
+/// Parse one Camel status or inclusive range without quoting authored text.
+pub(crate) fn status_bounds(token: &str) -> Result<std::ops::RangeInclusive<u16>, &'static str> {
+    let code = |value: &str| {
+        value
+            .trim()
+            .parse::<u16>()
+            .map_err(|_| "a list token is neither a status code nor an inclusive range")
+    };
+    let (low, high) = match token.split_once('-') {
+        Some((low, high)) => (code(low)?, code(high)?),
+        None => {
+            let single = code(token)?;
+            (single, single)
+        }
+    };
+    if !(100..=599).contains(&low) || !(100..=599).contains(&high) {
+        return Err("a list token sits outside 100 to 599");
+    }
+    if low > high {
+        return Err("a range's start sits above its end");
+    }
+    Ok(low..=high)
+}
+
 /// The fault of an authored `okStatusCodeRange`, if any: Camel's syntax,
 /// a comma-separated list of single codes and inclusive ranges, every
 /// code inside 100 to 599 and no range running backwards. The fault text
 /// never quotes the range.
 fn ok_status_code_range_fault(text: &str) -> Option<&'static str> {
-    for token in text.split(',') {
-        let (low, high) = match token.split_once('-') {
-            Some((low, high)) => (low, Some(high)),
-            None => (token, None),
-        };
-        let Ok(low) = low.trim().parse::<u16>() else {
-            return Some("a list token is neither a status code nor an inclusive range");
-        };
-        let Some(high) = high else {
-            if (100..=599).contains(&low) {
-                continue;
-            }
-            return Some("a list token sits outside 100 to 599");
-        };
-        let Ok(high) = high.trim().parse::<u16>() else {
-            return Some("a list token is neither a status code nor an inclusive range");
-        };
-        if !(100..=599).contains(&low) || !(100..=599).contains(&high) {
-            return Some("a list token sits outside 100 to 599");
-        }
-        if low > high {
-            return Some("a range's start sits above its end");
-        }
-    }
-    None
+    text.split(',').find_map(|token| status_bounds(token).err())
 }
 
 /// The status code the engine answers a failed credential with: it
@@ -883,28 +883,9 @@ const UNAUTHORIZED_STATUS_CODE: u16 = 401;
 /// equals it, or an inclusive range spans it. Malformed text answers
 /// false; the grammar check owns that refusal.
 fn ok_status_code_range_covers_unauthorized(text: &str) -> bool {
-    for token in text.split(',') {
-        let (low, high) = match token.split_once('-') {
-            Some((low, high)) => (low, Some(high)),
-            None => (token, None),
-        };
-        let Ok(low) = low.trim().parse::<u16>() else {
-            return false;
-        };
-        let Some(high) = high else {
-            if low == UNAUTHORIZED_STATUS_CODE {
-                return true;
-            }
-            continue;
-        };
-        let Ok(high) = high.trim().parse::<u16>() else {
-            return false;
-        };
-        if low <= UNAUTHORIZED_STATUS_CODE && UNAUTHORIZED_STATUS_CODE <= high {
-            return true;
-        }
-    }
-    false
+    text.split(',').any(|token| {
+        status_bounds(token).is_ok_and(|range| range.contains(&UNAUTHORIZED_STATUS_CODE))
+    })
 }
 
 /// Whether an endpoint's declared authentication sends a credential: a
@@ -1588,6 +1569,27 @@ pub fn check_pack(pack: &AdapterPack) -> Vec<Diagnostic> {
     findings.extend(template_parameter_checks(pack));
     findings.extend(code_map_checks(pack));
     findings.extend(source_route_checks(pack));
+    let mut check_transfer = |prefix: String, steps: &[Step], evidence: bool| {
+        if let Err(reason) = crate::check_handoff_steps(pack, steps, evidence) {
+            findings.push(finding(
+                CheckCode::PackHandoffInvalid, &format!("{prefix}/steps"), reason,
+                "Use one handoff between two schema-checked Evidence reads. Bind its input directly to the follow-up.",
+            ));
+        }
+    };
+    for (i, route) in pack.routes.iter().enumerate() {
+        check_transfer(format!("/routes/{i}"), &route.steps, false);
+    }
+    for (i, route) in pack.route_templates.iter().enumerate() {
+        check_transfer(format!("/routeTemplates/{i}"), &route.steps, false);
+    }
+    for (i, source) in pack.source_routes.iter().enumerate() {
+        check_transfer(
+            format!("/sourceRoutes/{i}"),
+            &source.steps,
+            source.evidence.is_some(),
+        );
+    }
     findings.extend(read_support_checks(pack));
     findings.extend(write_support_checks(pack));
     findings
@@ -4154,6 +4156,7 @@ fn aggregation_expressions(
 /// to reach every expression and script in a route body.
 pub fn step_expressions(step: &Step) -> Vec<Expression> {
     match step {
+        Step::Handoff(binding) => vec![Expression::Rhai(binding.helper.clone())],
         Step::SetBody(expression) | Step::Transform(expression) | Step::Script(expression) => {
             vec![expression.clone()]
         }

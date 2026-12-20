@@ -32,7 +32,7 @@ use crate::route::{EndpointRuntime, RouteContext, RouteFailure, RouteTable};
 use crate::scripts::{CodeMaps, ScriptSet};
 
 /// Default data-operation budget, also enforced by the offline fixture runner.
-pub const DEFAULT_MAXIMUM_DATA_OPERATIONS: u64 = 5;
+pub use registry_adapter_core::DEFAULT_MAXIMUM_DATA_OPERATIONS;
 const DEFAULT_ACQUISITION_DEADLINE_MILLISECONDS: u64 = 30_000;
 const DEFAULT_MAXIMUM_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAXIMUM_SCHEMA_BYTES: usize = 256 * 1024;
@@ -2114,6 +2114,8 @@ fn check_read_only_closure(
     pack: &AdapterPack,
     source: &SourceRouteDecl,
 ) -> Result<(), EvidenceCompileError> {
+    registry_adapter_core::check_handoff_steps(pack, &source.steps, source.evidence.is_some())
+        .map_err(|reason| EvidenceCompileError::RouteUnsupported(reason.to_owned()))?;
     let routes: BTreeMap<_, _> = pack
         .routes
         .iter()
@@ -2142,6 +2144,8 @@ fn check_read_only_steps<'a>(
                 return Err(EvidenceCompileError::DirectRouteMissing);
             };
             if visited.insert(uri.id.as_str()) {
+                registry_adapter_core::check_handoff_steps(pack, target, false)
+                    .map_err(|reason| EvidenceCompileError::RouteUnsupported(reason.to_owned()))?;
                 check_read_only_steps(pack, routes, target, visited)?;
             }
             continue;
@@ -2555,6 +2559,8 @@ impl EvidenceAcquisition {
 
 #[cfg(test)]
 mod tests {
+    mod handoff;
+
     use super::*;
     use base64::Engine as _;
     use registry_platform_config::SecretProvider;

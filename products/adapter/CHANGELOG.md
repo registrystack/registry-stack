@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Evidence packs can use `handoff` between two fixed HTTP reads. It isolates
+  the second request and checks the path, query or nested JSON value against
+  the first verified fact before sending, including on a credential refresh.
+
 - The original collection service can reopen a pending simulator checkout
   with `POST /v1/payments/{connection}/collections/{collectionId}/checkout`
   and the exact bill ID and version. The Rust client checks the destination
