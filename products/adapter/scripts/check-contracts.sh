@@ -133,6 +133,10 @@ if ! includes_lane contracts; then
   exit 0
 fi
 
+# Evidence enables SQLite as a dependency. Run the engine's own extract
+# tests explicitly, including audit refusal and concurrent initialization.
+PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-engine --features sqlite-extract --test sqlite_extract
+
 # The generated schemas are held to their generator (CFG-SCHEMA-2), and the
 # adapter formats are held to the configuration-format convention
 # (CFG-SCHEMA-1) with the platform lint that CI also runs.

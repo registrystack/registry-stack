@@ -1546,6 +1546,7 @@ async fn action_handler_faults_log_only_compiled_locations_and_static_causes() {
     logs.0.lock().unwrap().clear();
     let before = counts(&database, &registry).await;
     for identifier in ["0123456789012", "1123456789012"] {
+        let attempts = record_phase_count(&database, "attempt");
         let mut body = input(identifier);
         body["input"]["givenName"] = json!("private-input-canary");
         let failed = send(
@@ -1564,8 +1565,10 @@ async fn action_handler_faults_log_only_compiled_locations_and_static_causes() {
             "The action handler could not produce an accepted result."
         );
         assert!(!failed.1.to_string().contains("private-input-canary"));
+        assert_eq!(record_phase_count(&database, "attempt"), attempts + 1);
     }
     assert_eq!(before, counts(&database, &registry).await);
+    assert_eq!(record_phase_count(&database, "terminal"), 0);
     let captured = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
     for forbidden in [
         "private-input-canary",
