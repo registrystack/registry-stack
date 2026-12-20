@@ -78,6 +78,7 @@ struct ProviderState {
     routing: Mutex<Vec<ServiceContextRequest>>,
     human_reads: AtomicUsize,
     status_reads: AtomicUsize,
+    stop_on_status: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
     unavailable: AtomicBool,
     moved: AtomicBool,
     extra_fields: AtomicBool,
@@ -150,6 +151,9 @@ impl ReviewContextProvider for SubstituteProvider {
         identity: &ReviewContextIdentity,
     ) -> Result<ServiceStatusObservation, ReviewContextError> {
         self.0.status_reads.fetch_add(1, Ordering::SeqCst);
+        if let Some(stop) = self.0.stop_on_status.lock().unwrap().take() {
+            stop.send_replace(true);
+        }
         if self.0.unavailable.load(Ordering::SeqCst) {
             return Err(ReviewContextError::Unavailable);
         }

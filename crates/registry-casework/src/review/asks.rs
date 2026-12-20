@@ -135,6 +135,7 @@ impl PostgresStore {
     pub(super) async fn expire_due_review_asks(
         &self,
         maximum: usize,
+        stop: MaintenanceStop<'_>,
     ) -> Result<usize, ReviewRuntimeError> {
         let now = stored_time(Utc::now());
         let limit =
@@ -151,7 +152,7 @@ impl PostgresStore {
             .await?;
         drop(client);
         let mut expired = 0;
-        for row in rows {
+        for row in stop.pending(rows) {
             // Commit each request before taking another request lock. Holding
             // the producer's feed lock while waiting for its next request
             // would invert the lock order of an answering producer.
