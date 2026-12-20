@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 import yaml
 
-from common import Issuer, free_port
+from common import Issuer, free_port, write_private
 
 PROJECT = (
     Path(__file__).resolve().parents[2]
@@ -111,11 +111,6 @@ class Casework:
             raise RuntimeError("Casework result changed after restart")
 
 
-def _private_file(path, value):
-    path.touch(mode=0o600, exist_ok=False)
-    path.write_text(value)
-
-
 @contextmanager
 def casework_fixture(root: Path, binaries: Path, database_url: str, runtime_url: str):
     """Activate a fresh disposable loopback database. The caller owns the server."""
@@ -140,10 +135,10 @@ def casework_fixture(root: Path, binaries: Path, database_url: str, runtime_url:
     bind = f"127.0.0.1:{free_port()}"
     with TemporaryDirectory(dir=root) as directory:
         private = Path(directory)
-        _private_file(private / "database", runtime_url)
-        _private_file(private / "migration", database_url)
-        _private_file(private / "audit-key", secrets.token_hex(32))
-        _private_file(private / "jwks", json.dumps(issuer.jwks))
+        write_private(private / "database", runtime_url)
+        write_private(private / "migration", database_url)
+        write_private(private / "audit-key", secrets.token_hex(32))
+        write_private(private / "jwks", json.dumps(issuer.jwks))
         main = {
             "issuer": dev["issuer"],
             "audience": audience,
@@ -168,7 +163,7 @@ def casework_fixture(root: Path, binaries: Path, database_url: str, runtime_url:
             },
             "authentication": {"oidc": {"issuers": {"main": main}}},
         }
-        _private_file(config, yaml.safe_dump(runtime))
+        write_private(config, yaml.safe_dump(runtime))
         for action, *args in (
             ("package", PROJECT, "--output", package),
             ("apply", "--runtime-config", config),

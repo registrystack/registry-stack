@@ -374,7 +374,7 @@ def progress(coordinator, run_id, *, waiting):
             ), "unexpected terminal state"
             return run["output"]
         if waiting and run["step"] == "await-review":
-            return
+            return None
         time.sleep(0.15)
     raise RuntimeError("the review did not reach its expected state")
 

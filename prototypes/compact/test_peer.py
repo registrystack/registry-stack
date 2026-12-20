@@ -67,7 +67,7 @@ class TokenExchange(unittest.TestCase):
             )
             response = connection.getresponse()
             if response.status != 200:
-                self.assertFalse(b"test-only" in response.read())
+                self.assertEqual(response.read().count(b"test-only"), 0)
             return response.status
 
     def test_accepts_a_signed_read_once(self):

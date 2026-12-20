@@ -2,7 +2,6 @@
 """Local Messaging workload. Send once outside timing, then observe that receipt."""
 
 import json
-import os
 import secrets
 import subprocess
 import time
@@ -16,7 +15,7 @@ from uuid import UUID, uuid4
 
 import yaml
 
-from common import Issuer, free_port
+from common import Issuer, free_port, write_private
 
 
 STARTER = Path(__file__).resolve().parents[2] / "products/messaging/examples/starter"
@@ -114,13 +113,6 @@ class _Messaging:
             raise RuntimeError("Messaging returned a different receipt")
 
 
-def _private(path, value):
-    with os.fdopen(
-        os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
-    ) as file:
-        file.write(value)
-
-
 def _configure(root, files, database_url, runtime_url, port, sink_port):
     config = root / "runtime.yaml"
     runtime = yaml.safe_load((STARTER / "runtime.example.yaml").read_text())
@@ -144,12 +136,12 @@ def _configure(root, files, database_url, runtime_url, port, sink_port):
         scope="messaging:send",
         registry_actor_kind="service",
     )
-    _private(files / "jwks.json", json.dumps(issuer.jwks))
-    _private(files / "messaging-audit-key", secrets.token_hex(32))
-    _private(files / "sms-gateway-callback-key", secrets.token_hex(32))
-    _private(files / "migration-database-url", database_url)
-    _private(files / "runtime-database-url", runtime_url)
-    _private(config, yaml.safe_dump(runtime))
+    write_private(files / "jwks.json", json.dumps(issuer.jwks))
+    write_private(files / "messaging-audit-key", secrets.token_hex(32))
+    write_private(files / "sms-gateway-callback-key", secrets.token_hex(32))
+    write_private(files / "migration-database-url", database_url)
+    write_private(files / "runtime-database-url", runtime_url)
+    write_private(config, yaml.safe_dump(runtime))
     return config, token
 
 

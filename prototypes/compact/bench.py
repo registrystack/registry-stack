@@ -90,6 +90,17 @@ class PreparedService(dict):
         self.service = service
         self.external_functions = external_functions
 
+    def __eq__(self, other):
+        return (
+            isinstance(other, PreparedService)
+            and self.service == other.service
+            and self.external_functions == other.external_functions
+            and super().__eq__(other)
+        )
+
+    def __ne__(self, other):
+        return not self.__eq__(other)
+
 
 def launches(bins, fixtures, layout):
     def combined(names, *, select=True):

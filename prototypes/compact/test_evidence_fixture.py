@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from http.client import HTTPConnection
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -25,7 +26,7 @@ class EvidenceTests(unittest.TestCase):
         a, b = first.pop("requestNonce"), second.pop("requestNonce")
         self.assertTrue(a != b and first == second)
         for nonce in (a, b):
-            self.assertTrue(len(base64.urlsafe_b64decode(nonce + "=")) == 32)
+            self.assertEqual(len(base64.urlsafe_b64decode(nonce + "=")), 32)
 
     def test_rejects_incorrect_binding_or_excess_disclosure_without_echo(self):
         body = _request_body()
@@ -136,13 +137,13 @@ def native_round_trip(binaries):
                                 fixture.url.split("//")[1], timeout=2
                             )
                             try:
-                                client.request("GET", "/ready")
-                                if client.getresponse().status == 200:
-                                    break
+                                with closing(client):
+                                    client.request("GET", "/ready")
+                                    ready = client.getresponse().status == 200
                             except ConnectionRefusedError:
-                                pass
-                            finally:
-                                client.close()
+                                ready = False
+                            if ready:
+                                break
                             time.sleep(0.05)
                         else:
                             raise RuntimeError("Evidence failed to start")

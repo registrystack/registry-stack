@@ -94,7 +94,7 @@ class FunctionsHostTest(unittest.TestCase):
                 ) as child:
                     self.assertIsNone(child.poll())
                     self.assertTrue(child.stdin.closed)
-                    self.assertFalse(self.key in os.fsencode(str(child.args)))
+                    self.assertEqual(os.fsencode(str(child.args)).count(self.key), 0)
                     env = launches.call_args.kwargs["env"]
                     self.assertTrue(launches.call_args.kwargs["start_new_session"])
                     self.assertEqual(set(env), {"HOME", "TMPDIR", "PATH"})
