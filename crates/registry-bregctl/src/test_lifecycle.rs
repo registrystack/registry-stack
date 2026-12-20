@@ -1274,11 +1274,6 @@ bindings:
                 "reviewAuthorities",
             ),
             (
-                SchemaTestRuntimeSetupError::WasmExecution,
-                "test.wasm-execution.setup-failed",
-                "wasmExecution",
-            ),
-            (
                 SchemaTestRuntimeSetupError::EventDestinations(
                     EventDestinationActivationError::InventoryMismatch,
                 ),

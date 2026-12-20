@@ -18,10 +18,6 @@ name = "tool_schema"
 required-features = ["schema"]
 
 [[test]]
-name = "wasm_test_lifecycle"
-required-features = ["wasm"]
-
-[[test]]
 name = "provision_postgres"
 path = "tests/provision_postgres.rs"
 required-features = ["postgres-test"]
@@ -30,10 +26,6 @@ required-features = ["postgres-test"]
 workspace = true
 
 [features]
-default = ["wasm"]
-# Forwarded so a `wasm`-feature build of the compiler can also run through
-# bregctl; bregctl itself adds no WASM surface of its own.
-wasm = ["registry-breg/wasm"]
 # Builds the PostgreSQL provisioning proof, which needs a TLS server named by
 # `PROVISION_TEST_DATABASE_URL` and `PROVISION_TEST_DATABASE_CA`, and the
 # status extract journey over BReg's own test harness, which needs
@@ -106,4 +98,3 @@ registry-platform-testing = { workspace = true, features = ["test-utils", "test-
 rustls.workspace = true
 tokio-postgres.workspace = true
 tokio-postgres-rustls.workspace = true
-wat = "1.259.0"

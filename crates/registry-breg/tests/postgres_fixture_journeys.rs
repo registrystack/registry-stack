@@ -75,9 +75,6 @@ const INSTANCE_ID: &str = "fixture-instance";
 const AUDIENCE: &str = "urn:breg:fixture-journeys";
 const QUICKSTART_DATABASE_ID: &str = "generic-registry-local-db";
 const QUICKSTART_INSTANCE_ID: &str = "generic_registry_local";
-// Configured WASM runtimes are process-global, so their owning journeys must
-// not overlap within this integration-test process.
-static WASM_RUNTIME_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 const IMPORT_JOURNEY_SOURCE: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
@@ -170,7 +167,6 @@ journeys:
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fixture_import_uses_real_ingestion_and_leaves_no_open_authority() {
-    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
     let (compiled, project_source, module_source) = compiled_import_fixture();
     let schema_fingerprint = measure_compiled_schema_fingerprint(&compiled).await;
     let package = package_fixture_with_modules(
@@ -278,7 +274,6 @@ async fn run_automatic_application_journeys(
     Result<registry_breg::fixtures::SchemaTestReceipt, FixtureError>,
     i64,
 ) {
-    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
     let compiled = compile_project(
         &parse_project_yaml(AUTOMATIC_PROJECT_SOURCE).expect("automatic project parses"),
         &[],
@@ -507,7 +502,6 @@ fn person_token(idp: &MockIdp, principal: &str, scope: &str) -> String {
 /// reading the thread hands the turn back without moving the status.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fixture_message_journey_writes_reads_and_moves_the_turn() {
-    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
     let compiled = compile_project(
         &parse_project_yaml(MESSAGE_PROJECT_SOURCE).expect("message project parses"),
         &[],
@@ -577,7 +571,6 @@ async fn fixture_message_journey_writes_reads_and_moves_the_turn() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fixture_test_runs_strict_journeys_through_the_real_postgres_router() {
-    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
     let database = TestDatabase::create(8).await;
     let (migration, migration_task) = database.connect_migration().await;
     let (compiled, project_source) = compiled_fixture();
@@ -674,7 +667,6 @@ async fn fixture_test_runs_strict_journeys_through_the_real_postgres_router() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fixture_test_accepts_the_real_runtime_row_local_constraint_refusal() {
-    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
     let database = TestDatabase::create(8).await;
     let (migration, migration_task) = database.connect_migration().await;
     let (compiled, project_source) = compiled_compare_constraint_fixture();
@@ -746,7 +738,6 @@ async fn fixture_test_accepts_the_real_runtime_row_local_constraint_refusal() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_schema_test_setup_failures_identify_configuration_without_secret_values() {
-    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
     use registry_breg::event_destination::EventDestinationActivationError;
 
     let (compiled, project_source) = compiled_fixture();
@@ -822,7 +813,6 @@ async fn production_schema_test_setup_failures_identify_configuration_without_se
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn deployed_and_rehearsed_delivery_bindings_refuse_shared_or_invalid_keys() {
-    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
     use registry_breg::startup::{check_with_connection_config_for_test, StartupError};
 
     let baseline = String::from_utf8(compiled_fixture().1).unwrap();
@@ -962,7 +952,6 @@ reviewAuthorities:
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn production_schema_test_executor_uses_only_prepared_database_and_private_credentials() {
-    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
     let (compiled, project_source) = compiled_fixture();
     let schema_fingerprint = measure_compiled_schema_fingerprint(&compiled).await;
     let package = package_fixture(&project_source, &schema_fingerprint);
@@ -1182,7 +1171,6 @@ async fn production_schema_test_executor_uses_only_prepared_database_and_private
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn public_spatial_fixture_schema_test_runs_through_the_production_executor() {
-    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
     let (compiled, project_source) = compiled_spatial_fixture();
     let schema_fingerprint = measure_spatial_compiled_schema_fingerprint(&compiled).await;
     let package = spatial_package_fixture(&project_source, &schema_fingerprint);

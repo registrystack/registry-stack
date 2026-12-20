@@ -364,8 +364,8 @@ impl HookMessageError {
 
     /// The run-time failure category, per the taxonomy's mapping: a body over
     /// the ceiling is `Resource`; a malformed or non-canonical body is
-    /// `Source`. The same categories hold for both local kinds (an output
-    /// ceiling, a malformed outcome document) and the `url` kind (a response
+    /// `Source`. The same categories hold for `rhai` (an output
+    /// ceiling, a malformed outcome document) and `url` (a response
     /// body over the ceiling, a malformed response body).
     #[must_use]
     pub const fn category(&self) -> ErrorCategory {

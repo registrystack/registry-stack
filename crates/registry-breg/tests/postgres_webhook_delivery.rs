@@ -75,18 +75,11 @@ const CA_REF_CANARY: &str = "webhook-ca-bundle-canary";
 /// The local hook handlers the running package holds. A package whose hooks
 /// are all `url` yields an empty registry, and every delivery it claims takes
 /// the destination path.
-/// The local hook programs `compiled` holds, with a hook WASM runtime on the
-/// default budgets: assembling the delivery path directly bypasses the server
-/// startup path, so this embedder starts the hook runtime itself.
 fn hook_handlers(
     compiled: &CompiledRegistry,
     package_revision: &str,
 ) -> Arc<registry_platform_hooks::executor::LocalHookHandlers> {
     let handlers = registry_breg::hooks::local_hook_handlers(compiled, package_revision);
-    #[cfg(feature = "wasm")]
-    let handlers = handlers.with_wasm_runtime(
-        registry_breg::hooks::default_hook_wasm_runtime().expect("the hook wasm runtime starts"),
-    );
     Arc::new(handlers)
 }
 

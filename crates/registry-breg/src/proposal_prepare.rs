@@ -5,8 +5,8 @@
 use crate::contract::Operation;
 use crate::data::{validate_field_value, FieldValue as DataFieldValue};
 use crate::model::{
-    CompiledAction, CompiledActionExecution, CompiledPlanEffect, CompiledPlanFunctionKind,
-    CompiledPlanMutation, CompiledPlanTargetBinding, CompiledPlanValue, CompiledRegistry,
+    CompiledAction, CompiledActionExecution, CompiledPlanEffect, CompiledPlanMutation,
+    CompiledPlanTargetBinding, CompiledPlanValue, CompiledRegistry,
 };
 use crate::mutation::{link_key_refused, MutationError};
 use crate::plan::omitted_optional_input_index;
@@ -602,7 +602,7 @@ pub(crate) fn prepare_with_reserved_create_fields(
             "registry.action-plan/v1",
             None,
         ),
-        Some(function) if function.kind == CompiledPlanFunctionKind::Rhai => (
+        Some(function) => (
             FrozenPlannerKind::Rhai,
             function.abi.as_str(),
             Some(workflow(ProposalDigest::new(
@@ -612,7 +612,6 @@ pub(crate) fn prepare_with_reserved_create_fields(
                     .ok_or(MutationError::InvalidRequest)?,
             ))?),
         ),
-        _ => return Err(MutationError::InvalidRequest),
     };
     let mut proposal = workflow(PreparedProposal::new_with_binding(
         workflow(RecordRevision::new(input_revision))?,

@@ -106,7 +106,6 @@ pub fn source_hooks(
 pub fn handler_source_path(handler: &HookHandlerSource) -> Option<&str> {
     match handler {
         HookHandlerSource::Rhai { script, .. } => Some(script),
-        HookHandlerSource::Wasm { module, .. } => Some(module),
         HookHandlerSource::Url { .. } => None,
     }
 }
@@ -142,31 +141,16 @@ pub(crate) fn compile_hooks(
                     }
                     (Some(destination_id.clone()), None)
                 }
-                local => {
-                    let (source_path, abi, kind) = match local {
-                        HookHandlerSource::Rhai { script, abi } => {
-                            (script, abi, CompiledHookHandlerKind::Rhai)
-                        }
-                        HookHandlerSource::Wasm { module, abi } => {
-                            (module, abi, CompiledHookHandlerKind::Wasm)
-                        }
-                        HookHandlerSource::Url { .. } => unreachable!(),
-                    };
+                HookHandlerSource::Rhai {
+                    script: source_path,
+                    abi,
+                } => {
                     if abi.as_deref() != Some(HOOK_HANDLER_ABI_V1) {
                         errors.push(Diagnostic::error(
                             "breg.hook.handler-abi-unsupported",
                             format!("{path}.handler.abi"),
                             "use registry.hook-handler/v1",
                         ));
-                    }
-                    #[cfg(not(feature = "wasm"))]
-                    if kind == CompiledHookHandlerKind::Wasm {
-                        errors.push(Diagnostic::error(
-                            "breg.hook.handler-wasm-build-unsupported",
-                            format!("{path}.handler.type"),
-                            "this compiler build does not admit WASM hook handlers",
-                        ));
-                        continue;
                     }
                     let Some(asset) = assets.iter().find(|asset| {
                         asset.module == collected.source_module && asset.path == *source_path
@@ -179,21 +163,14 @@ pub(crate) fn compile_hooks(
                         continue;
                     };
                     let start = errors.len();
-                    match kind {
-                        CompiledHookHandlerKind::Rhai => {
-                            crate::compiler::validate_hook_script_asset(&asset.bytes, &mut errors)
-                        }
-                        CompiledHookHandlerKind::Wasm => {
-                            crate::compiler::validate_hook_module_asset(&asset.bytes, &mut errors)
-                        }
-                    }
+                    crate::compiler::validate_hook_script_asset(&asset.bytes, &mut errors);
                     for error in &mut errors[start..] {
                         error.path = error.path.replace("recordTypes[].hooks[]", &path);
                     }
                     (
                         None,
                         Some(CompiledHookHandler {
-                            kind,
+                            kind: CompiledHookHandlerKind::Rhai,
                             abi: HOOK_HANDLER_ABI_V1.into(),
                             source_module: collected.source_module.clone(),
                             source_path: source_path.clone(),

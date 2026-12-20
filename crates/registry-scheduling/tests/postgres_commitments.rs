@@ -510,7 +510,7 @@ async fn fixture_publishing_with_hook_and_status(
     let mut hook_destinations = BTreeMap::new();
     for destination_id in declarations.iter().filter_map(|hook| match &hook.handler {
         HookHandlerSource::Url { destination_id } => Some(destination_id),
-        HookHandlerSource::Rhai { .. } | HookHandlerSource::Wasm { .. } => None,
+        HookHandlerSource::Rhai { .. } => None,
     }) {
         hook_destinations.insert(
             destination_id.clone(),

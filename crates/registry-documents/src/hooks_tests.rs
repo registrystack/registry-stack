@@ -193,16 +193,6 @@ fn compile_refuses_a_rhai_handler() {
 }
 
 #[test]
-fn compile_refuses_a_wasm_handler() {
-    let mut declaration = observer(HookTrigger::DocumentVersionReady);
-    declaration.handler = HookHandlerSource::Wasm {
-        module: "hooks/observe.wasm".to_owned(),
-        abi: Some(registry_platform_hooks::HOOK_HANDLER_ABI_V1.to_owned()),
-    };
-    assert_capability_refused(declaration, HookCapability::WasmHandler);
-}
-
-#[test]
 fn compile_refuses_a_phase_other_than_after() {
     let mut declaration = observer(HookTrigger::DocumentVersionReady);
     declaration.phase = HookPhase::Before;

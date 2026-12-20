@@ -3,9 +3,9 @@
 //! envelope, the handler message, the error taxonomy, and the compile-time
 //! (load-time) rules.
 //!
-//! A hook binds a product-owned trigger to a handler. A handler is Rhai, WASM,
-//! or a remote URL, and every kind has the same shape: envelope in, message
-//! out. The product decides what the message means and applies it through its
+//! A hook binds a product-owned trigger to a Rhai script or a remote URL.
+//! Both take an envelope and return a message.
+//! The product decides what the message means and applies it through its
 //! own authorization and audit path.
 //!
 //! The crate is mechanism, not policy. It never defines a trigger, never
@@ -39,11 +39,10 @@
 //! identity check, and the hook audit entry.
 //!
 //! The local-handler executor lives in the `executor` module behind the
-//! opt-in `rhai` and `wasm` features. A product hands over the reviewed
+//! opt-in `rhai` feature. A product hands over the reviewed
 //! programs its compiled package carries and the executor runs them on the
 //! bare platform script engine under one fixed hook profile, so every
-//! product runs the same program the same way. A product that enables
-//! neither feature compiles neither engine.
+//! product runs the same program the same way.
 //!
 //! [`HookCapabilities`] is the product-declared set of handler kinds and
 //! declaration features a product supports, checked with one shared
@@ -60,7 +59,7 @@ pub mod delivery;
 pub mod delivery_schema;
 mod envelope;
 mod error;
-#[cfg(any(feature = "rhai", feature = "wasm"))]
+#[cfg(feature = "rhai")]
 pub mod executor;
 mod message;
 #[cfg(feature = "receiver")]

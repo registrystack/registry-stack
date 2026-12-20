@@ -3541,6 +3541,7 @@ pub struct RetainedLocalHookDeliveries {
     pub truncated: bool,
 }
 
+/// Include retired local program kinds so an upgrade cannot strand their work.
 pub(crate) async fn retained_local_hook_deliveries(
     transaction: &impl GenericClient,
 ) -> Result<RetainedLocalHookDeliveries> {
@@ -3554,7 +3555,7 @@ pub(crate) async fn retained_local_hook_deliveries(
           AND delivery.compiled_delivery_id = state.compiled_delivery_id
          JOIN registry_internal.registry_outbox AS outbox
            ON outbox.event_id = delivery.event_id
-         WHERE delivery.handler_kind IN ('rhai', 'wasm')
+         WHERE delivery.handler_kind <> 'url'
            AND (state.state IN ('pending', 'leased')
                 OR (state.state = 'dead-lettered' AND delivery.operator_replay))
            AND outbox.payload IS NOT NULL

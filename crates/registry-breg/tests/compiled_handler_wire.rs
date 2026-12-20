@@ -2,9 +2,6 @@
 
 //! Current named plan wire integrity and backend separation.
 
-use std::time::{Duration, Instant};
-
-use registry_breg::action_handler::{evaluate_action_detailed, ActionHandlerError};
 use registry_breg::model::{CompiledAction, CompiledActionInventory, CompiledPlanFunctionKind};
 use registry_platform_canonical_json::canonicalize_json;
 use serde_json::Value;
@@ -88,39 +85,8 @@ fn compiled_plan_refuses_unknown_members() {
 }
 
 #[test]
-fn only_the_handler_kind_expresses_the_wasm_backend() {
-    // The compiled handler representation can express the wasm backend, so a
-    // future compiler can tag WASM packages without another wire change.
-    let rendered = serde_json::to_vec(&CompiledPlanFunctionKind::Wasm).unwrap();
-    assert_eq!(rendered, b"\"wasm\"");
-    let parsed: CompiledPlanFunctionKind = serde_json::from_slice(b"\"wasm\"").unwrap();
-    assert_eq!(parsed, CompiledPlanFunctionKind::Wasm);
-
-    assert!(serde_json::from_slice::<CompiledPlanFunctionKind>(b"\"url\"").is_err());
-}
-
-#[test]
-fn a_wasm_tag_cannot_execute_rhai_source_bytes() {
-    // In a build with the executor feature, evaluation of a wasm-tagged
-    // handler reaches the process runtime, so install it and pin the deeper
-    // refusal (the frozen Rhai handler carries no module content hash). In a
-    // build without the feature, admission refuses the backend itself.
-    #[cfg(feature = "wasm")]
-    registry_breg::wasm_runtime::install_default().expect("the wasm runtime installs");
-    let mut action = register_person(&current_actions_inventory());
-    let handler = action
-        .handler
-        .as_mut()
-        .expect("the action declares a handler");
-    handler.kind = CompiledPlanFunctionKind::Wasm;
-    let mut inputs = serde_json::Map::new();
-    inputs.insert(
-        "identifier".to_owned(),
-        Value::String("0123456789012".to_owned()),
-    );
-    inputs.insert("given-name".to_owned(), Value::String("Mina".to_owned()));
-    let refused =
-        evaluate_action_detailed(&action, &inputs, Instant::now() + Duration::from_secs(30))
-            .expect_err("a wasm-tagged compiled handler must not execute as Rhai");
-    assert_eq!(refused.kind, ActionHandlerError::Source);
+fn retired_module_kind_cannot_relabel_a_compiled_rhai_plan() {
+    let mut inventory = serde_json::to_value(current_actions_inventory()).unwrap();
+    inventory["actions"][0]["handler"]["kind"] = Value::String("wasm".into());
+    assert!(serde_json::from_value::<CompiledActionInventory>(inventory).is_err());
 }

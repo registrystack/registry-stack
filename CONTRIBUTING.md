@@ -138,10 +138,9 @@ the heavy integration tier and the Casework review examples:
   nightly sweep and in manual runs, each behind its usual changed-path
   selector. The release protected-ci checks read the main push run. The tier
   covers the Base Registry Engine PostgreSQL and immediate-actions lanes (the
-  contracts lane stays on the pull request), the Base Registry Engine WASM
-  executor, Casework and Scheduling PostgreSQL, the Evidence, Base Registry
-  Engine and Casework tutorials, and the Base Registry Engine and Evidence
-  composition.
+  contracts lane stays on the pull request), Casework and Scheduling
+  PostgreSQL, the Evidence, Base Registry Engine and Casework tutorials,
+  and the Base Registry Engine and Evidence composition.
   A pull request labeled `ci:full` runs the tier too; adding the label
   restarts the run. `CI result` passes a heavy job that review skipped, and
   fails one the classifier selected that did not succeed. Before you push a

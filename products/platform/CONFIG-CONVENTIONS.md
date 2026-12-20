@@ -723,7 +723,7 @@ asserts that it never appears in any product's output.
 
 **CFG-EMBED-1 (MUST). Code lives in its own file,** referenced by a relative
 path and pinned by digest where the format pins content: Rhai scripts, SQL,
-WASM modules, message templates, and Typst sources. Regular-expression
+message templates, and Typst sources. Regular-expression
 patterns, JSON Schema fragments, and RFC 9535 JSONPath selectors may be
 written inline: a selector is a query, not code.
 *Why:* a selector queries the document the way a pattern matches it, which is

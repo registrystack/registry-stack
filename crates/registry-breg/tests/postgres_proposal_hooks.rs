@@ -44,18 +44,11 @@ fn claims() -> VerifiedRequestClaims {
     )
     .unwrap()
 }
-/// The local hook programs `compiled` holds, with a hook WASM runtime on the
-/// default budgets: assembling the delivery path directly bypasses the server
-/// startup path, so this embedder starts the hook runtime itself.
 fn hook_handlers(
     compiled: &registry_breg::CompiledRegistry,
     package_revision: &str,
 ) -> Arc<registry_platform_hooks::executor::LocalHookHandlers> {
     let handlers = registry_breg::hooks::local_hook_handlers(compiled, package_revision);
-    #[cfg(feature = "wasm")]
-    let handlers = handlers.with_wasm_runtime(
-        registry_breg::hooks::default_hook_wasm_runtime().expect("the hook wasm runtime starts"),
-    );
     Arc::new(handlers)
 }
 

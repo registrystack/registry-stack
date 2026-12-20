@@ -2498,111 +2498,16 @@ fn hook_destinations_outside_the_destinations_block_are_refused_naming_the_new_p
 }
 
 #[test]
-fn wasm_execution_budgets_default_below_the_structural_module_ceiling() {
+fn retired_module_budget_requires_an_explicit_configuration_update() {
     let fixture = RuntimeFixture::new();
     let base = valid_runtime(&fixture.secret_root, &fixture.package_root);
-    let config = parse_runtime_config(&base, PRODUCTION_POSTURE)
-        .expect("the WASM execution section is optional in every build");
-    // The default module ceiling is the authored admission default, so a
-    // module an ordinary build admitted always fits execution defaults; the
-    // structural ceiling stays strictly above it and is operator-reachable,
-    // never bypassed.
-    assert_eq!(config.wasm_execution().max_module_bytes(), 2 * 1024 * 1024);
-    assert_eq!(
-        registry_breg::wasm_handler::MAXIMUM_WASM_MODULE_BYTES,
-        5 * 1024 * 1024
-    );
-    assert_eq!(
-        config.wasm_execution().max_guest_memory_bytes(),
-        32 * 1024 * 1024
-    );
-
-    let configured = format!(
-        "{base}wasmExecution:\n  maximumModuleBytes: {}\n  maximumGuestMemoryBytes: 536870912\n",
-        registry_breg::wasm_handler::MAXIMUM_WASM_MODULE_BYTES
-    );
-    let config = parse_runtime_config(&configured, PRODUCTION_POSTURE)
-        .expect("the structural ceiling itself configures");
-    assert_eq!(
-        config.wasm_execution().max_module_bytes(),
-        registry_breg::wasm_handler::MAXIMUM_WASM_MODULE_BYTES as u64
-    );
-    assert_eq!(
-        config.wasm_execution().max_guest_memory_bytes(),
-        536_870_912
-    );
-}
-
-#[test]
-fn wasm_execution_budgets_refuse_out_of_range_values() {
-    let fixture = RuntimeFixture::new();
-    let base = valid_runtime(&fixture.secret_root, &fixture.package_root);
-    let module = "/wasmExecution/maximumModuleBytes";
-    let memory = "/wasmExecution/maximumGuestMemoryBytes";
-    for (module_bytes, memory_bytes, pointer) in [
-        (0_u64, 32 * 1024 * 1024_u64, module),
-        (1023, 32 * 1024 * 1024, module),
-        (5 * 1024 * 1024 + 1, 32 * 1024 * 1024, module),
-        (2 * 1024 * 1024, 0, memory),
-        (2 * 1024 * 1024, 1024 * 1024 - 1, memory),
-        (2 * 1024 * 1024, 1024 * 1024 * 1024 + 1, memory),
-    ] {
-        let configured = format!(
-            "{base}wasmExecution:\n  maximumModuleBytes: {module_bytes}\n  maximumGuestMemoryBytes: {memory_bytes}\n"
-        );
-        let error = parse_runtime_config(&configured, PRODUCTION_POSTURE)
-            .expect_err("out-of-range WASM execution budget is refused");
-        assert_eq!(reader_refusal(&error), ("config.out-of-range", pointer));
-    }
-}
-
-#[test]
-fn wasm_execution_backend_defaults_to_pulley_and_accepts_native() {
-    use registry_breg::wasm_handler::WasmExecutionBackend;
-    let fixture = RuntimeFixture::new();
-    let base = valid_runtime(&fixture.secret_root, &fixture.package_root);
-    let config = parse_runtime_config(&base, PRODUCTION_POSTURE)
-        .expect("the WASM execution section is optional in every build");
-    assert_eq!(
-        config.wasm_execution().backend(),
-        WasmExecutionBackend::Pulley
-    );
     let configured = format!("{base}wasmExecution:\n  backend: native\n");
-    let config = parse_runtime_config(&configured, PRODUCTION_POSTURE)
-        .expect("native is an operator choice");
+    let Err(error) = parse_runtime_config(&configured, PRODUCTION_POSTURE) else {
+        panic!("retired runtime settings must not be silently accepted");
+    };
     assert_eq!(
-        config.wasm_execution().backend(),
-        WasmExecutionBackend::Native
-    );
-}
-
-#[test]
-fn wasm_execution_backend_refuses_unknown_values() {
-    let fixture = RuntimeFixture::new();
-    let base = valid_runtime(&fixture.secret_root, &fixture.package_root);
-    for backend in ["warp", "Pulley", "\"\""] {
-        let configured = format!("{base}wasmExecution:\n  backend: {backend}\n");
-        let error = parse_runtime_config(&configured, PRODUCTION_POSTURE)
-            .expect_err("an unknown WASM execution backend is refused");
-        let diagnostics = error.diagnostics(None);
-        assert_eq!(diagnostics.len(), 1);
-        assert_eq!(diagnostics[0].code, "breg.runtime.invalid-wasm-execution");
-        assert_eq!(diagnostics[0].path, "/wasmExecution");
-    }
-}
-
-#[test]
-fn wasm_execution_section_refuses_unknown_members() {
-    let fixture = RuntimeFixture::new();
-    let base = valid_runtime(&fixture.secret_root, &fixture.package_root);
-    let configured =
-        format!("{base}wasmExecution:\n  maximumModuleBytes: 2097152\n  engine: native\n");
-    assert_eq!(
-        refusal(
-            parse_runtime_config(&configured, PRODUCTION_POSTURE)
-                .expect_err("unknown WASM execution member is refused")
-        ),
-        READER
+        reader_refusal(&error),
+        ("config.removed-key", "/wasmExecution")
     );
 }
 
@@ -3338,8 +3243,7 @@ fn bounds_timeouts_and_retention_are_read_under_the_shared_spellings() {
         )
         .replace("cursor:\n", "  retentionDays: 7\ncursor:\n");
     let current = format!(
-        "{base}wasmExecution:\n  maximumModuleBytes: 2097152\n  maximumGuestMemoryBytes: 33554432\n\
-         fieldEncryption:\n  provider:\n    type: transit\n    unixSocketPath: /run/transit/proxy.sock\n    mount: transit\n    keyName: breg-field-dek\n    attemptTimeoutMilliseconds: 5002\n\
+        "{base}fieldEncryption:\n  provider:\n    type: transit\n    unixSocketPath: /run/transit/proxy.sock\n    mount: transit\n    keyName: breg-field-dek\n    attemptTimeoutMilliseconds: 5002\n\
          attachmentStorage:\n  type: s3\n  url: https://storage.example\n  bucket: test-bucket\n  region: us-east-1\n  accessKeyIdRef: secret:file/access\n  secretAccessKeyRef: secret:file/key\n  attemptTimeoutMilliseconds: 5003\n\
          attachmentVerification:\n  type: http\n  url: https://scanner.example/verify\n  policyId: scanner-rules-v1\n  authorizationRef: secret:file/verifier-token\n  attemptTimeoutMilliseconds: 5004\n"
     );
@@ -3382,18 +3286,6 @@ fn bounds_timeouts_and_retention_are_read_under_the_shared_spellings() {
             "maxAgeSeconds: 300",
             "/cursor/maxAgeSeconds",
             "cursor.maximumAgeSeconds",
-        ),
-        (
-            "maximumModuleBytes: 2097152",
-            "maxModuleBytes: 2097152",
-            "/wasmExecution/maxModuleBytes",
-            "wasmExecution.maximumModuleBytes",
-        ),
-        (
-            "maximumGuestMemoryBytes: 33554432",
-            "maxGuestMemoryBytes: 33554432",
-            "/wasmExecution/maxGuestMemoryBytes",
-            "wasmExecution.maximumGuestMemoryBytes",
         ),
         (
             "attemptTimeoutMilliseconds: 5002",

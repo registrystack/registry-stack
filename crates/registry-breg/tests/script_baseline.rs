@@ -204,6 +204,14 @@ fn handler_runtime_errors_use_static_public_classification() {
         ),
         ("fn handle(ctx) { 42 }", ActionHandlerError::Result),
         (
+            r#"fn handle(ctx) { #{effects:[#{id:"record",set:#{label:ctx.inputs.label,count:1.5}}]} }"#,
+            ActionHandlerError::Result,
+        ),
+        (
+            r#"fn handle(ctx) { #{effects:[#{id:"record",set:#{label:'x'}}]} }"#,
+            ActionHandlerError::Result,
+        ),
+        (
             r#"fn handle(ctx) { #{effects:[#{id:"record",set:#{label:()}}]} }"#,
             ActionHandlerError::Result,
         ),

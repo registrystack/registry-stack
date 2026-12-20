@@ -13,7 +13,7 @@
 //!
 //! A delivery row names the kind of handler that answers it. For the `url`
 //! kind the worker signs and sends, and the bounded response body is the
-//! answer. For the local kinds the worker resolves the product's runnable
+//! answer. For `rhai` the worker resolves the product's runnable
 //! handler for the row's binding and reads the answer back from it; the
 //! reviewed program is the product's, and the engine that runs it is this
 //! crate's `executor` module when the product enables it. The

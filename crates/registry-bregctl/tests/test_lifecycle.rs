@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Public pre-package lifecycle regression for WASM action fixtures. The test
-//! launches `bregctl test` as a child process so no in-process test can have
-//! populated the process-wide executor before the command starts.
+//! Run the public schema-test and packaging commands in fresh processes
+//! against isolated TLS PostgreSQL databases.
 
-#![cfg(all(feature = "wasm", unix))]
+#![cfg(unix)]
 
 use std::env;
 use std::fs;
@@ -32,14 +31,14 @@ use tokio::task::JoinHandle;
 use tokio_postgres::{config::SslMode, Client, Config};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
-const INSTANCE_ID: &str = "wasm-schema-test-instance";
-const DATABASE_ID: &str = "wasm-schema-test-database";
-const AUDIENCE: &str = "urn:breg:wasm-schema-test";
-const JOURNEY_ID: &str = "wasm-fixed-output";
+const INSTANCE_ID: &str = "schema-test-instance";
+const DATABASE_ID: &str = "schema-test-database";
+const AUDIENCE: &str = "urn:breg:schema-test";
+const JOURNEY_ID: &str = "fixed-output";
 
 #[test]
 #[ignore = "requires BREG_TEST_DATABASE_URL and a PostgreSQL administrator"]
-fn public_bregctl_test_executes_fixed_output_wasm_and_emits_receipt() {
+fn public_bregctl_test_executes_a_scripted_action_and_emits_a_receipt() {
     let (output, receipt) = run_schema_test(FixtureAudit::File);
 
     assert_command_succeeded(&output);
@@ -604,10 +603,10 @@ impl ProjectFixture {
         fs::write(root_path.join("registry.yaml"), project_source())
             .expect("project source writes");
         fs::write(
-            handlers.join("fixed-output.wasm"),
-            outcome_guest(r#"{"effects":[{"id":"record","set":{"code":"WASM-FIXED"}}]}"#),
+            handlers.join("fixed-output.rhai"),
+            r#"fn plan(ctx) { #{effects: [#{id: "record", set: #{code: "FIXED"}}]} }"#,
         )
-        .expect("WASM handler writes");
+        .expect("Rhai action plan writes");
         fs::write(tests.join("journeys.yaml"), journey_source()).expect("journey source writes");
 
         write_secret(
@@ -632,9 +631,9 @@ impl ProjectFixture {
             idp.mint_token(json!({
                 "aud": AUDIENCE,
                 "registry_actor_kind": "service",
-                "registry_principal": "wasm-fixture-operator",
+                "registry_principal": "schema-test-fixture-operator",
                 "registry_purpose": "fixture-assurance",
-                "scope": "registry:wasm-fixture:invoke",
+                "scope": "registry:schema-test-fixture:invoke",
             }))
             .as_bytes(),
         );
@@ -689,31 +688,31 @@ fn project_source() -> &'static str {
     r#"apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
-  id: wasm-schema-test
-  canonicalBaseIri: https://wasm-schema-test.example.test
+  id: schema-test
+  canonicalBaseIri: https://schema-test.example.test
   version: 0.1.0
   defaultLanguage: en
 package:
-  sourceRevision: wasm-schema-test-source
+  sourceRevision: schema-test-source
 datasets:
-  wasm-schema-test: {}
+  schema-test: {}
 manifestProjection:
   accessProfile: operator
   classificationCeiling: public
   catalog:
-    baseUrl: https://wasm-schema-test.invalid
-    title: WASM Schema Test
-    publisher: {id: wasm-schema-test-authority, name: Synthetic Publisher}
-  authorities: [{id: wasm-schema-test-authority, name: Synthetic Publisher}]
-  publicServices: [{id: wasm-schema-test-service, title: WASM Schema Test, competentAuthority: wasm-schema-test-authority}]
+    baseUrl: https://schema-test.invalid
+    title: Schema Test
+    publisher: {id: schema-test-authority, name: Synthetic Publisher}
+  authorities: [{id: schema-test-authority, name: Synthetic Publisher}]
+  publicServices: [{id: schema-test-service, title: Schema Test, competentAuthority: schema-test-authority}]
   datasets:
-    - {id: wasm-schema-test, title: WASM Schema Test, owner: Synthetic Publisher, status: active}
+    - {id: schema-test, title: Schema Test, owner: Synthetic Publisher, status: active}
   dataServices:
-    - {id: wasm-schema-test-data, title: WASM Schema Test, endpointUrl: https://wasm-schema-test.invalid, servesDatasets: [wasm-schema-test]}
+    - {id: schema-test-data, title: Schema Test, endpointUrl: https://schema-test.invalid, servesDatasets: [schema-test]}
   distributions: []
 recordTypes:
   record:
-    primaryDataset: wasm-schema-test
+    primaryDataset: schema-test
     route: records
     mutationMode: create-only
     classification: public
@@ -721,9 +720,9 @@ recordTypes:
       - {id: code, type: string, required: true, maximumLength: 32, classification: public}
 actionPlans:
   fixed-output-plan:
-    runtime: wasm
-    source: handlers/fixed-output.wasm
-    entrypoint: handle
+    runtime: rhai
+    source: handlers/fixed-output.rhai
+    entrypoint: plan
     abi: registry.action-plan/v1
 actions:
   create-fixed-record:
@@ -755,7 +754,7 @@ accessProfiles:
   operator:
     default: true
     principalClaim: registry_principal
-    requiredScopes: [registry:wasm-fixture:invoke]
+    requiredScopes: [registry:schema-test-fixture:invoke]
     requiredPurposes: [fixture-assurance]
     permissions:
       records:
@@ -779,20 +778,20 @@ journeys:
       - id: start
         action: file-record
         accessProfile: operator
-        claims: {principal: wasm-fixture-operator, scopes: ['registry:wasm-fixture:invoke'], purpose: fixture-assurance}
+        claims: {principal: schema-test-fixture-operator, scopes: ['registry:schema-test-fixture:invoke'], purpose: fixture-assurance}
         request: {type: proposal, transition: start, input: {code: WAIT-APPLY}}
         expect: {outcome: success, status: 201, fields: {state: draft}}
         capture: draft
       - id: submit
         action: file-record
         accessProfile: operator
-        claims: {principal: wasm-fixture-operator, scopes: ['registry:wasm-fixture:invoke'], purpose: fixture-assurance}
+        claims: {principal: schema-test-fixture-operator, scopes: ['registry:schema-test-fixture:invoke'], purpose: fixture-assurance}
         request: {type: proposal, transition: submit, proposalCapture: draft, idempotencyKey: submit-record}
         expect: {outcome: success, status: 200, fields: {state: submitted}}
       - id: await-application
         action: file-record
         accessProfile: operator
-        claims: {principal: wasm-fixture-operator, scopes: ['registry:wasm-fixture:invoke'], purpose: fixture-assurance}
+        claims: {principal: schema-test-fixture-operator, scopes: ['registry:schema-test-fixture:invoke'], purpose: fixture-assurance}
         request: {type: proposal, transition: get, proposalCapture: draft, waitSeconds: 1}
         expect: {outcome: success, status: 200, fields: {state: applied}}
 "#;
@@ -801,18 +800,18 @@ fn journey_source() -> &'static str {
     r#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
 journeys:
-  - id: wasm-fixed-output
+  - id: fixed-output
     steps:
       - id: invoke-fixed-output
         action: create-fixed-record
         accessProfile: operator
         claims:
-          principal: wasm-fixture-operator
-          scopes: [registry:wasm-fixture:invoke]
+          principal: schema-test-fixture-operator
+          scopes: [registry:schema-test-fixture:invoke]
           purpose: fixture-assurance
         request:
           type: invoke
-          idempotencyKey: wasm-fixed-output
+          idempotencyKey: fixed-output
           input: {request: ignored-by-fixed-output}
         expect: {outcome: success, status: 200}
         captureResults: {record: fixed-record}
@@ -883,10 +882,6 @@ authentication:
     purpose: registry_purpose
 audit: {{hashKeyRef: secret:file/audit-key, {audit_target}}}
 cursor: {{secretRef: secret:file/cursor-key, maximumAgeSeconds: 300}}
-wasmExecution:
-  backend: pulley
-  maximumModuleBytes: 2097152
-  maximumGuestMemoryBytes: 33554432
 operationalTimeouts:
   httpRequestMilliseconds: 5000
   shutdownGraceMilliseconds: 3000
@@ -900,25 +895,6 @@ operationalTimeouts:
         package.display(),
         idp.issuer(),
     )
-}
-
-fn outcome_guest(document: &str) -> Vec<u8> {
-    let document = document.as_bytes();
-    let escaped = document
-        .iter()
-        .map(|byte| format!("\\{byte:02x}"))
-        .collect::<String>();
-    wat::parse_str(format!(
-        r#"(module
-  (memory (export "memory") 1)
-  (data (i32.const 1024) "{escaped}")
-  (func (export "alloc") (param i32) (result i32) (i32.const 4096))
-  (func (export "handle") (param i32 i32) (result i32) (i32.const 0))
-  (func (export "result_ptr") (result i32) (i32.const 1024))
-  (func (export "result_len") (result i32) (i32.const {length})))"#,
-        length = document.len(),
-    ))
-    .expect("fixed-output guest compiles")
 }
 
 struct TestDatabase {
@@ -936,11 +912,11 @@ impl TestDatabase {
         let root_url = env::var("BREG_TEST_DATABASE_URL")
             .expect("BREG_TEST_DATABASE_URL is required for this ignored test");
         let suffix = unique_suffix();
-        let database = SqlIdentifier::parse(&format!("breg_wasm_{suffix}"))
+        let database = SqlIdentifier::parse(&format!("breg_schema_{suffix}"))
             .expect("generated database identifier validates");
-        let migration_role = SqlIdentifier::parse(&format!("breg_wasm_migration_{suffix}"))
+        let migration_role = SqlIdentifier::parse(&format!("breg_schema_migration_{suffix}"))
             .expect("generated migration role validates");
-        let runtime_role = SqlIdentifier::parse(&format!("breg_wasm_runtime_{suffix}"))
+        let runtime_role = SqlIdentifier::parse(&format!("breg_schema_runtime_{suffix}"))
             .expect("generated runtime role validates");
         let password = format!("rs{suffix}password");
 
@@ -1001,14 +977,14 @@ impl TestDatabase {
             self.database.as_str(),
         ))
         .await
-        .expect("isolated WASM schema-test database drops");
+        .expect("isolated schema-test database drops");
         root.batch_execute(&format!(
             "DROP ROLE \"{}\"; DROP ROLE \"{}\";",
             self.runtime_role.as_str(),
             self.migration_role.as_str(),
         ))
         .await
-        .expect("isolated WASM schema-test roles drop");
+        .expect("isolated schema-test roles drop");
         self.cleaned = true;
     }
 }

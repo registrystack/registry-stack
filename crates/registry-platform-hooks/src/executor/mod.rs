@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The local hook program executor (`rhai` and `wasm` features).
+//! The local hook program executor (`rhai` feature).
 //!
-//! A local hook program is a reviewed Rhai script or WASM module a product's
+//! A local hook program is a reviewed Rhai script a product's
 //! compiled package carries. The product hands each one over as a
 //! [`LocalHookProgram`], which admits it only when its recorded identity
 //! digest covers its own bytes and it speaks the one handler ABI version one
@@ -13,15 +13,8 @@
 //! must all match before anything runs, so a row captured under an older
 //! package is left for the deployment holding that package rather than
 //! served by whatever program now carries the same id.
-//!
-//! A product that enables neither engine compiles neither, and a program of a
-//! kind this build does not execute is refused as a source error rather than
-//! read as the other engine's input.
 
-#[cfg(feature = "rhai")]
 mod rhai;
-#[cfg(feature = "wasm")]
-mod wasm;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -29,17 +22,11 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-#[cfg(feature = "rhai")]
 pub use self::rhai::{
     compile_rhai_hook, RHAI_HOOK_ENTRYPOINT, RHAI_HOOK_MAX_ARRAY_ITEMS, RHAI_HOOK_MAX_CALL_DEPTH,
     RHAI_HOOK_MAX_EXPRESSION_DEPTH, RHAI_HOOK_MAX_MAP_ENTRIES, RHAI_HOOK_MAX_OPERATIONS,
     RHAI_HOOK_MAX_SOURCE_BYTES, RHAI_HOOK_MAX_STRING_BYTES, RHAI_HOOK_MAX_VALUE_DEPTH,
     RHAI_HOOK_PROFILE,
-};
-#[cfg(feature = "wasm")]
-pub use self::wasm::{
-    Backend, WasmHookBudgets, WasmHookRuntime, WasmHookRuntimeError, WASM_HOOK_FUEL_PER_CALL,
-    WASM_HOOK_RETAINED_MODULES,
 };
 use crate::{ErrorCategory, HookHandlerKind, HOOK_HANDLER_ABI_V1};
 
@@ -87,9 +74,8 @@ impl LocalHookProgram {
     /// This is the one place the digest is recomputed. The delivery capture
     /// writes the recorded digest into the row and the worker compares the
     /// row against the program admitted here, so a substituted program
-    /// cannot inherit another program's retained rows. Recomputing at
-    /// admission rather than per delivery keeps a large module off the
-    /// per-attempt path.
+    /// cannot inherit another program's retained rows. Checking the digest at
+    /// admission keeps hashing off the per-attempt path.
     ///
     /// # Errors
     ///
@@ -103,7 +89,7 @@ impl LocalHookProgram {
         attempt_timeout: Duration,
         maximum_attempts: u8,
     ) -> Result<Self, LocalHookProgramRefused> {
-        if kind == HookHandlerKind::Url {
+        if kind != HookHandlerKind::Rhai {
             return Err(LocalHookProgramRefused::NotLocal);
         }
         if abi != HOOK_HANDLER_ABI_V1 {
@@ -162,13 +148,11 @@ pub fn program_digest(bytes: &[u8]) -> String {
 }
 
 /// Every local hook program the running package holds, keyed by compiled
-/// delivery id, plus the engines that run them.
+/// delivery id.
 #[derive(Debug)]
 pub struct LocalHookHandlers {
     package_revision: String,
     programs: BTreeMap<String, Arc<LocalHookProgram>>,
-    #[cfg(feature = "wasm")]
-    wasm: Option<Arc<WasmHookRuntime>>,
 }
 
 impl LocalHookHandlers {
@@ -178,8 +162,6 @@ impl LocalHookHandlers {
         Self {
             package_revision: package_revision.to_owned(),
             programs: BTreeMap::new(),
-            #[cfg(feature = "wasm")]
-            wasm: None,
         }
     }
 
@@ -187,16 +169,6 @@ impl LocalHookHandlers {
     pub fn insert(&mut self, compiled_delivery_id: &str, program: LocalHookProgram) {
         self.programs
             .insert(compiled_delivery_id.to_owned(), Arc::new(program));
-    }
-
-    /// Run WASM programs on `runtime`. Without one, a WASM program's run is
-    /// an execution refusal: evaluation before the product installs its
-    /// runtime is a wiring fault, never served on default budgets.
-    #[cfg(feature = "wasm")]
-    #[must_use]
-    pub fn with_wasm_runtime(mut self, runtime: Arc<WasmHookRuntime>) -> Self {
-        self.wasm = Some(runtime);
-        self
     }
 
     /// Whether no program is registered.
@@ -225,8 +197,6 @@ impl LocalHookHandlers {
         }
         Some(LocalHookHandler {
             program: Arc::clone(program),
-            #[cfg(feature = "wasm")]
-            wasm: self.wasm.clone(),
         })
     }
 
@@ -250,8 +220,6 @@ impl LocalHookHandlers {
 #[derive(Clone, Debug)]
 pub struct LocalHookHandler {
     program: Arc<LocalHookProgram>,
-    #[cfg(feature = "wasm")]
-    wasm: Option<Arc<WasmHookRuntime>>,
 }
 
 impl LocalHookHandler {
@@ -268,7 +236,7 @@ impl LocalHookHandler {
     /// # Errors
     ///
     /// The shared failure category: the deadline, an exhausted budget, a
-    /// failing program, or a program this build cannot run.
+    /// failing program, or invalid source or input.
     pub fn run_blocking(
         &self,
         envelope: &[u8],
@@ -277,25 +245,7 @@ impl LocalHookHandler {
         let Some(deadline) = Instant::now().checked_add(remaining) else {
             return Err(ErrorCategory::Deadline);
         };
-        match self.program.kind {
-            #[cfg(feature = "rhai")]
-            HookHandlerKind::Rhai => {
-                self::rhai::run_rhai_hook(&self.program.bytes, envelope, deadline)
-            }
-            #[cfg(feature = "wasm")]
-            HookHandlerKind::Wasm => self.wasm.as_ref().ok_or(ErrorCategory::Execution)?.run(
-                &self.program.digest,
-                &self.program.bytes,
-                envelope,
-                deadline,
-            ),
-            // A kind this build does not execute is refused rather than read
-            // as the other engine's input.
-            _ => {
-                let _ = (envelope, deadline);
-                Err(ErrorCategory::Source)
-            }
-        }
+        self::rhai::run_rhai_hook(&self.program.bytes, envelope, deadline)
     }
 }
 
@@ -321,7 +271,7 @@ impl crate::delivery::HookHandler for LocalHookHandler {
     ) -> Result<Vec<u8>, crate::delivery::HandlerRunFailure> {
         let handler = self.clone();
         let envelope = envelope.to_vec();
-        // Both engines run to completion on the calling thread, so the call
+        // Rhai runs to completion on the calling thread, so the call
         // goes to the blocking pool rather than holding a reactor thread for
         // the length of a run.
         tokio::task::spawn_blocking(move || handler.run_blocking(&envelope, remaining))

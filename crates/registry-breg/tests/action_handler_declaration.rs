@@ -119,6 +119,18 @@ fn retired_inline_handler_and_remote_runtime_are_refused() {
 }
 
 #[test]
+fn retired_module_runtime_is_refused_at_the_named_plan() {
+    let mut value = project();
+    value["actionPlans"]["person-plan"]["runtime"] = json!("wasm");
+    value["actionPlans"]["person-plan"]["source"] = json!("plans/person.wasm");
+    let failure = parse_project_json(&serde_json::to_vec(&value).unwrap()).unwrap_err();
+    assert!(failure
+        .diagnostics()
+        .iter()
+        .any(|d| d.path.ends_with(".runtime")));
+}
+
+#[test]
 fn source_path_and_abi_fail_at_the_named_function() {
     let mut value = project();
     value["actionPlans"]["person-plan"]["source"] = json!("plans/person.wasm");

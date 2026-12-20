@@ -64,8 +64,6 @@ const ANCHOR_DATE_PREFIX: &str = "2026-09-01T";
 // may call them. The recipient feed is the exception: its rows follow the
 // client's recipient set, so feed principals map to their recipient's client.
 const CONSENT_PORTAL_CLIENT: &str = "consent-portal";
-// Each fixture owns the process-global configured WASM runtime until finish.
-static WASM_RUNTIME_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn person_registry_consent_journeys_run_through_the_authenticated_postgres_runner() {
@@ -332,7 +330,6 @@ async fn unknown_and_uncovered_subject_answers(
 }
 
 struct RunningFixture {
-    runtime_guard: tokio::sync::MutexGuard<'static, ()>,
     database: TestDatabase,
     registry: Arc<CompiledRegistry>,
     prepared: PreparedServer,
@@ -357,7 +354,6 @@ impl RunningFixture {
         feed_clients: &[(&str, &str)],
         posture: registry_platform_config::Posture,
     ) -> Self {
-        let runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
         let sources = ExampleSources::load(name);
         let registry = Arc::new(sources.compiled.clone());
         let database = TestDatabase::create(8).await;
@@ -402,7 +398,6 @@ impl RunningFixture {
         .expect("verified startup constructs the authenticated consent example runtime");
 
         Self {
-            runtime_guard,
             database,
             registry,
             prepared,
@@ -516,7 +511,6 @@ impl RunningFixture {
 
     async fn finish(self) {
         let Self {
-            runtime_guard,
             database,
             registry,
             prepared,
@@ -531,7 +525,6 @@ impl RunningFixture {
         drop(sources);
         idp.stop().await;
         database.cleanup().await;
-        drop(runtime_guard);
     }
 }
 

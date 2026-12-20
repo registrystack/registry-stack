@@ -32,7 +32,7 @@
             "const": "after"
           },
           "handlerType": {
-            "enum": ["url", "rhai", "wasm"]
+            "enum": ["url", "rhai"]
           },
           "envelopeFields": {
             "description": "All data envelope field names from the canonical Proposal or statistical release event schema, not projected Record fields.",

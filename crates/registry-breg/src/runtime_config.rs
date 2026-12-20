@@ -96,20 +96,6 @@ const DEFAULT_SHUTDOWN_GRACE_MILLISECONDS: u64 = 30_000;
 const DEFAULT_RECORD_LOCK_MILLISECONDS: u64 = 5_000;
 const DEFAULT_MIGRATION_LOCK_MILLISECONDS: u64 = 30_000;
 const DEFAULT_MIGRATION_STATEMENT_MILLISECONDS: u64 = 60_000;
-/// Floor for the execution-time module ceiling.
-const MINIMUM_WASM_EXECUTION_MODULE_BYTES: u64 = 1_024;
-/// Default execution-time module ceiling: the authored admission default an
-/// ordinary module already satisfies.
-const DEFAULT_WASM_EXECUTION_MODULE_BYTES: u64 =
-    crate::wasm_handler::DEFAULT_WASM_MODULE_BYTES as u64;
-/// Cap on the execution-time module ceiling, equal to the structural
-/// authoring ceiling: configuration admits nothing authoring refused.
-const MAXIMUM_WASM_EXECUTION_MODULE_BYTES: u64 =
-    crate::wasm_handler::MAXIMUM_WASM_MODULE_BYTES as u64;
-const MINIMUM_WASM_EXECUTION_GUEST_MEMORY_BYTES: u64 = 1_048_576;
-const DEFAULT_WASM_EXECUTION_GUEST_MEMORY_BYTES: u64 =
-    crate::wasm_handler::DEFAULT_WASM_GUEST_MEMORY_BYTES as u64;
-const MAXIMUM_WASM_EXECUTION_GUEST_MEMORY_BYTES: u64 = 1_073_741_824;
 const MAX_DATABASE_POOL_SIZE: u32 = 128;
 /// The longest a pool waits for, creates, or recycles a connection.
 const MAX_POOL_TIMEOUT_MILLISECONDS: u64 = 60_000;
@@ -318,12 +304,8 @@ const REMOVED_KEYS: &[RemovedKey] = &[
         replacement: "rename cursor.maxAgeSeconds to cursor.maximumAgeSeconds; the value stays as it is",
     },
     RemovedKey {
-        path: "wasmExecution.maxModuleBytes",
-        replacement: "rename wasmExecution.maxModuleBytes to wasmExecution.maximumModuleBytes; the value stays as it is",
-    },
-    RemovedKey {
-        path: "wasmExecution.maxGuestMemoryBytes",
-        replacement: "rename wasmExecution.maxGuestMemoryBytes to wasmExecution.maximumGuestMemoryBytes; the value stays as it is",
+        path: "wasmExecution",
+        replacement: "remove wasmExecution after migrating all WASM plans and hooks to Rhai on the previous release",
     },
     RemovedKey {
         path: "fieldEncryption.provider.timeoutMilliseconds",
@@ -560,8 +542,6 @@ pub enum RuntimeConfigError {
     InvalidBounds,
     #[error("pool acquisition must finish before the HTTP request deadline")]
     PoolBudgetExceeded,
-    #[error("runtime configuration contains invalid WASM execution budgets")]
-    InvalidWasmExecution,
     #[error("runtime configuration secret resolution failed")]
     Secret,
     #[error("runtime configuration secret file refused: {} ({})", .0.message(), .0.code())]
@@ -626,7 +606,6 @@ impl RuntimeConfigError {
             Self::InvalidFieldEncryption => "breg.runtime.invalid-field-encryption",
             Self::InvalidBounds => "breg.runtime.invalid-bounds",
             Self::PoolBudgetExceeded => "breg.runtime.pool-budget-exceeded",
-            Self::InvalidWasmExecution => "breg.runtime.invalid-wasm-execution",
             Self::Secret
             | Self::SecretFile(_)
             | Self::PublicDocumentFile(_)
@@ -683,7 +662,6 @@ impl RuntimeConfigError {
             Self::InvalidFieldEncryption => "/fieldEncryption",
             Self::InvalidBounds => "/operationalTimeouts",
             Self::PoolBudgetExceeded => "/database/pool",
-            Self::InvalidWasmExecution => "/wasmExecution",
         }
     }
 
@@ -781,9 +759,6 @@ impl RuntimeConfigError {
             }
             Self::PoolBudgetExceeded => {
                 "Lower database.pool.waitTimeoutMilliseconds, createTimeoutMilliseconds, or recycleTimeoutMilliseconds so the wait plus the longer connection operation is less than operationalTimeouts.httpRequestMilliseconds."
-            }
-            Self::InvalidWasmExecution => {
-                "Set wasmExecution.backend to a supported backend and keep its module and guest memory ceilings within the bounds the runtime schema states."
             }
             Self::Secret => {
                 "Make every secret reference resolve through the declared secret providers."
@@ -1593,7 +1568,6 @@ pub struct RuntimeConfig {
     review_authorities: BTreeMap<String, ReviewAuthorityConfig>,
     retention: RetentionConfig,
     operational_timeouts: OperationalTimeouts,
-    wasm_execution: WasmExecutionConfig,
     metrics_listener: Option<MetricsListenerConfig>,
 }
 
@@ -1722,7 +1696,6 @@ impl RuntimeConfig {
             .collect::<Result<BTreeMap<_, _>>>()?;
         let operational_timeouts = OperationalTimeouts::from_raw(raw.operational_timeouts)?;
         validate_pool_acquisition_budget(&database, &operational_timeouts)?;
-        let wasm_execution = WasmExecutionConfig::from_raw(raw.wasm_execution)?;
         let metrics_listener = raw
             .metrics_listener
             .map(MetricsListenerConfig::from_raw)
@@ -1755,7 +1728,6 @@ impl RuntimeConfig {
             review_authorities,
             retention,
             operational_timeouts,
-            wasm_execution,
             metrics_listener,
         })
     }
@@ -2191,10 +2163,6 @@ impl RuntimeConfig {
         &self.operational_timeouts
     }
 
-    pub fn wasm_execution(&self) -> &WasmExecutionConfig {
-        &self.wasm_execution
-    }
-
     /// The operator-private metrics listener binding, when one is configured.
     pub fn metrics_listener(&self) -> Option<&MetricsListenerConfig> {
         self.metrics_listener.as_ref()
@@ -2477,7 +2445,6 @@ impl fmt::Debug for RuntimeConfig {
             .field("external_refresh", &self.external_refresh)
             .field("retention", &self.retention)
             .field("operational_timeouts", &self.operational_timeouts)
-            .field("wasm_execution", &self.wasm_execution)
             .field("metrics_listener", &self.metrics_listener)
             .finish()
     }
@@ -3991,45 +3958,6 @@ impl OperationalTimeouts {
     }
 }
 
-/// Operator budgets and backend for process WASM handler execution. Parsed
-/// and validated in every build so the runtime configuration contract is
-/// independent of the server's compiled features; builds without the
-/// `wasm` feature keep refusing WASM handlers at evaluation admission
-/// whatever these values say.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct WasmExecutionConfig {
-    max_module_bytes: u64,
-    max_guest_memory_bytes: u64,
-    backend: crate::wasm_handler::WasmExecutionBackend,
-}
-
-impl WasmExecutionConfig {
-    pub(crate) fn from_raw(raw: RawWasmExecutionConfig) -> Result<Self> {
-        let backend = crate::wasm_handler::WasmExecutionBackend::parse(&raw.backend)
-            .ok_or(RuntimeConfigError::InvalidWasmExecution)?;
-        Ok(Self {
-            max_module_bytes: raw.maximum_module_bytes,
-            max_guest_memory_bytes: raw.maximum_guest_memory_bytes,
-            backend,
-        })
-    }
-
-    /// Byte ceiling for one handler module at execution time.
-    pub fn max_module_bytes(&self) -> u64 {
-        self.max_module_bytes
-    }
-
-    /// Byte ceiling for guest memory growth during one call.
-    pub fn max_guest_memory_bytes(&self) -> u64 {
-        self.max_guest_memory_bytes
-    }
-
-    /// The backend handler modules are compiled and executed for.
-    pub fn backend(&self) -> crate::wasm_handler::WasmExecutionBackend {
-        self.backend
-    }
-}
-
 #[derive(Clone)]
 pub struct SqlRoles {
     migration: SqlIdentifier,
@@ -4384,10 +4312,6 @@ struct RawRuntimeConfig {
     /// Optional operational request, shutdown, locking, and migration timeout tuning.
     #[serde(default)]
     operational_timeouts: RawOperationalTimeouts,
-    /// Optional WASM handler execution budgets. Parsed in every build;
-    /// executed only in builds with the `wasm` cargo feature, on by default.
-    #[serde(default)]
-    wasm_execution: RawWasmExecutionConfig,
     /// Optional operator-private metrics listener. Absent by default, which
     /// serves no metrics surface at all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4870,52 +4794,6 @@ impl Default for RawOperationalTimeouts {
     }
 }
 
-#[cfg_attr(feature = "schema", derive(serde::Serialize, schemars::JsonSchema))]
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct RawWasmExecutionConfig {
-    /// Defaults to the default execution-time module ceiling (2 MiB); the
-    /// structural admission ceiling (5 MiB) is operator-reachable here.
-    #[serde(default = "default_wasm_execution_max_module_bytes")]
-    #[serde(
-        deserialize_with = "crate::contract::bounded_u64::<_, MINIMUM_WASM_EXECUTION_MODULE_BYTES, MAXIMUM_WASM_EXECUTION_MODULE_BYTES>"
-    )]
-    #[cfg_attr(
-        feature = "schema",
-        schemars(
-            with = "BoundedU64<MINIMUM_WASM_EXECUTION_MODULE_BYTES, MAXIMUM_WASM_EXECUTION_MODULE_BYTES>"
-        )
-    )]
-    maximum_module_bytes: u64,
-    /// Defaults to the platform guest-memory ceiling (32 MiB).
-    #[serde(default = "default_wasm_execution_max_guest_memory_bytes")]
-    #[serde(
-        deserialize_with = "crate::contract::bounded_u64::<_, MINIMUM_WASM_EXECUTION_GUEST_MEMORY_BYTES, MAXIMUM_WASM_EXECUTION_GUEST_MEMORY_BYTES>"
-    )]
-    #[cfg_attr(
-        feature = "schema",
-        schemars(
-            with = "BoundedU64<MINIMUM_WASM_EXECUTION_GUEST_MEMORY_BYTES, MAXIMUM_WASM_EXECUTION_GUEST_MEMORY_BYTES>"
-        )
-    )]
-    maximum_guest_memory_bytes: u64,
-    /// The backend handler modules are compiled and executed for: `pulley`
-    /// (default, the portable interpreter target) or `native`. Any other
-    /// value is refused as an invalid `wasmExecution` section.
-    #[serde(default = "default_wasm_execution_backend")]
-    backend: String,
-}
-
-impl Default for RawWasmExecutionConfig {
-    fn default() -> Self {
-        Self {
-            maximum_module_bytes: default_wasm_execution_max_module_bytes(),
-            maximum_guest_memory_bytes: default_wasm_execution_max_guest_memory_bytes(),
-            backend: default_wasm_execution_backend(),
-        }
-    }
-}
-
 impl Default for RawJwksCacheConfig {
     fn default() -> Self {
         Self {
@@ -4987,20 +4865,6 @@ const fn default_migration_lock_milliseconds() -> u64 {
 
 const fn default_migration_statement_milliseconds() -> u64 {
     DEFAULT_MIGRATION_STATEMENT_MILLISECONDS
-}
-
-const fn default_wasm_execution_max_module_bytes() -> u64 {
-    DEFAULT_WASM_EXECUTION_MODULE_BYTES
-}
-
-const fn default_wasm_execution_max_guest_memory_bytes() -> u64 {
-    DEFAULT_WASM_EXECUTION_GUEST_MEMORY_BYTES
-}
-
-fn default_wasm_execution_backend() -> String {
-    crate::wasm_handler::WasmExecutionBackend::default()
-        .as_str()
-        .to_owned()
 }
 
 #[cfg(feature = "schema")]

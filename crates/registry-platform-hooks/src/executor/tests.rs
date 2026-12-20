@@ -118,7 +118,7 @@ fn a_delivery_naming_another_handler_kind_binds_to_nothing() {
     let handlers = handlers_with(admitted.clone());
     assert!(handlers
         .resolve(
-            HookHandlerKind::Wasm,
+            HookHandlerKind::Url,
             DELIVERY_ID,
             PACKAGE_REVISION,
             admitted.digest()
@@ -191,50 +191,10 @@ fn a_url_handler_is_never_admitted_as_a_local_program() {
     );
 }
 
-fn run(
-    kind: HookHandlerKind,
-    bytes: &[u8],
-    envelope: &[u8],
-    remaining: Duration,
-) -> Result<Vec<u8>, ErrorCategory> {
-    let admitted = program(kind, bytes);
-    let handlers = handlers_with(admitted.clone());
-    bound(&handlers, &admitted).run_blocking(envelope, remaining)
-}
-
-#[cfg(not(feature = "rhai"))]
-#[test]
-fn a_rhai_program_in_a_build_without_the_engine_is_a_source_refusal() {
-    assert_eq!(
-        Err(ErrorCategory::Source),
-        run(
-            HookHandlerKind::Rhai,
-            NONE_ANSWER_SCRIPT,
-            &envelope(),
-            Duration::from_secs(5)
-        )
-    );
-}
-
-#[cfg(not(feature = "wasm"))]
-#[test]
-fn a_wasm_program_in_a_build_without_the_engine_is_a_source_refusal() {
-    assert_eq!(
-        Err(ErrorCategory::Source),
-        run(
-            HookHandlerKind::Wasm,
-            b"\0asm",
-            &envelope(),
-            Duration::from_secs(5)
-        )
-    );
-}
-
 // ---------------------------------------------------------------------------
 // Rhai
 // ---------------------------------------------------------------------------
 
-#[cfg(feature = "rhai")]
 mod rhai_engine {
     use super::*;
     use crate::executor::rhai::encode_rhai_answer;
@@ -246,12 +206,9 @@ mod rhai_engine {
         envelope: &[u8],
         remaining: Duration,
     ) -> Result<Vec<u8>, ErrorCategory> {
-        run(
-            HookHandlerKind::Rhai,
-            source.as_bytes(),
-            envelope,
-            remaining,
-        )
+        let admitted = program(HookHandlerKind::Rhai, source.as_bytes());
+        let handlers = handlers_with(admitted.clone());
+        bound(&handlers, &admitted).run_blocking(envelope, remaining)
     }
 
     #[test]
@@ -459,283 +416,6 @@ mod rhai_engine {
                 &envelope,
                 Duration::from_secs(5)
             )
-        );
-    }
-}
-
-// ---------------------------------------------------------------------------
-// WASM
-// ---------------------------------------------------------------------------
-
-#[cfg(feature = "wasm")]
-mod wasm_engine {
-    use std::sync::Arc;
-
-    use super::*;
-    use crate::executor::{Backend, WasmHookBudgets, WasmHookRuntime};
-
-    const DEFAULT_BUDGETS: WasmHookBudgets = WasmHookBudgets {
-        max_module_bytes: 8 * 1024 * 1024,
-        max_guest_memory_bytes: 64 * 1024 * 1024,
-    };
-
-    fn runtime(budgets: WasmHookBudgets) -> Arc<WasmHookRuntime> {
-        Arc::new(WasmHookRuntime::new(budgets, Backend::Pulley).expect("the runtime starts"))
-    }
-
-    fn run_wasm(
-        runtime: &Arc<WasmHookRuntime>,
-        module: &[u8],
-        remaining: Duration,
-    ) -> Result<Vec<u8>, ErrorCategory> {
-        let admitted = program(HookHandlerKind::Wasm, module);
-        let handlers = handlers_with(admitted.clone()).with_wasm_runtime(Arc::clone(runtime));
-        bound(&handlers, &admitted).run_blocking(&envelope(), remaining)
-    }
-
-    fn hex_escape(bytes: &[u8]) -> String {
-        bytes.iter().map(|byte| format!("\\{byte:02x}")).collect()
-    }
-
-    /// A guest whose answer window holds `document` verbatim.
-    fn answer_guest(document: &str) -> Vec<u8> {
-        let document = document.as_bytes();
-        wat::parse_str(format!(
-            r#"(module
-  (memory (export "memory") 1)
-  (data (i32.const 1024) "{escaped}")
-  (func (export "alloc") (param $len i32) (result i32) (i32.const 4096))
-  (func (export "handle") (param $ptr i32) (param $len i32) (result i32) (i32.const 0))
-  (func (export "result_ptr") (result i32) (i32.const 1024))
-  (func (export "result_len") (result i32) (i32.const {len}))
-)"#,
-            escaped = hex_escape(document),
-            len = document.len(),
-        ))
-        .expect("guest wat compiles")
-    }
-
-    /// A guest that answers with `answer_len` bytes from a memory big enough
-    /// to hold them. The request lands in the first page and the answer
-    /// starts at the second, so neither window overlaps the other.
-    fn sized_answer_guest(answer_len: usize) -> Vec<u8> {
-        const ANSWER_PTR: usize = 65_536;
-        let pages = (ANSWER_PTR + answer_len).div_ceil(65_536);
-        wat::parse_str(format!(
-            r#"(module
-  (memory (export "memory") {pages})
-  (func (export "alloc") (param $len i32) (result i32) (i32.const 1024))
-  (func (export "handle") (param $ptr i32) (param $len i32) (result i32) (i32.const 0))
-  (func (export "result_ptr") (result i32) (i32.const {ANSWER_PTR}))
-  (func (export "result_len") (result i32) (i32.const {answer_len}))
-)"#
-        ))
-        .expect("guest wat compiles")
-    }
-
-    /// A guest that answers normally from a memory of exactly `pages` pages.
-    fn sized_memory_guest(pages: usize) -> Vec<u8> {
-        let document = br#"{"answer":"none"}"#;
-        wat::parse_str(format!(
-            r#"(module
-  (memory (export "memory") {pages})
-  (data (i32.const 1024) "{escaped}")
-  (func (export "alloc") (param $len i32) (result i32) (i32.const 4096))
-  (func (export "handle") (param $ptr i32) (param $len i32) (result i32) (i32.const 0))
-  (func (export "result_ptr") (result i32) (i32.const 1024))
-  (func (export "result_len") (result i32) (i32.const {len}))
-)"#,
-            escaped = hex_escape(document),
-            len = document.len(),
-        ))
-        .expect("guest wat compiles")
-    }
-
-    /// A guest that never returns.
-    fn spinning_guest() -> Vec<u8> {
-        wat::parse_str(
-            r#"(module
-  (memory (export "memory") 1)
-  (func (export "alloc") (param $len i32) (result i32) (i32.const 4096))
-  (func (export "handle") (param $ptr i32) (param $len i32) (result i32)
-    (loop $forever (br $forever))
-    (i32.const 0))
-  (func (export "result_ptr") (result i32) (i32.const 1024))
-  (func (export "result_len") (result i32) (i32.const 0))
-)"#,
-        )
-        .expect("guest wat compiles")
-    }
-
-    /// Unsigned LEB128, for the padding section below.
-    fn leb128(mut value: usize) -> Vec<u8> {
-        let mut encoded = Vec::new();
-        loop {
-            let byte = (value & 0x7f) as u8;
-            value >>= 7;
-            if value == 0 {
-                encoded.push(byte);
-                return encoded;
-            }
-            encoded.push(byte | 0x80);
-        }
-    }
-
-    /// A structurally valid module of exactly `len` bytes: the guest plus one
-    /// trailing custom section, which every conforming consumer ignores.
-    fn module_padded_to(len: usize, guest: &[u8]) -> Vec<u8> {
-        let mut bytes = guest.to_vec();
-        assert!(bytes.len() < len, "the guest already exceeds {len}");
-        for header_len in 1..=5 {
-            let payload_len = len - bytes.len() - 1 - header_len;
-            if leb128(payload_len).len() == header_len {
-                bytes.push(0x00);
-                bytes.extend(leb128(payload_len));
-                bytes.extend(leb128(1));
-                bytes.push(b'p');
-                bytes.resize(len, 0);
-                return bytes;
-            }
-        }
-        panic!("no LEB128 header length fits {len}");
-    }
-
-    #[test]
-    fn a_wasm_handler_answers_with_the_bytes_its_module_writes() {
-        let runtime = runtime(DEFAULT_BUDGETS);
-        let answer = run_wasm(
-            &runtime,
-            &answer_guest(r#"{"answer":"none"}"#),
-            Duration::from_secs(5),
-        )
-        .expect("the reviewed module answers");
-        assert_eq!(br#"{"answer":"none"}"#.as_slice(), answer.as_slice());
-    }
-
-    #[test]
-    fn a_wasm_handler_without_a_runtime_is_an_execution_refusal() {
-        let module = answer_guest(r#"{"answer":"none"}"#);
-        let admitted = program(HookHandlerKind::Wasm, &module);
-        let handlers = handlers_with(admitted.clone());
-        assert_eq!(
-            Err(ErrorCategory::Execution),
-            bound(&handlers, &admitted).run_blocking(&envelope(), Duration::from_secs(5))
-        );
-    }
-
-    #[test]
-    fn a_module_is_prepared_once_and_reused_by_content_identity() {
-        let runtime = runtime(DEFAULT_BUDGETS);
-        let module = answer_guest(r#"{"answer":"none"}"#);
-        for _ in 0..3 {
-            run_wasm(&runtime, &module, Duration::from_secs(5)).expect("the module answers");
-        }
-        assert_eq!(1, runtime.preparation_count());
-    }
-
-    /// The module ceiling, at the byte.
-    #[test]
-    fn the_wasm_module_ceiling_admits_a_module_at_the_bound_and_refuses_one_byte_more() {
-        let guest = answer_guest(r#"{"answer":"none"}"#);
-        let ceiling = 65_536;
-        let runtime = runtime(WasmHookBudgets {
-            max_module_bytes: ceiling,
-            ..DEFAULT_BUDGETS
-        });
-        assert!(
-            run_wasm(
-                &runtime,
-                &module_padded_to(ceiling, &guest),
-                Duration::from_secs(5)
-            )
-            .is_ok(),
-            "a module at the ceiling is admitted"
-        );
-        assert_eq!(
-            Err(ErrorCategory::Resource),
-            run_wasm(
-                &runtime,
-                &module_padded_to(ceiling + 1, &guest),
-                Duration::from_secs(5)
-            )
-        );
-    }
-
-    /// The guest-memory ceiling, at the page. The same module is admitted
-    /// under a ceiling that covers its declared memory and refused under one
-    /// a single page short of it.
-    #[test]
-    fn the_wasm_guest_memory_ceiling_admits_a_module_at_the_bound_and_refuses_one_page_more() {
-        const PAGE: usize = 65_536;
-        const PAGES: usize = 4;
-        let guest = sized_memory_guest(PAGES);
-        let admitting = runtime(WasmHookBudgets {
-            max_guest_memory_bytes: PAGES * PAGE,
-            ..DEFAULT_BUDGETS
-        });
-        assert!(
-            run_wasm(&admitting, &guest, Duration::from_secs(5)).is_ok(),
-            "a memory at the ceiling is admitted"
-        );
-        let refusing = runtime(WasmHookBudgets {
-            max_guest_memory_bytes: (PAGES - 1) * PAGE,
-            ..DEFAULT_BUDGETS
-        });
-        assert_eq!(
-            Err(ErrorCategory::Resource),
-            run_wasm(&refusing, &guest, Duration::from_secs(5))
-        );
-    }
-
-    /// The answer ceiling, at the byte.
-    #[test]
-    fn the_wasm_answer_ceiling_admits_the_largest_answer_and_refuses_one_byte_more() {
-        let runtime = runtime(DEFAULT_BUDGETS);
-        assert_eq!(
-            MAX_OUTPUT_BYTES,
-            run_wasm(
-                &runtime,
-                &sized_answer_guest(MAX_OUTPUT_BYTES),
-                Duration::from_secs(10)
-            )
-            .expect("an answer at the ceiling is admitted")
-            .len()
-        );
-        assert_eq!(
-            Err(ErrorCategory::Resource),
-            run_wasm(
-                &runtime,
-                &sized_answer_guest(MAX_OUTPUT_BYTES + 1),
-                Duration::from_secs(10)
-            )
-        );
-    }
-
-    /// The attempt timeout, flipped around a returning and a spinning guest.
-    #[test]
-    fn the_wasm_attempt_timeout_admits_a_module_inside_it_and_refuses_one_that_outruns_it() {
-        let runtime = runtime(DEFAULT_BUDGETS);
-        assert!(
-            run_wasm(
-                &runtime,
-                &answer_guest(r#"{"answer":"none"}"#),
-                Duration::from_secs(10)
-            )
-            .is_ok(),
-            "a module that returns stays inside"
-        );
-        assert_eq!(
-            Err(ErrorCategory::Deadline),
-            run_wasm(&runtime, &spinning_guest(), Duration::from_millis(50))
-        );
-    }
-
-    #[test]
-    fn a_module_that_does_not_parse_is_a_source_refusal() {
-        let runtime = runtime(DEFAULT_BUDGETS);
-        assert_eq!(
-            Err(ErrorCategory::Source),
-            run_wasm(&runtime, b"not a module", Duration::from_secs(5))
         );
     }
 }

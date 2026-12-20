@@ -6,8 +6,8 @@ use registry_breg::action_handler::{
     evaluate_action_with_evidence_at_date, ActionHandlerError, ActionHandlerOutcome,
 };
 use registry_breg::model::{
-    CompiledPlanEffect, CompiledPlanFunction, CompiledPlanFunctionKind, CompiledPlanMutation,
-    CompiledPlanTargetBinding, CompiledPlanValue,
+    CompiledPlanEffect, CompiledPlanFunction, CompiledPlanMutation, CompiledPlanTargetBinding,
+    CompiledPlanValue,
 };
 
 pub(super) fn run(
@@ -300,24 +300,9 @@ fn evaluation_date(
 
 /// The compiled backend this command executes, and the source fingerprint the
 /// report names for it.
-///
-/// Only the Rhai backend runs here. A WASM handler compiles, is explained by
-/// `explain actions`, and executes on a `breg` server built with the `wasm`
-/// feature (and in the `bregctl test` rehearsal, which installs the same
-/// runtime), but this command installs no WASM execution runtime, so its
-/// module has nothing to run in. Naming that here, before the synthetic fixture is read,
-/// keeps the refusal a statement about the command rather than an execution
-/// failure that reads like a fault in the authored handler.
 fn handler_identity(
     handler: &CompiledPlanFunction,
 ) -> Result<ActionTestIdentityReport, FailureReport> {
-    if handler.kind != CompiledPlanFunctionKind::Rhai {
-        return Err(action_test_failure(
-            "action-test.handler.backend",
-            "action",
-            "the local handler test accepts only Rhai-backed actions; run WASM handler fixtures through the handler SDK's admission proof",
-        ));
-    }
     let script_sha256 = handler.script_sha256.clone().ok_or_else(|| {
         action_test_failure(
             "action-test.handler.identity",
@@ -710,140 +695,22 @@ mod tests {
         }
     }
 
-    /// The minimal conforming guest ABI, mirroring the WASM admission suite's
-    /// fixture: the five required exports and nothing else. Compilation
-    /// validates the module structurally; the local handler test never runs it.
-    #[cfg(feature = "wasm")]
-    const MINIMAL_ABI_WAT: &str = r#"
-        (module
-          (memory (export "memory") 1)
-          (func (export "alloc") (param i32) (result i32) i32.const 0)
-          (func (export "handle") (param i32 i32) (result i32) i32.const 0)
-          (func (export "result_ptr") (result i32) i32.const 0)
-          (func (export "result_len") (result i32) i32.const 0)
-        )
-    "#;
-
-    /// A project whose one action declares a WASM handler over the module
-    /// written beside it.
-    #[cfg(feature = "wasm")]
-    const WASM_HANDLER_PROJECT: &str = r#"apiVersion: id.registrystack.org/formats/breg/project/v1
-kind: BRegProject
-project:
-  id: wasm-action-test-fixture
-  version: "1"
-  defaultLanguage: en
-  canonicalBaseIri: https://wasm-action-test-fixture.example.test
-datasets:
-  test-dataset: {}
-recordTypes:
-  person:
-    primaryDataset: test-dataset
-    route: people
-    mutationMode: mutable
-    fields:
-      - {id: person-code, apiName: personCode, type: string, required: true, maximumLength: 64, classification: restricted}
-      - {id: legal-name, apiName: legalName, type: string, required: true, maximumLength: 160, classification: restricted}
-actionPlans:
-  register-person-plan:
-    runtime: wasm
-    source: wasm/handler.wasm
-    entrypoint: handle
-    abi: registry.action-plan/v1
-actions:
-  register-person:
-    inputs:
-      - {id: person-code, apiName: personCode, type: string, required: true, maximumLength: 64, classification: restricted}
-      - {id: legal-name, apiName: legalName, type: string, required: true, maximumLength: 160, classification: restricted}
-    execution: {mode: immediate}
-    plan:
-      type: scripted
-      actionPlan: register-person-plan
-      inputs: [person-code, legal-name]
-      writes:
-        - id: person
-          target: {recordType: person}
-          operation: create
-          fields: [person-code, legal-name]
-accessProfiles:
-  registrar:
-    default: true
-    principalClaim: registry_principal
-    requiredScopes: [records:write]
-    permissions:
-      actions:
-        - action: register-person
-          operations: [invoke]
-          targets:
-            - {recordType: person, rowBoundaries: unrestricted}
-          results: [person]
-"#;
-
-    /// A WASM handler compiles and is explained by bregctl, but the local
-    /// handler test does not execute it: bregctl installs no WASM execution
-    /// runtime. The refusal names the backend the command accepts and arrives
-    /// before the synthetic fixture is read, instead of surfacing as an
-    /// execution failure that reads like a fault in the authored handler.
-    #[cfg(feature = "wasm")]
+    /// The reported Rhai identity must include the reviewed script digest.
     #[test]
-    fn wasm_backed_action_is_refused_with_the_accepted_backend_named() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        fs::write(root.join("registry.yaml"), WASM_HANDLER_PROJECT).unwrap();
-        fs::create_dir(root.join("wasm")).unwrap();
-        fs::write(
-            root.join("wasm/handler.wasm"),
-            wat::parse_str(MINIMAL_ABI_WAT).expect("the wat fixture assembles"),
-        )
-        .unwrap();
-        let compiled = compile(&root, ProfileArg::Authoring, "project action-test")
-            .unwrap_or_else(|failure| panic!("{}", serde_json::to_string(&failure).unwrap()));
-        let input = root.join("input.json");
-        fs::write(
-            &input,
-            br#"{"person-code":"private-code-canary","legal-name":"private-name-canary"}"#,
-        )
-        .unwrap();
-        let args = ProjectActionTestArgs {
-            project: root.clone(),
-            action: Some("register-person".into()),
-            input: Some(input),
-            expect: None,
-            evaluation_date: None,
-        };
-        let failure = run(&args, &compiled).expect_err("a WASM handler is not executed locally");
-        let diagnostic = &failure.diagnostics[0];
-        assert_eq!(diagnostic.code, "action-test.handler.backend");
-        assert_eq!(diagnostic.path, "action");
-        assert!(diagnostic.message.contains("Rhai"), "{diagnostic:?}");
-        let rendered = serde_json::to_string(&failure).unwrap();
-        for canary in ["private-code-canary", "private-name-canary"] {
-            assert!(!rendered.contains(canary));
-        }
-    }
-
-    /// The identity report names the one backend this command executes and the
-    /// hash that backend carries. Every other backend, and a Rhai handler
-    /// without the hash the compiler gives it, is a report the command refuses
-    /// to produce rather than a panic or a mislabelled digest.
-    #[test]
-    fn handler_identity_names_the_rhai_backend_and_refuses_every_other_one() {
+    fn handler_identity_requires_the_rhai_script_hash() {
         let mut handler = CompiledPlanFunction {
-            kind: CompiledPlanFunctionKind::Rhai,
+            kind: registry_breg::model::CompiledPlanFunctionKind::Rhai,
             entrypoint: "calculate".into(),
             bound_inputs: Default::default(),
             capabilities: Default::default(),
             id: "calculate".into(),
             source_module: None,
             script_path: "scripts/register-person.rhai".into(),
-            module_path: String::new(),
             abi: "registry.action-handler/v1".into(),
             rhai_version: None,
             script_sha256: Some("sha256:script-digest".into()),
-            module_sha256: None,
             uses_today: false,
             script_bytes: Vec::new(),
-            module_bytes: Vec::new(),
             limits: None,
             writes: Vec::new(),
             refusals: BTreeMap::new(),
@@ -857,14 +724,6 @@ accessProfiles:
         handler.script_sha256 = None;
         let failure = handler_identity(&handler).expect_err("a Rhai handler carries its hash");
         assert_eq!(failure.diagnostics[0].code, "action-test.handler.identity");
-
-        handler.kind = CompiledPlanFunctionKind::Wasm;
-        handler.module_sha256 = Some("sha256:module-digest-canary".into());
-        let failure = handler_identity(&handler).expect_err("a WASM handler is not executed here");
-        assert_eq!(failure.diagnostics[0].code, "action-test.handler.backend");
-        assert!(!serde_json::to_string(&failure)
-            .unwrap()
-            .contains("sha256:module-digest-canary"));
     }
 
     #[test]

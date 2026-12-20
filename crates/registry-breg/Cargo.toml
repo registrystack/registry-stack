@@ -14,14 +14,6 @@ name = "breg"
 path = "src/main.rs"
 required-features = ["runtime"]
 
-# Measures the binary, image, and dependency footprint of the platform WASM
-# executor. Nothing but an operator running the measurement ever runs it;
-# `required-features` keeps it out of builds that do not carry the `wasm`
-# feature it exists to weigh.
-[[example]]
-name = "wasm-footprint-probe"
-required-features = ["wasm"]
-
 [[example]]
 name = "oidc-runtime-config-probe"
 required-features = ["runtime"]
@@ -259,7 +251,6 @@ required-features = ["postgres-test", "tooling"]
 workspace = true
 
 [features]
-default = ["wasm"]
 runtime = [
     "dep:async-trait",
     "dep:axum",
@@ -310,7 +301,6 @@ schema = [
     "registry-platform-yaml/schema",
 ]
 tooling = ["dep:tempfile", "dep:tower"]
-wasm = ["registry-platform-hooks/wasm", "registry-platform-script/wasm"]
 
 [dependencies]
 registry-adapter-core = { workspace = true, optional = true }
@@ -385,13 +375,6 @@ registry-platform-testing = { workspace = true, features = ["test-utils", "token
 registry-breg-client.workspace = true
 tokio-rustls.workspace = true
 tower.workspace = true
-wat = "1.259.0"
-
-[[test]]
-name = "wasm_handler_admission"
-path = "tests/wasm_handler_admission.rs"
-required-features = ["wasm"]
-
 [[test]]
 name = "postgres_immediate_action_requirements"
 path = "tests/postgres_immediate_action_requirements.rs"
@@ -406,11 +389,6 @@ required-features = ["postgres-test", "tooling"]
 name = "postgres_action_handlers"
 path = "tests/postgres_action_handlers.rs"
 required-features = ["postgres-test", "tooling"]
-
-[[test]]
-name = "postgres_wasm_action_handlers"
-path = "tests/postgres_wasm_action_handlers.rs"
-required-features = ["postgres-test", "tooling", "wasm"]
 
 [[test]]
 name = "postgres_action_evidence"

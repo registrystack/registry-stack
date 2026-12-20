@@ -11,10 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[cfg(feature = "wasm")]
 use registry_breg::compiler::module_digest_with_assets;
 use registry_breg::compiler::{compile_project, module_digest, CompileProfile};
-#[cfg(feature = "wasm")]
 use registry_breg::contract::ModuleAssetSource;
 use registry_breg::contract::{parse_module_json, parse_module_yaml, parse_project_yaml};
 use registry_breg::fixtures::{
@@ -7661,21 +7659,7 @@ fn explain_actions_reports_reference_acceptance_conditions() {
         .contains("registry_data"));
 }
 
-/// The minimal conforming guest ABI, mirroring the wasm admission suite's
-/// fixture: the five required exports and nothing else.
-#[cfg(feature = "wasm")]
-const MINIMAL_ABI_WAT: &str = r#"
-    (module
-      (memory (export "memory") 1)
-      (func (export "alloc") (param i32) (result i32) i32.const 0)
-      (func (export "handle") (param i32 i32) (result i32) i32.const 0)
-      (func (export "result_ptr") (result i32) i32.const 0)
-      (func (export "result_len") (result i32) i32.const 0)
-    )
-"#;
-
 #[test]
-#[cfg(feature = "wasm")]
 fn check_collects_project_and_module_hook_handler_assets() {
     let module_source = br#"apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
@@ -7689,16 +7673,16 @@ extendRecordTypes:
         trigger: patched
         projection: [label]
         handler:
-          type: wasm
-          module: hooks/record-patched.wasm
+          type: rhai
+          script: hooks/record-patched.rhai
           abi: registry.hook-handler/v1
 "#;
     let module = parse_module_yaml(module_source).expect("hook module parses");
-    let wasm_module = wat::parse_str(MINIMAL_ABI_WAT).expect("the hook WAT fixture assembles");
+    let script = b"fn handle(ctx) { #{\"answer\": \"none\"} }\n";
     let module_assets = [ModuleAssetSource {
         module: Some(module.id.clone()),
-        path: "hooks/record-patched.wasm".to_owned(),
-        bytes: wasm_module.clone(),
+        path: "hooks/record-patched.rhai".to_owned(),
+        bytes: script.to_vec(),
     }];
     let project_source = format!(
         r#"apiVersion: id.registrystack.org/formats/breg/project/v1
@@ -7747,11 +7731,8 @@ recordTypes:
     fs::create_dir_all(module_directory.join("hooks")).expect("module hook directory creates");
     fs::write(module_directory.join("module.yaml"), module_source)
         .expect("hook module source writes");
-    fs::write(
-        module_directory.join("hooks/record-patched.wasm"),
-        wasm_module,
-    )
-    .expect("module WASM hook writes");
+    fs::write(module_directory.join("hooks/record-patched.rhai"), script)
+        .expect("module Rhai hook writes");
 
     let checked = bregctl(&[
         "--format",
@@ -7762,96 +7743,6 @@ recordTypes:
 
     assert!(checked.status.success(), "{checked:?}");
     assert_eq!(json_stdout(&checked)["ok"], true);
-}
-
-#[cfg(feature = "wasm")]
-fn wasm_action_fixture() -> &'static [u8] {
-    br#"apiVersion: id.registrystack.org/formats/breg/project/v1
-kind: BRegProject
-project:
-  id: wasm-explain-fixture
-  version: "1"
-  defaultLanguage: en
-  canonicalBaseIri: https://wasm-explain-fixture.example.test
-datasets:
-  test-dataset: {}
-recordTypes:
-  person:
-    primaryDataset: test-dataset
-    route: people
-    mutationMode: mutable
-    fields:
-      - {id: person-code, apiName: personCode, type: string, required: true, maximumLength: 64, classification: restricted}
-      - {id: legal-name, apiName: legalName, type: string, required: true, maximumLength: 160, classification: restricted}
-actionPlans:
-  register-person-plan:
-    runtime: wasm
-    source: wasm/handler.wasm
-    entrypoint: handle
-    abi: registry.action-plan/v1
-actions:
-  register-person:
-    inputs:
-      - {id: person-code, apiName: personCode, type: string, required: true, maximumLength: 64, classification: restricted}
-      - {id: legal-name, apiName: legalName, type: string, required: true, maximumLength: 160, classification: restricted}
-    execution: {mode: immediate}
-    plan:
-      type: scripted
-      actionPlan: register-person-plan
-      inputs: [person-code, legal-name]
-      writes:
-        - id: person
-          target: {recordType: person}
-          operation: create
-          fields: [person-code, legal-name]
-accessProfiles:
-  registrar:
-    default: true
-    principalClaim: registry_principal
-    requiredScopes: [person:register]
-    permissions:
-      actions:
-        - action: register-person
-          operations: [invoke]
-          targets:
-            - {recordType: person, rowBoundaries: unrestricted}
-          results: [person]
-"#
-}
-
-/// A WASM handler summary carries its server-compatibility contract: the
-/// minimum server that runs it, and the load-time refusals older or
-/// feature-off servers produce. Rhai handlers carry no such member; their
-/// server contract is the baseline.
-#[test]
-#[cfg(feature = "wasm")]
-fn explain_actions_reports_wasm_handler_server_compatibility() {
-    let project = TestProject::from_registry_source(wasm_action_fixture());
-    let module_directory = project.path().join("wasm");
-    fs::create_dir_all(&module_directory).expect("module directory is created");
-    let module = wat::parse_str(MINIMAL_ABI_WAT).expect("the wat fixture assembles");
-    fs::write(module_directory.join("handler.wasm"), module).expect("module file is written");
-
-    let output = bregctl(&[
-        "--format",
-        "json",
-        "explain",
-        "actions",
-        project.path().to_str().expect("path is UTF-8"),
-    ]);
-
-    assert!(output.status.success(), "{output:?}");
-    let report = json_stdout(&output);
-    let function = &report["explanation"]["actions"][0]["plan"]["actionPlan"];
-    assert_eq!(function["kind"], "wasm");
-    assert_eq!(function["abi"], "registry.action-plan/v1");
-    assert_eq!(function["entrypoint"], "handle");
-    assert!(function["moduleSha256"]
-        .as_str()
-        .unwrap()
-        .starts_with("sha256:"));
-    assert!(function.get("moduleBytes").is_none());
-    assert!(function.get("modulePath").is_none());
 }
 
 #[test]

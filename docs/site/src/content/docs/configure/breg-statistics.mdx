@@ -412,8 +412,8 @@ statisticalDatasets:
 
 A hook observes both `published` and `withdrawn` unless `transitions` names one. A hook on a dataset that no
 profile publishes is refused (`breg.statistical-dataset.hook-without-releases`), and so is a
-`rhai` or `wasm` handler (`breg.statistical-dataset.hook-handler-unsupported`): a release hook
-only notifies. Hooks never change the definition digest.
+`rhai` handler (`breg.statistical-dataset.hook-handler-unsupported`).
+A release hook only notifies. Hooks never change the definition digest.
 
 Every publication fires `published`, provisional and final alike, so a correction fires again with
 the higher version and a receiver that wants only finals filters on `status`. Every withdrawal

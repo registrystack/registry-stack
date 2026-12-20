@@ -1011,8 +1011,6 @@ pub struct PreparedServer {
     )>,
     external_refresh: Option<(Arc<HttpService>, Arc<LastSuccess>)>,
     metrics: Option<PreparedMetricsListener>,
-    #[cfg(feature = "wasm")]
-    wasm_runtime: Option<crate::wasm_runtime::ConfiguredWasmRuntime>,
     postgres_advisories: Vec<BaselineAdvisory>,
     unavailable_external_projections: BTreeMap<String, String>,
     external_projection_status: Vec<ExternalProjectionStatus>,
@@ -1113,8 +1111,6 @@ impl PreparedServer {
             external_projection_status: Vec::new(),
             external_refresh_status: Vec::new(),
             role_mode: RoleMode::Split,
-            #[cfg(feature = "wasm")]
-            wasm_runtime: None,
             #[cfg(feature = "tooling")]
             fixture_pool: None,
         }
@@ -1159,8 +1155,6 @@ impl PreparedServer {
             external_projection_status: Vec::new(),
             external_refresh_status: Vec::new(),
             role_mode: RoleMode::Split,
-            #[cfg(feature = "wasm")]
-            wasm_runtime: None,
             #[cfg(feature = "tooling")]
             fixture_pool: None,
         }
@@ -2095,14 +2089,6 @@ async fn finish_prepared_server(
         None => snapshots,
     });
     let hook_handlers = crate::hooks::local_hook_handlers(&registry, &expected.activation_id);
-    // Local WASM hook programs run on their own hook runtime under the
-    // operator budgets and backend, apart from the action handler runtime
-    // and its module cache.
-    #[cfg(feature = "wasm")]
-    let hook_handlers = hook_handlers.with_wasm_runtime(
-        crate::hooks::hook_wasm_runtime(config.wasm_execution())
-            .map_err(|_| StartupError::RuntimeConfig(RuntimeConfigError::InvalidWasmExecution))?,
-    );
     let hook_handlers = Arc::new(hook_handlers);
     // A caller spends idempotency keys under the issuer of the entry that
     // verified its token. A write no token verified, such as one the engine
@@ -2200,13 +2186,6 @@ async fn finish_prepared_server(
     let task_status = config
         .activate_task_status(&registry)
         .map_err(StartupError::RuntimeConfig)?;
-    // The process WASM executor is installed from the operator budgets and
-    // backend before any request can evaluate a WASM handler. Builds without
-    // the wasm feature refuse WASM handlers at admission; the section still
-    // parses.
-    #[cfg(feature = "wasm")]
-    let wasm_runtime = crate::wasm_runtime::install_configured(*config.wasm_execution())
-        .map_err(|_| StartupError::RuntimeConfig(RuntimeConfigError::InvalidWasmExecution))?;
     let attachment_verification_worker = if matches!(
         attachment_verification,
         crate::attachment_verification::AttachmentVerification::Disabled
@@ -2390,8 +2369,6 @@ async fn finish_prepared_server(
             config.database().roles().migration(),
             config.database().roles().runtime(),
         ),
-        #[cfg(feature = "wasm")]
-        wasm_runtime: Some(wasm_runtime),
         #[cfg(all(feature = "postgres-test", feature = "tooling"))]
         fixture_pool: Some(fixture_pool),
     })
@@ -2661,8 +2638,6 @@ pub async fn serve_until_shutdown(
         external_projection_retention,
         external_refresh,
         metrics,
-        #[cfg(feature = "wasm")]
-            wasm_runtime: _wasm_runtime,
         ..
     } = prepared;
     let listener = TcpListener::bind(bind)

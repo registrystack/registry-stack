@@ -353,7 +353,6 @@ entries:
   - id: DOCUMENTS-SEC-51
     tests:
       - {path: crates/registry-documents/src/hooks_tests.rs, name: compile_refuses_a_rhai_handler}
-      - {path: crates/registry-documents/src/hooks_tests.rs, name: compile_refuses_a_wasm_handler}
       - {path: crates/registry-documents/src/hooks_tests.rs, name: compile_refuses_a_condition}
       - {path: crates/registry-documents/src/hooks_tests.rs, name: compile_refuses_a_principal}
       - {path: crates/registry-documents/src/hooks_tests.rs, name: compile_refuses_a_phase_other_than_after}

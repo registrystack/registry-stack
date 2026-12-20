@@ -54,8 +54,15 @@
 - Product PostgreSQL pools now apply `registry_platform_postgres::set_socket_defaults`
   for TCP keepalive intervals, `tcp_user_timeout`, and a 5 s `connect_timeout`
   when unset.
-- Update Wasmtime LTS to 48.0.12 in the platform executor and BReg handler SDK
-  for RUSTSEC-2026-0691, RUSTSEC-2026-0692 and RUSTSEC-2026-0693.
+- BREAKING: `registry-platform-hooks` and `registry-platform-script` remove
+  the `wasm` feature and executor. Settle outstanding local deliveries under
+  their original package before upgrading. For products that support local
+  hooks, port each WASM handler to a reviewed Rhai script with a single
+  public `handle(ctx)` entry point. Set `type` to `rhai`, replace `module`
+  with `script` pointing to the new file, keep `abi: registry.hook-handler/v1`,
+  and rebuild the package. Rust consumers should enable `rhai` on
+  `registry-platform-hooks` for local execution and remove the `wasm` feature
+  from both dependencies. URL handlers are unchanged.
 - BREAKING: `rstack dev` browser previews always sign people in through
   Registry Session. The per-actor loopback origins, the gateway's
   server-held actor credentials, `/_rstack/actor` (now 404) and the

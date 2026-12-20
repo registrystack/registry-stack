@@ -1,6 +1,6 @@
 ---
-title: WASM action handlers
-description: Write an immediate Action in Rust compiled to WebAssembly, package it into a Base Registry Engine project, and configure, upgrade and roll back the runtime that executes it.
+title: Replace WASM handlers before upgrading Base Registry Engine
+description: Replace WebAssembly Action Plans and hooks, settle pending deliveries and activate a package the new Base Registry Engine tools can read.
 status: current
 owner: registry-docs
 source_repos:
@@ -11,128 +11,60 @@ locale: en
 standards_referenced: []
 ---
 
-Base Registry Engine (BReg) immediate Actions can run a WebAssembly Action Plan (`runtime: wasm`, `entrypoint: plan`, `abi: registry.action-plan/v1`) instead of Rhai.
-Requires Rust 1.95 or later with `rustup target add wasm32-unknown-unknown`.
+If your active Base Registry Engine (BReg) package contains WebAssembly (WASM), **keep the previous release and its tools available**.
+The new tools cannot use that sealed package as the baseline for a successor, even if you have already rewritten the project.
+BReg no longer runs WASM or ships the Rust handler SDK.
 
-## Boundaries and ABI
+Check the active package's sources, including modules, for `runtime: wasm`, `type: wasm` and `.wasm` files.
+If only your runtime settings use WASM, remove the entire `wasmExecution` block from each new runtime file and continue the [normal upgrade](../../operate/advanced/upgrade-and-retire/#upgrade-a-retained-breg-database).
+Leaving the block in place causes `config.removed-key` at `/wasmExecution`.
 
-- Input-only immediate Actions only (no resolver, no Proposal-mode Plans, no Actions declaring `evidence`, Proposal planners stay Rhai-only, and hook handlers use the separate `registry.hook-handler/v1` ABI).
-- No WASI, I/O, clock, randomness, network, or threads.
-  Modules run inside the request transaction under fuel, epoch, memory, and stack limits.
-- Closed byte ABI: zero imports and five exports (`alloc`, `handle`, `result_ptr`, `result_len`, `memory`), decoding `{"inputs": {...}}` and returning one JSON outcome validated identically to Rhai.
+{/* Evidence: crates/registry-breg/src/{contract,package,runtime_config}.rs;
+    crates/registry-bregctl/src/package_inspection.rs; products/breg/CHANGELOG.md;
+    crates/registry-breg/tests/runtime_config.rs, retired_module_budget_requires_an_explicit_configuration_update;
+    crates/registry-breg/tests/action_handler_declaration.rs, retired_module_runtime_is_refused_at_the_named_plan;
+    crates/registry-breg/tests/hook_declaration.rs, retired_module_hook_is_refused_before_asset_lookup. */}
 
-{/* Evidence: crates/registry-breg/src/wasm_handler.rs, MAXIMUM_WASM_MODULE_BYTES;
-    crates/registry-breg/src/immediate_actions.rs, breg.action.handler-wasm-build-unsupported;
-    crates/registry-breg/tests/{wasm_handler_admission,postgres_wasm_action_handlers}.rs. */}
-{/* TODO[evidence]: pin the exact admission tests refusing Proposal-mode WASM Plans and evidence-declaring WASM Actions. */}
+## Replace the handlers in your project
 
-## Write, test, and build with the SDK
+Change the authored project and any affected modules. Keep the original sealed package intact.
 
-The [WASM handler SDK](https://github.com/registrystack/registry-stack/tree/main/products/breg/wasm-handler-sdk) workspace provides `sdk/` (`breg_wasm_sdk`), `template/` (phone-normalisation starter), `preinit/` (build-time static warming), `admission/` (full project harness), `fixtures/`, and `scripts/build.sh`.
+- **Immediate Actions.** Use a [fixed Plan or a scripted Rhai Plan](../breg-actions/#plans-rhai-limits-and-evidence).
+  For a scripted Plan, set `runtime: rhai` in `actionPlans`, point `source` at a `.rhai` file and implement `fn plan(ctx)` with `entrypoint: plan` and `abi: registry.action-plan/v1`.
+  [Test the Plan](../breg-journeys/#test-a-scripted-action-plan) against the same inputs and compare both effects and refusals.
+- **Record and Proposal hooks.** Check `recordTypes`, `extendRecordTypes` and each Action's `execution.proposal.hooks`.
+  For a local handler, change `type` to `rhai`, replace `module` with `script` pointing to the new file and implement `fn handle(ctx)` with `abi: registry.hook-handler/v1`.
+  To send events outside BReg, review what the receiver may see and [bind a URL destination](../../operate/breg-webhooks/).
+  Test the triggering change and the resulting delivery.
 
-1. Copy `template/`, keeping `crate-type = ["lib", "cdylib"]` and one handler per crate (one macro invocation per crate):
+Keep mandatory checks inside BReg.
+A [service function](../../reference/glossary/#service-function) can call several APIs, but a caller with direct write access can bypass it.
+Hooks run after commit, too late to refuse the change.
+Use field constraints for Record rules, commit guards for current data and Rhai for calculations or refusals on Action inputs.
+If the Action enforces a required rule, close any other write path that bypasses it.
 
-   ```rust
-   use breg_wasm_sdk::{Effect, HandlerFailure, Outcome, Refusal, Request, Value}.
-
-   Fn handle(request: Request) -> Result<Outcome, HandlerFailure> {
-       let Some(Value::String(raw)) = request.input("raw-phone") else {
-           return Err(HandlerFailure::MalformedRequest).
-       }.
-       Ok(Outcome::effects(vec![Effect::new("phone").set("phone", raw)]))
-       // Or return a declared business refusal:
-       // Ok(Outcome::refusal(Refusal::new("invalid-phone").field("raw-phone")))
-   }
-
-   breg_wasm_sdk::handler!(handle).
-   ```
-
-   For library-backed handlers with lazy statics (regexes, metadata tables), register `breg_wasm_sdk::handler_with_init!(handle, warm);` and build with `--preinit`.
-   Skipping pre-initialisation makes library handlers take hundreds of milliseconds natively or seconds on Pulley.
-
-2. Understand inputs and outcomes:
-   - `Request` preserves exact 64-bit integers, decimal strings, reference objects, and absent (`None`) versus explicit `null` (`Some(Value::Null)`).
-   - Return `Outcome::effects` (`set`, plus `clear` for optional patch fields, `null` in `set` is refused) or a declared `Outcome::refusal` (normal audited business rejection).
-     Reserve `HandlerFailure` for contract mismatches between project and module.
-
-3. Test fixtures and build under the `release-wasm` size profile:
-
-   ```sh test-skip="needs the SDK workspace and a Rust toolchain"
-   cargo test -p breg-wasm-handler-template
-   scripts/build.sh             # build, check ceilings, run admission proof
-   scripts/build.sh --preinit   # also emit pre-initialized module
-   ```
-
-   Size ceilings (`artifacts/module-sizes.tsv`): 2 MiB for ordinary modules (default runtime limit), 5 MiB for `--preinit` modules (requires raising `wasmExecution.maximumModuleBytes`), and a hard 5 MiB compiler admission ceiling.
-
-{/* Evidence: products/breg/wasm-handler-sdk/sdk/src/{macros,outcome}.rs;
-    products/breg/wasm-handler-sdk/template/src/lib.rs;
-    products/breg/wasm-handler-sdk/scripts/build.sh;
-    crates/registry-breg/src/wasm_handler.rs, DEFAULT_WASM_MODULE_BYTES, MAXIMUM_WASM_MODULE_BYTES. */}
-
-## Package into BReg and configure the runtime
-
-Reference a relative project-local `.wasm` path in `actionPlans` and select it from an immediate Action (matching input IDs, write slots, fields, and refusal codes):
-
-```yaml
-actionPlans:
-  normalize-phone-plan:
-    runtime: wasm
-    source: wasm/handler.wasm
-    entrypoint: plan
-    abi: registry.action-plan/v1
-```
-
-```yaml
-execution:
-  mode: immediate
-plan:
-  type: scripted
-  actionPlan: normalize-phone-plan
-  inputs: [phone, region]
-  refusals:
-    - code: invalid-phone
-      label: The phone number is not valid.
-  writes:
-    - id: phone
-      target:
-        recordType: person
-      operation: create
-      fields: [phone]
-```
-
-Default `registry-breg` and `registry-bregctl` builds include the `wasm` feature.
-Custom `--no-default-features` builds without `--features wasm` omit Wasmtime and refuse WASM packages before activation (`breg.action.handler-wasm-build-unsupported` or `breg.hook.handler-wasm-build-unsupported`).
-
-Optional `wasmExecution` runtime block (unknown keys or out-of-range values fail startup):
-
-| Field | Range | Default | Scope |
-| --- | --- | --- | --- |
-| `maximumModuleBytes` | 1 KiB to 5 MiB | 2 MiB | Package load and prepare (raise above 2 MiB only for `--preinit` modules) |
-| `maximumGuestMemoryBytes` | 1 MiB to 1 GiB | 32 MiB | Per-invocation guest memory (modules declaring a higher minimum fail validation) |
-| `backend` | `pulley` or `native` | `pulley` | Execution, admission validation, and prepared-module cache key (`pulley` uses no runtime codegen, `native` is operator opt-in) |
-
-The runtime runs one engine and 1 ms epoch ticker per process, caches up to 32 prepared modules (LRU, keyed by module hash and backend, cold prepare ~100 ms), creates a fresh instance per call, and leaves compiled-in fuel unexposed so epoch deadlines stay consistent.
-Calibrate budgets on your target host architecture.
-
-{/* Evidence: crates/registry-breg/src/wasm_handler.rs, DEFAULT_WASM_MODULE_BYTES, DEFAULT_WASM_GUEST_MEMORY_BYTES, WasmExecutionBackend;
-    crates/registry-breg/tests/runtime_config.rs;
-    crates/registry-breg/src/immediate_actions.rs, breg.action.handler-wasm-build-unsupported;
-    crates/registry-breg/src/compiler.rs, breg.hook.handler-wasm-build-unsupported;
-    crates/registry-platform-script/src/wasm.rs, check_memory_minimum. */}
-{/* TODO[evidence]: verify exact anchors for the 32-entry Action cache cap, 1 ms ticker, and ~100 ms cold prepare figure. */}
+{/* Evidence: products/breg/examples/facility/registry.yaml;
+    crates/registry-breg/src/{compiler,contract,immediate_actions,proposal_hooks}.rs;
+    crates/registry-breg/tests/postgres_hook_changes.rs; crates/registry-breg/src/access.rs. */}
 
 ## Upgrade and roll back
 
-- Upgrade: existing Rhai and declarative packages load unchanged.
-  Deploy a `wasm`-enabled binary, add `wasmExecution` only if overriding defaults, and note the minimum server `compatibility` required by WASM packages (older or feature-off servers refuse them at load).
-- Roll back: deactivate or replace WASM packages through normal activation (WASM execution introduces no schema mutation) and remove `wasmExecution`.
-  Always deactivate every WASM package before deploying a `--no-default-features` build without `wasm`, because a feature-off build cannot rederive WASM packages.
+1. Keep a verified backup, the original package, matching binaries and runtime files.
+   Rehearse on a restored copy first.
+2. Remove obsolete `.wasm` assets from the authored project.
+   Use the previous release's tools to refresh module locks and [test and package a successor](../../operate/breg-changes/#test-and-package-the-successor) against the original seal.
+3. Pause producers and use the previous release's tools, active runtime file and assets to [settle local deliveries](../../operate/breg-webhooks/#settle-local-hooks-before-go-live), including replayable dead letters.
+   If `plan` reports `apply.hooks.local-retained`, resolve the remaining work before proceeding.
+4. On that same release, [activate the successor](../../operate/breg-changes/#activate-the-successor), update the runtime package pin and confirm its digest is active.
+   Remove `wasmExecution` from the runtime files for the new release, including the schema test configuration.
+5. Use this replacement package as the baseline for the [next upgrade](../../operate/advanced/upgrade-and-retire/#upgrade-a-retained-breg-database).
+   If the new tools cannot read it, stop and check the seal and compiler release. Never edit the seal or initialise over the existing database.
 
-{/* TODO[evidence]: no test currently proves a failed WASM package activation leaves no schema mutation. */}
+To undo a rule change on the upgraded database, [apply another successor](../../operate/breg-changes/#roll-back-by-rolling-forward) using supported handlers.
+If you need the old WASM code back, [restore the matching backup in isolation](../../operate/advanced/upgrade-and-retire/#roll-back) with the original package, settings and binaries.
+Reconcile later writes and deliveries before reopening traffic.
 
-## Next
-
-- [Actions and Proposals](../breg-actions/)
-- [Author a registry project](../breg/)
-- [Deploy and serve](../../operate/breg/)
+{/* Evidence: crates/registry-breg/src/{package,migration}.rs;
+    crates/registry-breg/src/postgres/{interlock,rehearsal}.rs;
+    crates/registry-bregctl/src/{package_lifecycle,hook_lifecycle}.rs;
+    crates/registry-breg/tests/support/hook_activation.rs. */}

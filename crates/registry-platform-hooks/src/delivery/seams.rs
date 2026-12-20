@@ -79,12 +79,9 @@ pub trait DeliverySeams: Send + Sync + 'static {
     /// The runnable handler for one local-kind delivery row, or `None` when
     /// this deployment holds no program under that binding.
     ///
-    /// This is the second seam, and it is the reason the library runs local
-    /// kinds without owning an executor: resolving the reviewed program from
-    /// the package the delivery row names, and running it, stay with the
-    /// product. The library supplies the binding the row recorded and reads
-    /// back bytes and a failure category, so no script engine, module
-    /// format, or executor type crosses into this crate.
+    /// The product resolves the reviewed script from the package the delivery
+    /// row names. The worker supplies the recorded binding and receives
+    /// bounded bytes or a failure category.
     fn handler(&self, binding: HookHandlerBinding<'_>) -> Option<Self::Handler>;
 
     /// Whether a recorded proposal outcome still permits operator replay.
@@ -275,7 +272,7 @@ pub enum DestinationAnswer {
 /// Every value here comes from the row the worker claimed, so the product
 /// resolves the program the row was written against and no other: the
 /// package revision pins the deployed package, and the digest pins the exact
-/// reviewed script or module inside it.
+/// reviewed script inside it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HookHandlerBinding<'a> {
     /// The local kind the row recorded. Never [`HookHandlerKind::Url`].
@@ -284,7 +281,7 @@ pub struct HookHandlerBinding<'a> {
     pub compiled_delivery_id: &'a str,
     /// The package revision the row was captured under.
     pub package_revision: &'a str,
-    /// The `sha256:<hex>` digest of the reviewed script or module.
+    /// The `sha256:<hex>` digest of the reviewed script.
     pub handler_digest: &'a str,
 }
 
@@ -400,7 +397,7 @@ pub trait HookHandler: Send + Sync {
 /// A local handler run failed, in the shared five-category taxonomy.
 ///
 /// The product classifies: it is the side that knows whether its engine hit
-/// a deadline, exhausted a budget, trapped, or answered outside the contract.
+/// a deadline, exhausted a budget, failed, or answered outside the contract.
 /// The library records the category it is given and never reinterprets it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HandlerRunFailure {

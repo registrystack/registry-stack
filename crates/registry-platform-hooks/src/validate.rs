@@ -21,7 +21,7 @@ use crate::declaration::{HookDeclaration, HookHandlerSource, HookPhase, HOOK_HAN
 ///   refused document-wide, across triggers.
 /// - `phase: before` with a `url` handler is refused: a remote call inside the
 ///   triggering transaction holds row locks.
-/// - `rhai` and `wasm` handlers must declare the one ABI version one defines;
+/// - `rhai` handlers must declare the supported ABI.
 ///   `url` handlers must not declare an `abi` at all, which the declaration
 ///   shape already refuses at parse time.
 ///
@@ -51,7 +51,7 @@ pub fn validate_hooks(hooks: &[HookDeclaration]) -> Result<(), HookValidationErr
             });
         }
         let required_abi = match &hook.handler {
-            HookHandlerSource::Rhai { abi, .. } | HookHandlerSource::Wasm { abi, .. } => abi,
+            HookHandlerSource::Rhai { abi, .. } => abi,
             // A `url` handler carries no `abi`; the declaration shape refuses
             // one at parse time.
             HookHandlerSource::Url { .. } => continue,
@@ -101,7 +101,7 @@ pub enum HookValidationError {
          inside the triggering transaction holds row locks"
     )]
     BeforePhaseRemoteHandler { index: usize, id: String },
-    /// A `rhai` or `wasm` handler declared no `abi`.
+    /// A `rhai` handler declared no `abi`.
     #[error(
         "hook {index} ({id}): {kind} handler requires abi `{required_abi}`; version one \
          defines no other ABI"
@@ -112,7 +112,7 @@ pub enum HookValidationError {
         kind: &'static str,
         required_abi: &'static str,
     },
-    /// A `rhai` or `wasm` handler declared an `abi` outside the closed set.
+    /// A `rhai` handler declared an `abi` outside the closed set.
     #[error(
         "hook {index} ({id}): unknown handler abi `{abi}`; version one defines only \
          `{required_abi}`"
@@ -158,8 +158,8 @@ mod tests {
     use serde_json::json;
 
     fn handler_with_abi(abi: Option<&str>) -> HookHandlerSource {
-        HookHandlerSource::Wasm {
-            module: "handlers/followup.wasm".to_owned(),
+        HookHandlerSource::Rhai {
+            script: "handlers/followup.rhai".to_owned(),
             abi: abi.map(str::to_owned),
         }
     }
@@ -211,7 +211,7 @@ mod tests {
                 },
             ),
         ];
-        validate_hooks(&hooks).expect("all three kinds are runnable");
+        validate_hooks(&hooks).expect("all three hooks are runnable");
     }
 
     #[test]
@@ -285,35 +285,24 @@ mod tests {
     }
 
     #[test]
-    fn refuses_rhai_and_wasm_handlers_without_an_abi() {
-        for (kind, handler) in [
-            (
-                "rhai",
-                HookHandlerSource::Rhai {
-                    script: "handlers/guard.rhai".to_owned(),
-                    abi: None,
-                },
-            ),
-            ("wasm", handler_with_abi(None)),
-        ] {
-            let hooks = [declaration(
-                "followup",
-                HookPhase::After,
-                "created",
-                handler,
-            )];
-            let error = validate_hooks(&hooks).expect_err("missing abi refused");
-            assert_eq!(
-                error,
-                HookValidationError::AbiMissing {
-                    index: 0,
-                    id: "followup".to_owned(),
-                    kind,
-                    required_abi: HOOK_HANDLER_ABI_V1,
-                }
-            );
-            assert_eq!(error.code(), "hook.declaration.abi-missing");
-        }
+    fn refuses_a_rhai_handler_without_an_abi() {
+        let hooks = [declaration(
+            "followup",
+            HookPhase::After,
+            "created",
+            handler_with_abi(None),
+        )];
+        let error = validate_hooks(&hooks).expect_err("missing abi refused");
+        assert_eq!(
+            error,
+            HookValidationError::AbiMissing {
+                index: 0,
+                id: "followup".to_owned(),
+                kind: "rhai",
+                required_abi: HOOK_HANDLER_ABI_V1,
+            }
+        );
+        assert_eq!(error.code(), "hook.declaration.abi-missing");
     }
 
     #[test]
@@ -341,23 +330,6 @@ mod tests {
             );
             assert_eq!(error.code(), "hook.declaration.abi-unknown");
         }
-    }
-
-    #[test]
-    fn the_one_abi_value_is_accepted_on_both_local_kinds() {
-        let hooks = [
-            declaration(
-                "rhai-hook",
-                HookPhase::Before,
-                "patched",
-                HookHandlerSource::Rhai {
-                    script: "handlers/guard.rhai".to_owned(),
-                    abi: Some(HOOK_HANDLER_ABI_V1.to_owned()),
-                },
-            ),
-            valid_hook("wasm-hook"),
-        ];
-        validate_hooks(&hooks).expect("the version-one ABI is the supported one");
     }
 
     #[test]
@@ -396,17 +368,6 @@ mod tests {
     }
 
     #[test]
-    fn before_phase_accepts_a_wasm_handler() {
-        let hooks = [declaration(
-            "in-transaction-guard",
-            HookPhase::Before,
-            "patched",
-            handler_with_abi(Some(HOOK_HANDLER_ABI_V1)),
-        )];
-        validate_hooks(&hooks).expect("a local kind runs inside the transaction");
-    }
-
-    #[test]
     fn every_validation_code_is_distinct_and_in_its_namespace() {
         let variants = [
             HookValidationError::EmptyHookId { index: 0 },
@@ -421,7 +382,7 @@ mod tests {
             HookValidationError::AbiMissing {
                 index: 0,
                 id: String::new(),
-                kind: "wasm",
+                kind: "rhai",
                 required_abi: HOOK_HANDLER_ABI_V1,
             },
             HookValidationError::AbiUnknown {

@@ -15,20 +15,6 @@ use registry_breg::diagnostics::CompileFailure;
 use registry_breg::model::CompiledHookHandlerKind;
 use registry_platform_hooks::{HookDeclaration, HookHandlerKind, HookHandlerSource, HookPhase};
 use serde_json::{json, Value};
-#[cfg(feature = "wasm")]
-use sha2::{Digest, Sha256};
-
-#[cfg(feature = "wasm")]
-fn hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    out
-}
-
 fn project_with_hooks(hooks: Value) -> Value {
     json!({"datasets":{"test-dataset": {}},
         "apiVersion": "id.registrystack.org/formats/breg/project/v1",
@@ -109,6 +95,18 @@ fn assert_diagnostic_path(failure: &CompileFailure, code: &str, expected_path: &
         .find(|diagnostic| diagnostic.code == code)
         .unwrap_or_else(|| panic!("missing diagnostic {code:?}: {:?}", failure.diagnostics()));
     assert_eq!(expected_path, matched.path, "diagnostic {code:?}");
+}
+
+#[test]
+fn retired_module_hook_is_refused_before_asset_lookup() {
+    let mut hook = url_hook();
+    hook["handler"] = json!({"type": "wasm", "module": "hooks/case.wasm",
+                             "abi": "registry.hook-handler/v1"});
+    let failure = parse_failure(&project_with_hooks(json!([hook])));
+    assert!(failure
+        .diagnostics()
+        .iter()
+        .any(|d| d.path.contains("handler")));
 }
 
 #[test]
@@ -291,135 +289,6 @@ fn an_after_phase_rhai_hook_refuses_a_handler_abi_version_one_does_not_define() 
         &failure,
         "breg.hook.handler-abi-unsupported",
         "registry.hook-handler/v1",
-    );
-}
-
-/// A structurally valid handler guest: the platform byte ABI's exact export
-/// set, so the module passes admission in a wasm-enabled build and a
-/// refusal in a build without the feature can only be about the build.
-fn wasm_guest_module() -> Vec<u8> {
-    wat::parse_str(
-        r#"(module
-  (memory (export "memory") 1)
-  (data (i32.const 1024) "{\"answer\":\"none\"}")
-  (func (export "alloc") (param $len i32) (result i32) (i32.const 4096))
-  (func (export "handle") (param $ptr i32) (param $len i32) (result i32) (i32.const 0))
-  (func (export "result_ptr") (result i32) (i32.const 1024))
-  (func (export "result_len") (result i32) (i32.const 16))
-)"#,
-    )
-    .expect("guest wat compiles")
-}
-
-#[test]
-#[cfg(feature = "wasm")]
-fn an_after_phase_wasm_hook_compiles_into_a_local_delivery() {
-    let mut hook = url_hook();
-    hook["handler"] = json!({"type": "wasm", "module": "hooks/case.wasm",
-                             "abi": "registry.hook-handler/v1"});
-    let module = wasm_guest_module();
-    let compiled = compile_with_assets(
-        &project_with_hooks(json!([hook])),
-        &[ModuleAssetSource {
-            module: None,
-            path: "hooks/case.wasm".to_owned(),
-            bytes: module.clone(),
-        }],
-    )
-    .expect("a wasm hook compiles");
-    let delivery = &compiled.event_deliveries().deliveries[0];
-    assert_eq!(None, delivery.destination_id);
-    assert_eq!(HookHandlerKind::Wasm, delivery.handler_kind());
-    let handler = delivery.handler.as_ref().expect("handler compiled");
-    assert_eq!(CompiledHookHandlerKind::Wasm, handler.kind);
-    assert_eq!("registry.hook-handler/v1", handler.abi);
-    assert_eq!(module, handler.bytes);
-    assert_eq!(
-        handler.digest,
-        format!("sha256:{}", hex_lower(&Sha256::digest(&module))),
-        "the handler identity digest covers the reviewed module bytes"
-    );
-}
-
-#[test]
-#[cfg(feature = "wasm")]
-fn an_after_phase_wasm_hook_requires_its_module_asset() {
-    let mut hook = url_hook();
-    hook["handler"] = json!({"type": "wasm", "module": "hooks/case.wasm",
-                             "abi": "registry.hook-handler/v1"});
-    let failure = compile(&project_with_hooks(json!([hook]))).expect_err("the asset is missing");
-    assert_diagnostic(
-        &failure,
-        "breg.hook.handler-module-asset-missing",
-        "hooks/case.wasm",
-    );
-}
-
-#[test]
-#[cfg(feature = "wasm")]
-fn an_after_phase_wasm_hook_refuses_module_text() {
-    let mut hook = url_hook();
-    hook["handler"] = json!({"type": "wasm", "module": "hooks/case.wasm",
-                             "abi": "registry.hook-handler/v1"});
-    let failure = compile_with_assets(
-        &project_with_hooks(json!([hook])),
-        &[ModuleAssetSource {
-            module: None,
-            path: "hooks/case.wasm".to_owned(),
-            // WebAssembly text is not admitted, even though it parses.
-            bytes: b"(module)".to_vec(),
-        }],
-    )
-    .expect_err("module text is refused");
-    assert_diagnostic(
-        &failure,
-        "breg.hook.handler-module-invalid",
-        "WebAssembly binary",
-    );
-}
-
-/// A build without the `wasm` feature carries no WASM executor, so a WASM
-/// hook handler is refused at compile time with a diagnostic that names the
-/// build, before its module is looked up. Package loading rederives through
-/// the same compiler, so such a build also refuses to load a package a
-/// wasm-enabled build produced, rather than activating a hook that could only
-/// fail when it fires.
-#[test]
-#[cfg(not(feature = "wasm"))]
-fn a_wasm_hook_is_refused_by_a_build_without_wasm_support() {
-    let mut hook = url_hook();
-    hook["handler"] = json!({"type": "wasm", "module": "hooks/case.wasm",
-                             "abi": "registry.hook-handler/v1"});
-    let failure = compile_with_assets(
-        &project_with_hooks(json!([hook])),
-        &[ModuleAssetSource {
-            module: None,
-            path: "hooks/case.wasm".to_owned(),
-            bytes: wasm_guest_module(),
-        }],
-    )
-    .expect_err("a WASM hook is refused without WASM support in the build");
-    assert_diagnostic(
-        &failure,
-        "breg.hook.handler-wasm-build-unsupported",
-        "WASM hook handlers",
-    );
-    let refusal = failure
-        .diagnostics()
-        .iter()
-        .find(|diagnostic| diagnostic.code == "breg.hook.handler-wasm-build-unsupported")
-        .expect("the build refusal is reported");
-    assert_eq!(
-        "recordTypes[id=case].hooks[id=case-created].handler.type",
-        refusal.path
-    );
-    assert!(
-        !failure
-            .diagnostics()
-            .iter()
-            .any(|diagnostic| diagnostic.code.starts_with("hook.handler.module")),
-        "the declared backend is refused before its module is checked: {:?}",
-        failure.diagnostics()
     );
 }
 

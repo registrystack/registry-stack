@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- BREAKING: BReg no longer accepts WebAssembly Action Plans, Record or
+  Proposal hooks, `.wasm` assets or `wasmExecution`. The handler SDK and the
+  proposed 1.0 WASM compatibility guarantee are retired. Before upgrading,
+  [replace WASM handlers](../../docs/site/src/content/docs/configure/breg-wasm-action-handlers.mdx)
+  and activate a successor without WASM using the previous release's tools.
+
 - Proposal retention lists, erasure previews and external attachment cleanup
   share the registry lock with Record requests. An upload of the same file
   still waits for deletion. Erasing Proposal detail still requires the

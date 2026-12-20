@@ -2,7 +2,7 @@
 
 `registry-platform-hooks` is the shared hook contract for Registry Stack. Every
 product declares hooks the same way and runs them through the same mechanism. A
-hook binds a product-owned trigger to a handler (Rhai, WASM, or a remote URL),
+hook binds a product-owned trigger to a handler (Rhai or a remote URL),
 and every kind has the same shape: envelope in, message out. The product decides
 what the message means and applies it through its own authorization and audit
 path.
@@ -17,13 +17,13 @@ stay with the owning product.
 - Declaration types: ordered hook declarations where every hook has an explicit
   `id`, a `phase` (`before` or `after`), a product trigger, opaque `when` and
   `projection` fields, and exactly one handler source kind (`rhai` requires
-  `script`, `wasm` requires `module`, `url` requires `destinationId`, and
+  `script`, `url` requires `destinationId`, and
   nothing else). Nothing registers implicitly; declaration order is the
   execution order among hooks on one trigger.
 - Compile-time (load-time) rules in the "refuse what cannot run" style:
   `phase: before` with a `url` handler is refused, kind and source pairing is
   enforced in both directions, the handler `abi` is a closed set
-  (`registry.hook-handler/v1` in version one, required on `rhai` and `wasm`,
+  (`registry.hook-handler/v1` in version one, required on `rhai`,
   forbidden on `url`), and duplicate hook ids are refused. Every refusal
   carries a pinned, machine-readable code.
 - The envelope: one canonical JSON document (RFC 8785 through
@@ -203,7 +203,7 @@ part, so products carry no refusal code of their own.
 
 ## The local handler executor
 
-The `rhai` and `wasm` features hold the executor for local handlers. A product
+The `rhai` feature enables the executor for local handlers. A product
 hands each reviewed program over as a `LocalHookProgram`, admitted only when
 its recorded digest covers its bytes and it speaks `registry.hook-handler/v1`,
 and registers the admitted programs in a `LocalHookHandlers` set under the
@@ -212,10 +212,7 @@ delivery id, package revision, handler kind, and handler digest all match. The
 program receives the envelope JSON as its one argument and returns the
 handler message. The Rhai engine is the bare `registry-platform-script` engine
 on its deterministic base, with no product helpers, so no native call reads the
-clock or holds the thread past the attempt timeout; the WASM engine is a hook-owned module runtime with
-its own fuel, epoch ticker, and prepared-module cache, separate from any
-product's action handler cache.
-
+clock or holds the thread past the attempt timeout.
 
 ### Terminal delivery metadata
 

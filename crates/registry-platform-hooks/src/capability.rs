@@ -20,8 +20,6 @@ use crate::declaration::{HookDeclaration, HookHandlerKind};
 pub enum HookCapability {
     /// A `rhai` handler.
     RhaiHandler,
-    /// A `wasm` handler.
-    WasmHandler,
     /// A `url` handler.
     UrlHandler,
     /// A `when` condition.
@@ -36,7 +34,6 @@ impl HookCapability {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::RhaiHandler => "handler.rhai",
-            Self::WasmHandler => "handler.wasm",
             Self::UrlHandler => "handler.url",
             Self::When => "when",
             Self::Principal => "principal",
@@ -46,7 +43,6 @@ impl HookCapability {
     const fn for_kind(kind: HookHandlerKind) -> Self {
         match kind {
             HookHandlerKind::Rhai => Self::RhaiHandler,
-            HookHandlerKind::Wasm => Self::WasmHandler,
             HookHandlerKind::Url => Self::UrlHandler,
         }
     }
@@ -58,8 +54,6 @@ impl HookCapability {
 pub struct HookCapabilities {
     /// Runs `rhai` handlers.
     pub rhai: bool,
-    /// Runs `wasm` handlers.
-    pub wasm: bool,
     /// Runs `url` handlers.
     pub url: bool,
     /// Evaluates `when` conditions.
@@ -72,7 +66,6 @@ impl HookCapabilities {
     /// `url` handlers only, with no conditions and no principals.
     pub const URL_ONLY: Self = Self {
         rhai: false,
-        wasm: false,
         url: true,
         when: false,
         principal: false,
@@ -83,7 +76,6 @@ impl HookCapabilities {
     pub const fn includes(self, capability: HookCapability) -> bool {
         match capability {
             HookCapability::RhaiHandler => self.rhai,
-            HookCapability::WasmHandler => self.wasm,
             HookCapability::UrlHandler => self.url,
             HookCapability::When => self.when,
             HookCapability::Principal => self.principal,
@@ -184,13 +176,6 @@ mod tests {
         }
     }
 
-    fn wasm() -> HookHandlerSource {
-        HookHandlerSource::Wasm {
-            module: "hooks/followup.wasm".to_owned(),
-            abi: Some(HOOK_HANDLER_ABI_V1.to_owned()),
-        }
-    }
-
     #[test]
     fn the_url_only_set_admits_a_bare_url_hook() {
         assert_eq!(
@@ -205,10 +190,6 @@ mod tests {
             (
                 declaration(rhai(), false, false),
                 HookCapability::RhaiHandler,
-            ),
-            (
-                declaration(wasm(), false, false),
-                HookCapability::WasmHandler,
             ),
             (declaration(url(), true, false), HookCapability::When),
             (declaration(url(), false, true), HookCapability::Principal),

@@ -26,8 +26,6 @@ use registry_platform_hooks::delivery::{
     ProposalReceiptRecovery, SharedUrlDestination,
 };
 use registry_platform_hooks::executor::{LocalHookHandler, LocalHookHandlers, LocalHookProgram};
-#[cfg(feature = "wasm")]
-use registry_platform_hooks::executor::{WasmHookBudgets, WasmHookRuntime, WasmHookRuntimeError};
 use registry_platform_hooks::{BoundedText, MAX_REFUSAL_SUMMARY_BYTES};
 use tokio::sync::watch;
 use tokio_postgres::Transaction;
@@ -69,8 +67,6 @@ pub(crate) fn delivery_source(package_id: &str, instance_id: &str) -> String {
 /// A program whose recorded identity digest does not cover its own bytes, or
 /// that speaks another handler ABI, is left out, so a delivery row bound to it
 /// resolves no handler and is refused as a binding mismatch rather than run.
-/// WASM programs need a hook runtime attached with
-/// [`LocalHookHandlers::with_wasm_runtime`] before one can run.
 #[must_use]
 pub fn local_hook_handlers(
     compiled: &CompiledRegistry,
@@ -93,53 +89,6 @@ pub fn local_hook_handlers(
         }
     }
     handlers
-}
-
-/// The hook-owned WASM runtime, under the operator's configured module and
-/// guest memory budgets and backend. It is separate from the action handler
-/// runtime and its module cache: hook programs and action handlers never
-/// share prepared modules.
-///
-/// # Errors
-///
-/// [`WasmHookRuntimeError`] when the engine or its epoch ticker cannot start.
-#[cfg(feature = "wasm")]
-pub fn hook_wasm_runtime(
-    config: &crate::runtime_config::WasmExecutionConfig,
-) -> Result<Arc<WasmHookRuntime>, WasmHookRuntimeError> {
-    start_hook_wasm_runtime(
-        WasmHookBudgets {
-            max_module_bytes: config.max_module_bytes() as usize,
-            max_guest_memory_bytes: config.max_guest_memory_bytes() as usize,
-        },
-        config.backend(),
-    )
-}
-
-/// The hook-owned WASM runtime under the default module and guest memory
-/// budgets and backend, for an embedder that assembles the delivery path
-/// without a runtime configuration file.
-///
-/// # Errors
-///
-/// [`WasmHookRuntimeError`] when the engine or its epoch ticker cannot start.
-#[cfg(feature = "wasm")]
-pub fn default_hook_wasm_runtime() -> Result<Arc<WasmHookRuntime>, WasmHookRuntimeError> {
-    start_hook_wasm_runtime(
-        WasmHookBudgets {
-            max_module_bytes: crate::wasm_handler::DEFAULT_WASM_MODULE_BYTES,
-            max_guest_memory_bytes: crate::wasm_handler::DEFAULT_WASM_GUEST_MEMORY_BYTES,
-        },
-        crate::wasm_handler::WasmExecutionBackend::default(),
-    )
-}
-
-#[cfg(feature = "wasm")]
-fn start_hook_wasm_runtime(
-    budgets: WasmHookBudgets,
-    backend: crate::wasm_handler::WasmExecutionBackend,
-) -> Result<Arc<WasmHookRuntime>, WasmHookRuntimeError> {
-    WasmHookRuntime::new(budgets, crate::wasm_handler::execution_backend(backend)).map(Arc::new)
 }
 
 const _: () = assert!(
@@ -301,17 +250,6 @@ impl HookOperatorService {
             ))
         } else {
             None
-        };
-        // A drain runs WASM programs on its own hook runtime under the
-        // operator budgets and backend; inspection and recovery run none.
-        #[cfg(feature = "wasm")]
-        let handlers = if execute_local_hooks {
-            handlers.with_wasm_runtime(
-                hook_wasm_runtime(config.wasm_execution())
-                    .map_err(|_| HookOperatorError::Unavailable)?,
-            )
-        } else {
-            handlers
         };
         let handlers = Arc::new(handlers);
         let idempotency = config

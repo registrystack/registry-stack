@@ -3438,18 +3438,12 @@ pub enum MutationPolicyMode {
     ProposalRequired,
 }
 
-/// The authored action-handler backend. The wasm backend is admitted when
-/// this build of the compiler carries the `wasm` cargo feature, which
-/// validates a declared WASM handler module against the platform guest
-/// ABI at compile time; without that feature a declared WASM handler is
-/// refused with the pinned `breg.action.handler-wasm-build-unsupported`
-/// diagnostic.
+/// Runtime of a named Action Plan.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ActionHandlerKindSource {
     Rhai,
-    Wasm,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -3600,58 +3594,6 @@ impl ActionSource {
 }
 
 pub const ACTION_PLAN_ABI_V1: &str = "registry.action-plan/v1";
-
-/// Private compiler adapter combining a resolved function asset with Action
-/// write/refusal ceilings. It is never an authored or schema-visible shape.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ActionHandlerSource {
-    pub handler: HookHandlerSource,
-    pub writes: Vec<ActionHandlerWriteSource>,
-    pub refusals: Vec<ActionHandlerRefusalSource>,
-}
-
-impl ActionHandlerSource {
-    /// The declared backend, or `None` for a handler kind an action cannot
-    /// run. Derived from the embedded handler, so the backend is spelled once.
-    #[must_use]
-    pub const fn kind(&self) -> Option<ActionHandlerKindSource> {
-        match self.handler {
-            HookHandlerSource::Rhai { .. } => Some(ActionHandlerKindSource::Rhai),
-            HookHandlerSource::Wasm { .. } => Some(ActionHandlerKindSource::Wasm),
-            HookHandlerSource::Url { .. } => None,
-        }
-    }
-
-    /// The declared handler ABI, absent only for a kind that carries none.
-    #[must_use]
-    pub fn abi(&self) -> Option<&str> {
-        match &self.handler {
-            HookHandlerSource::Rhai { abi, .. } | HookHandlerSource::Wasm { abi, .. } => {
-                abi.as_deref()
-            }
-            HookHandlerSource::Url { .. } => None,
-        }
-    }
-
-    /// The Rhai handler script path, declared by a rhai handler only.
-    #[must_use]
-    pub fn script(&self) -> Option<&str> {
-        match &self.handler {
-            HookHandlerSource::Rhai { script, .. } => Some(script.as_str()),
-            HookHandlerSource::Wasm { .. } | HookHandlerSource::Url { .. } => None,
-        }
-    }
-
-    /// The WASM handler module path, declared by a wasm handler only.
-    #[cfg(feature = "wasm")]
-    #[must_use]
-    pub fn module(&self) -> Option<&str> {
-        match &self.handler {
-            HookHandlerSource::Wasm { module, .. } => Some(module.as_str()),
-            HookHandlerSource::Rhai { .. } | HookHandlerSource::Url { .. } => None,
-        }
-    }
-}
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -7189,7 +7131,7 @@ pub const PROJECT_FORMAT: FormatSpec<'static> = FormatSpec {
 
 /// What replaces the `kind` member a hook or action handler was tagged by.
 const HANDLER_TYPE_REPLACEMENT: &str =
-    "Rename `kind` to `type`, keeping its value: `type: rhai`, `type: wasm`, or `type: url`.";
+    "Rename `kind` to `type`, keeping `type: rhai` or `type: url`.";
 
 const CHANGE_REQUEST_REPLACEMENT: &str = "Declare one Action with `execution.mode: proposal` and its `execution.proposal` review, application and retention policy. Proposal state is owned by the Action, not a Record type. See https://docs.registrystack.org/configure/breg-proposals/.";
 const CHANGE_CONTROL_REPLACEMENT: &str = "Replace `changeControl.requiredFor` with `mutationPolicy`, setting each governed operation (`create`, `patch`, or `tombstone`) to `proposal-required`. Declare Actions with `execution.mode: proposal` for those writes; keep their review and application policy under `execution.proposal`. See https://docs.registrystack.org/configure/breg-proposals/.";

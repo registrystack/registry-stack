@@ -65,9 +65,7 @@ const CA_REF_CANARY: &str = "hook-proposal-ca-bundle-canary";
 
 /// The canonical proposal message every proposing fixture answers with.
 ///
-/// The keys are fully sorted at every level, so the Rhai literal, the URL
-/// response body, and the WASM result window all produce these exact bytes,
-/// and the delivery row records the same digest whichever kind answered.
+/// Sorted keys give the Rhai and URL answers identical bytes and delivery digests.
 const HOOK_PROPOSAL_STR: &str = r#"{"answer":"proposal","document":{"action":"open-followup","input":{"jurisdiction":"zone-a","origin":"hook-proposal"},"outcome":{"effects":[{"id":"followup","set":{"jurisdiction":"zone-a","label":"hook followup","origin":"hook-proposal"}}]}}}"#;
 
 const HOOK_PROPOSAL_MESSAGE: &[u8] = HOOK_PROPOSAL_STR.as_bytes();
@@ -200,18 +198,11 @@ fn hook_project_json(
     )
 }
 
-/// The local hook programs `compiled` holds, with a hook WASM runtime on the
-/// default budgets: assembling the delivery path directly bypasses the server
-/// startup path, so this embedder starts the hook runtime itself.
 fn hook_handlers(
     compiled: &CompiledRegistry,
     package_revision: &str,
 ) -> Arc<registry_platform_hooks::executor::LocalHookHandlers> {
     let handlers = registry_breg::hooks::local_hook_handlers(compiled, package_revision);
-    #[cfg(feature = "wasm")]
-    let handlers = handlers.with_wasm_runtime(
-        registry_breg::hooks::default_hook_wasm_runtime().expect("the hook wasm runtime starts"),
-    );
     Arc::new(handlers)
 }
 
@@ -2385,54 +2376,7 @@ async fn real_postgres_the_same_proposal_applies_identically_across_handler_kind
         setup.teardown().await;
     }
 
-    #[cfg(feature = "wasm")]
-    {
-        let wasm_registry = compile_proposal_registry(
-            &format!(
-                "[{}]",
-                hook_json(
-                    "case-created",
-                    true,
-                    r#"{"type":"wasm","module":"hooks/case-created.wasm","abi":"registry.hook-handler/v1"}"#,
-                )
-            ),
-            "[]",
-            &[ModuleAssetSource {
-                module: None,
-                path: "hooks/case-created.wasm".to_owned(),
-                bytes: outcome_guest(HOOK_PROPOSAL_STR),
-            }],
-        );
-        // No process action handler runtime is installed: the hook program
-        // runs on the hook-owned runtime `hook_handlers` attaches.
-        let setup = setup(wasm_registry, &receiver, false).await;
-        let mut mutation_client = setup
-            .pool
-            .get_for_test()
-            .await
-            .expect("runtime mutation connection is available");
-        let event = create_case(&setup, &mut mutation_client, "parity-wasm").await;
-        let delivery_id = single_delivery(&event).to_owned();
-        drop(mutation_client);
-        assert_eq!(
-            setup.service.deliver_once().await,
-            Ok(HookWorkOutcome::Delivered)
-        );
-        let row = delivery_row(&setup, event.event_id, &delivery_id).await;
-        legs.push((
-            row.message_digest
-                .clone()
-                .expect("the wasm answer digest is recorded"),
-            row,
-            followup_content(&setup).await,
-        ));
-        setup.teardown().await;
-    }
-
-    assert!(
-        legs.len() >= 2,
-        "at least the url and rhai legs ran in this build"
-    );
+    assert_eq!(legs.len(), 2, "both URL and Rhai legs ran");
     for (message_digest, row, followup) in &legs {
         assert_eq!(
             message_digest.as_slice(),
@@ -3331,35 +3275,6 @@ fn pem(label: &str, der: &[u8]) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     format!("-----BEGIN {label}-----\n{body}\n-----END {label}-----\n")
-}
-
-#[cfg(feature = "wasm")]
-fn hex_escape(bytes: &[u8]) -> String {
-    let mut escaped = String::with_capacity(bytes.len() * 4);
-    for byte in bytes {
-        escaped.push_str(&format!("\\{byte:02x}"));
-    }
-    escaped
-}
-
-/// A wat guest whose result window holds `document` verbatim: the same guest
-/// contract an action handler module speaks, answering the hook ABI.
-#[cfg(feature = "wasm")]
-fn outcome_guest(document: &str) -> Vec<u8> {
-    let document = document.as_bytes();
-    let wat = format!(
-        r#"(module
-  (memory (export "memory") 1)
-  (data (i32.const 1024) "{escaped}")
-  (func (export "alloc") (param $len i32) (result i32) (i32.const 4096))
-  (func (export "handle") (param $ptr i32) (param $len i32) (result i32) (i32.const 0))
-  (func (export "result_ptr") (result i32) (i32.const 1024))
-  (func (export "result_len") (result i32) (i32.const {len}))
-)"#,
-        escaped = hex_escape(document),
-        len = document.len(),
-    );
-    wat::parse_str(&wat).expect("guest wat compiles to a binary module")
 }
 
 #[cfg(feature = "tooling")]

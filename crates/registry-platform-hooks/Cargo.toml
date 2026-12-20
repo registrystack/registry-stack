@@ -33,10 +33,6 @@ receiver = ["dep:registry-platform-crypto", "time/parsing"]
 # its run path. Products that run no Rhai hook program leave it off and
 # compile no Rhai executor.
 rhai = ["dep:registry-platform-script", "dep:rhai"]
-# The WASM hook program engine: a hook-owned module runtime with its own
-# executor, epoch ticker, and prepared-module cache. Products that run no WASM
-# hook program leave it off and compile no WASM executor.
-wasm = ["dep:registry-platform-script", "registry-platform-script/wasm"]
 
 [dependencies]
 async-trait = { workspace = true, optional = true }
@@ -64,4 +60,3 @@ uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-wat = "1.259.0"

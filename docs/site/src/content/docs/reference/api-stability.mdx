@@ -30,7 +30,7 @@ For each promised product, the promise covers its configuration (`apiVersion`/sc
 
 | Product | Configuration | HTTP API |
 | --- | --- | --- |
-| Base Registry Engine | [`registry.yaml`, `module.yaml`, `runtime.yaml`](../breg-configuration/), Rhai ABI `registry.action-plan/v1`, WASM ABI below | [Base Registry Engine API](../breg-api/), plus the `v1` [event record view](../../configure/breg-event-records/#project-the-client-event-record-view) |
+| Base Registry Engine | [`registry.yaml`, `module.yaml`, `runtime.yaml`](../breg-configuration/), Rhai ABI `registry.action-plan/v1` | [Base Registry Engine API](../breg-api/), plus the `v1` [event record view](../../configure/breg-event-records/#project-the-client-event-record-view) |
 | Registry Evidence | Compiled [bundle and runtime files](../evidence-configuration/) (`EvidenceProject`, `EvidenceTarget`, `EvidenceTargetAuthority` authoring files stay outside the promise) | [Evidence API](../apis/registry-evidence/), [problem types](../evidence-problems/), versioned `/v1/evidence`, `/v1/evidence/batch`, `/v1/evidence-definitions`, and operational `/health`, `/ready`, `/openapi.json`, `/catalog.jsonld`, `/.well-known/*` (JWS, unsigned JSON, SD-JWT VC, holder-bound issuance) |
 | Registry Casework | [Casework policy](../../configure/casework/) and [runtime file](../../operate/casework/#write-the-runtime-file) | [Casework API](../apis/registry-casework/) |
 | Registry Coordinator | `v1` [`workflow.yaml`, `runtime.yaml`, `fixtures/*.yaml`](../coordinator-configuration/) and 5-step workflow model | [Coordinator API](../apis/registry-coordinator/) (generated OpenAPI file, versioned run/event/completion routes, operator routes, `/health`, `/ready`) |
@@ -39,10 +39,9 @@ For each promised product, the promise covers its configuration (`apiVersion`/sc
 
 A member of a promised SDK namespace that calls an [experimental surface](#experimental-surfaces) (such as BReg statistics, Casework `scheduling` bounds, or Coordinator Scheduling/Messaging operations) stays experimental with that surface. See [Client API reference](../client-api/).
 
-### Registry Evidence Version 1 and BReg WASM handlers
+### Registry Evidence Version 1
 
 - **Evidence frozen contracts**: `products/evidence/contracts/` defines the configuration and HTTP surfaces and follows the same promise and deprecation rules as the other promised products.
-- **BReg WASM action handlers** ([guide](../../configure/breg-wasm-action-handlers/)): promised for `handler.type: wasm`, `module`, ABI `registry.action-plan/v1`, zero-import wasm32 core module exports (`alloc`, `handle`, `result_ptr`, `result_len`, `memory`), status codes (`0`, `1`, `2`), `{"inputs": ...}` / outcome JSON, and `wasmExecution` keys (`maximumModuleBytes`, `maximumGuestMemoryBytes`, `backend`). Raising limits is additive, lowering them is breaking. Fuel budgets, speed, Wasmtime version, WASM hook handlers, and the WASM handler SDK are outside the promise.
 
 {/* Evidence: products/platform/config-formats.yaml, the stability of evidence/project, evidence/target and evidence/target-authority;
     crates/registry-breg/src/contract.rs, evidence_providers, ACTION_PLAN_ABI_V1;
@@ -62,9 +61,7 @@ A member of a promised SDK namespace that calls an [experimental surface](#exper
     crates/registry-stack-client-node/breg/client.d.ts, statisticsLive and statisticsPublish;
     crates/registry-stack-client/src/lib.rs, TaskGrantBounds and SchedulingTaskPermission;
     crates/registry-breg-client/src/event_record.rs, EVENT_RECORD_VIEW_CONTRACT;
-    products/breg/contracts/event-record-view/EventRecordView.schema.json, contract;
-    crates/registry-breg/src/wasm_handler.rs, structural_violation() and admission_violation();
-    crates/registry-platform-script/src/wasm.rs, GuestMalformedRequest and GuestInternalError. */}
+    products/breg/contracts/event-record-view/EventRecordView.schema.json, contract. */}
 
 ## Experimental surfaces
 

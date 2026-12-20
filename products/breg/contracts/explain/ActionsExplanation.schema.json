@@ -405,10 +405,7 @@
                     ],
                     "properties": {
                       "kind": {
-                        "enum": [
-                          "rhai",
-                          "wasm"
-                        ]
+                        "const": "rhai"
                       },
                       "sourceModule": {
                         "type": [
@@ -423,10 +420,6 @@
                         "type": "string"
                       },
                       "scriptSha256": {
-                        "type": "string",
-                        "pattern": "^sha256:[0-9a-f]{64}$"
-                      },
-                      "moduleSha256": {
                         "type": "string",
                         "pattern": "^sha256:[0-9a-f]{64}$"
                       },

@@ -507,7 +507,7 @@ dead-lettered; delivery never delays or undoes a transition. An observer may
 not answer with a proposal: every proposal is refused and recorded as
 `documents.hook.proposal-unsupported`, and nothing in the Store changes.
 
-Hooks accept only `phase: after` and a `url` handler. A Rhai or Wasm handler,
+Hooks accept only `phase: after` and a `url` handler. A local handler,
 a `when` condition, a `principal`, and any other phase are refused when the
 project is read.
 

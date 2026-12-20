@@ -16,9 +16,11 @@
 
 use rhai::{Array, Dynamic, ImmutableString, Map};
 
-use super::{bound_document, bound_rhai_result, rhai_document};
+use super::{bound_document, bound_rhai_result, proposed_to_json, rhai_document};
 use crate::action_handler::ActionHandlerError;
-use crate::rhai_planner::{MAXIMUM_ARRAY_ITEMS, MAXIMUM_MAP_ENTRIES, MAXIMUM_VALUE_DEPTH};
+use crate::rhai_planner::{
+    PlanError, MAXIMUM_ARRAY_ITEMS, MAXIMUM_MAP_ENTRIES, MAXIMUM_STRING_BYTES, MAXIMUM_VALUE_DEPTH,
+};
 
 /// A stack of single-member maps `depth` levels deep, built by a loop so the
 /// construction itself does not recurse.
@@ -86,6 +88,19 @@ fn the_bound_charges_strings_against_the_snapshot_budget() {
         bound_rhai_result(&value, 19),
         Err(ActionHandlerError::Resource)
     );
+}
+
+#[test]
+fn a_literal_string_must_fit_its_own_byte_limit_even_with_snapshot_space_left() {
+    // Construct the returned value directly so the engine's string limit
+    // cannot mask a missing check in the mutation decoder.
+    let mut text = "é".repeat(MAXIMUM_STRING_BYTES / 2);
+    let at_limit = rhai_document(Dynamic::from(text.clone()));
+    assert_eq!(proposed_to_json(&at_limit, 0).unwrap(), text);
+    text.push('x');
+    let over_limit = rhai_document(Dynamic::from(text));
+    assert_eq!(bound_document(&over_limit, u32::MAX), Ok(()));
+    assert_eq!(proposed_to_json(&over_limit, 0), Err(PlanError::Resource));
 }
 
 #[test]

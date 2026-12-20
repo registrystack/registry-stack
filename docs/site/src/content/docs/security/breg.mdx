@@ -17,7 +17,10 @@ This page states what Base Registry Engine (BReg) guarantees, what stays outside
 
 ## Scope and trust boundaries
 
-BReg keeps Records inside each access profile's row and field boundaries, refuses rather than guesses, and audits disclosures. No runtime API edits access profiles, Record types, or webhook destinations, and a running process reloads only issuer JWKS (changes require a new package via migration or a runtime-file restart). Packages are verified by `SHA256SUMS` SHA-256 digests without signatures. Wasmtime runs WASM hook handlers with default features disabled, though no CI gate pins that feature set.
+BReg keeps Records inside each access profile's row and field boundaries, refuses rather than guesses, and audits disclosures. No runtime API edits access profiles, Record types, or webhook destinations, and a running process reloads only issuer JWKS (changes require a new package via migration or a runtime-file restart). Packages are verified by `SHA256SUMS` SHA-256 digests without signatures.
+Review the Rhai code in the package alongside the grants for each Action and hook.
+Keep mandatory validation in BReg. A service function only checks requests that pass through it, and a Record or Proposal hook runs after commit.
+If a rule lives in an Action Plan, restrict direct writes that could bypass the Action.
 
 | Party | Trusted for | Not defended against |
 | --- | --- | --- |
@@ -43,7 +46,8 @@ BReg keeps Records inside each access profile's row and field boundaries, refuse
     products/breg/generated/facility/generated/openapi.json, paths;
     crates/registry-breg/src/startup.rs, production startup verifies the package once, before any listener binds;
     crates/registry-breg/src/package.rs, verify_shared_package, bind_shared_file, package_digest;
-    crates/registry-platform-script/Cargo.toml, wasmtime. */}
+    crates/registry-breg/src/{contract,compiler,immediate_actions,proposal_hooks}.rs;
+    crates/registry-breg/tests/postgres_hook_changes.rs. */}
 
 ## Core enforcement boundaries
 
