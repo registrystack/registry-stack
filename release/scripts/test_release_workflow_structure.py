@@ -587,16 +587,16 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
         ci_timeouts = []
         for name, job in protected_workflow["jobs"].items():
             timeout = job.get("timeout-minutes", 0)
-            if name == "breg-contracts" and isinstance(timeout, str):
-                # The contracts lane has a shorter timeout than journeys and PostgreSQL shards.
-                lane_timeouts = re.fullmatch(
-                    r"\$\{\{ matrix\.lane == 'contracts'"
-                    r" && ([1-9][0-9]*) \|\| ([1-9][0-9]*) \}\}",
+            if name == "breg-contracts":
+                # Both short lanes share a limit. Release verification must wait
+                # for the longer journeys and PostgreSQL shards as well.
+                short, long = 30, 55
+                self.assertEqual(
+                    "${{ (matrix.lane == 'contracts' || matrix.lane == 'schema-clients')"
+                    f" && {short} || {long} " + "}}",
                     timeout,
                 )
-                if lane_timeouts is None:
-                    self.fail(f"Unexpected BReg contracts timeout expression: {timeout}")
-                timeout = max(int(lane_timeouts[1]), int(lane_timeouts[2]))
+                timeout = max(short, long)
             self.assertIsInstance(timeout, int, name)
             ci_timeouts.append(timeout)
         longest_ci_job = max(ci_timeouts)
