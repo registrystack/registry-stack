@@ -382,6 +382,199 @@ origins:
     assert_eq!(svc.serves_datasets.len(), 1);
 }
 
+#[test]
+fn evidence_dcat_excerpt_matches_the_public_signed_operation() {
+    let products = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products");
+    let original =
+        fs::read(products.join("evidence/generated/registry-evidence.openapi.json")).unwrap();
+    let selected = registry_manifest_core::openapi::select_public_openapi(
+        &original,
+        &["createEvidence"],
+        Some("https://evidence.example.org"),
+    )
+    .unwrap();
+    let file =
+        products.join("discovery/examples/evidence-dcat/public/create-evidence.openapi.json");
+    let excerpt: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    assert_eq!(excerpt["openapi"], selected["openapi"]);
+    assert_eq!(excerpt["servers"], selected["servers"]);
+    assert_eq!(
+        excerpt["components"]["securitySchemes"],
+        selected["components"]["securitySchemes"]
+    );
+    let operation = &selected["paths"]["/v1/evidence"]["post"];
+    let advertised = &excerpt["paths"]["/v1/evidence"]["post"];
+    assert_eq!(advertised["operationId"], operation["operationId"]);
+    assert_eq!(advertised["security"], operation["security"]);
+    assert_eq!(
+        advertised["requestBody"]["required"],
+        operation["requestBody"]["required"]
+    );
+    assert_eq!(
+        operation["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/EvidenceRequest"
+    );
+    assert_eq!(
+        operation["responses"]["200"]["content"]["application/jose+json"]["schema"]["$ref"],
+        "#/components/schemas/FlattenedJws"
+    );
+    assert_eq!(
+        advertised["requestBody"]["content"],
+        json!({"application/json": {}})
+    );
+    assert_eq!(
+        advertised["responses"]["200"]["content"],
+        json!({"application/jose+json": {}})
+    );
+}
+
+#[tokio::test]
+async fn evidence_dcat_contract_requires_approval_and_keeps_native_resolution_separate() {
+    use registry_discovery::{EvidenceTypeResolveRequest, ServiceFilters};
+
+    const CONTRACT: &str = "https://evidence.example.org/public/create-evidence.openapi.json";
+    const JURISDICTION: &str = "https://publications.europa.eu/resource/authority/territory/DEU";
+    let discovery =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/discovery");
+    let example = discovery.join("examples/evidence-dcat/public");
+    let catalog = fs::read(example.join("catalog.jsonld")).unwrap();
+    let contract = fs::read(example.join("create-evidence.openapi.json")).unwrap();
+    let native = fs::read(discovery.join("fixtures/descriptions/v1/evidence.jsonld")).unwrap();
+    let app = Router::new()
+        .route(
+            "/public/catalog.jsonld",
+            get(move || async move { ([(CONTENT_TYPE, "application/ld+json")], catalog) }),
+        )
+        .route(
+            "/catalog.jsonld",
+            get(move || async move {
+                (
+                    [(CONTENT_TYPE, registry_discovery_profile::MEDIA_TYPE)],
+                    native,
+                )
+            }),
+        );
+    let (base, server) = serve(app).await;
+    let origins = format!(
+        r#"apiVersion: id.registrystack.org/formats/discovery/origins/v1
+kind: DiscoveryOrigins
+origins:
+  native:
+    catalogUrl: {base}/catalog.jsonld
+    profile: registry-discovery-v1
+  public:
+    catalogUrl: {base}/public/catalog.jsonld
+    profile: dcat-jsonld
+"#
+    );
+    let project = project_dir(&origins);
+    let root = project.path();
+    let mapping =
+        include_str!("../../../products/discovery/fixtures/project/mappings/adult-status.yaml")
+            .replace("urn:example:jurisdiction", JURISDICTION);
+    fs::write(root.join("mappings/adult-status.yaml"), mapping).unwrap();
+    let file = root.join("create-evidence.openapi.json");
+    fs::write(&file, &contract).unwrap();
+    let build = |name: &str| {
+        let output = root.join(name);
+        async move {
+            let package = package_project_at(
+                root,
+                &output,
+                DEVELOPMENT,
+                None,
+                datetime!(2026-08-14 00:00:00 UTC),
+            )
+            .await
+            .unwrap();
+            Directory::new(package.index, 100, 10).unwrap()
+        }
+    };
+    let listed = build("listed").await;
+    let service = &listed.index().data_services[0];
+    assert_eq!(service.origin_id, "public");
+    assert_eq!(service.origin_url, format!("{base}/public/catalog.jsonld"));
+    assert_eq!(service.endpoint_description.as_deref(), Some(CONTRACT));
+    let query = format!("recordId={}", service.record_id);
+    let unapproved = listed.operations(&query).unwrap().unwrap();
+    assert!(unapproved.items.is_empty());
+    assert!(unapproved.openapi_digest.is_none());
+
+    let approval = format!(
+        "    contracts:\n      - url: {CONTRACT}\n        contractFile: create-evidence.openapi.json\n"
+    );
+    fs::write(root.join("origins.yaml"), origins + &approval).unwrap();
+    let approved = build("approved").await;
+    let operations = approved.operations(&query).unwrap().unwrap();
+    assert_eq!(operations.contract_url, Some(CONTRACT));
+    assert_eq!(
+        operations.openapi_digest.unwrap(),
+        registry_manifest_core::sha256_uri(&contract)
+    );
+    assert_eq!(operations.items.len(), 1);
+    let operation = &operations.items[0];
+    assert_eq!(operation.operation_id.as_deref(), Some("createEvidence"));
+    assert_eq!(operation.method, "POST");
+    assert_eq!(operation.path, "/v1/evidence");
+
+    // Even byte-only drift at the same URL must be visible before activation.
+    let mut changed = contract;
+    changed.push(b'\n');
+    fs::write(&file, changed).unwrap();
+    let revised = build("revised").await;
+    server.abort();
+    let update = revised.operations(&query).unwrap().unwrap();
+    assert_eq!(operations.items, update.items);
+    assert_ne!(
+        operations.openapi_digest.unwrap(),
+        update.openapi_digest.unwrap()
+    );
+    assert_ne!(operations.catalog_revision, update.catalog_revision);
+    assert_eq!(
+        operations.origin_content_digest,
+        update.origin_content_digest
+    );
+
+    for directory in [&listed, &approved, &revised] {
+        assert_eq!(
+            directory
+                .search_catalog("serviceId=urn:example:service:evidence")
+                .unwrap()
+                .items
+                .len(),
+            2
+        );
+        let resolved = directory
+            .resolve_evidence_types(&EvidenceTypeResolveRequest {
+                requirement_id: "urn:example:requirement:adult-status".into(),
+                jurisdiction: Some(JURISDICTION.into()),
+            })
+            .unwrap();
+        assert_eq!(resolved.alternatives.len(), 1);
+        let matches = directory
+            .search_services(&ServiceFilters {
+                jurisdiction: vec![JURISDICTION.into()],
+                evidence_type: resolved.alternatives[0].evidence_type_ids.clone(),
+                ..ServiceFilters::default()
+            })
+            .unwrap();
+        assert_eq!(matches.items.len(), 1);
+        let evidence = &matches.items[0];
+        assert_eq!(evidence.origin_id, "native");
+        assert_eq!(evidence.service_id, service.service_id);
+        assert_eq!(evidence.title, service.title);
+        assert_eq!(Some(&evidence.description), service.description.as_ref());
+        assert_eq!(Some(&evidence.endpoint_url), service.endpoint_url.as_ref());
+        assert_ne!(evidence.record_id, service.record_id);
+        assert!(directory
+            .operations(&format!("recordId={}", evidence.record_id))
+            .unwrap()
+            .unwrap()
+            .items
+            .is_empty());
+    }
+}
+
 #[tokio::test]
 async fn dcat_approved_https_and_local_file_contracts_and_unapproved_not_fetched() {
     let unapproved_hits = Arc::new(AtomicUsize::new(0));

@@ -1,0 +1,21 @@
+{
+  "@context": {
+    "dcat": "http://www.w3.org/ns/dcat#",
+    "dct": "http://purl.org/dc/terms/"
+  },
+  "@id": "https://evidence.example.org/public/catalog.jsonld",
+  "@type": "dcat:Catalog",
+  "dct:title": "Example Evidence catalogue",
+  "dcat:service": [
+    {
+      "@id": "urn:example:service:evidence",
+      "@type": "dcat:DataService",
+      "dct:title": "Example Evidence",
+      "dct:description": "Public signed evidence assertions",
+      "dcat:endpointURL": { "@id": "https://evidence.example.org" },
+      "dcat:endpointDescription": {
+        "@id": "https://evidence.example.org/public/create-evidence.openapi.json"
+      }
+    }
+  ]
+}
