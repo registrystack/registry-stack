@@ -1,0 +1,33 @@
+[package]
+name = "registry-compact-bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# A development-only experiment. Cargo builds no server in a normal release.
+[[example]]
+name = "compact"
+path = "host.rs"
+test = true
+
+[dev-dependencies]
+registry-breg = { workspace = true, default-features = true, features = ["runtime"] }
+registry-casework.workspace = true
+registry-coordinator.workspace = true
+registry-evidence.workspace = true
+registry-evidence-authoring.workspace = true
+registry-messaging.workspace = true
+registry-platform-config.workspace = true
+registry-platform-httpsec.workspace = true
+registry-platform-audit.workspace = true
+rustix.workspace = true
+serde_json.workspace = true
+registry-platform-yaml.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tracing-subscriber.workspace = true

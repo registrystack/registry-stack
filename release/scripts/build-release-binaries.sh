@@ -32,14 +32,18 @@ done
 if [[ "$#" -eq 1 ]]; then
   version="$1"
 else
-  printf 'usage: %s [--include-casework] [--exclude-unit discovery] [--nightly-tag TAG] [--group core|breg|casework|scheduling|messaging|discovery] <release-version>\n' "$0" >&2
+  printf 'usage: %s [--include-casework] [--exclude-unit discovery] [--nightly-tag TAG] [--group core|breg|casework|scheduling|messaging|discovery|service-runtime] <release-version>\n' "$0" >&2
   exit 2
 fi
 if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ||
   ("${group}" != all && "${group}" != core && "${group}" != breg &&
   "${group}" != casework && "${group}" != scheduling &&
-  "${group}" != messaging && "${group}" != discovery) ]]; then
-  printf 'usage: %s [--include-casework] [--exclude-unit discovery] [--nightly-tag TAG] [--group core|breg|casework|scheduling|messaging|discovery] <release-version>\n' "$0" >&2
+  "${group}" != messaging && "${group}" != discovery && "${group}" != service-runtime) ]]; then
+  printf 'usage: %s [--include-casework] [--exclude-unit discovery] [--nightly-tag TAG] [--group core|breg|casework|scheduling|messaging|discovery|service-runtime] <release-version>\n' "$0" >&2
+  exit 2
+fi
+if [[ "${group}" == service-runtime && (-n "${nightly_tag}" || -n "${exclude_unit}" || "${include_casework_override}" -ne 0) ]]; then
+  printf 'service-runtime is a standalone local image build only\n' >&2
   exit 2
 fi
 if [[ "${group}" == discovery && -n "${nightly_tag}" ]]; then
@@ -348,6 +352,14 @@ build_payload() {
   export RUSTFLAGS="${RELEASE_RUSTFLAGS:?RELEASE_RUSTFLAGS is required}"
   prepare_zig_toolchain
 
+  # This local image candidate never enters the release payload or a shard.
+  if [[ "${group}" == service-runtime ]]; then
+    cargo build --release --locked \
+      -p registry-service-runtime --bin registry-service-runtime
+    cp target/release/registry-service-runtime dist/image-bin/registry-service-runtime
+    check_version dist/image-bin/registry-service-runtime "registry-service-runtime ${RELEASE_TAG#v}"
+  fi
+
   if [[ "${group}" == all || "${group}" == core ]]; then
     if [[ "${include_rstack}" -eq 1 ]]; then
       cargo build --release --locked -p registry-rstack --bin rstack
@@ -606,11 +618,21 @@ if [[ "${release_target_dir}" != /* ]]; then
 fi
 
 mkdir -p "${release_cargo_home}" "${release_target_dir}"
-rm -rf -- \
-  "${repo_root}/dist/bin" \
-  "${repo_root}/dist/image-bin" \
-  "${repo_root}/dist/RELEASE_BINARY_SHARD" \
-  "${repo_root}/dist/RELEASE_BUILDER_IMAGE"
+if [[ "${group}" == service-runtime ]]; then
+  if [[ ! "${RELEASE_SOURCE_SHA:-}" =~ ^[0-9a-f]{40}$ ||
+    "${RELEASE_SOURCE_SHA}" != "$(git --no-optional-locks -C "${repo_root}" rev-parse HEAD)" ]]; then
+    printf 'service-runtime requires RELEASE_SOURCE_SHA matching this checkout\n' >&2
+    exit 2
+  fi
+  # Do not overwrite a release payload or reuse another candidate's staging.
+  mkdir "${repo_root}/dist"
+else
+  rm -rf -- \
+    "${repo_root}/dist/bin" \
+    "${repo_root}/dist/image-bin" \
+    "${repo_root}/dist/RELEASE_BINARY_SHARD" \
+    "${repo_root}/dist/RELEASE_BUILDER_IMAGE"
+fi
 mkdir -p "${repo_root}/dist/bin" "${repo_root}/dist/image-bin"
 
 # Rust retains dependency source paths in panic and diagnostic strings even
@@ -697,7 +719,7 @@ docker run --rm \
   "${nightly_args[@]}" \
   --group "${group}" "${version}"
 
-if [[ "${group}" == all ]]; then
+if [[ "${group}" == all || "${group}" == service-runtime ]]; then
   printf '%s\n' "${default_builder_image}" >"${repo_root}/dist/image-bin/RELEASE_BUILDER_IMAGE"
 else
   if [[ ! "${RELEASE_SOURCE_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
@@ -721,6 +743,9 @@ fi
 # that predates an asset neither checksums nor chmods a file it never built.
 bin_assets=()
 image_bin_binaries=()
+if [[ "${group}" == service-runtime ]]; then
+  image_bin_binaries+=(registry-service-runtime)
+fi
 if [[ ("${group}" == all || "${group}" == core || "${group}" == discovery) && "${include_discovery}" -eq 1 ]]; then
   bin_assets+=("discovery-${tag}-linux-amd64")
   image_bin_binaries+=(discovery)
@@ -852,7 +877,7 @@ done
     sha256sum -- "${bin_assets[@]}" >SHA256SUMS
   fi
 )
-if [[ "${group}" == all ]]; then
+if [[ "${group}" == all || "${group}" == service-runtime ]]; then
   (
     cd -- "${repo_root}/dist/image-bin"
     sha256sum -- RELEASE_BUILDER_IMAGE "${image_bin_binaries[@]}" >SHA256SUMS

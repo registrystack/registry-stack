@@ -1,0 +1,30 @@
+[package]
+name = "registry-service-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Serve one Registry Stack product per production process."
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "registry-service-runtime"
+path = "src/main.rs"
+
+[dependencies]
+registry-breg = { workspace = true, default-features = true, features = ["runtime"] }
+registry-casework.workspace = true
+registry-coordinator.workspace = true
+registry-evidence.workspace = true
+registry-messaging.workspace = true
+registry-platform-audit.workspace = true
+registry-platform-buildinfo.workspace = true
+registry-platform-config.workspace = true
+registry-platform-httpsec = { workspace = true, features = ["server"] }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

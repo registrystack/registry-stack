@@ -24,6 +24,30 @@ release_image_context="${RELEASE_IMAGE_CONTEXT:-${repo_root}}"
 created_builder=false
 
 case "${name}" in
+  registry-service-runtime)
+    if [[ -z "${RELEASE_IMAGE_OCI_LAYOUT:-}" ]]; then
+      printf 'registry-service-runtime requires a local RELEASE_IMAGE_OCI_LAYOUT\n' >&2
+      exit 2
+    fi
+    # A registry cache export can upload the same layers as an image push.
+    if [[ -n "${RELEASE_IMAGE_CACHE_TO:-}" ]]; then
+      printf 'unset RELEASE_IMAGE_CACHE_TO for the local service runtime build\n' >&2
+      exit 2
+    fi
+    binary="${release_image_context}/dist/image-bin/${name}"
+    if [[ ! -f "${binary}" || -L "${binary}" || ! -s "${binary}" || ! -x "${binary}" ]]; then
+      printf 'expected a regular executable at dist/image-bin/%s\n' "${name}" >&2
+      exit 2
+    fi
+    for notice in LICENSE THIRD_PARTY_NOTICES; do
+      if [[ ! -f "${release_image_context}/${notice}" || -L "${release_image_context}/${notice}" ]] ||
+        ! cmp -s -- "${repo_root}/${notice}" "${release_image_context}/${notice}"; then
+        printf 'service runtime context does not match release source: %s\n' "${notice}" >&2
+        exit 2
+      fi
+    done
+    dockerfile="${repo_root}/release/docker/Dockerfile.${name}"
+    ;;
   functions-host)
     functions_source="deploy/examples/business-registration"
     dockerfile="${repo_root}/${functions_source}/Dockerfile"
@@ -94,6 +118,10 @@ fi
 runtime_package_installer="${release_image_context}/release/scripts/install-runtime-packages.sh"
 if [[ ! -f "${runtime_package_installer}" || -L "${runtime_package_installer}" ]]; then
   echo "RELEASE_IMAGE_CONTEXT must contain the regular fixed runtime package installer" >&2
+  exit 2
+fi
+if [[ "${name}" == registry-service-runtime && ! -x "${runtime_package_installer}" ]]; then
+  echo "The service runtime package installer must be executable in RELEASE_IMAGE_CONTEXT" >&2
   exit 2
 fi
 if ! cmp -s -- \

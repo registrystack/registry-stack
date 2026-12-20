@@ -21,6 +21,7 @@ BASE_NOSSL_IMAGES = (
     Path("release/docker/Dockerfile.coordinator"),
     Path("release/docker/Dockerfile.evidence-oid4vp"),
     Path("release/docker/Dockerfile.registry-session"),
+    Path("release/docker/Dockerfile.registry-service-runtime"),
     Path("release/docker/Dockerfile.documents"),
 )
 BASE_NOSSL = (
@@ -133,6 +134,7 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                 Path("release/docker/Dockerfile.messaging"),
                 Path("release/docker/Dockerfile.coordinator"),
                 Path("release/docker/Dockerfile.registry-session"),
+                Path("release/docker/Dockerfile.registry-service-runtime"),
                 Path("release/docker/Dockerfile.adapter"),
                 Path("release/docker/Dockerfile.documents"),
             },
@@ -153,6 +155,7 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                 Path("release/docker/Dockerfile.messaging"),
                 Path("release/docker/Dockerfile.coordinator"),
                 Path("release/docker/Dockerfile.registry-session"),
+                Path("release/docker/Dockerfile.registry-service-runtime"),
                 Path("release/docker/Dockerfile.adapter"),
                 Path("release/docker/Dockerfile.documents"),
             },
@@ -587,7 +590,7 @@ class ReleaseImagePolicyTests(unittest.TestCase):
         self.assertEqual(2, result.returncode)
         self.assertIn("<runtime-root> <package-dir> [cc|base-nossl]", result.stderr)
 
-    def test_base_nossl_is_bound_to_coordinator_session_and_documents(self) -> None:
+    def test_base_nossl_is_bound_to_its_reviewed_images(self) -> None:
         for relative in POLICY.DOCKERFILES + POLICY.ADOPTER_DOCKERFILES:
             with self.subTest(relative=relative):
                 text = (POLICY.ROOT / relative).read_text(encoding="utf-8")
@@ -835,9 +838,13 @@ class ReleaseImagePolicyTests(unittest.TestCase):
         wrong = {
             "environment": "ENV WRONG_CONFIG=/tmp/config.yaml",
             "command": 'CMD ["--runtime", "/tmp/runtime.yaml"]',
+            "entrypoint": 'ENTRYPOINT ["/usr/local/bin/other"]',
         }
         for relative, contract in POLICY.HTTP_PROBE_DOCKERFILES.items():
             key = "environment" if "environment" in contract else "command"
+            if relative == Path("release/docker/Dockerfile.registry-service-runtime"):
+                self.assertNotIn("command", contract)
+                key = "entrypoint"
             with self.subTest(relative=relative, key=key):
                 with tempfile.TemporaryDirectory() as temporary:
                     root = Path(temporary)

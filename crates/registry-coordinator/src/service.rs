@@ -49,7 +49,29 @@ struct Cli {
     recovery_only: bool,
 }
 async fn execute(cli: Cli, declared: registry_platform_config::DeclaredPosture) -> Result<()> {
-    let shutdown = shutdown_signal()?;
+    serve(cli, declared, shutdown_signal()?).await
+}
+
+/// Run a normal worker and its listeners with shutdown owned by the caller.
+pub async fn serve_from_path_until(
+    runtime_config: PathBuf,
+    declared: registry_platform_config::DeclaredPosture,
+    shutdown: impl Future<Output = ()>,
+) -> Result<()> {
+    let cli = Cli {
+        runtime_config,
+        poll_ms: 100,
+        posture: None,
+        recovery_only: false,
+    };
+    serve(cli, declared, shutdown).await
+}
+
+async fn serve(
+    cli: Cli,
+    declared: registry_platform_config::DeclaredPosture,
+    shutdown: impl Future<Output = ()>,
+) -> Result<()> {
     let runtime = Arc::new(RuntimeConfig::load_with_posture(
         &cli.runtime_config,
         declared,
@@ -439,6 +461,19 @@ pub fn command() -> clap::Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_host_stop_does_not_bypass_config_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let posture = registry_platform_config::declared(Some("development")).unwrap();
+        let result = serve_from_path_until(
+            dir.path().join("missing.yaml"),
+            posture,
+            std::future::ready(()),
+        )
+        .await;
+        assert!(result.is_err());
+    }
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     #[test]
