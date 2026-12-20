@@ -456,17 +456,14 @@ fn proposal_local_handlers_use_existing_abi_asset_and_build_admission() {
     let error = compile_project_with_assets(&project, &[], &[asset], CompileProfile::Authoring)
         .unwrap_err();
     assert!(format!("{error:?}").contains("breg.hook.handler-entrypoint"));
-    #[cfg(not(feature = "wasm"))]
-    {
-        let mut source = source;
-        source["actions"]["correct-name"]["execution"]["proposal"]["hooks"][0]["handler"] =
-            json!({"type":"wasm","module":"hooks/local.wasm","abi":"registry.hook-handler/v1"});
-        let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
-        let error =
-            compile_project_with_assets(&project, &[], &[], CompileProfile::Authoring).unwrap_err();
-        assert!(format!("{error:?}").contains("breg.hook.handler-wasm-build-unsupported"));
-        assert!(!format!("{error:?}").contains("asset-missing"));
-    }
+    let mut source = source;
+    source["actions"]["correct-name"]["execution"]["proposal"]["hooks"][0]["handler"] =
+        json!({"type":"wasm","module":"hooks/local.wasm","abi":"registry.hook-handler/v1"});
+    let failure = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap_err();
+    assert!(failure
+        .diagnostics()
+        .iter()
+        .any(|d| d.path.contains("handler")));
 }
 
 #[test]

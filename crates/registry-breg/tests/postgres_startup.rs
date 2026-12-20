@@ -72,12 +72,9 @@ journeys:
         expect: {outcome: success, status: 200, count: 0}
 "#;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-// Each prepared server owns the process-global configured WASM runtime.
-static WASM_RUNTIME_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn runtime_startup_preserves_retryable_submissions_when_review_authority_is_missing() {
-    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
 
@@ -213,7 +210,6 @@ async fn runtime_startup_preserves_retryable_submissions_when_review_authority_i
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn startup_refuses_an_instance_id_change_while_deliveries_are_pending() {
-    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
 
@@ -464,7 +460,6 @@ async fn insert_captured_delivery(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn runtime_startup_preserves_retained_attachment_and_tombstone_backend_binding() {
-    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
     let database = TestDatabase::create(4).await;
     let (mut migration, migration_task) = database.connect_migration().await;
     let fixture = StartupFixture::new();
@@ -831,7 +826,6 @@ async fn operator_services_preserve_a_posture_mismatch() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn prepared_server_wires_services_and_static_jwks_readiness_tracks_database() {
-    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
     let fixture = StartupFixture::new();
@@ -959,7 +953,6 @@ async fn prepared_server_wires_services_and_static_jwks_readiness_tracks_databas
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn prepared_server_sessions_are_named_bounded_and_pg_stat_statements_stays_unavailable_until_preloaded(
 ) {
-    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
     let database = TestDatabase::create(4).await;
     let (migration, migration_task) = database.connect_migration().await;
     let fixture = StartupFixture::new();
@@ -1141,7 +1134,6 @@ async fn restored_copy_journey(withhold_system_identifier: bool) {
     use registry_platform_audit::AuditProfile;
 
     const AUDIT_KEY: &str = "0123456789abcdef0123456789abcdef";
-    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
     let database = TestDatabase::create(4).await;
     if withhold_system_identifier {
         // The function catalog belongs to this disposable database, so the
@@ -1405,7 +1397,6 @@ async fn instance_claim_refuses_a_package_root_its_expected_digest_does_not_pin(
 /// binds no listener, and writes nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn startup_refuses_an_unapplied_database_naming_the_initial_apply_and_writes_nothing() {
-    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
     let database = TestDatabase::create(2).await;
     let fixture = StartupFixture::new();
     let package = PackageFixture::build(&fixture.root, fingerprint(1));
@@ -1446,7 +1437,6 @@ async fn startup_refuses_an_unapplied_database_naming_the_initial_apply_and_writ
 /// binds no listener, and writes nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn startup_refuses_an_unrecognised_registry_state_and_writes_nothing() {
-    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
     let database = TestDatabase::create(2).await;
     let (migration, migration_task) = database.connect_migration().await;
     let fixture = StartupFixture::new();
@@ -1502,7 +1492,6 @@ async fn startup_refuses_an_unrecognised_registry_state_and_writes_nothing() {
 /// refusal writes nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn split_startup_refuses_a_runtime_role_that_can_write_the_ledger_and_writes_nothing() {
-    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
     let database = TestDatabase::create(4).await;
     let fixture = StartupFixture::new();
     let (package, verified, mut active) =
@@ -1730,7 +1719,6 @@ async fn split_startup_refuses_a_runtime_role_that_can_write_the_ledger_and_writ
 /// refusal names reinstalls the storage.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn startup_refuses_a_database_without_subject_access_log_storage_and_writes_nothing() {
-    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
     let database = TestDatabase::create(4).await;
     let fixture = StartupFixture::new();
     let (package, verified, active) = split_activated_startup_package(&database, &fixture).await;
@@ -1856,7 +1844,6 @@ async fn startup_refuses_a_database_without_subject_access_log_storage_and_write
 /// drift a backup would carry too, and writes nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn startup_refuses_the_v0_43_0_attachment_verification_shape_by_name() {
-    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
     let database = TestDatabase::create(4).await;
     let fixture = StartupFixture::new();
     let (package, _verified, _active) = split_activated_startup_package(&database, &fixture).await;
@@ -2103,7 +2090,6 @@ async fn managed_database_snapshot(admin: &impl GenericClient) -> Vec<String> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_database_role_applies_the_initial_package_and_serves_reads() {
-    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
     let database = TestDatabase::create(4).await;
     let (mut migration, migration_task) = database.connect_migration().await;
     let fixture = StartupFixture::new();
@@ -2222,7 +2208,6 @@ async fn one_database_role_applies_the_initial_package_and_serves_reads() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn live_old_server_drains_apply_and_exact_successor_restart_becomes_ready() {
-    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
     let database = TestDatabase::create(4).await;
     let (mut migration, migration_task) = database.connect_migration().await;
     let fixture = StartupFixture::new();
@@ -2587,7 +2572,6 @@ async fn live_old_server_drains_apply_and_exact_successor_restart_becomes_ready(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn audit_and_oidc_failures_refuse_before_listener_bind() {
-    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
     let database = TestDatabase::create(2).await;
     let (migration, migration_task) = database.connect_migration().await;
     let fixture = StartupFixture::new();
@@ -3033,8 +3017,7 @@ async fn assert_ready(prepared: &PreparedServer, expected: StatusCode) {
 /// A serving process holds its audit file's single-writer lock, so a second
 /// process configured with the same path refuses to start. The startup check
 /// that doctor runs only checks the destination is writable: it succeeds
-/// beside the lock holder and creates no audit file. The process WASM
-/// executor admits one prepared server at a time, so a directly opened writer
+/// beside the lock holder and creates no audit file. A directly opened writer
 /// stands in for the serving process here. The check also covers the
 /// `bregctl` sibling destination operator commands append to, not only the
 /// runtime's own destination: doctor's check treats it exactly as it treats

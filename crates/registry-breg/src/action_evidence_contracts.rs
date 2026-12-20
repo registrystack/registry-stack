@@ -413,10 +413,7 @@ pub(crate) fn compile_evidence(
         };
         let path = format!("actions[{}].evidence", action.id);
         if source.evidence.len() > MAX_EVIDENCE_CAPABILITIES
-            || (!source.evidence.is_empty()
-                && action.handler.as_ref().is_none_or(|handler| {
-                    handler.kind != crate::model::CompiledPlanFunctionKind::Rhai
-                }))
+            || (!source.evidence.is_empty() && action.handler.is_none())
         {
             errors.push(Diagnostic::error(
                 "breg.action.evidence-ceiling-invalid",

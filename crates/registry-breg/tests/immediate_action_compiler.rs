@@ -229,7 +229,7 @@ fn handler_response_schema_accepts_omitted_slots_across_overlapping_grant_result
 }
 
 #[test]
-fn the_retired_v2_abi_is_refused_and_wasm_needs_a_wasm_capable_build() {
+fn the_retired_v2_abi_is_refused_at_the_named_plan() {
     use registry_breg::compiler::compile_project_with_assets;
     use registry_breg::contract::{parse_project_json, ModuleAssetSource, ACTION_PLAN_ABI_V1};
     use serde_json::{json, Value};
@@ -248,80 +248,30 @@ fn the_retired_v2_abi_is_refused_and_wasm_needs_a_wasm_capable_build() {
         })
         .collect::<Vec<_>>();
 
-    let mut compile_with_handler_kind = |kind: &str, abi: &str| {
-        // The declared backend names its own source reference: a Rhai handler
-        // its script, a WASM handler its module. Only the Rhai lane owns a
-        // supplied asset, so only it is given one.
-        let path = if kind == "wasm" {
-            "modules/handler.wasm"
-        } else {
-            "scripts/handler.rhai"
-        };
-        let assets = if kind == "wasm" {
-            Vec::new()
-        } else {
-            vec![ModuleAssetSource {
-                module: None,
-                path: path.to_owned(),
-                bytes: br#"fn handle(ctx) { #{effects:[]} }"#.to_vec(),
-            }]
-        };
-        source["actionPlans"] =
-            json!({"contact-plan": {"runtime":kind,"source":path,"entrypoint":"handle","abi":abi}});
+    let mut compile_with_abi = |abi: &str| {
+        let path = "scripts/handler.rhai";
+        let assets = [ModuleAssetSource {
+            module: None,
+            path: path.to_owned(),
+            bytes: br#"fn handle(ctx) { #{effects:[]} }"#.to_vec(),
+        }];
+        source["actionPlans"] = json!({"contact-plan": {"runtime":"rhai","source":path,"entrypoint":"handle","abi":abi}});
         source["actions"]["register-household-contact"]["plan"] = json!({"type":"scripted","actionPlan":"contact-plan","inputs":["household","person-code","legal-name"],"writes":writes});
         let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
         compile_project_with_assets(&project, &[], &assets, CompileProfile::Authoring)
     };
 
-    // A build without the `wasm` feature carries no WASM compiler support, so
-    // an input-only WASM handler is refused with a diagnostic that names the
-    // build, not the authored project. A build with the `wasm` feature admits
-    // the backend and looks the declared module up instead (the admission
-    // suite covers that lane).
-    let v1 = compile_with_handler_kind("wasm", ACTION_PLAN_ABI_V1);
-    #[cfg(not(feature = "wasm"))]
-    {
-        let not_admitted = v1
-            .expect_err("a WASM v1 handler is refused without WASM support in the build")
-            .diagnostics()
-            .to_vec()
-            .into_iter()
-            .find(|diagnostic| diagnostic.code == "breg.action.handler-wasm-build-unsupported")
-            .expect("input-only WASM handlers name the missing build capability");
-        assert_eq!(not_admitted.path, "actionPlans[id=contact-plan].runtime");
-    }
-    #[cfg(feature = "wasm")]
-    {
-        let missing_asset = v1
-            .expect_err("a WASM handler whose module is not supplied is refused")
-            .diagnostics()
-            .to_vec()
-            .into_iter()
-            .find(|diagnostic| diagnostic.code == "breg.action.handler-module-asset-missing")
-            .expect("an admitted WASM backend looks the declared module up");
-        assert_eq!(missing_asset.path, "actionPlans[id=contact-plan].source");
-    }
-
-    // One handler ABI is accepted. The identifier that used to select the
-    // Evidence helper is an unsupported value for either backend, refused at
-    // the member that declares it with the accepted identifier named.
-    for kind in ["rhai", "wasm"] {
-        let refused = compile_with_handler_kind(kind, "registry.action-handler/v2")
-            .expect_err("an ABI identifier other than v1 is refused")
-            .diagnostics()
-            .to_vec();
-        let unsupported_abi = refused
-            .iter()
-            .find(|diagnostic| diagnostic.code == "breg.action.handler-abi-invalid")
-            .unwrap_or_else(|| panic!("{kind}: expected the ABI refusal, got {refused:?}"));
-        assert_eq!(unsupported_abi.path, "actionPlans[id=contact-plan].abi");
-        assert!(unsupported_abi.message.contains(ACTION_PLAN_ABI_V1));
-        assert!(refused
-            .iter()
-            .all(|diagnostic| diagnostic.code != "breg.action.handler-wasm-abi-unsupported"));
-    }
-
-    compile_with_handler_kind("rhai", ACTION_PLAN_ABI_V1)
+    let refused = compile_with_abi("registry.action-handler/v2")
+        .expect_err("an ABI identifier other than v1 is refused")
+        .diagnostics()
+        .to_vec();
+    let unsupported_abi = refused
+        .iter()
+        .find(|diagnostic| diagnostic.code == "breg.action.handler-abi-invalid")
+        .unwrap_or_else(|| panic!("expected the ABI refusal, got {refused:?}"));
+    assert_eq!(unsupported_abi.path, "actionPlans[id=contact-plan].abi");
+    assert!(unsupported_abi.message.contains(ACTION_PLAN_ABI_V1));
+    compile_with_abi(ACTION_PLAN_ABI_V1)
         .expect("a Rhai handler with the same shape still compiles");
 }
 

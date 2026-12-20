@@ -260,7 +260,6 @@ fn handler_business_refusal_is_exclusive_bounded_and_governed() {
 fn handler_rejects_slot_and_value_contract_violations() {
     for expression in [
         r#"#{effects:[]}"#,
-        r#"#{effects:[#{id:"unknown",set:#{name:"Mina"}}]}"#,
         r#"#{effects:[#{id:"person",set:#{name:"Mina"}},#{id:"person",set:#{name:"Mina"}}]}"#,
         r#"#{effects:[#{id:"person",target:#{entity:"person"},set:#{name:"Mina"}}]}"#,
         r#"#{effects:[#{id:"person",operation:"create",set:#{name:"Mina"}}]}"#,
@@ -272,10 +271,6 @@ fn handler_rejects_slot_and_value_contract_violations() {
         r#"#{effects:[#{id:"existing",clear:["name"]}]}"#,
         r#"#{effects:[#{id:"existing",clear:["friend","friend"]}]}"#,
         r#"#{effects:[#{id:"existing"}]}"#,
-        r#"#{effects:[#{id:"person",set:#{name:"Mina",friend:"550e8400-e29b-41d4-a716-446655440000"}}]}"#,
-        r#"#{effects:[#{id:"person",set:#{name:"Mina",friend:#{fromInput:"given-name"}}}]}"#,
-        r#"#{effects:[#{id:"person",set:#{name:"Mina",friend:#{fromEffect:"friend"}}}]}"#,
-        r#"#{effects:[#{id:"person",set:#{name:"Mina",friend:#{fromEffect:"existing"}}},#{id:"existing",clear:["friend"]}]}"#,
         r#"#{effects:[#{id:"person",set:#{name:"Mina",friend:#{fromEffect:"friend"}}},#{id:"friend",set:#{name:"Sam",friend:#{fromEffect:"person"}}}]}"#,
     ] {
         assert!(
@@ -342,6 +337,34 @@ fn local_handler_diagnostics_name_compiled_fields_and_preserve_runtime_errors() 
             "existing",
             "friend",
             "Write each field once, using either set or clear.",
+        ),
+        (
+            r#"#{effects:[#{id:"person",set:#{name:"Mina",friend:"550e8400-e29b-41d4-a716-446655440000"}}]}"#,
+            ActionHandlerError::Result,
+            "person",
+            "friend",
+            "Use a declared fromInput or an emitted compatible fromEffect reference.",
+        ),
+        (
+            r#"#{effects:[#{id:"person",set:#{name:"Mina",friend:#{fromInput:"given-name"}}}]}"#,
+            ActionHandlerError::Ceiling,
+            "person",
+            "friend",
+            "Use a declared fromInput or an emitted compatible fromEffect reference.",
+        ),
+        (
+            r#"#{effects:[#{id:"person",set:#{name:"Mina",friend:#{fromEffect:"friend"}}}]}"#,
+            ActionHandlerError::Result,
+            "person",
+            "friend",
+            "Emit the create slot named by fromEffect in the same outcome.",
+        ),
+        (
+            r#"#{effects:[#{id:"person",set:#{name:"Mina",friend:#{fromEffect:"existing"}}},#{id:"existing",clear:["friend"]}]}"#,
+            ActionHandlerError::Ceiling,
+            "person",
+            "friend",
+            "Use fromEffect only with an emitted create slot for the field's reference target.",
         ),
     ] {
         let script = result(expression);
@@ -507,6 +530,48 @@ fn handler_input_diagnostics_distinguish_admission_from_execution() {
 fn handler_decoder_diagnostics_identify_repairable_causes_without_values() {
     for (expression, kind, slot, message) in [
         (
+            r#"#{refusal:#{code:7}}"#,
+            ActionHandlerError::Result,
+            None,
+            "Use a string code from the handler's declared refusal catalogue.",
+        ),
+        (
+            r#"#{refusal:#{code:"blank-name",field:7}}"#,
+            ActionHandlerError::Result,
+            None,
+            "Use a declared input ID as the refusal field, or omit field.",
+        ),
+        (
+            r#"#{effects:[42]}"#,
+            ActionHandlerError::Result,
+            None,
+            "Return each effect as a map with id and set or clear.",
+        ),
+        (
+            r#"#{effects:[#{set:#{name:"Mina"}}]}"#,
+            ActionHandlerError::Result,
+            None,
+            "Give each effect an id from the handler's declared write slots.",
+        ),
+        (
+            r#"#{effects:[#{id:7,set:#{name:"Mina"}}]}"#,
+            ActionHandlerError::Result,
+            None,
+            "Use a string id from the handler's declared write slots.",
+        ),
+        (
+            r#"#{effects:[#{id:"unknown",set:#{name:"Mina"}}]}"#,
+            ActionHandlerError::Ceiling,
+            None,
+            "Use an id from the handler's declared write slots.",
+        ),
+        (
+            r#"#{effects:[#{id:"person",set:"Mina"}]}"#,
+            ActionHandlerError::Result,
+            Some("person"),
+            "Return set as a map of declared fields to values.",
+        ),
+        (
             r#"#{effects:[],refusal:#{code:"blank-name"}}"#,
             ActionHandlerError::Result,
             None,
@@ -554,6 +619,7 @@ fn handler_decoder_diagnostics_identify_repairable_causes_without_values() {
         assert_eq!(diagnostic.slot.as_deref(), slot);
         assert_eq!(diagnostic.field, None);
         assert_eq!(diagnostic.message, message);
+        assert_eq!(diagnostic.evidence_capability, None);
         let rendered = format!("{diagnostic:?}");
         for canary in ["canary", "Mina", "Sam"] {
             assert!(!rendered.contains(canary));

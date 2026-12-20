@@ -106,9 +106,6 @@ INVOCATION_SOURCES = (
 # change that starts running the test; do not add one to get a test past the
 # gate.
 KNOWN_UNSELECTED: dict[str, str] = {
-    "tests/postgres_action_handlers.rs::wasm_handler_declaration_fails_typed_and_statelessly_without_the_executor": (
-        "runs only without wasm; the PostgreSQL lanes build this target with default features"
-    ),
     "tests/postgres_statistics_load.rs": (
         "one ignored one-million-unit measurement, run by hand and named by no script"
     ),

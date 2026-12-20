@@ -4324,12 +4324,7 @@ maximumRecipients: 1
             ),
             (
                 "      type: url\n      destinationId: appointment-events\n",
-                "      type: wasm\n      module: observer.wasm\n      abi: vendor.hook/v9\n",
-                "/hooks/appointment-observer/handler/type ",
-            ),
-            (
-                "      type: url\n      destinationId: appointment-events\n",
-                "      type: rhai\n      script: observer.rhai\n",
+                "      type: rhai\n      script: observer.rhai\n      abi: registry.hook-handler/v1\n",
                 "/hooks/appointment-observer/handler/type ",
             ),
             (

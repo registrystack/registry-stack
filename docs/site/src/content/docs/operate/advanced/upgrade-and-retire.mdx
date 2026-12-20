@@ -140,7 +140,9 @@ Reloading Records changes their IDs. Stop if you cannot remap references or acco
 
 ## Upgrade from v0.60.x to v0.61.0
 
-Rehearse these steps on restored copies first. Use the v0.61.0 tools for each service you run.
+Rehearse these steps on restored copies first.
+If you use BReg, [replace any WebAssembly handlers](../../../configure/breg-wasm-action-handlers/) with the old tools before switching releases.
+Then use the v0.61.0 tools for each service you run.
 `FILE` is the absolute path to that service's runtime file. `PROJECT` is its project directory.
 
 ### Prepare before stopping services
@@ -310,7 +312,8 @@ because its creator cannot read, resume or cancel it after the upgrade.
 
 Check `manifest.compiler.release` in the active `package.json`.
 Changing the running binary can leave an older seal in place.
-BReg v0.61.0 reads seals from v0.60.x.
+BReg v0.61.0 reads v0.60.x seals without WASM.
+If the active package contains WASM, [activate a replacement on the previous release](../../../configure/breg-wasm-action-handlers/) first.
 From a v0.58.x or v0.59.x seal, first activate a v0.60.0 successor with the v0.60.0 tools, following
 [Upgrade BReg directly to v0.60.0](https://docs.registrystack.org/v/0.60.0/operate/advanced/upgrade-and-retire/#upgrade-breg-directly-to-v0600).
 From a v0.57.x seal, activate a v0.58.0 successor before that.

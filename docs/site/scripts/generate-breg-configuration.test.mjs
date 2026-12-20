@@ -46,7 +46,14 @@ test('BReg reference includes module extensions, hook conditions, and runtime de
   for (const path of ['changed[]', 'beforeEquals.*', 'afterEquals.*']) {
     assert.ok(module.has(`recordTypes.*.hooks[].when.${path}`), path);
   }
-  assert.deepEqual(module.get('recordTypes.*.hooks[].handler.type').values, ['rhai', 'url', 'wasm']);
+  for (const fields of [project, module]) {
+    assert.deepEqual(fields.get('actionPlans.*.runtime').values, ['rhai']);
+    for (const hooks of ['recordTypes.*.hooks[]', 'actions.*.execution.proposal.hooks[]']) {
+      assert.deepEqual(fields.get(`${hooks}.handler.type`).values, ['rhai', 'url']);
+      assert.ok(!fields.has(`${hooks}.handler.module`));
+    }
+  }
+  assert.ok(!runtime.has('wasmExecution'));
   assert.ok(module.has('recordTypes.*.hooks[].handler.destinationId'));
   assert.ok(!module.has('recordTypes.*.hooks[].handler.origin'));
   assert.ok(runtime.has('destinations.hooks.*.hmacSha256KeyRef'));

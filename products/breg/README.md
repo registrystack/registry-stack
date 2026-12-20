@@ -127,10 +127,8 @@ and properties to select at the terminal. [Follow a facility
 registration](https://docs.registrystack.org/configure/breg/#follow-a-facility-registration), [Native persisted field
 patterns](https://docs.registrystack.org/configure/breg/#check-field-values), and [Current membership
 access](https://docs.registrystack.org/configure/breg-access/) describe modeling patterns a derived or starter
-project can build on. An action handler can also be a WebAssembly module:
-[WASM action handlers](https://docs.registrystack.org/configure/breg-wasm-action-handlers/) covers what ships, the
-server-compatibility contract, operator configuration, and the upgrade and
-rollback paths.
+project can build on. For calculations and refusals, see
+[scripted Rhai Plans](https://docs.registrystack.org/configure/breg-actions/#plans-rhai-limits-and-evidence).
 For institution-facing record numbers and codes, [Generated business
 identifiers](https://docs.registrystack.org/configure/breg/#generate-business-identifiers) explains sequences, random codes,
 uniqueness scopes, and migration from retained values.
@@ -250,7 +248,6 @@ database, and the administrator installs `btree_gist`.
 - `loadtest/`: load-test projects and scale notes.
 - `quickstart/`: the scripted first-hour local path.
 - `scripts/`: contract, generation, and PostgreSQL test scripts.
-- `wasm-handler-sdk/`: the SDK for WebAssembly Action handlers.
 
 ## Guides on the docs site
 

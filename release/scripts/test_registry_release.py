@@ -2685,8 +2685,6 @@ class RegistryReleaseTest(TestCase):
                 "identifiers",
                 "breg-contracts",
                 "breg-postgres-18",
-                "breg-wasm",
-                "breg-wasm-sdk",
                 "casework-postgres",
                 "scheduling-contracts",
                 "scheduling-postgres",

@@ -21,7 +21,7 @@ REPORT = "registry-cli-report"
 BRIDGE = "external-bridge"
 # A registry crate Cargo resolves outside the workspace: an excluded path, git
 # or registry package.
-OUTSIDE = "registry-breg-wasm-sdk"
+OUTSIDE = "registry-unrelated-tool"
 
 
 def metadata(*edges: tuple[str, str, str | None]) -> dict:
@@ -89,13 +89,13 @@ class SessionDependencyTests(TestCase):
     def test_registry_crates_outside_the_workspace_are_checked_both_ways(self) -> None:
         graph = metadata((SESSION, PLATFORM, None), (PLATFORM, OUTSIDE, None))
         self.assertEqual(MODULE.violations(graph), [
-            "registry-session reaches registry-breg-wasm-sdk, outside registry-platform-*: "
-            "registry-session -> registry-platform-config -> registry-breg-wasm-sdk",
+            "registry-session reaches registry-unrelated-tool, outside registry-platform-*: "
+            "registry-session -> registry-platform-config -> registry-unrelated-tool",
         ])
         graph = metadata((SESSION, PLATFORM, None), (OUTSIDE, SESSION, None))
         self.assertEqual(MODULE.violations(graph), [
-            "registry-breg-wasm-sdk reaches registry-session, and only registry-cli-docs may: "
-            "registry-breg-wasm-sdk -> registry-session",
+            "registry-unrelated-tool reaches registry-session, and only registry-cli-docs may: "
+            "registry-unrelated-tool -> registry-session",
         ])
 
     def test_only_cli_docs_may_link_session_even_indirectly(self) -> None:

@@ -28,9 +28,9 @@ Two products publish machine-readable operation catalogues: Registry Coordinator
 | Preconditions on current data | BReg Action `commitGuards` (`targets` and `evidence`), checked at commit | Guard entries on the Action | `bregctl explain actions` |
 | Derived values | BReg generated identifiers (`generate`) and live derived fields (reviewed SQL read-only views) | `generate` or Record type `derived` block | `registry-project.schema.json` |
 | Time-varying rates and thresholds | BReg `temporal` Record type with `temporal-non-overlap` (workflows read via `breg.read-in-force/v1` and pass values as Action inputs) | Record type and changing Action | `registry-project.schema.json`, `generated/operations/catalog.json` |
-| Action calculation and branching | BReg Action `plan`: `fixed` or `scripted` (Rhai or Wasm) | Typed `inputs`, `writes`, refusal codes, ABI `registry.action-plan/v1` | `bregctl generate actions` (`action-contracts/v1`) |
+| Action calculation and branching | BReg Action `plan`: `fixed` or `scripted` (Rhai) | Typed `inputs`, `writes`, refusal codes, ABI `registry.action-plan/v1` | `bregctl generate actions` (`action-contracts/v1`) |
 | Record timers | BReg Record type `timers` enabled by `timerGrants` (invoking non-public immediate Actions) | Timer declaration on Record type | `registry-project.schema.json` (no portable Action contract) |
-| Events and webhooks | BReg `hooks` (`url`, `rhai`, or `wasm`, post-commit, ABI `registry.hook-handler/v1`) | `trigger`, `projection`, optional `when` | `bregctl explain events`, `generated/event-schemas/` |
+| Events and webhooks | BReg `hooks` (post-commit, `url` or local `rhai` with ABI `registry.hook-handler/v1`) | `trigger`, `projection`, optional `when` | `bregctl explain events`, `generated/event-schemas/` |
 | Review then apply | BReg Proposal Action (`execution.mode: proposal`) + Casework review | Action `review` and `application` blocks | `bregctl generate actions` |
 | Multi-step or cross-product process | Registry Coordinator `workflow.yaml` (`call`, `choose`, `wait-until`, `wait-for`, `finish`, pure Rhai Transforms) | Typed workflow input and named finishes | `generated/operations/catalog.json`, Coordinator project schema |
 | Calls to external systems | Adapter pack routes (Camel YAML + Rhai mapping) served as a facade, or Coordinator `external.get/v1` / `external.command/v1` (idempotent POST) | Profile operations / connection `commandPath` | Adapter effective contract / [Coordinator catalogue](https://github.com/registrystack/registry-stack/blob/main/products/coordinator/generated/operations/README.md) |
@@ -47,7 +47,7 @@ A [service function](../../reference/glossary/#service-function) can compose pro
     crates/registry-breg/src/postgres/history_read.rs; crates/registry-coordinator/src/read_in_force.rs;
     crates/registry-breg/src/tests/rhai_planner_sandbox_tests.rs;
     crates/registry-breg/src/contract.rs TimerSource, ACTION_PLAN_ABI_V1;
-    crates/registry-breg/src/hooks.rs; crates/registry-breg/src/wasm_handler.rs;
+    crates/registry-breg/src/hooks.rs; crates/registry-breg/src/proposal_hooks.rs;
     crates/registry-breg/src/api/proposals.rs;
     products/breg/generated/authoring/registry-project.schema.json;
     products/breg/generated/event-schemas/proposal-lifecycle.schema.json;
@@ -57,7 +57,7 @@ A [service function](../../reference/glossary/#service-function) can compose pro
 
 ## Action plan limits and external logic
 
-- **Action plans**: run only on invocation without reading stored records or clocks. Rhai plans may call `today()` (registry-local date, requiring `project.timezone`) and `evidence::resolve` (when declared on the Action). Wasm plans read their inputs only ([Actions and Proposals](../../configure/breg-actions/)).
+- [Action Plans](../../configure/breg-actions/) run when invoked. They cannot read stored Records. Rhai Plans can use `today()` for the registry date when you set `project.timezone`. Immediate Actions can also use `evidence::resolve` for declared facts.
 - **External logic**: Registry Stack has no plugin mechanism for rules in external systems. Expose external systems via Adapter pack routes (facade writes appear as unserved in the effective contract) or call them from Coordinator via `external.get/v1` / `external.command/v1` (providers must deduplicate on `Idempotency-Key` because Coordinator never verifies external effects).
 - **Trusted context**: authority comes only from verified tokens, reviewed configuration, and product state, never caller-supplied field names ([Who can act](../../security/#who-can-act)).
 

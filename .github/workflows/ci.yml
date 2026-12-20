@@ -43,9 +43,6 @@ env:
     config_conformance
     discovery_contracts
     breg_contracts
-    breg_integration
-    breg_wasm_sdk
-    bregctl_wasm_in_rust
     casework_postgres
     scheduling_postgres
     scheduling_managed_journey
@@ -123,9 +120,6 @@ jobs:
       config_conformance: ${{ steps.filter.outputs.config_conformance }}
       discovery_contracts: ${{ steps.filter.outputs.discovery_contracts }}
       breg_contracts: ${{ steps.filter.outputs.breg_contracts }}
-      breg_integration: ${{ steps.filter.outputs.breg_integration }}
-      breg_wasm_sdk: ${{ steps.filter.outputs.breg_wasm_sdk }}
-      bregctl_wasm_in_rust: ${{ steps.filter.outputs.bregctl_wasm_in_rust }}
       breg_contracts_lanes: ${{ steps.filter.outputs.breg_contracts_lanes }}
       casework_postgres: ${{ steps.filter.outputs.casework_postgres }}
       scheduling_postgres: ${{ steps.filter.outputs.scheduling_postgres }}
@@ -2268,7 +2262,7 @@ jobs:
         env:
           BREG_TEST_DATABASE_URL: ${{ env.BREG_TEST_TLS_DATABASE_URL }}
           SSL_CERT_FILE: ${{ env.BREG_TEST_TLS_CA_PEM_PATH }}
-        run: cargo test --locked -p registry-bregctl --features wasm --test wasm_test_lifecycle --test publicschema_inline_value_lists -- --ignored --exact
+        run: cargo test --locked -p registry-bregctl --test test_lifecycle --test publicschema_inline_value_lists -- --ignored
 
       - name: Base Registry Engine real S3 attachment storage
         if: matrix.lane == 'postgres:3/4'
@@ -2597,98 +2591,6 @@ jobs:
           [[ "${label}" == true ]]
           docker rm --force "${CONTAINER_ID}"
 
-  breg-wasm:
-    # The WASM action-handler executor runs under the `wasm` feature, which
-    # registry-breg and registry-bregctl carry by default. This lane runs
-    # what the ordinary Rust shards do not: the platform executor's wat
-    # suite (both execution backends), the admission, runtime, and parity
-    # suites in one explicit place, the PostgreSQL handler journeys against
-    # a disposable PostGIS database, and the no-default refusal suite that
-    # keeps `breg.action.handler-wasm-build-unsupported` and
-    # `breg.hook.handler-wasm-build-unsupported` proven.
-    name: Base Registry Engine WASM executor
-    needs: changes
-    if: needs.changes.outputs.breg_integration == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    services:
-      postgres:
-        # PostgreSQL 17 / PostGIS 3.5.2, verified 2026-08-31. Fresh test databases
-        # remain extension-free unless a spatial test explicitly installs it.
-        image: postgis/postgis@sha256:01a6a70e41e6c4467c8f55f6063555ed72db2d6662cd0d571040d42eadaeb6f6
-        env:
-          POSTGRES_DB: breg
-          POSTGRES_PASSWORD: breg_test
-          POSTGRES_USER: breg
-        options: >-
-          --health-cmd "pg_isready -U breg -d breg"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-        ports:
-          - 5432/tcp
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          submodules: false
-
-      - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
-        with:
-          shared-key: workspace-registry
-          cache-targets: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Platform WASM executor wat suite
-        run: cargo test --locked -p registry-platform-script --features wasm --test wasm_executor_wat
-
-      - name: Base Registry Engine WASM admission, runtime, and parity suites
-        run: cargo test --locked -p registry-breg --features runtime,wasm --lib --test wasm_handler_admission
-
-      - name: Base Registry Engine WASM refusal suite
-        run: cargo test --locked -p registry-breg --no-default-features --features runtime,tooling --test immediate_action_compiler --test hook_declaration
-
-      - name: Base Registry Engine tooling WASM suites
-        if: needs.changes.outputs.bregctl_wasm_in_rust != 'true'
-        run: cargo test --locked -p registry-bregctl --features wasm
-
-      - name: Base Registry Engine WASM handler PostgreSQL journeys
-        env:
-          BREG_TEST_DATABASE_URL: postgresql://breg:breg_test@localhost:${{ job.services.postgres.ports['5432'] }}/breg
-        run: cargo test --locked -p registry-breg --features postgres-test,tooling,wasm --test postgres_wasm_action_handlers
-
-  breg-wasm-sdk:
-    name: Base Registry Engine WASM SDK admission
-    needs:
-      - changes
-      - rust-policy
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.breg_wasm_sdk == 'true' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          submodules: false
-
-      - name: Install pinned Rust toolchain
-        # test_ci_changes.py holds this version equal to rust-toolchain.toml.
-        run: rustup toolchain install 1.95.0 --profile minimal --target wasm32-unknown-unknown
-
-      - name: Cache SDK Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
-        with:
-          workspaces: products/breg/wasm-handler-sdk -> target
-          cache-targets: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Build and prove the ordinary and pre-initialized modules
-        working-directory: products/breg/wasm-handler-sdk
-        run: scripts/build.sh --preinit
-
   identifiers:
     name: Public identifier catalog
     needs:
@@ -2846,8 +2748,6 @@ jobs:
       - evidence-postgres
       - breg-contracts
       - breg-postgres-18
-      - breg-wasm
-      - breg-wasm-sdk
       - identifiers
       - casework-postgres
       - scheduling-postgres
@@ -2898,13 +2798,8 @@ jobs:
               for name, details in jobs.items()
               if details["result"] not in {"success", "skipped"}
           }
-          selected_by = {
-              "rust-tests": "bregctl_wasm_in_rust",
-              "breg-wasm-sdk": "breg_wasm_sdk",
-          }
-          for name, output in selected_by.items():
-              if routing.get(output) == "true" and jobs[name]["result"] != "success":
-                  failed[name] = jobs[name]["result"]
+          if routing["rust"] == "true" and jobs["rust-tests"]["result"] != "success":
+              failed["rust-tests"] = jobs["rust-tests"]["result"]
           if failed:
               print(f"Rust jobs did not pass: {failed}", file=sys.stderr)
               raise SystemExit(1)
@@ -5173,8 +5068,6 @@ jobs:
       - evidence-fuzz
       - breg-contracts
       - breg-postgres-18
-      - breg-wasm
-      - breg-wasm-sdk
       - identifiers
       - casework-postgres
       - scheduling-postgres
@@ -5251,11 +5144,9 @@ jobs:
           # Review skips the heavy integration tier by design. Wherever the
           # classifier selected one of these jobs, a skip is a failure.
           selected_by = {
-              "rust-tests": "bregctl_wasm_in_rust",
+              "rust-tests": "rust",
               "breg-contracts": "breg_contracts",
               "breg-postgres-18": "breg_contracts",
-              "breg-wasm": "breg_integration",
-              "breg-wasm-sdk": "breg_wasm_sdk",
               "casework-postgres": "casework_postgres",
               "scheduling-postgres": "scheduling_postgres",
               "messaging-postgres": "messaging_postgres",

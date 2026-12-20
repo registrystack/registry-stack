@@ -337,6 +337,70 @@ async fn retained_local_hooks_refuse_plan_and_apply_before_maintenance() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replayable_retired_local_delivery_blocks_activation_before_maintenance() {
+    let receiver = HttpsReceiver::start().await;
+    let (mut project, assets) = project(true);
+    let initial = package(&project, &assets, None).await;
+    let setup = activated_setup(&initial, &receiver, true).await;
+    let mut client = setup.pool.get_for_test().await.unwrap();
+    let event = create_case(&setup, &mut client, "retired-local").await;
+    drop(client);
+    // Model an upgraded database whose old handler can only be settled
+    // on the previous release. No new package may supersede the binding.
+    setup
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_webhook_deliveries
+         SET handler_kind = 'wasm', operator_replay = true WHERE event_id = $1",
+            &[&event.event_id],
+        )
+        .await
+        .unwrap();
+    setup
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_webhook_delivery_state
+         SET state = 'dead-lettered', attempt = 5, next_attempt_at = NULL,
+             dead_lettered_at = transaction_timestamp(), dead_letter_reason = 'handler-execution'
+         WHERE event_id = $1",
+            &[&event.event_id],
+        )
+        .await
+        .unwrap();
+    let target = successor(&setup, &mut project, &assets).await;
+    let inventory = setup
+        .fixture
+        .activate_without_destinations(target.registry())
+        .compatibility_inventory();
+    let refusal = apply_verified_package(
+        request(
+            &setup.database,
+            &target,
+            ApplyPrecondition::Successor {
+                current: &setup.identity,
+            },
+            false,
+        )
+        .with_event_destination_compatibility_inventory(&inventory),
+    )
+    .await
+    .unwrap_err();
+    let registry_breg::migration::MigrationError::RetainedLocalHooks(retained) = refusal else {
+        panic!("expected a local delivery interlock, got {refusal:?}")
+    };
+    assert_eq!(retained.retained_deliveries, 1);
+    assert_eq!(
+        retained.compiled_delivery_ids,
+        vec![single_delivery(&event)]
+    );
+    assert_ready(&setup).await;
+    setup.teardown().await;
+    receiver.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn old_activation_hook_answer_is_terminal_and_names_both_activations() {
     let receiver = HttpsReceiver::start().await;
     let (mut project, assets) = project(false);
@@ -1143,37 +1207,6 @@ async fn failing_local_hooks_stay_retained_until_explicit_discard() {
     .await
     .unwrap();
     assert_eq!(record_count(&setup, "followup").await, 0);
-    setup.teardown().await;
-    receiver.stop().await;
-}
-
-#[cfg(feature = "wasm")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn local_drain_executes_wasm_with_the_captured_active_authority() {
-    // No process action handler runtime is installed: the drain starts its
-    // own hook runtime from the runtime configuration.
-    let receiver = HttpsReceiver::start().await;
-    let (mut project, mut assets) = project(true);
-    project["recordTypes"]["case"]["hooks"][0]["handler"] =
-        json!({"type":"wasm", "module":"hooks/propose.wasm", "abi":"registry.hook-handler/v1"});
-    assets[1] = ModuleAssetSource {
-        module: None,
-        path: "hooks/propose.wasm".to_owned(),
-        bytes: outcome_guest(HOOK_PROPOSAL_STR),
-    };
-    let initial = package(&project, &assets, None).await;
-    let setup = activated_setup(&initial, &receiver, true).await;
-    let mut client = setup.pool.get_for_test().await.unwrap();
-    create_case(&setup, &mut client, "wasm-drain").await;
-    drop(client);
-    let report = setup
-        .service
-        .drain_local(1, Duration::from_secs(10))
-        .await
-        .unwrap();
-    assert_eq!(report.delivered, 1);
-    assert_eq!(report.remaining.retained_deliveries, 0);
-    assert_eq!(record_count(&setup, "followup").await, 1);
     setup.teardown().await;
     receiver.stop().await;
 }

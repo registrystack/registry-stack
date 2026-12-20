@@ -57,7 +57,7 @@ Require Proposals on a Record type with `mutationPolicy` (for example `patch: pr
 Direct Patch and immediate Actions cannot bypass that rule.
 
 Proposal Plans are input-only (`type: fixed` or Rhai `type: scripted`).
-BReg refuses plan-time `evidence` and WASM handlers on Proposal Actions (`breg.action.proposal-capability-unsupported`, `breg.action.evidence-ceiling-invalid`).
+BReg refuses plan-time `evidence` on Proposal Actions (`breg.action.proposal-capability-unsupported`, `breg.action.evidence-ceiling-invalid`).
 Draft operations (Start, Edit, Revise, Rebase) allow omitting required inputs, authorise supplied reference targets, and never run the planner.
 Submit checks the stored input again under the active Action: required inputs, types, patterns, and the Records its reference inputs name, under the caller's Submit grant.
 A draft an activation moved to a changed Action can therefore be refused at Submit, with `400 request.invalid` or `409 proposal.start-authority-refused`: Edit it and Submit again.

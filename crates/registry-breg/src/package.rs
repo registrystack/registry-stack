@@ -935,7 +935,7 @@ pub const PREDECESSOR_SUCCESSOR_PATH: &str = "the package was sealed by a suppor
 pub const RETIRED_PACKAGE_PATH: &str = "the package carries the retired apiVersion registry.registrystack.org/package/v2, which BReg used through v0.39.x. Keep its database for reconciliation and inspect the original package with the BReg release line that sealed it. To deploy this release, create a fresh database, rebuild the package with this release's `bregctl test` and `bregctl package`, and run `bregctl apply --package DIR --initial`";
 
 /// Recovery for a retained database when the reader cannot identify the cause.
-pub const PREDECESSOR_UPGRADE_PATH: &str = "Keep the original seal and inspect it with the release line that sealed it. Then start with the release that follows the one that sealed the package, either its next patch or the next minor release, and use each release's tools to build and activate a successor one release at a time. From a v0.58.x seal, use v0.60.0 as the next release. See https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#upgrade-a-retained-breg-database";
+pub const PREDECESSOR_UPGRADE_PATH: &str = "Keep the original seal and inspect it with the release line that sealed it. If it contains WASM, first replace the handlers, settle retained deliveries and activate a WASM-free successor on that same release. Then start with the release that follows the one that sealed the package, either its next patch or the next minor release, and use each release's tools to build and activate a successor one release at a time. From a v0.58.x seal, use v0.60.0 as the next release. See https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#upgrade-a-retained-breg-database";
 
 /// Alpha packages need the stable format conversion before later upgrades.
 pub const PREDECESSOR_ALPHA_PATH: &str = "Inspect the original package with the release line that sealed it (v0.52.x for packages sealed on that line). Follow the stable format conversion, then upgrade one release at a time. Use each intervening release's tools to build and activate a successor. See https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#move-to-stable-format-identifiers";
@@ -4185,15 +4185,9 @@ fn package_compiler_assets(
     Ok(assets)
 }
 
-/// The owned asset path a local hook handler declares: its script for `rhai`,
-/// its module for `wasm`. A `url` handler holds no program and so owns no
-/// asset.
+/// The script owned by a local hook. URL handlers own no program.
 fn hook_handler_source_path(hook: &crate::contract::HookSource) -> Option<&str> {
-    match hook.handler.as_ref()? {
-        registry_platform_hooks::HookHandlerSource::Rhai { script, .. } => Some(script.as_str()),
-        registry_platform_hooks::HookHandlerSource::Wasm { module, .. } => Some(module.as_str()),
-        registry_platform_hooks::HookHandlerSource::Url { .. } => None,
-    }
+    crate::proposal_hooks::handler_source_path(hook.handler.as_ref()?)
 }
 
 fn validate_declared_package_assets(
@@ -4282,9 +4276,6 @@ fn validate_project_asset(path: &str, bytes: &[u8]) -> Result<()> {
         }
         return Err(PackageError::Derivation);
     }
-    if path.ends_with(".wasm") {
-        return validate_wasm_asset(path, bytes);
-    }
     validate_planner_asset(path, bytes)
 }
 
@@ -4295,19 +4286,6 @@ fn validate_planner_asset(path: &str, bytes: &[u8]) -> Result<()> {
         || path == "registry.yaml"
         || bytes.is_empty()
         || bytes.len() as u64 > MAX_RHAI_PLANNER_SOURCE_BYTES
-    {
-        return Err(PackageError::Derivation);
-    }
-    Ok(())
-}
-
-fn validate_wasm_asset(path: &str, bytes: &[u8]) -> Result<()> {
-    validate_relative(path)?;
-    if path.len() > crate::wasm_handler::MAXIMUM_WASM_MODULE_PATH_BYTES
-        || !path.ends_with(".wasm")
-        || path == "registry.yaml"
-        || bytes.is_empty()
-        || bytes.len() > crate::wasm_handler::MAXIMUM_WASM_MODULE_BYTES
     {
         return Err(PackageError::Derivation);
     }
@@ -4332,12 +4310,6 @@ fn validate_module_asset(path: &str, bytes: &[u8]) -> Result<()> {
         {
             validate_planner_asset(path, bytes)
         }
-        Some("wasm")
-            if path != "module.yaml"
-                && bytes.len() <= crate::wasm_handler::MAXIMUM_WASM_MODULE_BYTES =>
-        {
-            validate_wasm_asset(path, bytes)
-        }
         _ => Err(PackageError::Derivation),
     }
 }
@@ -4345,7 +4317,6 @@ fn validate_module_asset(path: &str, bytes: &[u8]) -> Result<()> {
 fn package_project_asset_path(asset_path: &str) -> Result<String> {
     validate_relative(asset_path)?;
     if (!asset_path.ends_with(".rhai")
-        && !asset_path.ends_with(".wasm")
         && !crate::action_evidence_contracts::valid_contract_path(asset_path))
         || asset_path == "registry.yaml"
     {
@@ -4370,9 +4341,7 @@ fn project_asset_source_path(package_path: &str) -> Result<&str> {
 fn package_module_asset_path(module_id: &str, asset_path: &str) -> Result<String> {
     validate_relative(module_id)?;
     validate_relative(asset_path)?;
-    if (!asset_path.ends_with(".sql")
-        && !asset_path.ends_with(".rhai")
-        && !asset_path.ends_with(".wasm"))
+    if (!asset_path.ends_with(".sql") && !asset_path.ends_with(".rhai"))
         || asset_path == "module.yaml"
     {
         return Err(PackageError::Derivation);
@@ -4387,10 +4356,6 @@ fn package_module_asset_role(asset_path: &str) -> Result<PackageFileRole> {
         Ok(PackageFileRole::SourceModuleAsset)
     } else if asset_path.ends_with(".rhai") {
         Ok(PackageFileRole::SourceModulePlannerScript)
-    } else if asset_path.ends_with(".wasm") {
-        // A module-owned WASM handler binary rides the generic module asset
-        // role; only the project-level handler source keeps its own role.
-        Ok(PackageFileRole::SourceModuleAsset)
     } else {
         Err(PackageError::Derivation)
     }
@@ -4544,19 +4509,8 @@ fn package_role_for_path(path: &str) -> Result<PackageFileRole> {
         path if path.starts_with("source/project/") && path.ends_with(".rhai") => {
             PackageFileRole::SourceProjectPlannerScript
         }
-        // Project-owned WASM handler modules travel as project handler
-        // source; no separate role exists for the binary form.
-        path if path.starts_with("source/project/") && path.ends_with(".wasm") => {
-            PackageFileRole::SourceProjectPlannerScript
-        }
         path if path.starts_with("source/modules/")
             && path.ends_with(".sql")
-            && !path.ends_with("/module.yaml") =>
-        {
-            PackageFileRole::SourceModuleAsset
-        }
-        path if path.starts_with("source/modules/")
-            && path.ends_with(".wasm")
             && !path.ends_with("/module.yaml") =>
         {
             PackageFileRole::SourceModuleAsset

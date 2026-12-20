@@ -159,15 +159,17 @@ Key operational rules beyond the
   must share one `audience` (`platform.oidc.audiences-differ`).
 - `logLevel` (`error`, `warn`, `info`, default `info`) and `BREG_LOG` accept only those three
   levels (unknown values refuse startup).
-- Also configure `wasmExecution`, [webhook destinations](../breg-webhooks/),
+- Also configure [webhook destinations](../breg-webhooks/),
   [field encryption](../../configure/breg-field-encryption/), and
   [metrics](../breg-monitor/#scrape-metrics) when used.
 
 {/* Evidence: crates/registry-breg/src/runtime_config.rs, RuntimeConfig,
-    database_connection_config_for(), verify_package_envelope, RawWasmExecutionConfig,
+    database_connection_config_for(), verify_package_envelope,
     OidcJwksSource::from_block(), log_level; crates/registry-breg/src/main.rs, BREG_LOG;
     crates/registry-breg/src/postgres/config.rs; crates/registry-platform-config/src/blocks.rs;
     crates/registry-breg/src/task_grant/config.rs; crates/registry-platform-oidc/src/lib.rs. */}
+
+If your old runtime file contains `wasmExecution`, [check the active package and remove the setting before upgrading](../../configure/breg-wasm-action-handlers/).
 
 ### Create the secret files
 

@@ -190,9 +190,9 @@ impl<S: DeliverySeams> DeliveryService<S> {
             sql.claim.predicate = "state.attempt < delivery.deployed_maximum_attempts
                 AND outbox.payload IS NOT NULL
                 AND outbox.payload_expires_at > transaction_timestamp()
-                AND delivery.handler_kind IN ('rhai', 'wasm')
+                AND delivery.handler_kind = 'rhai'
                 AND delivery.package_revision = current_setting('registry_hooks.local_package_revision', true)";
-            sql.lapsed.predicate = "delivery.handler_kind IN ('rhai', 'wasm')
+            sql.lapsed.predicate = "delivery.handler_kind = 'rhai'
                 AND delivery.package_revision = current_setting('registry_hooks.local_package_revision', true)";
             // A local drain attempts due work and recovers expired leases.
             // Payload expiry and dead-letter recovery remain explicit duties
@@ -3440,6 +3440,112 @@ mod tests {
         .expect("insert the delivery row");
         transaction.commit().await.expect("commit the delivery");
         client
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a local PostgreSQL test database named by HOOKS_TEST_DATABASE_URL"]
+    async fn a_retired_handler_blocks_startup_and_stays_pending_during_local_drain() {
+        let schema = "hooks_retired_handler_test";
+        let url = std::env::var("HOOKS_TEST_DATABASE_URL")
+            .expect("HOOKS_TEST_DATABASE_URL is required for the real PostgreSQL test");
+        let client = stored_delivery(&url, schema).await;
+        let worker = DeliveryService::new(
+            RealDbSeams {
+                budgets: Arc::default(),
+                url,
+                handler_digest: STORED_HANDLER_DIGEST.to_owned(),
+                audit: Arc::default(),
+                successes: Arc::default(),
+            },
+            DeliveryConfig {
+                schema: schema.to_owned(),
+                delivery_source: STORED_SOURCE.to_owned(),
+            },
+        );
+        worker
+            .verify_retained_bindings()
+            .await
+            .expect("active Rhai binding");
+        // Simulate a row from an older installation. Everything but the kind
+        // still matches the reviewed program held by this deployment.
+        let revision: String = client
+            .query_one(
+                &format!(
+                    "UPDATE {schema}.registry_webhook_deliveries
+                     SET handler_kind = 'wasm' RETURNING package_revision"
+                ),
+                &[],
+            )
+            .await
+            .expect("the catalog still represents historical deliveries")
+            .get(0);
+        assert_eq!(
+            worker.verify_retained_bindings().await,
+            Err(RetainedBindingError::Mismatch {
+                retained_deliveries: 1
+            })
+        );
+        let drain = worker
+            .local_only_for_package(&revision, Instant::now() + Duration::from_secs(5))
+            .expect("scoped drain");
+        assert_eq!(drain.deliver_once().await, Ok(DeliveryOutcome::Idle));
+        let state = format!(
+            "SELECT state, attempt, generation FROM {schema}.registry_webhook_delivery_state"
+        );
+        let row = client
+            .query_one(&state, &[])
+            .await
+            .expect("the historical delivery remains");
+        assert_eq!(row.get::<_, &str>(0), "pending");
+        assert_eq!(row.get::<_, i16>(1), 0);
+
+        // The retained payload and captured policy permit replay. A retired
+        // kind must still block both startup and a direct operator request.
+        let generation: i64 = row.get(2);
+        let event_id = Uuid::parse_str(STORED_EVENT_ID).expect("event id");
+        client
+            .batch_execute(&format!(
+                "UPDATE {schema}.registry_webhook_deliveries SET operator_replay = true;
+                 UPDATE {schema}.registry_webhook_delivery_state
+                    SET state = 'dead-lettered', attempt = 2, next_attempt_at = NULL,
+                        dead_lettered_at = transaction_timestamp(), dead_letter_reason = 'handler-execution';"
+            ))
+            .await
+            .expect("seed a replayable historical dead letter");
+        assert_eq!(
+            worker.verify_retained_bindings().await,
+            Err(RetainedBindingError::Mismatch {
+                retained_deliveries: 1
+            })
+        );
+        assert_eq!(
+            worker
+                .replay(event_id, STORED_DELIVERY_ID, generation)
+                .await,
+            Err(DeliveryError::Unavailable)
+        );
+        let row = client
+            .query_one(&state, &[])
+            .await
+            .expect("retained dead letter");
+        assert_eq!(row.get::<_, &str>(0), "dead-lettered");
+        assert_eq!(row.get::<_, i16>(1), 2);
+        assert_eq!(row.get::<_, i64>(2), generation);
+
+        // Positive control: only the handler kind distinguishes this
+        // fixture from a replayable delivery under the active program.
+        client
+            .batch_execute(&format!(
+                "UPDATE {schema}.registry_webhook_deliveries SET handler_kind = 'rhai'"
+            ))
+            .await
+            .expect("restore the original Rhai fixture");
+        assert_eq!(
+            worker
+                .replay(event_id, STORED_DELIVERY_ID, generation)
+                .await,
+            Ok(generation + 1)
+        );
     }
 
     #[tokio::test]

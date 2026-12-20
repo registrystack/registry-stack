@@ -20,12 +20,12 @@ SCHEMA_STEP = (
 )
 
 FEATURES = {
-    "default": ["wasm"],
+    "default": ["baseline"],
     "postgres-test": ["runtime", "dep:tower"],
     "runtime": [],
     "schema": [],
     "tooling": [],
-    "wasm": [],
+    "baseline": [],
 }
 
 MANIFEST = """
@@ -33,12 +33,12 @@ MANIFEST = """
     name = "registry-breg"
 
     [features]
-    default = ["wasm"]
+    default = ["baseline"]
     postgres-test = ["runtime", "dep:tower"]
     runtime = []
     schema = []
     tooling = []
-    wasm = []
+    baseline = []
 
     [[test]]
     name = "fixtures"
@@ -51,11 +51,11 @@ BINARY_MANIFEST = """
     name = "registry-breg"
 
     [features]
-    default = ["wasm"]
+    default = ["baseline"]
     runtime = []
     schema = []
     tooling = []
-    wasm = []
+    baseline = []
 
     [[bin]]
     name = "breg"
@@ -72,9 +72,9 @@ SIBLING_MANIFEST = """
     name = "registry-bregctl"
 
     [features]
-    default = ["wasm"]
+    default = ["baseline"]
     schema = ["registry-breg/schema"]
-    wasm = ["registry-breg/wasm"]
+    baseline = ["registry-breg/baseline"]
 
     [dependencies]
     registry-breg = { workspace = true, features = ["runtime", "tooling"] }
@@ -145,7 +145,7 @@ class CfgTests(unittest.TestCase):
     def test_feature_closure_follows_implied_features_and_defaults(self) -> None:
         self.assertEqual(
             gate.feature_closure(FEATURES, {"postgres-test"}, default_features=True),
-            frozenset({"default", "postgres-test", "runtime", "wasm"}),
+            frozenset({"default", "postgres-test", "runtime", "baseline"}),
         )
         self.assertEqual(
             gate.feature_closure(FEATURES, {"schema"}, default_features=False),
@@ -161,7 +161,7 @@ class InvocationTests(unittest.TestCase):
         )
         self.assertIsNotNone(invocation)
         self.assertEqual(
-            invocation.features, frozenset({"default", "runtime", "tooling", "wasm"})
+            invocation.features, frozenset({"default", "runtime", "tooling", "baseline"})
         )
         self.assertTrue(invocation.lib)
         self.assertEqual(invocation.tests, frozenset({"fixtures", "other"}))
@@ -170,7 +170,7 @@ class InvocationTests(unittest.TestCase):
     def test_no_target_flags_select_the_library_and_every_other_target(self) -> None:
         invocation = read("cargo test --locked -p registry-breg --features registry-breg/schema")
         self.assertIsNotNone(invocation)
-        self.assertEqual(invocation.features, frozenset({"default", "schema", "wasm"}))
+        self.assertEqual(invocation.features, frozenset({"default", "schema", "baseline"}))
         self.assertTrue(invocation.lib)
         self.assertIsNone(invocation.tests)
         self.assertIsNone(invocation.bins)
@@ -281,7 +281,7 @@ class InvocationTests(unittest.TestCase):
             invocation = gate.shard_invocation(root, SHARD, FEATURES)
         # `schema` is forwarded only by a feature the shard does not enable.
         self.assertEqual(
-            invocation.features, frozenset({"default", "runtime", "tooling", "wasm"})
+            invocation.features, frozenset({"default", "runtime", "tooling", "baseline"})
         )
         self.assertTrue(invocation.lib)
         self.assertIsNone(invocation.tests)
@@ -663,7 +663,7 @@ class ScanTests(unittest.TestCase):
                     #[test]
                     fn either() {}
 
-                    #[cfg(not(feature = "wasm"))]
+                    #[cfg(not(feature = "baseline"))]
                     #[test]
                     fn without_a_feature() {}
                 """

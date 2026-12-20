@@ -118,7 +118,7 @@ fn a_delivery_naming_another_revision_digest_or_kind_binds_to_nothing() {
     for refused in [
         binding(HookHandlerKind::Rhai, &id, "some-other-revision", &digest),
         binding(HookHandlerKind::Rhai, &id, PACKAGE_REVISION, &other_digest),
-        binding(HookHandlerKind::Wasm, &id, PACKAGE_REVISION, &digest),
+        binding(HookHandlerKind::Url, &id, PACKAGE_REVISION, &digest),
         binding(
             HookHandlerKind::Rhai,
             "another-delivery",

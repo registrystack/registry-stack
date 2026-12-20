@@ -9,32 +9,24 @@
 ///
 /// The per-kind mapping, fixed by the design note:
 ///
-/// | category | local kinds (`rhai`, `wasm`) | `url` kind |
+/// | category | `rhai` kind | `url` kind |
 /// |---|---|---|
-/// | [`Deadline`](Self::Deadline) | epoch deadline reached | attempt timeout reached |
-/// | [`Resource`](Self::Resource) | fuel, memory, table, input or output ceiling | response body over ceiling |
-/// | [`Execution`](Self::Execution) | trap or script error | non-2xx status |
-/// | [`Source`](Self::Source) | module or script refused at prepare | malformed response body |
+/// | [`Deadline`](Self::Deadline) | script deadline reached | attempt timeout reached |
+/// | [`Resource`](Self::Resource) | operation, depth or size limit | response body over ceiling |
+/// | [`Execution`](Self::Execution) | script error | non-2xx status |
+/// | [`Source`](Self::Source) | invalid script or envelope | malformed response body |
 /// | [`Unavailable`](Self::Unavailable) | not applicable | DNS, connect or TLS failure |
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum ErrorCategory {
-    /// A budget of time ran out: the epoch deadline on a local kind, the
-    /// attempt timeout on a `url` kind.
+    /// The script deadline or URL attempt timeout elapsed.
     Deadline,
-    /// A budget of space or fuel ran out: fuel, memory, table, input or output
-    /// ceiling on a local kind; a response body over the ceiling on a `url`
-    /// kind.
+    /// A script exceeded its resource limits or a response was too large.
     Resource,
-    /// The handler ran and failed: a trap or script error on a local kind, a
-    /// non-2xx status on a `url` kind.
+    /// The script failed or the URL returned a non-2xx status.
     Execution,
-    /// The handler input was refused before or after the run: module or script
-    /// refused at prepare on a local kind, a malformed response body on a
-    /// `url` kind.
+    /// The script, input envelope or response body was invalid.
     Source,
-    /// The handler could not be reached. Only the `url` kind reports this:
-    /// DNS, connect or TLS failure. Not applicable to local kinds, which have
-    /// no transport to fail.
+    /// DNS, connection or TLS failure prevented reaching a URL handler.
     Unavailable,
 }
 

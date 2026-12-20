@@ -1965,17 +1965,14 @@ mod tests {
 
     #[test]
     fn a_local_hook_handler_kind_is_refused() {
-        for handler in [
-            "      type: rhai\n      script: hooks/notify.rhai\n",
-            "      type: wasm\n      module: hooks/notify.wasm\n",
-        ] {
-            let text = STARTER.replacen(
-                "      type: url\n      destinationId: owning-system-events\n",
-                handler,
-                1,
-            );
-            assert!(!refusal_codes(&text).is_empty(), "{handler} is refused");
-        }
+        let text = STARTER.replacen(
+            "      type: url\n      destinationId: owning-system-events\n",
+            "      type: rhai\n      script: hooks/notify.rhai\n      abi: registry.hook-handler/v1\n",
+            1,
+        );
+        assert!(refusals(&text)
+            .iter()
+            .any(|(_, path)| path == "/hooks/0/handler/type"));
     }
 
     #[test]

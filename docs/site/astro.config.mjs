@@ -848,7 +848,7 @@ export default defineConfig({
                 { label: 'Configure Proposals', slug: 'configure/breg-proposals' },
                 { label: 'Event records', slug: 'configure/breg-event-records' },
                 { label: 'Record timers', slug: 'configure/breg-record-timers' },
-                { label: 'WASM action handlers', slug: 'configure/breg-wasm-action-handlers' },
+                { label: 'Replace BReg WASM handlers', slug: 'configure/breg-wasm-action-handlers' },
                 { label: 'Check and test a register', slug: 'configure/breg-journeys' },
               ],
             },

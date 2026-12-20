@@ -28,8 +28,7 @@ pub struct DeliveryCapture<'a> {
     /// local kind runs the engine's own reviewed program and carries none.
     pub logical_destination_id: Option<&'a str>,
     /// Digest of the exact binding this delivery was captured under: the
-    /// destination binding for the `url` kind, and the reviewed script or
-    /// module for a local kind.
+    /// destination binding for `url` and the reviewed script for `rhai`.
     pub destination_binding_digest: &'a str,
     pub package_revision: &'a str,
     pub schema_fingerprint: &'a str,

@@ -98,7 +98,7 @@ pub(crate) fn compile_hooks(
                     destination_id: destination_id.clone(),
                 });
             }
-            HookHandlerSource::Rhai { .. } | HookHandlerSource::Wasm { .. } => {
+            HookHandlerSource::Rhai { .. } => {
                 errors.push(Diagnostic::error(
                     "breg.statistical-dataset.hook-handler-unsupported",
                     format!("{path}.handler.type"),

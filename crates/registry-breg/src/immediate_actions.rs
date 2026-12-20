@@ -65,7 +65,6 @@ pub(crate) fn compile_immediate_actions(
     let mut compiled_actions = Vec::new();
     let mut routes = Vec::new();
     let mut access = Vec::new();
-    let mut wasm_module_count = 0usize;
     for collected in actions.values() {
         let diagnostics_start = errors.len();
         if let Some(compiled) = compile_action(
@@ -78,7 +77,6 @@ pub(crate) fn compile_immediate_actions(
             project,
             timer_actions,
             hook_profiles,
-            &mut wasm_module_count,
             &mut errors,
         ) {
             let action_routes = compile_action_routes(&compiled, profiles, &mut errors);
@@ -131,7 +129,6 @@ fn compile_action(
     project: &crate::contract::RegistryProject,
     timer_actions: &BTreeSet<String>,
     hook_profiles: &BTreeSet<&str>,
-    wasm_module_count: &mut usize,
     errors: &mut Vec<Diagnostic>,
 ) -> Option<CompiledAction> {
     let action = &collected.source;
@@ -200,11 +197,8 @@ fn compile_action(
             {
                 errors.push(Diagnostic::error("breg.action.plan-contract-invalid", "actions[].plan.actionPlan", "the Action Plan requires the action-plan ABI and a capability ceiling containing every bound capability"));
             }
-            if action.is_proposal()
-                && (function.runtime != crate::contract::ActionHandlerKindSource::Rhai
-                    || !action.evidence.is_empty())
-            {
-                errors.push(Diagnostic::error("breg.action.proposal-capability-unsupported", "actions[].plan", "proposal planning is input-only Rhai; remove the unsupported Evidence declaration or runtime"));
+            if action.is_proposal() && !action.evidence.is_empty() {
+                errors.push(Diagnostic::error("breg.action.proposal-capability-unsupported", "actions[].plan", "proposal planning is input-only Rhai; remove the unsupported Evidence declaration"));
             }
             if bound_inputs.iter().collect::<BTreeSet<_>>().len() != bound_inputs.len()
                 || bound_inputs
@@ -217,24 +211,6 @@ fn compile_action(
                     "Action Plan inputs must uniquely name declared Action inputs",
                 ));
             }
-            let source = crate::contract::ActionHandlerSource {
-                handler: match function.runtime {
-                    crate::contract::ActionHandlerKindSource::Rhai => {
-                        crate::contract::HookHandlerSource::Rhai {
-                            script: function.source.clone(),
-                            abi: Some(function.abi.clone()),
-                        }
-                    }
-                    crate::contract::ActionHandlerKindSource::Wasm => {
-                        crate::contract::HookHandlerSource::Wasm {
-                            module: function.source.clone(),
-                            abi: Some(function.abi.clone()),
-                        }
-                    }
-                },
-                writes: writes.clone(),
-                refusals: refusals.clone(),
-            };
             let function_inputs = bound_inputs
                 .iter()
                 .filter_map(|id| {
@@ -245,7 +221,8 @@ fn compile_action(
                 .collect::<BTreeMap<_, _>>();
             let (handler, effects) = compile_handler(
                 collected,
-                &source,
+                writes,
+                refusals,
                 function,
                 function_source.source_module.as_deref(),
                 bound_inputs,
@@ -253,7 +230,6 @@ fn compile_action(
                 &function_inputs,
                 entities,
                 assets,
-                wasm_module_count,
                 errors,
             )?;
             (Some(handler), effects)
@@ -447,7 +423,8 @@ fn compile_action(
 #[allow(clippy::too_many_arguments)]
 fn compile_handler(
     collected: &CollectedActionSource,
-    source: &crate::contract::ActionHandlerSource,
+    declared_writes: &[crate::contract::ActionHandlerWriteSource],
+    declared_refusals: &[crate::contract::ActionHandlerRefusalSource],
     function: &crate::contract::FunctionSource,
     function_module: Option<&str>,
     bound_inputs: &[String],
@@ -455,7 +432,6 @@ fn compile_handler(
     inputs: &BTreeMap<&str, &CompiledActionInput>,
     entities: &BTreeMap<String, CompiledEntity>,
     assets: &[crate::contract::ModuleAssetSource],
-    wasm_module_count: &mut usize,
     errors: &mut Vec<Diagnostic>,
 ) -> Option<(crate::model::CompiledPlanFunction, CompiledEffectSet)> {
     use crate::model::{
@@ -465,21 +441,7 @@ fn compile_handler(
 
     let path = format!("actions[id={}].plan", collected.source.id);
     let function_path = format!("actionPlans[id={}]", function.id);
-    let Some(kind) = source.kind() else {
-        // The shared handler declaration also offers a remote destination. An
-        // action handler runs inside the triggering transaction and has no
-        // executor on this path, so the kind is refused rather than compiled
-        // into a handler that never runs.
-        errors.push(Diagnostic::error(
-            "breg.action.handler-kind-unsupported",
-            format!("{function_path}.runtime"),
-            "an Action Plan runs in the registry; declare runtime rhai or wasm",
-        ));
-        return None;
-    };
-    // A declared backend always carries its ABI: the declaration refuses a
-    // handler that leaves it out.
-    let abi = source.abi().unwrap_or_default();
+    let abi = function.abi.as_str();
     if abi != crate::contract::ACTION_PLAN_ABI_V1 {
         errors.push(Diagnostic::error(
             "breg.action.handler-abi-invalid",
@@ -487,48 +449,16 @@ fn compile_handler(
             "the action handler ABI is not supported; declare registry.action-plan/v1",
         ));
     }
-    let is_wasm = kind == crate::contract::ActionHandlerKindSource::Wasm;
-    #[cfg(not(feature = "wasm"))]
-    if is_wasm {
-        // Refuse the declared backend explicitly, before any Rhai-shaped
-        // validation could misreport the module: this build carries no WASM
-        // compiler support.
+    let source_path = function.source.as_str();
+    if !crate::plan::valid_function_path(source_path) {
         errors.push(Diagnostic::error(
-            "breg.action.handler-wasm-build-unsupported",
-            format!("{function_path}.runtime"),
-            "this build of the compiler does not admit WASM action handlers",
+            "breg.action.handler-source-invalid",
+            format!("{function_path}.source"),
+            "the handler script must be a bounded relative .rhai path",
         ));
         return None;
     }
-    let mut uses_today = false;
-    // The authored source reference follows the declared backend exactly.
-    let source_path: &str = if is_wasm {
-        #[cfg(feature = "wasm")]
-        {
-            wasm_handler_module_path(source, &function_path, errors)?
-        }
-        #[cfg(not(feature = "wasm"))]
-        {
-            return None;
-        }
-    } else {
-        rhai_handler_script_path(source, &function_path, errors)?
-    };
-    if is_wasm {
-        *wasm_module_count += 1;
-        if *wasm_module_count > crate::wasm_handler::MAX_PACKAGE_WASM_MODULES {
-            errors.push(Diagnostic::error(
-                "breg.action.handler-modules-bound",
-                format!("{function_path}.source"),
-                &format!(
-                    "a package carries at most {} WASM handler modules",
-                    crate::wasm_handler::MAX_PACKAGE_WASM_MODULES
-                ),
-            ));
-            return None;
-        }
-    }
-    if source.writes.is_empty() {
+    if declared_writes.is_empty() {
         errors.push(Diagnostic::error(
             "breg.action.handler-writes-empty",
             format!("{path}.writes"),
@@ -572,7 +502,7 @@ fn compile_handler(
             _ => {}
         }
     }
-    if source.writes.len() > usize::from(MAX_PLAN_TARGETS) {
+    if declared_writes.len() > usize::from(MAX_PLAN_TARGETS) {
         errors.push(Diagnostic::error(
             "breg.action.handler-slots-bound",
             format!("{path}.writes"),
@@ -580,8 +510,7 @@ fn compile_handler(
         ));
     }
     let input_classification = inputs.values().map(|input| input.classification).max();
-    let create_entities = source
-        .writes
+    let create_entities = declared_writes
         .iter()
         .filter(|write| write.operation == Operation::Create)
         .filter_map(|write| write.target.entity.clone())
@@ -591,7 +520,7 @@ fn compile_handler(
     let mut effects = Vec::new();
     let mut target_uses = BTreeMap::new();
     let mut written = BTreeMap::new();
-    for slot in &source.writes {
+    for slot in declared_writes {
         let slot_path = format!("{path}.writes[slot={}]", slot.id);
         validate_id(&slot.id, &format!("{slot_path}.id"), errors);
         if !ids.insert(slot.id.clone()) {
@@ -795,7 +724,7 @@ fn compile_handler(
         });
     }
     let mut refusals = BTreeMap::new();
-    for refusal in &source.refusals {
+    for refusal in declared_refusals {
         if !valid_code(&refusal.code)
             || refusal.label.trim().is_empty()
             || refusal.label.len() > 256
@@ -819,79 +748,35 @@ fn compile_handler(
         .iter()
         .find(|asset| asset.module.as_deref() == function_module && asset.path == source_path)
     else {
-        let (code, message) = if is_wasm {
-            (
-                "breg.action.handler-module-asset-missing",
-                format!("supply the action's owned handler module asset at {source_path}"),
-            )
-        } else {
-            (
-                "breg.action.handler-source-missing",
-                format!("supply the action's owned handler asset at {source_path}"),
-            )
-        };
         errors.push(Diagnostic::error(
-            code,
+            "breg.action.handler-source-missing",
             format!("{function_path}.source"),
-            &message,
+            &format!("supply the action's owned handler asset at {source_path}"),
         ));
         return None;
     };
-    if is_wasm {
-        if asset.bytes.is_empty()
-            || asset.bytes.len() > crate::wasm_handler::MAXIMUM_WASM_MODULE_BYTES
-        {
-            errors.push(Diagnostic::error(
-                "breg.action.handler-module-bound",
-                format!("{function_path}.source"),
-                &format!(
-                    "the handler module must be non-empty and at most {} bytes; {} bytes supplied",
-                    crate::wasm_handler::MAXIMUM_WASM_MODULE_BYTES,
-                    asset.bytes.len()
-                ),
-            ));
-            return None;
-        }
-        if !crate::wasm_handler::is_wasm_binary(&asset.bytes) {
-            errors.push(Diagnostic::error(
-                "breg.action.handler-module-invalid",
-                format!("{function_path}.source"),
-                "the handler module must be a WebAssembly binary, not WebAssembly text",
-            ));
-            return None;
-        }
-        #[cfg(feature = "wasm")]
-        if let Some((code, message)) = crate::wasm_handler::structural_violation(&asset.bytes) {
-            errors.push(Diagnostic::error(
-                code,
-                format!("{function_path}.source"),
-                &message,
-            ));
-            return None;
-        }
-    } else {
-        if asset.bytes.is_empty() || asset.bytes.len() > crate::rhai_planner::MAXIMUM_SOURCE_BYTES {
-            errors.push(Diagnostic::error(
-                "breg.action.handler-source-bound",
-                format!("{function_path}.source"),
-                "the handler source must be non-empty and within its fixed byte bound",
-            ));
-            return None;
-        }
-        let Ok(script) = std::str::from_utf8(&asset.bytes) else {
-            errors.push(Diagnostic::error(
-                "breg.action.handler-source-encoding",
-                format!("{function_path}.source"),
-                "the handler source must be UTF-8",
-            ));
-            return None;
-        };
-        uses_today = crate::action_handler::source_uses_today(script, &function.entrypoint);
-        if let Err(error) =
-            crate::rhai_planner::compile_entrypoint_detailed(script, &function.entrypoint)
-        {
-            use crate::rhai_planner::EntrypointCompileError;
-            let (code, message) = match error {
+    if asset.bytes.is_empty() || asset.bytes.len() > crate::rhai_planner::MAXIMUM_SOURCE_BYTES {
+        errors.push(Diagnostic::error(
+            "breg.action.handler-source-bound",
+            format!("{function_path}.source"),
+            "the handler source must be non-empty and within its fixed byte bound",
+        ));
+        return None;
+    }
+    let Ok(script) = std::str::from_utf8(&asset.bytes) else {
+        errors.push(Diagnostic::error(
+            "breg.action.handler-source-encoding",
+            format!("{function_path}.source"),
+            "the handler source must be UTF-8",
+        ));
+        return None;
+    };
+    let uses_today = crate::action_handler::source_uses_today(script, &function.entrypoint);
+    if let Err(error) =
+        crate::rhai_planner::compile_entrypoint_detailed(script, &function.entrypoint)
+    {
+        use crate::rhai_planner::EntrypointCompileError;
+        let (code, message) = match error {
                 EntrypointCompileError::SourceBound => (
                     "breg.action.handler-source-bound",
                     "the handler source exceeds its fixed byte bound".to_owned(),
@@ -912,47 +797,47 @@ fn compile_handler(
                     "declare exactly one public configured function entry point and do not overload functions".to_owned(),
                 ),
             };
-            let member = if code == "breg.action.handler-entrypoint" {
-                "entrypoint"
-            } else {
-                "source"
-            };
-            errors.push(Diagnostic::error(
-                code,
-                format!("{function_path}.{member}"),
-                &message,
-            ));
-            return None;
-        }
-        // The action's own Evidence declaration is what exposes the helper.
-        // Its capabilities are checked against the reviewed contracts after
-        // every handler has compiled, and an invalid declaration fails the
-        // compile there.
-        if crate::action_handler::compile_source_for_function(
-            script,
-            &function.entrypoint,
-            !collected.source.evidence.is_empty(),
-        )
-        .is_err()
-        {
-            errors.push(Diagnostic::error(
+        let member = if code == "breg.action.handler-entrypoint" {
+            "entrypoint"
+        } else {
+            "source"
+        };
+        errors.push(Diagnostic::error(
+            code,
+            format!("{function_path}.{member}"),
+            &message,
+        ));
+        return None;
+    }
+    // The action's own Evidence declaration is what exposes the helper.
+    // Its capabilities are checked against the reviewed contracts after
+    // every handler has compiled, and an invalid declaration fails the
+    // compile there.
+    if crate::action_handler::compile_source_for_function(
+        script,
+        &function.entrypoint,
+        !collected.source.evidence.is_empty(),
+    )
+    .is_err()
+    {
+        errors.push(Diagnostic::error(
                 "breg.action.handler-helper-contract",
                 format!("{function_path}.source"),
                 "Evidence helpers require an evidence declaration on the action and evidence::resolve with exactly two arguments",
             ));
-            return None;
-        }
-        let declared_refusals = refusals.keys().map(String::as_str).collect();
-        let declared_effects = writes.iter().map(|slot| slot.id.as_str()).collect();
-        let literal_faults = crate::rhai_literal_lint::inspect(
-            script,
-            &function.entrypoint,
-            &declared_refusals,
-            &declared_effects,
-        )
-        .into_iter()
-        .map(|fault| (fault.code, fault.message.to_owned(), fault.position));
-        let unavailable_calls = crate::rhai_literal_lint::unavailable_calls(script)
+        return None;
+    }
+    let declared_refusals = refusals.keys().map(String::as_str).collect();
+    let declared_effects = writes.iter().map(|slot| slot.id.as_str()).collect();
+    let literal_faults = crate::rhai_literal_lint::inspect(
+        script,
+        &function.entrypoint,
+        &declared_refusals,
+        &declared_effects,
+    )
+    .into_iter()
+    .map(|fault| (fault.code, fault.message.to_owned(), fault.position));
+    let unavailable_calls = crate::rhai_literal_lint::unavailable_calls(script)
             .into_iter()
             .map(|call| {
                 (
@@ -964,18 +849,17 @@ fn compile_handler(
                     call.position,
                 )
             });
-        for (code, message, position) in literal_faults.chain(unavailable_calls) {
-            let location = match (position.line(), position.position()) {
-                (Some(line), Some(column)) => format!(" at line {line}, column {column}"),
-                (Some(line), _) => format!(" at line {line}"),
-                _ => String::new(),
-            };
-            errors.push(Diagnostic::error(
-                code,
-                format!("{function_path}.source"),
-                &format!("{message}{location}"),
-            ));
-        }
+    for (code, message, position) in literal_faults.chain(unavailable_calls) {
+        let location = match (position.line(), position.position()) {
+            (Some(line), Some(column)) => format!(" at line {line}, column {column}"),
+            (Some(line), _) => format!(" at line {line}"),
+            _ => String::new(),
+        };
+        errors.push(Diagnostic::error(
+            code,
+            format!("{function_path}.source"),
+            &format!("{message}{location}"),
+        ));
     }
     let conditioned = target_uses
         .values()
@@ -1005,40 +889,18 @@ fn compile_handler(
             entrypoint: function.entrypoint.clone(),
             capabilities: capabilities.clone(),
             bound_inputs: bound_inputs.iter().cloned().collect(),
-            kind: if is_wasm {
-                CompiledPlanFunctionKind::Wasm
-            } else {
-                CompiledPlanFunctionKind::Rhai
-            },
+            kind: CompiledPlanFunctionKind::Rhai,
             source_module: function_module.map(str::to_owned),
-            script_path: if is_wasm {
-                String::new()
-            } else {
-                source_path.to_owned()
-            },
-            module_path: if is_wasm {
-                source_path.to_owned()
-            } else {
-                String::new()
-            },
+            script_path: source_path.to_owned(),
             abi: abi.to_owned(),
-            rhai_version: (!is_wasm).then(|| crate::plan::PLAN_RHAI_VERSION.to_owned()),
-            script_sha256: (!is_wasm)
-                .then(|| format!("sha256:{}", hex_lower(&Sha256::digest(&asset.bytes)))),
-            module_sha256: is_wasm
-                .then(|| format!("sha256:{}", hex_lower(&Sha256::digest(&asset.bytes)))),
+            rhai_version: Some(crate::plan::PLAN_RHAI_VERSION.to_owned()),
+            script_sha256: Some(format!(
+                "sha256:{}",
+                hex_lower(&Sha256::digest(&asset.bytes))
+            )),
             uses_today,
-            script_bytes: if is_wasm {
-                Vec::new()
-            } else {
-                asset.bytes.clone()
-            },
-            module_bytes: if is_wasm {
-                asset.bytes.clone()
-            } else {
-                Vec::new()
-            },
-            limits: (!is_wasm).then_some(CompiledPlanFunctionLimits {
+            script_bytes: asset.bytes.clone(),
+            limits: Some(CompiledPlanFunctionLimits {
                 maximum_output_bytes: function.limits.maximum_output_bytes,
                 maximum_source_bytes: crate::rhai_planner::MAXIMUM_SOURCE_BYTES as u32,
                 maximum_operations: function
@@ -1057,43 +919,6 @@ fn compile_handler(
         },
         (effects, target_uses, ids),
     ))
-}
-
-/// Validate the source asset of an already resolved named Rhai function.
-fn rhai_handler_script_path<'a>(
-    source: &'a crate::contract::ActionHandlerSource,
-    path: &str,
-    errors: &mut Vec<Diagnostic>,
-) -> Option<&'a str> {
-    let script = source.script()?;
-    if !crate::plan::valid_function_path(script) {
-        errors.push(Diagnostic::error(
-            "breg.action.handler-source-invalid",
-            format!("{path}.source"),
-            "the handler script must be a bounded relative .rhai path",
-        ));
-        return None;
-    }
-    Some(script)
-}
-
-/// Validate the source asset of an already resolved named WASM function.
-#[cfg(feature = "wasm")]
-fn wasm_handler_module_path<'a>(
-    source: &'a crate::contract::ActionHandlerSource,
-    path: &str,
-    errors: &mut Vec<Diagnostic>,
-) -> Option<&'a str> {
-    let module = source.module()?;
-    if !crate::wasm_handler::valid_wasm_module_path(module) {
-        errors.push(Diagnostic::error(
-            "breg.action.handler-module-source-invalid",
-            format!("{path}.source"),
-            "the handler module must be a bounded relative .wasm path",
-        ));
-        return None;
-    }
-    Some(module)
 }
 
 fn compile_requirements(

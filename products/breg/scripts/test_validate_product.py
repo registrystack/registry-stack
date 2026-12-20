@@ -112,7 +112,7 @@ class BRegProductCatalogTests(unittest.TestCase):
                 encoding="utf-8"
             )
         )
-        self.assertEqual(["wasm"], breg["features"]["default"])
+        self.assertFalse(breg["features"].get("default", []))
         self.assertEqual(
             {
                 "dep:async-trait",

@@ -832,10 +832,7 @@ pub(crate) fn additional_form_contract(
 
 fn inspect_scripted_plan(plan: &crate::model::CompiledPlanFunction) -> Value {
     let mut value = serde_json::to_value(plan).expect("compiled scripted plan serializes");
-    value["source"] = json!(match plan.kind {
-        crate::model::CompiledPlanFunctionKind::Rhai => &plan.script_path,
-        crate::model::CompiledPlanFunctionKind::Wasm => &plan.module_path,
-    });
+    value["source"] = json!(plan.script_path);
     value
 }
 

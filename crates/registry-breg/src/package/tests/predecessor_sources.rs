@@ -580,6 +580,56 @@ fn package_sealed_by(
     root
 }
 
+#[test]
+fn retired_program_assets_require_a_successor_before_the_upgrade() {
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Development,
+    };
+    for module in [false, true] {
+        let parent = tempfile::tempdir().unwrap();
+        let root = package_sealed_by(parent.path(), "0.60.0", |prepared| {
+            let mut capture = |path: &str, role: PackageFileRole, bytes: &[u8]| {
+                prepared
+                    .manifest
+                    .files
+                    .push(file_entry(path, role, bytes).unwrap());
+                prepared.files.insert(path.to_owned(), bytes.to_vec());
+            };
+            let bytes = b"\0asm\x01\0\0\0";
+            if module {
+                let path = "source/modules/extension/module.yaml";
+                capture(path, PackageFileRole::SourceModule, b"id: extension\n");
+                capture(
+                    "source/modules/extension/hooks/local.wasm",
+                    PackageFileRole::SourceModuleAsset,
+                    bytes,
+                );
+                prepared.manifest.sources.modules.push(CapturedModule {
+                    id: "extension".into(),
+                    path: path.into(),
+                    assets: vec!["hooks/local.wasm".into()],
+                });
+            } else {
+                let path = "source/project/hooks/local.wasm";
+                capture(path, PackageFileRole::SourceProjectPlannerScript, bytes);
+                prepared.manifest.sources.project_assets.push(path.into());
+            }
+            prepared.manifest.files.sort_by(|a, b| a.path.cmp(&b.path));
+        });
+        let refusal = load_predecessor_package(&root, &context).err().unwrap();
+        assert_eq!(refusal, PackageError::PredecessorUnreadable);
+        assert_eq!(
+            load_predecessor_rehearsal_baseline(&root, &context).err(),
+            Some(refusal.clone())
+        );
+        let message = refusal.to_string();
+        assert!(
+            message.contains("WASM") && message.contains("on that same release"),
+            "{message}"
+        );
+    }
+}
+
 /// A release this one reads only when it reproduces the package: three minor
 /// lines back, or the previous major line.
 fn release_outside_the_window() -> String {

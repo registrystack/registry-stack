@@ -173,10 +173,9 @@ reviewAuthorities:
 
 ## Plans, Rhai limits, and Evidence
 
-A [Plan](../../reference/glossary/#action-plan) is either `fixed` or `scripted` (Rhai, or
-[WASM handlers](../breg-wasm-action-handlers/) for immediate Actions only). Effects apply in
-authored order (`fromEffect` references earlier creates only, duplicate writes to one target fold
-into one revision, conflicting writes to one field fail `check`).
+Use a `fixed` [Plan](../../reference/glossary/#action-plan) for declared effects or a `scripted` Plan for calculations and refusals in Rhai.
+Effects apply in the order you declare them. `fromEffect` can reference only earlier creates.
+Writes to the same target produce one revision. Conflicting writes to one field fail `check`.
 
 - Fixed Plans: patch `target.fromInput` must be `required: true` (`breg.action.effect-target-required`).
   `structured` inputs must reject top-level `null` (`breg.action.input-structured-nullable`).
@@ -232,7 +231,7 @@ Scripted ABI bounds:
   be bypassed. Timer-only immediate Actions omit public routes (see
   [Record timers](../breg-record-timers/)).
 - Evidence: immediate scripted Actions may declare up to two `evidence` capabilities for
-  `evidence::resolve`. Proposals forbid plan-time `evidence` and WASM
+  `evidence::resolve`. Proposals forbid plan-time `evidence`
   (`breg.action.proposal-capability-unsupported`). Both immediate and Proposal Actions support
   `commitGuards.evidence` (on Proposals, Submit freezes target selector fields without calling the
   provider, and Apply verifies Evidence and rechecks locked live rows).

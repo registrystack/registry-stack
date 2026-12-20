@@ -7371,7 +7371,7 @@ fn validate_hook_handler_abi(
     errors: &mut Vec<Diagnostic>,
 ) {
     let abi = match handler {
-        HookHandlerSource::Rhai { abi, .. } | HookHandlerSource::Wasm { abi, .. } => abi.as_deref(),
+        HookHandlerSource::Rhai { abi, .. } => abi.as_deref(),
         HookHandlerSource::Url { .. } => return,
     };
     if abi != Some(HOOK_HANDLER_ABI_V1) {
@@ -7397,26 +7397,10 @@ fn validate_hook_assets(
     for entity in sources.values() {
         for hook in &entity.hooks {
             let hook_path = format!("recordTypes[id={}].hooks[id={}]", entity.id, hook.id);
-            let Some(handler) = hook.handler.as_ref() else {
+            let Some(HookHandlerSource::Rhai { script, .. }) = hook.handler.as_ref() else {
                 continue;
             };
-            let (source_path, is_wasm) = match handler {
-                HookHandlerSource::Rhai { script, .. } => (script.as_str(), false),
-                HookHandlerSource::Wasm { module, .. } => (module.as_str(), true),
-                HookHandlerSource::Url { .. } => continue,
-            };
-            #[cfg(not(feature = "wasm"))]
-            if is_wasm {
-                // Refuse the declared backend explicitly, before the module is
-                // looked up: this build carries no WASM executor, so a hook it
-                // compiled could only fail when it fires.
-                errors.push(Diagnostic::error(
-                    "breg.hook.handler-wasm-build-unsupported",
-                    format!("{hook_path}.handler.type"),
-                    "this build of the compiler does not admit WASM hook handlers",
-                ));
-                continue;
-            }
+            let source_path = script.as_str();
             let module = hook_origins
                 .get(&(entity.id.clone(), hook.id.clone()))
                 .cloned()
@@ -7425,24 +7409,15 @@ fn validate_hook_assets(
                 .iter()
                 .find(|asset| asset.module == module && asset.path == source_path)
             else {
-                let (code, member) = if is_wasm {
-                    ("breg.hook.handler-module-asset-missing", "module")
-                } else {
-                    ("breg.hook.handler-source-missing", "script")
-                };
                 errors.push(Diagnostic::error(
-                    code,
-                    format!("{hook_path}.handler.{member}"),
+                    "breg.hook.handler-source-missing",
+                    format!("{hook_path}.handler.script"),
                     &format!("supply the hook's owned handler asset at {source_path}"),
                 ));
                 continue;
             };
             let diagnostic_start = errors.len();
-            if is_wasm {
-                validate_hook_module_asset(&asset.bytes, errors);
-            } else {
-                validate_hook_script_asset(&asset.bytes, errors);
-            }
+            validate_hook_script_asset(&asset.bytes, errors);
             for diagnostic in &mut errors[diagnostic_start..] {
                 if let Some(rest) = diagnostic.path.strip_prefix("recordTypes[].hooks[]") {
                     diagnostic.path = format!("{hook_path}{rest}");
@@ -7451,47 +7426,6 @@ fn validate_hook_assets(
         }
     }
 }
-
-pub(crate) fn validate_hook_module_asset(bytes: &[u8], errors: &mut Vec<Diagnostic>) {
-    if bytes.is_empty() || bytes.len() > crate::wasm_handler::MAXIMUM_WASM_MODULE_BYTES {
-        errors.push(Diagnostic::error(
-            "breg.hook.handler-module-bound",
-            "recordTypes[].hooks[].handler.module",
-            &format!(
-                "the handler module must be non-empty and at most {} bytes; {} bytes supplied",
-                crate::wasm_handler::MAXIMUM_WASM_MODULE_BYTES,
-                bytes.len()
-            ),
-        ));
-        return;
-    }
-    if !crate::wasm_handler::is_wasm_binary(bytes) {
-        errors.push(Diagnostic::error(
-            "breg.hook.handler-module-invalid",
-            "recordTypes[].hooks[].handler.module",
-            "the handler module must be a WebAssembly binary, not WebAssembly text",
-        ));
-        return;
-    }
-    validate_hook_module_structure(bytes, errors);
-}
-
-/// Structural admission runs only where the wasm executor is linked in; a
-/// build without it refuses every WASM hook in `validate_hook_assets` before
-/// its module is read, so the no-op below is never reached with a module.
-#[cfg(feature = "wasm")]
-fn validate_hook_module_structure(bytes: &[u8], errors: &mut Vec<Diagnostic>) {
-    if let Some((_, message)) = crate::wasm_handler::structural_violation(bytes) {
-        errors.push(Diagnostic::error(
-            "breg.hook.handler-module-invalid",
-            "recordTypes[].hooks[].handler.module",
-            &message,
-        ));
-    }
-}
-
-#[cfg(not(feature = "wasm"))]
-fn validate_hook_module_structure(_bytes: &[u8], _errors: &mut Vec<Diagnostic>) {}
 
 pub(crate) fn validate_hook_script_asset(bytes: &[u8], errors: &mut Vec<Diagnostic>) {
     if bytes.is_empty()
@@ -8084,7 +8018,6 @@ fn compile_hook_handler(
             return Ok((Some(destination_id.clone()), None));
         }
         HookHandlerSource::Rhai { script, .. } => (CompiledHookHandlerKind::Rhai, script.as_str()),
-        HookHandlerSource::Wasm { module, .. } => (CompiledHookHandlerKind::Wasm, module.as_str()),
     };
     let source_module = hook_origins
         .get(&(entity.id.clone(), event.id.clone()))
@@ -8218,20 +8151,12 @@ fn asset_map<'a>(
 ) -> BTreeMap<(Option<String>, String), &'a [u8]> {
     let mut map = BTreeMap::new();
     for asset in assets {
-        // WASM handler modules are sized against their own budget at handler
-        // admission, which owns the diagnostic naming the action and the
-        // ceiling; every other asset family is bounded here.
-        let bytes_within_bound = if asset.path.ends_with(".wasm") {
-            true
-        } else {
-            asset.bytes.len() <= usize::try_from(MAX_STRUCTURED_VALUE_BYTES).unwrap_or(usize::MAX)
-        };
         if asset.module.as_deref().is_some_and(str::is_empty)
             || !(valid_relative_asset_path(&asset.path)
                 || (asset.module.is_none()
                     && crate::action_evidence_contracts::valid_contract_path(&asset.path)))
             || asset.bytes.is_empty()
-            || !bytes_within_bound
+            || asset.bytes.len() > usize::try_from(MAX_STRUCTURED_VALUE_BYTES).unwrap_or(usize::MAX)
         {
             errors.push(Diagnostic::error(
                 "breg.module.asset-invalid",
@@ -8260,7 +8185,7 @@ fn asset_map<'a>(
 fn valid_relative_asset_path(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= 256
-        && (path.ends_with(".sql") || path.ends_with(".rhai") || path.ends_with(".wasm"))
+        && (path.ends_with(".sql") || path.ends_with(".rhai"))
         && !path.starts_with('/')
         && !path.contains('\\')
         && path

@@ -252,7 +252,6 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
         "cargo test --locked -p registry-evidence-oid4vci --features postgres-test --test store_contract",
     ),
     ("Base Registry Engine product contract gate", "breg-contracts:"),
-    ("Base Registry Engine WASM executor gate", "breg-wasm:"),
     (
         "Base Registry Engine contract consistency",
         "run: uv run --no-project --with PyYAML==6.0.2 products/breg/scripts/check-contracts.sh",

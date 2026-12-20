@@ -22,7 +22,7 @@ pub const HOOK_HANDLER_ABI_V1: &str = "registry.hook-handler/v1";
 #[serde(rename_all = "snake_case")]
 pub enum HookPhase {
     /// Runs inside the triggering transaction and may refuse or shape the
-    /// change. Local handler kinds only.
+    /// change. Only Rhai handlers can run in this phase.
     Before,
     /// Runs after commit in the post-commit worker and cannot affect the
     /// triggering transaction.
@@ -73,11 +73,9 @@ pub struct HookDeclaration {
 
 /// Where a hook's handler runs.
 ///
-/// The pairing rule: `rhai` requires `script`, `wasm` requires `module`,
-/// `url` requires `destinationId`, and each
-/// kind requires exactly its own fields and nothing else. `abi` is required on
-/// `rhai` and `wasm` and forbidden on `url`; its value is closed and checked at
-/// compile time in [`crate::validate_hooks`].
+/// A `rhai` handler requires `script` and `abi`. A `url` handler requires only
+/// `destinationId`. Each kind refuses extra fields. [`crate::validate_hooks`]
+/// checks the required ABI at compile time.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 #[serde(
@@ -93,14 +91,6 @@ pub enum HookHandlerSource {
         /// Script path in the project.
         script: String,
         /// The handler ABI the script speaks.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        abi: Option<String>,
-    },
-    /// A reviewed WASM module in the project.
-    Wasm {
-        /// Module path in the project.
-        module: String,
-        /// The handler ABI the module speaks.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         abi: Option<String>,
     },
@@ -120,7 +110,6 @@ impl Serialize for HookHandlerSource {
         use serde::ser::SerializeMap;
         let (kind, key, value, abi) = match self {
             Self::Rhai { script, abi } => ("rhai", "script", script, abi.as_ref()),
-            Self::Wasm { module, abi } => ("wasm", "module", module, abi.as_ref()),
             Self::Url { destination_id } => ("url", "destinationId", destination_id, None),
         };
         let mut map = serializer.serialize_map(Some(2 + usize::from(abi.is_some())))?;
@@ -139,7 +128,6 @@ impl HookHandlerSource {
     pub const fn kind(&self) -> HookHandlerKind {
         match self {
             Self::Rhai { .. } => HookHandlerKind::Rhai,
-            Self::Wasm { .. } => HookHandlerKind::Wasm,
             Self::Url { .. } => HookHandlerKind::Url,
         }
     }
@@ -148,22 +136,19 @@ impl HookHandlerSource {
 /// The closed handler-kind vocabulary, carried by a declaration and by the
 /// delivery row a declaration compiles into.
 ///
-/// `rhai` and `wasm` are local kinds: the engine holds the reviewed program
-/// and runs it in process. `url` is the remote kind: the engine holds no
-/// program and the answer arrives over HTTP.
+/// The engine holds the reviewed `rhai` program and runs it in process.
+/// For `url` handlers the answer arrives over HTTP.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum HookHandlerKind {
     /// A reviewed Rhai script in the project.
     Rhai,
-    /// A reviewed WASM module in the project.
-    Wasm,
     /// A logical destination bound to a URL and a secret at runtime.
     Url,
 }
 
 impl HookHandlerKind {
     /// Every kind, in declaration order.
-    pub const ALL: [Self; 3] = [Self::Rhai, Self::Wasm, Self::Url];
+    pub const ALL: [Self; 2] = [Self::Rhai, Self::Url];
 
     /// The kind's stable spelling, shared by the declaration and the
     /// delivery row.
@@ -171,7 +156,6 @@ impl HookHandlerKind {
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Rhai => "rhai",
-            Self::Wasm => "wasm",
             Self::Url => "url",
         }
     }
@@ -186,7 +170,7 @@ impl HookHandlerKind {
     /// Whether the engine itself holds and runs the handler program.
     #[must_use]
     pub const fn is_local(&self) -> bool {
-        matches!(self, Self::Rhai | Self::Wasm)
+        matches!(self, Self::Rhai)
     }
 }
 
@@ -195,10 +179,10 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn wasm_handler() -> Value {
+    fn rhai_handler() -> Value {
         json!({
-            "type": "wasm",
-            "module": "handlers/birth-followup.wasm",
+            "type": "rhai",
+            "script": "handlers/birth-followup.rhai",
             "abi": HOOK_HANDLER_ABI_V1,
         })
     }
@@ -214,6 +198,17 @@ mod tests {
     }
 
     #[test]
+    fn retired_wasm_is_refused_in_declarations_and_delivery_bindings() {
+        let declaration = declaration_json(json!({
+            "type": "wasm",
+            "module": "handlers/birth-followup.wasm",
+            "abi": HOOK_HANDLER_ABI_V1,
+        }));
+        assert!(serde_json::from_value::<HookDeclaration>(declaration).is_err());
+        assert_eq!(HookHandlerKind::from_spelling("wasm"), None);
+    }
+
+    #[test]
     fn parses_a_full_declaration_and_round_trips() {
         let declaration = json!({
             "id": "birth-registered-followup",
@@ -221,7 +216,7 @@ mod tests {
             "trigger": "created",
             "when": {"type": "fields", "changed": ["familyName"]},
             "projection": ["givenName", "familyName"],
-            "handler": wasm_handler(),
+            "handler": rhai_handler(),
         });
 
         let hook: HookDeclaration = serde_json::from_value(declaration).expect("parses");
@@ -238,8 +233,8 @@ mod tests {
         );
         assert_eq!(
             hook.handler,
-            HookHandlerSource::Wasm {
-                module: "handlers/birth-followup.wasm".to_owned(),
+            HookHandlerSource::Rhai {
+                script: "handlers/birth-followup.rhai".to_owned(),
                 abi: Some(HOOK_HANDLER_ABI_V1.to_owned()),
             }
         );
@@ -252,7 +247,7 @@ mod tests {
                 "when": {"type": "fields", "changed": ["familyName"]},
                 // The projection is a set, so serialization order is sorted.
                 "projection": ["familyName", "givenName"],
-                "handler": wasm_handler(),
+                "handler": rhai_handler(),
             })
         );
     }
@@ -274,23 +269,8 @@ mod tests {
             serde_json::from_value(json!({"type": "rhai", "abi": HOOK_HANDLER_ABI_V1}));
         assert!(missing.is_err(), "missing script refused");
 
-        let extra: Result<HookHandlerSource, _> = serde_json::from_value(json!({
-            "type": "rhai",
-            "script": "handlers/followup.rhai",
-            "abi": HOOK_HANDLER_ABI_V1,
-            "module": "handlers/followup.wasm",
-        }));
-        assert!(extra.is_err(), "extra module field refused");
-    }
-
-    #[test]
-    fn wasm_handler_requires_module_and_nothing_else() {
-        let missing: Result<HookHandlerSource, _> =
-            serde_json::from_value(json!({"type": "wasm", "abi": HOOK_HANDLER_ABI_V1}));
-        assert!(missing.is_err(), "missing module refused");
-
-        for extra_field in ["script", "destinationId", "when"] {
-            let mut handler = wasm_handler();
+        for extra_field in ["module", "destinationId", "when"] {
+            let mut handler = rhai_handler();
             handler[extra_field] = json!("extra");
             let extra: Result<HookHandlerSource, _> = serde_json::from_value(handler);
             assert!(extra.is_err(), "extra {extra_field} field refused");
@@ -313,7 +293,7 @@ mod tests {
         );
         assert_eq!(accepted.kind(), HookHandlerKind::Url);
 
-        for extra_field in ["module", "abi"] {
+        for extra_field in ["script", "module", "abi"] {
             let extra: Result<HookHandlerSource, _> = serde_json::from_value(json!({
                 "type": "url",
                 "destinationId": "case-intake",
@@ -344,12 +324,12 @@ mod tests {
         // authoring error, parse never refuses it, and the compile-time rules
         // never demand one; the product decides what a proposal from such a
         // hook means, at delivery time.
-        let parsed: HookDeclaration = serde_json::from_value(declaration_json(wasm_handler()))
+        let parsed: HookDeclaration = serde_json::from_value(declaration_json(rhai_handler()))
             .expect("a declaration without a principal parses");
         assert_eq!(parsed.principal, None);
         crate::validate_hooks(std::slice::from_ref(&parsed))
             .expect("a missing principal is not a compile-time refusal");
-        let mut expected = declaration_json(wasm_handler());
+        let mut expected = declaration_json(rhai_handler());
         // The projection is a set, so serialization order is sorted.
         expected["projection"] = json!(["familyName", "givenName"]);
         assert_eq!(
@@ -361,13 +341,13 @@ mod tests {
 
     #[test]
     fn a_declaration_carries_its_principal_opaquely() {
-        let mut declaration = declaration_json(wasm_handler());
+        let mut declaration = declaration_json(rhai_handler());
         declaration["principal"] = json!("case-operations-service");
         let parsed: HookDeclaration = serde_json::from_value(declaration).expect("parses");
         assert_eq!(parsed.principal.as_deref(), Some("case-operations-service"));
         // The value is product vocabulary: any string is carried unchanged,
         // never resolved or validated here, exactly as `trigger` is.
-        let mut opaque = declaration_json(wasm_handler());
+        let mut opaque = declaration_json(rhai_handler());
         opaque["principal"] = json!("not-a-profile-the-library-knows");
         let parsed: HookDeclaration = serde_json::from_value(opaque).expect("parses");
         assert_eq!(
@@ -386,14 +366,14 @@ mod tests {
     fn declaration_json_carries_the_abi_opaquely_until_validation() {
         // An unknown ABI string parses: the closed-set check is a compile-time
         // rule with a pinned diagnostic, not a parse accident.
-        let mut handler = wasm_handler();
+        let mut handler = rhai_handler();
         handler["abi"] = json!("registry.action-handler/v1");
         let parsed: HookDeclaration =
             serde_json::from_value(declaration_json(handler)).expect("parses");
         assert_eq!(
             parsed.handler,
-            HookHandlerSource::Wasm {
-                module: "handlers/birth-followup.wasm".to_owned(),
+            HookHandlerSource::Rhai {
+                script: "handlers/birth-followup.rhai".to_owned(),
                 abi: Some("registry.action-handler/v1".to_owned()),
             }
         );
@@ -406,10 +386,12 @@ mod tests {
         }))
         .expect("parses");
         assert_eq!(rhai.kind(), HookHandlerKind::Rhai);
-        assert_eq!(wasm_handler_serialized().kind(), HookHandlerKind::Wasm);
-    }
-
-    fn wasm_handler_serialized() -> HookHandlerSource {
-        serde_json::from_value(wasm_handler()).expect("parses")
+        for (kind, spelling) in [
+            (HookHandlerKind::Rhai, "rhai"),
+            (HookHandlerKind::Url, "url"),
+        ] {
+            assert_eq!(kind.as_str(), spelling);
+            assert_eq!(HookHandlerKind::from_spelling(spelling), Some(kind));
+        }
     }
 }

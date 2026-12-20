@@ -546,13 +546,6 @@ pub(crate) fn evaluate_with_engine(
     cancellation: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> Result<ActionHandlerOutcome, ActionHandlerDiagnostic> {
     let handler = admit_handler(action, inputs, deadline, resolver.as_ref())?;
-    // A WASM handler never reaches the Rhai compile path; its module runs
-    // through the platform executor in builds that carry the `wasm`
-    // feature (a build without it refuses the handler at admission above).
-    #[cfg(feature = "wasm")]
-    if handler.kind == crate::model::CompiledPlanFunctionKind::Wasm {
-        return crate::wasm_runtime::evaluate_wasm_handler(action, handler, inputs, deadline);
-    }
     let source =
         std::str::from_utf8(&handler.script_bytes).map_err(|_| ActionHandlerError::Source)?;
     let ast =
@@ -593,30 +586,9 @@ fn admit_handler<'a>(
             "Evaluate a declared handler; fixed actions use their compiled effects directly.",
         ));
     };
-    match handler.kind {
-        crate::model::CompiledPlanFunctionKind::Rhai => {
-            // An action that declares Evidence is evaluated only with a
-            // resolver, so its handler never runs on the input-only path.
-            if handler.abi != ACTION_PLAN_ABI_V1
-                || (!action.evidence.is_empty() && resolver.is_none())
-            {
-                return Err(ActionHandlerError::Source.into());
-            }
-        }
-        // A build with the `wasm` feature executes input-only WASM
-        // handlers. Evidence stays Rhai-only in this release, and a
-        // resolver never reaches a WASM handler.
-        #[cfg(feature = "wasm")]
-        crate::model::CompiledPlanFunctionKind::Wasm
-            if handler.abi == ACTION_PLAN_ABI_V1 && resolver.is_none() => {}
-        _ => {
-            // A handler tagged with a backend this runtime does not execute
-            // is never interpreted as another backend's source.
-            return Err(ActionHandlerDiagnostic::new(
-                ActionHandlerError::Source,
-                "Evaluate a compiled Rhai handler; this runtime does not execute the declared handler backend.",
-            ));
-        }
+    // An action that declares Evidence is evaluated only with a resolver.
+    if handler.abi != ACTION_PLAN_ABI_V1 || (!action.evidence.is_empty() && resolver.is_none()) {
+        return Err(ActionHandlerError::Source.into());
     }
     if handler
         .limits
@@ -801,9 +773,8 @@ fn execute_compiled_handler(
     {
         return Err(ActionHandlerError::Deadline.into());
     }
-    // The decode recurses to build the document, so the result is bounded
-    // while it is still a Rhai value; the decoded document then passes the
-    // shared bound every backend's outcome passes.
+    // Bound the Rhai result before recursive decoding. Check the decoded
+    // document against the same budget as JSON hook proposals.
     let output_budget = handler
         .limits
         .as_ref()

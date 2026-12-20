@@ -1124,34 +1124,9 @@ SECURITY_WORKFLOW_GATES: dict[str, frozenset[str]] = {
     ".github/workflows/scorecard.yml": frozenset({"release_tool"}),
 }
 REPO_ROOT = Path(__file__).resolve().parents[2]
-BREGCTL_MANIFEST = REPO_ROOT / "crates/registry-bregctl/Cargo.toml"
 IDENTIFIER_CATALOG_CONTRACT = (
     REPO_ROOT / "products/identifiers/contracts/catalog-source.json"
 )
-
-
-def bregctl_default_features_include_wasm(manifest_path: Path) -> bool:
-    """Whether an ordinary bregctl Cargo test enables its WASM suite.
-
-    The Rust shard runner preserves package default features. Returning false
-    for an unreadable or malformed manifest keeps the standalone WASM job's
-    explicit bregctl invocation instead of assuming equivalent coverage.
-    """
-
-    try:
-        manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
-        return False
-
-    features = manifest.get("features")
-    if not isinstance(features, dict):
-        return False
-    default_features = features.get("default")
-    return (
-        isinstance(default_features, list)
-        and all(isinstance(feature, str) for feature in default_features)
-        and "wasm" in default_features
-    )
 
 
 def identifier_catalog_inputs(
@@ -1276,9 +1251,7 @@ class Workspace:
             return None
         return max(matches, key=lambda item: len(item[0]))[1]
 
-    def affected_packages(
-        self, seeds: Iterable[str], *, include_dev: bool = True
-    ) -> set[str]:
+    def affected_packages(self, seeds: Iterable[str]) -> set[str]:
         affected = set(seeds)
         propagating = set(seeds)
         queue = deque(propagating)
@@ -1292,8 +1265,7 @@ class Workspace:
             # A dev-dependency must schedule the immediate consumer's tests,
             # but it is not linked into that consumer's library. Do not let
             # this test-only edge fan out through the consumer's dependents.
-            if include_dev:
-                affected.update(self.dev_reverse_dependencies.get(dependency, ()))
+            affected.update(self.dev_reverse_dependencies.get(dependency, ()))
         return affected
 
 
@@ -1569,7 +1541,6 @@ def classify(
     ci_full: bool = False,
     main_push: bool = False,
     lock_change: LockChange | None = None,
-    bregctl_manifest_path: Path = BREGCTL_MANIFEST,
 ) -> dict[str, Any]:
     """Select CI gates for changed paths.
 
@@ -1692,8 +1663,8 @@ def classify(
     )
     complete = run_all or force_all
 
-    # The heavy integration tier: PostgreSQL suites, the WASM executor and
-    # the tutorial and composition journeys. Each keeps its path gate below.
+    # The heavy integration tier covers PostgreSQL suites, tutorials and
+    # composition journeys. Each keeps its path gate below.
     # A pull request runs it only when labeled `ci:full`. Every other event
     # runs it: the merge queue, the nightly sweep, manual runs and main
     # pushes, whose full run the release protected-ci checks read.
@@ -2059,29 +2030,19 @@ def classify(
     )
     # The provisioning PostgreSQL suite runs in its own lane,
     # after the TLS setup makes its PostGIS 17 service TLS-only. It
-    # joins only the breg_contracts output: breg_integration and
-    # casework_postgres read the selection above, so the provisioning crate
-    # on its own does not select them.
+    # joins only the breg_contracts output. The provisioning crate alone
+    # does not select casework_postgres, which reads the selection above.
     # Each product's provisioning journey runs in the same lane after the
     # suite, so a product's provision command, its journey, its migrations, its
     # apply and start check or its tool's dispatch select the lane too.
     provision_postgres = "registry-platform-provision" in affected or any(
         matches(path, *PROVISION_JOURNEY_INPUTS) for path in paths
     )
-    breg_integration = integration and breg_contracts
     adapter_contracts = bool(affected & (ADAPTER_PACKAGES | RSTACK_DEV_HARNESS_PACKAGES))
     # The payment host's real OpenBao Transit signing proof is heavy
     # integration: review runs it only with `ci:full`; every other event,
     # main pushes and manual runs included, runs it.
     adapter_openbao = integration and adapter_contracts
-    bregctl_wasm_in_rust = (
-        breg_integration
-        and any(
-            "registry-bregctl" in row["packages"]
-            for row in matrix
-        )
-        and bregctl_default_features_include_wasm(bregctl_manifest_path)
-    )
 
     service_previews = (
         complete
@@ -2170,22 +2131,12 @@ def classify(
         "evidence_assurance": evidence_assurance,
         "evidence_postgres": bool(affected & EVIDENCE_POSTGRES_PACKAGES),
         "scheduling_contracts": bool(affected & SCHEDULING_PACKAGES),
-        # The Casework task approval journey drives the stock issuer through
-        # Evidence, BReg, and the Scheduling authorization probe, so it runs on
-        # every input of the BReg product gate and of the Scheduling runtime.
-        "breg_integration": breg_integration,
-        # The nested SDK builds its own guests and links these root workspace
-        # libraries for admission. Their dev-dependencies are outside that build.
-        "breg_wasm_sdk": complete
-        or any(path.startswith("products/breg/wasm-handler-sdk/") for path in paths)
-        or bool(
-            workspace.affected_packages(seeds, include_dev=False)
-            & {"registry-breg", "registry-platform-script"}
-        ),
-        "bregctl_wasm_in_rust": bregctl_wasm_in_rust,
         "breg_contracts_lanes": list(
             BREG_CONTRACTS_LANES if integration else BREG_REVIEW_LANES
         ),
+        # The Casework task approval journey drives the stock issuer through
+        # Evidence, BReg, and the Scheduling authorization probe, so it runs on
+        # every input of the BReg product gate and of the Scheduling runtime.
         "casework_postgres": (integration or "registry-platform-activation" in affected)
         and (
             bool(affected & CASEWORK_PACKAGES)

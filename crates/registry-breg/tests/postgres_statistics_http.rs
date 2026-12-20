@@ -7609,10 +7609,6 @@ async fn release_hook_deliveries_sign_identifier_only_bytes_and_refuse_callback_
     assert_eq!(withdrawn.status(), StatusCode::OK);
 
     let handlers = registry_breg::hooks::local_hook_handlers(&compiled, &identity.activation_id);
-    #[cfg(feature = "wasm")]
-    let handlers = handlers.with_wasm_runtime(
-        registry_breg::hooks::default_hook_wasm_runtime().expect("the hook wasm runtime starts"),
-    );
     let service = registry_breg::hooks::HookDeliveryService::new(
         database.runtime_config.build_pool().expect("pool builds"),
         destinations,

@@ -42,15 +42,6 @@ fn configured() -> Value {
     source["actions"]["register-person"]["evidence"] = json!([{"id":"status","provider":"provider","requirement":"urn:example:client:requirement:status:v1","subjects":{"subject":{"profile":"record-lookup-v1"}},"outputs":["status-holds"],"maximumObservationAgeSeconds":60}]);
     source
 }
-const MINIMAL_WASM_PLAN_WAT: &str = r#"
-    (module
-      (memory (export "memory") 1)
-      (func (export "alloc") (param i32) (result i32) i32.const 0)
-      (func (export "handle") (param i32 i32) (result i32) i32.const 0)
-      (func (export "result_ptr") (result i32) i32.const 0)
-      (func (export "result_len") (result i32) i32.const 0)
-    )
-"#;
 
 fn contract_asset(contract: &Value) -> ModuleAssetSource {
     ModuleAssetSource {
@@ -248,51 +239,6 @@ fn proposal_planning_is_input_only_and_keeps_commit_evidence_at_apply() {
     );
     assert_eq!(errors[0].path, "actions[register-person].plan");
     assert!(errors[0].message.contains("input-only Rhai"));
-
-    // Scripted Proposal declaring a WASM Action Plan is refused at actions[].plan.
-    let mut wasm_proposal = base_proposal.clone();
-    wasm_proposal["actionPlans"]["register-plan"] = json!({
-        "runtime": "wasm",
-        "source": "handlers/register.wasm",
-        "entrypoint": "handle",
-        "abi": "registry.action-plan/v1",
-        "capabilities": []
-    });
-    let wasm_assets = vec![
-        ModuleAssetSource {
-            module: None,
-            path: "handlers/register.wasm".into(),
-            bytes: wat::parse_str(MINIMAL_WASM_PLAN_WAT).expect("minimal ABI wat assembles"),
-        },
-        contract_asset(&contract),
-    ];
-    let failure = compile_with_assets(wasm_proposal, wasm_assets)
-        .expect_err("Proposal declaring a WASM Action Plan must be refused");
-    let errors = compile_errors(&failure);
-    let wasm_refusal = errors
-        .iter()
-        .find(|diagnostic| diagnostic.code == "breg.action.proposal-capability-unsupported")
-        .unwrap_or_else(|| panic!("expected the Proposal WASM refusal: {errors:?}"));
-    assert_eq!(wasm_refusal.path, "actions[register-person].plan");
-    assert!(wasm_refusal.message.contains("input-only Rhai"));
-    #[cfg(feature = "wasm")]
-    assert_eq!(
-        errors.len(),
-        1,
-        "valid minimal WASM module avoids unrelated admission errors: {errors:?}"
-    );
-    #[cfg(not(feature = "wasm"))]
-    {
-        assert_eq!(
-            errors.len(),
-            2,
-            "expected Proposal capability and build-support refusals without wasm feature: {errors:?}"
-        );
-        assert!(errors.iter().any(|diagnostic| {
-            diagnostic.code == "breg.action.handler-wasm-build-unsupported"
-                && diagnostic.path == "actionPlans[id=register-plan].runtime"
-        }));
-    }
 
     // Valid fixed-plan Proposal control compiles with Apply commitGuards.evidence;
     // declaring plan-time Evidence on that fixed plan is refused at actions[].evidence.

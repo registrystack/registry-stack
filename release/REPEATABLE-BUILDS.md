@@ -72,40 +72,26 @@ remain outside the Linux-only repeatability proof above.
 
 ## The source tree, not the checkout
 
-A release binary must be a function of the source tree. Three crates in the
-lock run `git rev-parse HEAD` in their build script and bake the answer into
-what they compile: `cranelift-codegen` writes `<its version>-<first nine>` into its
-`VERSION` constant, `typst-utils` records `TYPST_COMMIT_SHA`, and
-`wasm-bindgen-shared` records the first nine characters as `WBG_VERSION`. Each
-is meant to read that crate's own development checkout. The first reaches a
-released binary today, through the WebAssembly action executor the Base
-Registry Engine enables from v0.33.0; the other two are in the lock but not in
-any release asset.
-
-`registry-platform-script` builds Wasmtime without its default features and
-enables only `cranelift`, `runtime`, `pulley`, `threads`, and
-`parallel-compilation`. Wasmtime's default `cache` feature would link
-`wasmtime-internal-cache`, whose build script keys the module cache on the full
-commit the same way, so that crate is not in the lock. Enabling `cache` would
-put a fourth commit-reading build script back into a release binary.
+A release binary must be a function of the source tree. Some dependency
+build scripts run `git rev-parse HEAD` to identify their own development
+checkout. For example, `typst-utils` records `TYPST_COMMIT_SHA` and
+`wasm-bindgen-shared` records the first nine characters as `WBG_VERSION`.
+In earlier BReg releases, the WebAssembly executor brought in
+`cranelift-codegen`, which included the first nine characters in its
+`VERSION` constant.
 
 The canonical builder mounts the repository at `/workspace` and puts
-`CARGO_HOME` inside it, so those build scripts resolved this repository instead
-and recorded the commit being released. The scheduled proof above cannot see
-that: it rebuilds one published tag, where the commit is identical on both
-sides. What it breaks is the image advisory baseline, whose reviewed layer
-digests are recorded in one commit and compared against the candidate built
-from the next one. Those can never match, so the fingerprint assertion stops
-converging and no renewal of it can succeed.
+`CARGO_HOME` inside it. Without a discovery limit, a dependency can pick up
+the Registry Stack commit instead. Rebuilding one published tag twice cannot
+detect that because both builds see the same commit. The image advisory
+baseline compares reviewed layer digests against a candidate built from the
+next commit, so embedding the commit would prevent a match.
 
-`release/scripts/build-release-binaries.sh` therefore runs the container with
-`GIT_CEILING_DIRECTORIES=/workspace`. Repository discovery stops at the mount
-point, which reaches every build script because Cargo runs them below the
-repository root and the ceiling does not apply only to Cargo's own working
-directory. Each of the three crates then takes the fallback it already has for a
-packaged build. The inner invocation refuses to build a payload without the
-ceiling, so it is part of the canonical container contract rather than a
-setting a caller may drop.
+`release/scripts/build-release-binaries.sh` runs the container with
+`GIT_CEILING_DIRECTORIES=/workspace`. Cargo runs dependency build scripts
+below that mount point, so Git stops before reaching the source repository
+and those scripts use their packaged-build fallback. The inner invocation
+refuses to build a payload without the ceiling.
 
 Before the payload is checksummed, the same script reads every staged binary
 back and fails the build when one still contains the exact source commit. That

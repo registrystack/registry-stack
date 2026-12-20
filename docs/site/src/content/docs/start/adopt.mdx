@@ -36,17 +36,17 @@ Start with [Base Registry Engine](../breg-quickstart/), run [Try a local registe
 ## Add a small extension
 
 Choose this path when configuration almost fits and a small piece of logic closes the gap.
-A BReg Action Plan can run a bounded Rhai script or a [WebAssembly handler](../../configure/breg-wasm-action-handlers/) written in Rust.
+A BReg Action Plan can run a bounded Rhai script.
 
 The rule computes outputs or refuses the Action from the inputs passed to it.
-A Rhai plan can call Registry Evidence for facts declared on the Action, while a WebAssembly plan reads its inputs only.
-Neither can read stored Records, because checks on stored data belong in Action commit guards.
+An immediate Action can use Registry Evidence for declared facts.
+A Plan cannot read stored Records. Use Action commit guards to check the current data.
 
 You own the extension code and its decisions, and it gets [no special rights](#your-code-gets-no-special-rights).
 See [Where each rule lives](../../explanation/where-each-rule-lives/) for hooks and other extension points, and [Declare Actions and plan code](../../configure/breg/#declare-actions-and-plan-code) to start.
 
 {/* Evidence: crates/registry-breg/src/tests/rhai_planner_sandbox_tests.rs,
-    a_plan_cannot_read_the_clock; crates/registry-breg/src/wasm_handler.rs. */}
+    a_plan_cannot_read_the_clock; crates/registry-breg/src/immediate_actions.rs. */}
 
 ## Build your own application
 

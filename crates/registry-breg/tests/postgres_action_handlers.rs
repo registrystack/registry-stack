@@ -687,12 +687,27 @@ async fn action_handlers_compute_refuse_retry_recover_and_preserve_compiled_auth
         call(coordinated, "missing-condition", missing).await.0,
         StatusCode::BAD_REQUEST
     );
-    let complete = call(
+    // A failure after both creates and the register patch must release the
+    // whole transaction, including its receipt and the target precondition.
+    let body = coordinated_input("3123456789012", "reg-1", true);
+    let before_complete = counts(&database, &registry).await;
+    let failed = send(
+        app_with_fault(
+            &database,
+            registry.clone(),
+            identity.clone(),
+            MutationFaultPoint::BeforeTerminalAudit,
+        ),
+        "POST",
         coordinated,
         "complete",
-        coordinated_input("3123456789012", "reg-1", true),
+        body.clone(),
+        "person-registrar",
     )
     .await;
+    assert_eq!(failed.0, StatusCode::SERVICE_UNAVAILABLE, "{}", failed.1);
+    assert_eq!(before_complete, counts(&database, &registry).await);
+    let complete = call(coordinated, "complete", body).await;
     assert_eq!(complete.0, StatusCode::OK, "{}", complete.1);
     assert!(
         coordinated_response_validator.is_valid(&complete.1),
@@ -700,6 +715,39 @@ async fn action_handlers_compute_refuse_retry_recover_and_preserve_compiled_auth
         complete.1
     );
     assert_eq!(complete.1["results"].as_object().unwrap().len(), 3);
+    let person_id = &complete.1["results"]["person"]["recordId"];
+    let registration_id = complete.1["results"]["registration"]["recordId"]
+        .as_str()
+        .unwrap();
+    let read_record = |route: String| {
+        let app = app.clone();
+        async move {
+            send(
+                app,
+                "GET",
+                &route,
+                "read-coordinated",
+                Value::Null,
+                "person-reader",
+            )
+            .await
+        }
+    };
+    let registration = read_record(format!(
+        "/v1/records/registrations/{registration_id}?accessProfile=person-reader"
+    ))
+    .await;
+    let register = read_record(format!(
+        "/v1/records/registers/{ID}?accessProfile=person-reader"
+    ))
+    .await;
+    assert_eq!(registration.0, StatusCode::OK, "{}", registration.1);
+    assert_eq!(register.0, StatusCode::OK, "{}", register.1);
+    let data = &registration.1["data"]["domainData"];
+    assert_eq!(&data["person"], person_id);
+    assert_eq!(&register.1["data"]["domainData"]["lastPerson"], person_id);
+    assert_eq!(data["register"], ID);
+    assert_eq!(data["registrationCode"], "reg-1");
     let after_complete = counts(&database, &registry).await;
     assert_eq!(after_complete, vec![3, 1, 5, 4, 3, 3, 5]);
     assert_eq!(
@@ -1654,53 +1702,6 @@ async fn malformed_handler_output_wins_over_a_failed_field_guard() {
     assert_eq!(failed.1["code"], "action.handler-failed");
     assert_eq!(before, counts(&database, &registry).await);
     database.assert_every_audit_request_answered_once();
-    database.cleanup().await;
-}
-
-/// A WASM handler declaration that reaches a build without the executor
-/// feature is refused by evaluation admission, typed and statelessly. The
-/// compiled model deserializes the backend tag, so the wire form a
-/// feature-built package produced is the honest way one can arrive here;
-/// authoring admission in this build already refuses to compile one.
-#[cfg(not(feature = "wasm"))]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn wasm_handler_declaration_fails_typed_and_statelessly_without_the_executor() {
-    let _test_guard = HANDLER_TEST_LOCK.lock().await;
-    let (database, registry, identity) = setup().await;
-    let mut wire = serde_json::to_value(&*registry).unwrap();
-    let handler = &mut wire["actionInventory"]["actions"]["create-entry"]["handler"];
-    assert_eq!(handler["kind"], "rhai");
-    handler["kind"] = json!("wasm");
-    handler["moduleSha256"] =
-        json!("sha256:0000000000000000000000000000000000000000000000000000000000000000");
-    let handler = handler.as_object_mut().unwrap();
-    handler.remove("rhaiVersion");
-    handler.remove("scriptSha256");
-    let wasm_registry: Arc<registry_breg::CompiledRegistry> =
-        Arc::new(serde_json::from_value(wire).unwrap());
-    let app = app(&database, wasm_registry.clone(), identity, None);
-    let before = counts(&database, &registry).await;
-    let mut canary = input("0123456789012");
-    canary["input"]["givenName"] = json!("private-input-canary");
-    let failed = send(
-        app,
-        "POST",
-        "/v1/actions/register-person",
-        "wasm-without-executor",
-        canary,
-        "person-registrar",
-    )
-    .await;
-    assert_eq!(failed.0, StatusCode::INTERNAL_SERVER_ERROR, "{}", failed.1);
-    assert_eq!(failed.1["code"], "action.handler-failed");
-    assert_eq!(
-        failed.1["detail"],
-        "The action handler could not produce an accepted result."
-    );
-    assert!(!failed.1.to_string().contains("private-input-canary"));
-    assert_eq!(before, counts(&database, &registry).await);
-    assert!(record_phase_count(&database, "attempt") >= 1);
-    assert_eq!(record_phase_count(&database, "terminal"), 0);
     database.cleanup().await;
 }
 

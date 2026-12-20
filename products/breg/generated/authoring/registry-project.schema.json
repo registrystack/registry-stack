@@ -273,10 +273,9 @@
       ]
     },
     "ActionHandlerKindSource": {
-      "description": "The authored action-handler backend. The wasm backend is admitted when\nthis build of the compiler carries the `wasm` cargo feature, which\nvalidates a declared WASM handler module against the platform guest\nABI at compile time; without that feature a declared WASM handler is\nrefused with the pinned `breg.action.handler-wasm-build-unsupported`\ndiagnostic.",
+      "description": "Runtime of a named Action Plan.",
       "enum": [
-        "rhai",
-        "wasm"
+        "rhai"
       ],
       "type": "string"
     },
@@ -3130,7 +3129,7 @@
       "type": "string"
     },
     "HookHandlerSource": {
-      "description": "Where a hook's handler runs.\n\nThe pairing rule: `rhai` requires `script`, `wasm` requires `module`,\n`url` requires `destinationId`, and each\nkind requires exactly its own fields and nothing else. `abi` is required on\n`rhai` and `wasm` and forbidden on `url`; its value is closed and checked at\ncompile time in [`crate::validate_hooks`].",
+      "description": "Where a hook's handler runs.\n\nA `rhai` handler requires `script` and `abi`. A `url` handler requires only\n`destinationId`. Each kind refuses extra fields. [`crate::validate_hooks`]\nchecks the required ABI at compile time.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -3152,29 +3151,6 @@
           "required": [
             "type",
             "script"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "A reviewed WASM module in the project.",
-          "properties": {
-            "abi": {
-              "description": "The handler ABI the module speaks.",
-              "type": "string"
-            },
-            "module": {
-              "description": "Module path in the project.",
-              "type": "string"
-            },
-            "type": {
-              "const": "wasm",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "module"
           ],
           "type": "object"
         },
@@ -3204,7 +3180,7 @@
       "oneOf": [
         {
           "const": "before",
-          "description": "Runs inside the triggering transaction and may refuse or shape the\nchange. Local handler kinds only.",
+          "description": "Runs inside the triggering transaction and may refuse or shape the\nchange. Only Rhai handlers can run in this phase.",
           "type": "string"
         },
         {

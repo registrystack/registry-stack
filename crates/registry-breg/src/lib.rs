@@ -201,9 +201,6 @@ pub mod tooling;
 #[cfg(all(feature = "runtime", feature = "tooling"))]
 pub mod unattended;
 pub mod unique_set;
-pub mod wasm_handler;
-#[cfg(feature = "wasm")]
-pub mod wasm_runtime;
 
 pub use artifacts::{GeneratedArtifact, GeneratedArtifacts};
 #[cfg(feature = "runtime")]

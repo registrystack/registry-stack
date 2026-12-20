@@ -113,7 +113,6 @@ members = [
     "crates/registry-adapter-job",
 ]
 exclude = [
-    "products/breg/wasm-handler-sdk",
     "products/platform/fuzz",
     "products/manifest/fuzz",
     "products/evidence/fuzz",

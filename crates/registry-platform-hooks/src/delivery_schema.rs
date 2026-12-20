@@ -50,6 +50,10 @@ const DELIVERY_STATEMENTS: &[&str] = &[
                  created_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
                  UNIQUE (event_id, package_revision, schema_fingerprint)
              );",
+    // Preserve the historical handler checks until a catalog migration changes
+    // them. BReg fingerprints the constraints on a fresh install and compares
+    // them with upgraded databases. HookHandlerKind excludes retired programs
+    // from capture, retained binding verification, replay and execution.
     "             CREATE TABLE IF NOT EXISTS {schema}.registry_webhook_deliveries (
                  event_id uuid NOT NULL,
                  compiled_delivery_id text NOT NULL

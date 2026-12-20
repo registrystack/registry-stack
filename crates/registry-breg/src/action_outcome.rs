@@ -1,21 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The BREG-owned proposed action outcome: the backend-neutral value tree a
-//! handler backend's result decodes into, and the one validator that turns a
-//! proposed outcome into an accepted effect plan or a declared refusal.
-//!
-//! Decoding is separate from validation on purpose. A decode layer turns one
-//! backend's representation into [`ProposedValue`] and then
-//! [`ProposedActionOutcome`], performing only the checks that precede every
-//! product decision: document shape, member sets, string kinds. Everything
-//! that consults the compiled action, the slot catalogue, the write ceilings,
-//! the reference envelopes, the mutation bounds, the ordering and the
-//! snapshot size, happens once, in [`validate_proposed_outcome`], for every
-//! backend. The Rhai evaluation path routes through the same two steps it
-//! always took, with the same diagnostics in the same order.
-//!
-//! The WASM outcome-byte decoder is compiled behind the `wasm` cargo
-//! feature, on by default, and serves the WASM execution path in
-//! those builds (and the parity tests beside it).
+//! BReg decodes Rhai results and JSON hook proposals into a common value tree.
+//! Decoding checks the document shape, member sets and string types.
+//! [`validate_proposed_outcome`] checks the compiled Action's slots, write
+//! ceilings, references, mutation bounds, order and snapshot size.
 
 use std::collections::BTreeSet;
 
@@ -33,14 +20,9 @@ use crate::model::{
 };
 use crate::rhai_planner::{self, PlanError};
 
-/// The backend-neutral value tree of a handler outcome document.
-///
-/// Both backends' representations map here totally: decoding never fails
-/// because of a value's kind, so a refusal always names the position and the
-/// rule that broke, exactly as the Rhai decode always has. `Inexpressible`
-/// collapses the kinds no backend may plan with, such as Rhai floats and
-/// characters and JSON numbers outside i64; the validator refuses them at
-/// the same points with the same messages.
+/// Preserve values that cannot be planned as `Inexpressible` so the validator
+/// can name the failing position and rule. These include Rhai floats and
+/// characters, and JSON numbers outside the signed 64-bit range.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum ProposedValue {
     /// JSON null and the Rhai unit value: present, but not a plannable value.
@@ -49,16 +31,13 @@ pub(crate) enum ProposedValue {
     Int(i64),
     Str(String),
     Array(Vec<ProposedValue>),
-    /// Object members in the backend's own iteration order; both current
-    /// representations iterate members sorted by name.
+    /// Both representations iterate members in name order.
     Object(Vec<(String, ProposedValue)>),
     Inexpressible,
 }
 
-/// An outcome proposal with its document shape settled: one exclusive arm,
-/// its top-level members validated, and its identifying strings decoded. The
-/// remaining checks all consult the compiled action, so they run once in the
-/// shared validator for every backend.
+/// An outcome proposal with exactly one arm and validated top-level members.
+/// The remaining checks consult the compiled Action in the shared validator.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum ProposedActionOutcome {
     Refusal {
@@ -116,7 +95,7 @@ pub(crate) fn rhai_document(value: Dynamic) -> ProposedValue {
 /// Decode parsed outcome JSON into the neutral outcome document. Total for
 /// the same reason as [`rhai_document`]: JSON numbers outside i64 decode to
 /// `Inexpressible` rather than failing the parse.
-#[cfg(any(feature = "runtime", feature = "wasm"))]
+#[cfg(feature = "runtime")]
 pub(crate) fn json_document(value: Value) -> ProposedValue {
     match value {
         Value::Null => ProposedValue::Absent,
@@ -138,38 +117,12 @@ pub(crate) fn json_document(value: Value) -> ProposedValue {
     }
 }
 
-/// Decode a WASM handler's outcome bytes into a proposal: reject repeated
-/// JSON members while parsing, then run the same shared output bound and
-/// document decode the Rhai path runs. Compiled under the `wasm` feature
-/// and used by the WASM execution path in those builds.
-#[cfg(feature = "wasm")]
-pub(crate) fn decode_wasm_outcome(
-    bytes: &[u8],
-    maximum_snapshot_bytes: u32,
-) -> Result<ProposedActionOutcome, ActionHandlerDiagnostic> {
-    let value = registry_platform_script::json_check::check_no_duplicate_members(bytes).map_err(
-        |error| {
-            let message = if error.duplicate_path().is_some() {
-                "Return the handler outcome as a JSON object without duplicate members."
-            } else {
-                "Return the handler outcome as a valid JSON document."
-            };
-            ActionHandlerDiagnostic::new(ActionHandlerError::Result, message)
-        },
-    )?;
-    let document = json_document(value);
-    bound_document(&document, maximum_snapshot_bytes)?;
-    decode_document(document)
-}
-
 /// The shared output bound applied to a Rhai handler result while it is
 /// still a Rhai value. Decoding a Rhai value into the neutral document
 /// recurses to build it, so the depth ceiling is checked here, before the
 /// decode descends: a result nested past
 /// [`rhai_planner::MAXIMUM_VALUE_DEPTH`] is refused without either walk
-/// reaching its bottom. Every charge and ceiling matches [`bound_document`],
-/// which the decoded document then passes through with every other backend's
-/// outcome.
+/// reaching its bottom. Every charge and ceiling matches [`bound_document`].
 pub(crate) fn bound_rhai_result(
     value: &Dynamic,
     maximum_snapshot_bytes: u32,
@@ -214,10 +167,7 @@ fn bound_rhai_value(
     Ok(())
 }
 
-/// The shared output bound every backend's outcome must fit inside before it
-/// is decoded: the value-depth, per-value, string, array and map ceilings
-/// charged against the action's snapshot budget. The same bound, whatever
-/// representation the backend produced.
+/// Check the document depth, strings, arrays and maps against the snapshot budget.
 pub(crate) fn bound_document(
     document: &ProposedValue,
     maximum_snapshot_bytes: u32,
@@ -886,7 +836,3 @@ fn member_string(value: &ProposedValue) -> Result<String, PlanError> {
 #[cfg(test)]
 #[path = "tests/action_outcome_rhai_bound_tests.rs"]
 mod action_outcome_rhai_bound_tests;
-
-#[cfg(all(test, feature = "wasm"))]
-#[path = "tests/action_outcome_wasm_parity_tests.rs"]
-mod action_outcome_wasm_parity_tests;

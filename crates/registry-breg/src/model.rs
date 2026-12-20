@@ -908,14 +908,11 @@ impl CompiledCommitGuard {
     }
 }
 
-/// The compiled action-handler backend tag, owned by the handler alone. A
-/// build with the `wasm` feature compiles and executes WASM handlers; a build
-/// without it refuses them at compile time.
+/// The runtime recorded in a compiled Action Plan.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CompiledPlanFunctionKind {
     Rhai,
-    Wasm,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -925,23 +922,16 @@ pub struct CompiledPlanFunction {
     pub source_module: Option<String>,
     #[serde(skip)]
     pub script_path: String,
-    /// The WASM module path, project-local. Carried for wasm handlers only.
-    #[serde(skip)]
-    pub module_path: String,
     pub abi: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rhai_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script_sha256: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub module_sha256: Option<String>,
     /// The reviewed Rhai source calls the host-provided `today()` helper.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub uses_today: bool,
     #[serde(skip)]
     pub script_bytes: Vec<u8>,
-    #[serde(skip)]
-    pub module_bytes: Vec<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<CompiledPlanFunctionLimits>,
     pub writes: Vec<CompiledPlanFunctionWrite>,
@@ -2034,7 +2024,7 @@ pub struct CompiledEventDelivery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub destination_id: Option<String>,
     /// The reviewed program this delivery runs in the post-commit worker.
-    /// Present for the `rhai` and `wasm` handler kinds and absent for `url`,
+    /// Present for the `rhai` handler kind and absent for `url`,
     /// which holds no program. Exactly one of this and `destination_id` is
     /// present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2129,7 +2119,6 @@ impl CompiledEventDelivery {
 #[serde(rename_all = "kebab-case")]
 pub enum CompiledHookHandlerKind {
     Rhai,
-    Wasm,
 }
 
 impl CompiledHookHandlerKind {
@@ -2138,7 +2127,6 @@ impl CompiledHookHandlerKind {
     pub const fn shared(self) -> HookHandlerKind {
         match self {
             Self::Rhai => HookHandlerKind::Rhai,
-            Self::Wasm => HookHandlerKind::Wasm,
         }
     }
 }

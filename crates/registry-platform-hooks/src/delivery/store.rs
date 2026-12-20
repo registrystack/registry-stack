@@ -174,7 +174,7 @@ pub(super) fn binding_is_activated<S: DeliverySeams>(
         Some(HookHandlerKind::Url) => logical_destination_id
             .and_then(|id| seams.destination(id))
             .is_some_and(|destination| destination.binding_digest() == destination_binding_digest),
-        Some(kind @ (HookHandlerKind::Rhai | HookHandlerKind::Wasm)) => {
+        Some(kind @ HookHandlerKind::Rhai) => {
             logical_destination_id.is_none()
                 && seams
                     .handler(HookHandlerBinding {
@@ -769,11 +769,7 @@ mod tests {
             [false; 4],
             [false; 4],
         ];
-        for kind in [
-            HookHandlerKind::Url,
-            HookHandlerKind::Rhai,
-            HookHandlerKind::Wasm,
-        ] {
+        for kind in HookHandlerKind::ALL {
             for (send_index, outcome) in outcomes.iter().enumerate() {
                 for (proposal_index, proposal) in proposals.iter().enumerate() {
                     let mut detail = AttemptResult::from(DeliveryAuditOutcome::Delivered);

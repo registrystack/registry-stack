@@ -990,7 +990,7 @@ invariants:
     state: enforced
     threat: >-
       A project author runs code inside the Document Store, or narrows or
-      widens an event by condition or principal, through a Rhai or Wasm
+      widens an event by condition or principal, through a local
       handler, a when condition, a principal, or a before phase.
     enforcementPoint: >-
       Hook compilation accepts only the shared URL-only capability set: an
