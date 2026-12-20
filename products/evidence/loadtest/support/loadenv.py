@@ -177,8 +177,6 @@ def dev_plan(clients: int) -> str:
         "apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1",
         "kind: RStackDev",
         "issuer: run",
-        "products:",
-        "  evidence: {projects: {evidence: {path: .}}}",
         "audiences:",
         f'  evidence: "{DEV_AUDIENCE}"',
         "people:",
