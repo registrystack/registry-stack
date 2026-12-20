@@ -30,7 +30,7 @@
       "description": "Base Registry Engine fixed Proposal lifecycle event schema, reproduced byte-for-byte from its packaged artifact.",
       "source": {
         "path": "crates/registry-breg/src/proposal_hooks.rs",
-        "sha256": "c5eb24381c11cbae8440d7fedf082e620461437747d927909a1551694343b857"
+        "sha256": "d4b4502add6c0cb9eefcbf9235e188653d109c0307172631be8da396cb32780a"
       },
       "artifact": {
         "path": "products/breg/generated/event-schemas/proposal-lifecycle.schema.json",
@@ -48,7 +48,7 @@
       "description": "Base Registry Engine fixed statistical release event schema, reproduced byte-for-byte from its packaged artifact.",
       "source": {
         "path": "crates/registry-breg/src/release_hooks.rs",
-        "sha256": "323b209f9871be78fc37a9f3405a8cacdb05c9a95f149b31537a61c833a94351"
+        "sha256": "14a368eba8e83066ed6742212a891272f89c2cf551f17690fb7f62d796984551"
       },
       "artifact": {
         "path": "products/breg/generated/event-schemas/statistical-release.schema.json",
@@ -6873,7 +6873,7 @@
       "description": "Base Registry Engine portable Action contract export schema, reproduced from the canonical compiled project.",
       "source": {
         "path": "crates/registry-breg/src/artifacts.rs",
-        "sha256": "b452bd52c860cc64963eef570672ff178f598a75e987ced25d0b3f291f6b84d0"
+        "sha256": "9913eff140fec28b1235c755ab8aefe07587b9f85d9d0da754b80d4801b2908f"
       },
       "artifact": {
         "path": "products/breg/generated/facility/generated/action-contracts.schema.json",
@@ -6891,11 +6891,11 @@
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/ActionsExplanation.schema.json",
-        "sha256": "260ddfafde9b5645dc5c6bda67a38f40ef12cd0ac3210f73f712c3119d0f6b75"
+        "sha256": "5b26de12baeffc0798cd568f3ac75df94b3ec21309bfc595289815593b9700bb"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/ActionsExplanation.schema.json",
-        "sha256": "260ddfafde9b5645dc5c6bda67a38f40ef12cd0ac3210f73f712c3119d0f6b75",
+        "sha256": "5b26de12baeffc0798cd568f3ac75df94b3ec21309bfc595289815593b9700bb",
         "mediaType": "application/schema+json"
       }
     },
@@ -6963,11 +6963,11 @@
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/EventsExplanation.schema.json",
-        "sha256": "d09979d5ddc1e88f8d0eebd3b50ecf20e3f25133bf9cb3c9d282696a235b3796"
+        "sha256": "4327ff6ccecb98e63beaaadb81880ecf70eb58aa312756ee613931339f8ba6c2"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/EventsExplanation.schema.json",
-        "sha256": "d09979d5ddc1e88f8d0eebd3b50ecf20e3f25133bf9cb3c9d282696a235b3796",
+        "sha256": "4327ff6ccecb98e63beaaadb81880ecf70eb58aa312756ee613931339f8ba6c2",
         "mediaType": "application/schema+json"
       }
     },
@@ -7111,7 +7111,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-module.schema.json",
-        "sha256": "1596462d7c88cc4b0d863034a1b12c076735a303e0c87c41b09b3807ba418885",
+        "sha256": "846a97db5bdc8973331fb89fb0ef87445187d0fca733cbffa561f70d094ccb32",
         "mediaType": "application/schema+json"
       }
     },
@@ -7129,7 +7129,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-project.schema.json",
-        "sha256": "cc08bea364f0d15fe7085b340b8f75d7921ed41e55f1deb6842d606b8eace7fb",
+        "sha256": "95948081a725819fb44efb7b2a92b5755958950d51d08731eca54e6561e7b9f9",
         "mediaType": "application/schema+json"
       }
     },
@@ -7143,11 +7143,11 @@
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/ProposalsExplanation.schema.json",
-        "sha256": "a46cab9c16b4a44e1f99059d2bf8764a667feeeb70551a24c1d03ad5a0aa2d09"
+        "sha256": "3f2dfda158f985c9e72c6772d95abd3abb6d204f06e141f7c322d5a4f9043539"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/ProposalsExplanation.schema.json",
-        "sha256": "a46cab9c16b4a44e1f99059d2bf8764a667feeeb70551a24c1d03ad5a0aa2d09",
+        "sha256": "3f2dfda158f985c9e72c6772d95abd3abb6d204f06e141f7c322d5a4f9043539",
         "mediaType": "application/schema+json"
       }
     },
@@ -7219,7 +7219,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/runtime/runtime.schema.json",
-        "sha256": "b977b4a38ce1edfb73318de8c499aa4c6e5c4a2249cda1d88ec2b5e789205158",
+        "sha256": "1cbd68ba87449dd317c81e1487abb9fcc927a3977a5b9a23981bc6331778eae4",
         "mediaType": "application/schema+json"
       }
     },
