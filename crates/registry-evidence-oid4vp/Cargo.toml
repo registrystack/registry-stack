@@ -63,6 +63,6 @@ registry-evidence-authoring.workspace = true
 registry-evidence-client.workspace = true
 registry-platform-crypto = { workspace = true, features = ["jwe", "jwe-test-support"] }
 registry-platform-httputil.workspace = true
-registry-platform-testing = { workspace = true, features = ["test-authorization-server", "token-fixtures"] }
+registry-platform-testing = { workspace = true, features = ["mock-http-upstream", "test-authorization-server", "token-fixtures"] }
 reqwest.workspace = true
 tempfile.workspace = true

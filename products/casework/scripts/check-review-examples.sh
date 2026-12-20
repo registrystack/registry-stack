@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 # Maintained review transactions use unique schemas in an explicitly disposable DB.
-repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/../../.." && pwd)
 if [ -z "${CASEWORK_REVIEW_TEST_DATABASE_URL:-}" ]; then
   echo 'set CASEWORK_REVIEW_TEST_DATABASE_URL to an explicitly disposable PostgreSQL database' >&2
   exit 2
@@ -12,7 +12,7 @@ BREG_TEST_DATABASE_URL=${BREG_TEST_DATABASE_URL:-$CASEWORK_REVIEW_TEST_DATABASE_
 export CASEWORK_ACTIVATION_TEST_DATABASE_URL CASEWORK_ASSIGNMENT_TEST_DATABASE_URL BREG_TEST_DATABASE_URL
 cd "$repo_root"
 products/casework/scripts/check-checkpoint.sh
-for target in review_acceptance_postgres review_migration_postgres review_directory_postgres review_postgres review_http review_payment_fixture_postgres breg_review_journey; do
+for target in review_acceptance_postgres review_migration_postgres review_directory_postgres review_postgres review_http review_payment_fixture_postgres breg_review_journey breg_task_context_access_log; do
   cargo test --locked --offline -j2 -p registry-casework --features postgres-test --test "$target"
 done
 cargo test --locked --offline -j2 -p registry-casework --features postgres-test --lib task_grants::

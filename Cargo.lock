@@ -6084,7 +6084,6 @@ dependencies = [
  "jsonwebtoken",
  "registry-breg",
  "registry-breg-client",
- "registry-bregctl",
  "registry-casework-breg",
  "registry-casework-client",
  "registry-casework-core",

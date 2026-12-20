@@ -77,8 +77,12 @@ casework=${CASEWORK_BIN:-"$target_directory/debug/casework"}
 # an operator ships.
 build_arguments=(--manifest-path "$repository_root/Cargo.toml" --locked -j2
   -p registry-caseworkctl -p registry-casework)
-checkpoint 'building the candidate Casework binaries'
-registry_cargo_build "$repository_root" "${build_arguments[@]}"
+if [[ -z "${CASEWORK_BIN:-}" || -z "${CASEWORKCTL_BIN:-}" ]]; then
+  checkpoint 'building the candidate Casework binaries'
+  registry_cargo_build "$repository_root" "${build_arguments[@]}"
+else
+  registry_prepare_cargo_runtime "$repository_root" "${build_arguments[@]}"
+fi
 for binary in "$caseworkctl" "$casework"; do
   [[ -x "$binary" ]] || fail "candidate binary is not executable: $binary"
 done

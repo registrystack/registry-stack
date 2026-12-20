@@ -226,11 +226,17 @@ class ProductContractTests(unittest.TestCase):
         self.assertIn('"report-schemas"', generator)
         self.assertNotIn("ACTIVATION_DEFS", generator)
 
+    def test_casework_uses_the_breg_cli_as_an_executable(self):
+        manifest = tomllib.loads((ROOT / "crates/registry-casework/Cargo.toml").read_text())
+        for section in ("dependencies", "dev-dependencies"):
+            self.assertNotIn("registry-bregctl", manifest[section])
+
     def test_review_runner_selects_all_current_transaction_boundaries(self):
         runner = (PRODUCT / "scripts/check-review-examples.sh").read_text()
         for target in ("review_acceptance_postgres", "review_migration_postgres", "review_directory_postgres", "review_postgres", "review_http", "task_grants::", "review_context_package"):
             self.assertIn(target, runner)
         self.assertIn("CASEWORK_REVIEW_TEST_DATABASE_URL", runner)
+        self.assertIn("breg_task_context_access_log", runner)
         self.assertIn("check-checkpoint.sh", runner)
         self.assertIn("check-review-journeys.sh", runner)
         checkpoint = (PRODUCT / "scripts/check-checkpoint.sh").read_text()

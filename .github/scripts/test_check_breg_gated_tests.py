@@ -219,6 +219,10 @@ class InvocationTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIsNone(read(command))
 
+    def test_schema_suffix_outside_the_shard_runner_is_not_a_known_feature_set(self) -> None:
+        command = 'cargo test --locked -p registry-breg --features "postgres-test,tooling$schema_feature" --test fixtures'
+        self.assertEqual(([], 1), gate.source_invocations(command, "other.sh", FEATURES))
+
     def test_source_invocations_join_shell_continuations(self) -> None:
         text = textwrap.dedent(
             """
@@ -996,6 +1000,23 @@ class SelectionTests(unittest.TestCase):
 
 
 class RepositoryTests(unittest.TestCase):
+    def test_postgres_schema_selection_tracks_the_owning_shard(self) -> None:
+        runner = ROOT / "products/breg/scripts/test-postgres.sh"
+        invocations, _ = gate.source_invocations(runner.read_text(), str(runner), FEATURES)
+        for target, schema in (
+            ("http_auth", False),
+            ("postgres_connection_diagnostics", False),
+            ("postgres_external_projection", False),
+            ("runtime_config", True),
+            ("postgres_membership_access", True),
+            ("postgres_immediate_actions", True),
+        ):
+            with self.subTest(target=target):
+                self.assertEqual(
+                    [schema],
+                    ["schema" in call.features for call in invocations if target in call.tests],
+                )
+
     def test_every_gated_test_in_the_repository_is_selected_or_recorded(self) -> None:
         self.assertEqual(gate.repository_violations(ROOT), [])
 

@@ -157,9 +157,14 @@ class PostgresRunnerTests(unittest.TestCase):
         spec.loader.exec_module(module)
         return module
 
-    def inventory(self, calls):
+    def inventory(self, calls, *, lane=None):
         commands = []
         for call in calls:
+            if lane in ("postgres:1/4", "postgres:2/4") and call[:4] == ["test", "--locked", "-p", "registry-breg"]:
+                self.assertIn(call[5], ("runtime,tooling", "postgres-test,tooling"))
+                # Compare with the unsharded inventory after checking the
+                # only permitted difference on these two shards.
+                call = [*call[:5], call[5] + ",schema", *call[6:]]
             if call[0] == "python":
                 self.assertEqual(
                     [
@@ -300,21 +305,26 @@ class PostgresRunnerTests(unittest.TestCase):
     def assert_configured_bregctl_proof_runs_once_on_shard_one_and_propagates_failure(
         self, expected_call: list[str], fail_on: str
     ) -> None:
+        shard_call = expected_call.copy()
+        shard_call[5] = "postgres-test,tooling"
         for arguments in ((), ("--lane", "all"), ("--lane", "postgres"), ("--lane", "postgres:1/4")):
             with self.subTest(selected=arguments):
                 result, calls = self.run_lane(*arguments)
                 self.assertEqual(0, result.returncode, result.stderr)
-                self.assertEqual(1, calls.count(expected_call))
+                expected = shard_call if arguments == ("--lane", "postgres:1/4") else expected_call
+                self.assertEqual(1, calls.count(expected))
         for lane in ("postgres:2/4", "postgres:3/4", "postgres:4/4", "immediate-actions"):
             with self.subTest(skipped=lane):
                 result, calls = self.run_lane("--lane", lane)
                 self.assertEqual(0, result.returncode, result.stderr)
-                self.assertEqual(0, calls.count(expected_call))
+                self.assertNotIn(expected_call, calls)
+                self.assertNotIn(shard_call, calls)
         for lane in ("postgres", "postgres:1/4"):
             with self.subTest(failed=lane):
                 result, calls = self.run_lane("--lane", lane, fail_on=fail_on)
                 self.assertEqual(17, result.returncode)
-                self.assertEqual(expected_call, calls[-1])
+                expected = shard_call if lane == "postgres:1/4" else expected_call
+                self.assertEqual(expected, calls[-1])
                 self.assertFalse(any("postgres_action_evidence" in call for call in calls))
 
     def test_configured_bregctl_history_erasure_proof_runs_once_on_shard_one_and_propagates_failure(self):
@@ -372,7 +382,7 @@ class PostgresRunnerTests(unittest.TestCase):
         for lane in shard_lanes:
             result, calls = self.run_lane("--lane", lane)
             self.assertEqual(0, result.returncode, result.stderr)
-            inventory = self.inventory(calls)
+            inventory = self.inventory(calls, lane=lane)
             self.assertTrue(inventory)
             inventories.append(inventory)
             union += inventory
@@ -400,6 +410,27 @@ class PostgresRunnerTests(unittest.TestCase):
         for index, inventory in enumerate(inventories):
             for other in inventories[index + 1:]:
                 self.assertFalse(inventory & other)
+
+    def test_ci_feature_gate_models_the_real_postgres_shards(self):
+        with patch.object(sys, "path", [str(SCRIPT_DIR.parents[2] / ".github/scripts"), *sys.path]):
+            import check_breg_gated_tests as gate
+
+        table = gate.feature_table(SCRIPT_DIR.parents[2] / "crates/registry-breg")
+        modeled, _ = gate.source_invocations(RUNNER.read_text(), "runner", table)
+        actual = []
+        for lane in ("postgres:1/4", "postgres:2/4", "postgres:3/4", "postgres:4/4", "immediate-actions"):
+            result, calls = self.run_lane("--lane", lane)
+            self.assertEqual(0, result.returncode, result.stderr)
+            for call in calls:
+                if call[:4] == ["test", "--locked", "-p", "registry-breg"]:
+                    invocation = gate.read_invocation(shlex.join(["cargo", *call]), "runner", table)
+                    if invocation is not None:
+                        actual.append(invocation)
+
+        def selections(invocations):
+            return Counter((target, call.features) for call in invocations for target in call.tests)
+
+        self.assertEqual(selections(actual), selections(modeled))
 
     def test_fourth_shard_owns_the_selected_long_postgres_harnesses(self):
         result, calls = self.run_lane("--lane", "postgres:4/4")
@@ -499,6 +530,7 @@ class PostgresRunnerTests(unittest.TestCase):
     def test_inventory_validator_rejects_lost_duplicate_filtered_or_wrong_feature_targets(self):
         source = RUNNER.read_text(encoding="utf-8")
         for index, changed in enumerate((
+            source.replace("schema_feature=,schema", "schema_feature="),
             source.replace("  http_auth\n", "  missing_http_auth\n"),
             source.replace("  http_auth\n", "  http_auth\n  http_auth\n"),
             source.replace("  http_auth\n", '  "http_auth\n'),
@@ -511,18 +543,18 @@ class PostgresRunnerTests(unittest.TestCase):
             " --features postgres-test,tooling,schema --test stray_target\n",
             source + "\ncargo test --locked -p registry-breg --features schema --test=stray_target\n",
             source.replace("      --test postgres_action_evidence_targets \\\n", ""),
-            source.replace('  run_sharded_targets runtime,tooling,schema "${runtime_targets[@]}"\n', ""),
+            source.replace('  run_sharded_targets "runtime,tooling$schema_feature" "${runtime_targets[@]}"\n', ""),
             source.replace(
-                'run_sharded_targets runtime,tooling,schema "${runtime_targets[@]}"',
-                'run_sharded_targets postgres-test,tooling,schema "${runtime_targets[@]}"',
+                'run_sharded_targets "runtime,tooling$schema_feature" "${runtime_targets[@]}"',
+                'run_sharded_targets "postgres-test,tooling$schema_feature" "${runtime_targets[@]}"',
             ),
             source.replace(
-                '  run_sharded_targets runtime,tooling,schema "${runtime_targets[@]}"\n',
-                '  run_sharded_targets runtime,tooling,schema "${runtime_targets[@]}"\n' * 2,
+                '  run_sharded_targets "runtime,tooling$schema_feature" "${runtime_targets[@]}"\n',
+                '  run_sharded_targets "runtime,tooling$schema_feature" "${runtime_targets[@]}"\n' * 2,
             ),
             source.replace("      posture_tests::\n", "      posture_tests::other_posture -- --exact\n"),
             source.replace(
-                "    cargo test --locked -p registry-breg --features postgres-test,tooling,schema \\\n"
+                "    cargo test --locked -p registry-breg --features \"postgres-test,tooling$schema_feature\" \\\n"
                 "      --test postgres_history_erasure -- --ignored --exact history_erase_previews_then_applies_through_configured_bregctl\n",
                 "",
             ),
@@ -531,7 +563,7 @@ class PostgresRunnerTests(unittest.TestCase):
                 "other_history_erasure_proof",
             ),
             source.replace(
-                "    cargo test --locked -p registry-breg --features postgres-test,tooling,schema \\\n"
+                "    cargo test --locked -p registry-breg --features \"postgres-test,tooling$schema_feature\" \\\n"
                 "      --test postgres_native_retention -- --ignored --exact proposal_retention_erase_previews_then_applies_through_configured_bregctl\n",
                 "",
             ),
@@ -540,7 +572,7 @@ class PostgresRunnerTests(unittest.TestCase):
                 "other_proposal_retention_proof",
             ),
             source.replace(
-                "    cargo test --locked -p registry-breg --features postgres-test,tooling,schema \\\n"
+                "    cargo test --locked -p registry-breg --features \"postgres-test,tooling$schema_feature\" \\\n"
                 "      --test postgres_external_projection\n",
                 "",
             ),

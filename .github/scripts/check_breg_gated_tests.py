@@ -59,9 +59,10 @@ Limits, stated so nobody trusts this for more than it reads:
   file or lies in its `src/bin/<name>/` directory, and to the library
   otherwise; the `mod` declarations that decide it for the compiler are not
   followed.
-- A command with a test-name filter, `--ignored`, `--skip`, a shell variable,
-  or a flag this script does not know selects nothing here, because the gate
-  cannot enumerate what such a command runs.
+- The PostgreSQL runner's target lists and schema suffix are expanded for
+  the four CI shards. Other shell variables, test-name filters, `--ignored`,
+  `--skip`, and unknown flags select nothing here because the gate cannot
+  enumerate what those commands run.
 - The shard is modelled as one `cargo test` over the shard's packages: the
   crate's default features plus the features the other shard members request
   on it in their own manifests. Whether CI still runs that shard, or a listed
@@ -331,7 +332,7 @@ def unfold(text: str) -> str:
 
 RUNNER_LIST = re.compile(r"^(\w+)=\($", re.MULTILINE)
 RUNNER_CALL = re.compile(
-    r'^[ \t]*run_sharded_targets ([\w,.-]+) "\$\{(\w+_targets)\[@\]\}"[ \t]*$',
+    r'^[ \t]*run_sharded_targets ([\w,.-]+|"[\w,.-]+\$schema_feature") "\$\{(\w+_targets)\[@\]\}"[ \t]*$',
     re.MULTILINE,
 )
 
@@ -343,6 +344,8 @@ def expand_runner_lists(text: str) -> str:
     feature set, split across shard lanes), so the gate reads the lists and
     joins them with their feature set the same way the runner does.
     """
+    if not RUNNER_CALL.search(text):
+        return text
     lists: dict[str, list[str]] = {}
     lines = text.splitlines()
     index = 0
@@ -360,17 +363,26 @@ def expand_runner_lists(text: str) -> str:
             lists[name] = targets
         index += 1
 
+    # Mirror the four CI shards. The runner tests compare every modeled
+    # target and feature set with the arguments the shell passes to Cargo.
+    fourth_shard = set(re.findall(r"\b4:(\w+)", text))
+
     def expand(match: re.Match[str]) -> str:
         features, name = match.group(1), match.group(2)
         targets = lists.get(name)
         if targets is None:
             raise ValueError(f"test-postgres.sh calls undefined target list {name!r}")
-        return "\n".join(
-            f"cargo test --locked -p {CRATE} --features {features} --test {target}"
-            for target in targets
-        )
+        commands = []
+        for index, target in enumerate(targets):
+            schema = ",schema" if index % 3 == 2 or target in fourth_shard else ""
+            selected = features.strip('"').replace("$schema_feature", schema)
+            commands.append(f"cargo test --locked -p {CRATE} --features {selected} --test {target}")
+        return "\n".join(commands)
 
-    return RUNNER_CALL.sub(expand, text)
+    # Explicit PostgreSQL proofs run only on shard one.
+    return RUNNER_CALL.sub(expand, text).replace(
+        '--features "postgres-test,tooling$schema_feature"', '--features postgres-test,tooling'
+    )
 
 
 def source_invocations(

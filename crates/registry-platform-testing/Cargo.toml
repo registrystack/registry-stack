@@ -13,6 +13,7 @@ workspace = true
 [features]
 default = ["test-utils"]
 test-utils = []
+mock-http-upstream = ["test-utils", "dep:wiremock"]
 # An in-process OAuth authorization server for tests; see `TestAuthorizationServer`.
 test-authorization-server = ["test-utils", "dep:sha2", "dep:url", "dep:uuid"]
 # The sha256 pins every released migration file is held to; see `assert_migration_pins`.
@@ -56,8 +57,10 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 url = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
-wiremock.workspace = true
+wiremock = { workspace = true, optional = true }
 
 [dev-dependencies]
 registry-platform-audit = { workspace = true }
 tempfile.workspace = true
+# Exercise MockHttpUpstream in this crate's default unit tests.
+wiremock.workspace = true

@@ -539,7 +539,11 @@ def validate_postgres_entrypoint(errors: list[str]) -> None:
     if not POSTGRES_ENTRYPOINT.stat().st_mode & 0o111:
         errors.append("PostgreSQL entrypoint: scripts/test-postgres.sh is not executable")
     source = POSTGRES_ENTRYPOINT.read_text(encoding="utf-8")
+    # This inventory describes the unsharded entrypoint. The runner tests
+    # compare each CI shard's actual features with the gated-test checker.
+    source = re.sub(r'"((?:runtime|postgres-test),tooling)\$schema_feature"', r'\1,schema', source)
     required_fragments = (
+        "schema_feature=,schema",
         "${BREG_TEST_DATABASE_URL:-}",
         "BREG_TEST_DATABASE_URL must be set for PostgreSQL journeys.",
         "exit 2",
