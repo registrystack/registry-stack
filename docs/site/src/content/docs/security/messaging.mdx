@@ -74,6 +74,9 @@ This page states Registry Messaging's trust boundaries, operator obligations (1 
 
 ## Operator obligations
 
+When you deploy Messaging from the [shared serving image](../#using-one-image-for-several-products), limit access to the delivery provider to the Messaging workload.
+Keep its provider credentials and delivery state separate from other products.
+
 1. **Pair `onUncertain: retry` only with idempotent providers or `acceptDuplicates`** (the accepted policy freezes on each message).
 2. **Drain senders before narrowing packages or profiles** (a post-narrowing `403`/`422` replay does not prove the first send never happened).
 3. **Apply new package digests explicitly and restart** (copy packages in place because symlink mounts are refused).

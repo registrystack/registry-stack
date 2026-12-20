@@ -127,6 +127,13 @@ reason. Check delivery separately even if the command succeeds.
 
 ## Operator obligations
 
+Before a [shared image update](../#using-one-image-for-several-products), check which workloads can write to Casework.
+Keep the Casework runtime database credential out of other products' containers.
+Keep the migration credential out of the serving containers.
+
+{/* Evidence: deploy/helm/registry-stack/templates/casework-operation-job.yaml, runtime-secret-source and migration-secret-source,
+    deploy/helm/registry-stack/templates/casework-deployment.yaml. */}
+
 Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `mountPolicy: compose-native` only in dedicated single-identity containers).
 
 1. **Deploy on a fresh PostgreSQL 17+ database** (retired schemas and older servers are refused).

@@ -295,6 +295,10 @@ A credential from a requirement that declares `credentialStatus` carries a statu
 
 ## What the operator must uphold
 
+When you use the [shared serving image](../#using-one-image-for-several-products), keep the Transit signing proxy in the Evidence Pod.
+Give only Evidence access to the proxy socket.
+Keep the proxy's credentials out of all five product containers.
+
 Full duties live in the [operator contract](https://github.com/registrystack/registry-stack/blob/main/products/evidence/OPERATOR-CONTRACT.md):
 
 - Follow [Secret files](../hardening-checklist/#secret-files) for `secretProviders.file.root` and files (Evidence and wallet adapters refuse `mountPolicy: compose-native`).
