@@ -4306,7 +4306,7 @@ class CiChangesTest(unittest.TestCase):
             breg_job,
         )
         self.assertIn(
-            "uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d",
+            "uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951",
             breg_job,
         )
         self.assertIn('version: "0.11.16"', breg_job)
@@ -4331,7 +4331,7 @@ class CiChangesTest(unittest.TestCase):
         )[0]
 
         self.assertIn(
-            "uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+            "uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
             discovery_job,
         )
         self.assertIn("node-version: 24.11.0", discovery_job)
