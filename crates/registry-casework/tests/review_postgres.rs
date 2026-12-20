@@ -1147,6 +1147,19 @@ async fn configured_completion_worker_retries_a_development_response() {
 
     let request_id = settle_review_for_completion(&fixture, "configured-peer-posture").await;
     assert_terminal_atomic(&fixture, request_id, 1).await;
+    registry_casework::serve_from_path_until(&runtime, declared, std::future::ready(()))
+        .await
+        .expect("a stop pending at startup must leave the delivery for the next host");
+    let attempt: i16 = fixture
+        .database
+        .query_one(
+            "SELECT attempt FROM casework_review_completion_outbox WHERE request_id=$1",
+            &[&request_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(attempt, 0);
     fixture.database.batch_execute("CREATE TABLE receiver_completion_inbox(event_id uuid PRIMARY KEY,payload jsonb NOT NULL)").await.unwrap();
     let database = Arc::new(fixture.database);
     let mark_ack = Arc::new(AtomicBool::new(true));
