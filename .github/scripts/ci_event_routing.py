@@ -56,6 +56,7 @@ def select_event(
         # A periodic reconstruction validates current locked bytes. It has no
         # before/after comparison and must not pretend HEAD proves immutability.
         return EventSelection((), True, "", False, "scheduled full sweep")
+    pull_request = event.get("pull_request") or {}
     if event_name == "workflow_dispatch":
         base = "origin/main"
         head = head_sha
@@ -64,8 +65,8 @@ def select_event(
             raise ValueError("workflow_dispatch full must be a boolean")
         full = full in (True, "true")
     elif event_name == "pull_request":
-        base = event["pull_request"]["base"]["sha"]
-        head = event["pull_request"]["head"]["sha"]
+        base = (pull_request.get("base") or {}).get("sha", "")
+        head = head_sha
         full = False
     elif event_name == "push":
         base, head, full = event.get("before", ""), head_sha, False
@@ -79,7 +80,7 @@ def select_event(
         "pull_request": event_name == "pull_request",
         "ci_full": event_name == "pull_request" and any(
             label.get("name") == "ci:full"
-            for label in event["pull_request"].get("labels", [])
+            for label in pull_request.get("labels", [])
         ),
         "main_push": event_name == "push",
     }
@@ -94,6 +95,18 @@ def select_event(
         )
     if full:
         return EventSelection((), True, base_commit, True, "manual full sweep", **flags)
+    if event_name == "pull_request":
+        # Compare the tree CI tests with its base. A stale topic branch alone
+        # would also count changes that have already landed on the base.
+        topic = (pull_request.get("head") or {}).get("sha", "")
+        merge = subprocess.run(
+            ["git", "--no-optional-locks", "rev-list", "--parents", "-n", "1", "HEAD"],
+            cwd=repo, capture_output=True, text=True,
+        )
+        if merge.returncode != 0 or merge.stdout.split() != [head_sha, base, topic]:
+            return EventSelection(
+                (), True, base_commit, True, "unverified pull request merge", **flags
+            )
     result = subprocess.run(
         ["git", "diff", "--name-only", "--no-renames", "-z", base_commit, head_commit],
         cwd=repo, capture_output=True, text=True,
@@ -142,7 +155,7 @@ def main() -> None:
     parser.add_argument("--github-output", type=Path, required=True)
     args = parser.parse_args()
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-    selection = select_event(Path.cwd(), os.environ["GITHUB_EVENT_NAME"], event, os.environ["GITHUB_SHA"])
+    selection = select_event(Path.cwd(), os.environ["GITHUB_EVENT_NAME"], event, os.environ.get("GITHUB_SHA", ""))
     workspace = Workspace(json.loads(args.metadata.read_text(encoding="utf-8")))
     outputs = selection_outputs(workspace, selection)
     write_github_outputs(args.github_output, outputs)

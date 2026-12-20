@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""The optional CI cleanup touches only the lane's explicit Cargo target."""
+"""Keep identical Adapter test builds together and cleanup scoped to CI."""
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -10,6 +11,23 @@ import unittest
 HELPER = Path(__file__).with_name("contract-lane-cache.sh")
 
 class ContractLaneCacheTests(unittest.TestCase):
+    def test_file_to_coordinator_targets_share_one_build(self):
+        script = HELPER.with_name("check-contracts.sh").read_text(encoding="utf-8")
+        targets = {"posture", "job_file_host"}
+        commands = []
+        for line in script.splitlines():
+            if "cargo test " in line:
+                args = shlex.split(line.partition("cargo test ")[2])
+                if targets.intersection(args):
+                    commands.append(args)
+        self.assertEqual(len(commands), 1, commands)
+        args = commands[0]
+        self.assertIn("--locked", args)
+        self.assertEqual(args[args.index("-p") + 1], "registry-adapter-job")
+        features = args[args.index("--features") + 1].split(",")
+        self.assertCountEqual(features, ["job-file", "signed-coordinator-event"])
+        self.assertCountEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--test"], targets)
+
     def run_helper(self, enabled, target):
         with tempfile.TemporaryDirectory(prefix="adapter-lane-cache-") as directory:
             root = Path(directory)

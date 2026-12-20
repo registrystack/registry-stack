@@ -246,12 +246,17 @@ CI_BINARY_PACKAGES = (
     "registry-coordinator",
     "registry-messaging",
     "registry-messagingctl",
+    "registry-documents",
+    "registry-documentsctl",
+    "registry-scheduling",
+    "registry-schedulingctl",
 )
 CI_BINARIES = (
     "rstack", "registry-session", "breg", "bregctl", "casework", "caseworkctl",
     "coordinator", "coordinatorctl", "messaging", "messagingctl",
+    "documents", "documentsctl", "scheduling", "schedulingctl",
 )
-CI_BINARY_CONSUMERS: tuple[str, ...] = ("reference_host_smoke", "chart_cluster", "deployment")
+CI_BINARY_CONSUMERS: tuple[str, ...] = ("reference_host_smoke", "chart_cluster", "deployment", "service_previews")
 # The shared dependency gate owns the list of development runner hosts; it
 # is read as data, and test_ci_changes.py holds it equal to the gate's own.
 _dev_runner_gate = literal_assignments(
@@ -464,10 +469,9 @@ SERVICE_PREVIEW_INPUTS = (
     "clients/typescript/registry-generate.js",
     "clients/typescript/preview/**",
     "products/platform/examples/service-previews/**",
-    "products/platform/scripts/service-preview-esignet.mjs",
-    "products/platform/scripts/service-preview-public-functions.mjs",
     "products/platform/fixtures/service-preview-loopback/**",
-    "products/platform/scripts/service-preview-session-probes.mjs",
+    "products/platform/scripts/prepare-service-preview-locks.mjs",
+    "products/platform/scripts/service-preview*.mjs",
     "products/platform/scripts/test-service-previews.mjs",
     "products/platform/scripts/sync-preview-static-types.mjs",
     "deploy/examples/business-registration/edge.yaml",
@@ -801,14 +805,13 @@ NATIVE_BINDING_PACKAGES = (
     | frozenset({"registry-render-client-node", "registry-render-client-py"})
 )
 
-# The breg-contracts matrix lanes. Review runs the first two; the merge
-# queue, the nightly sweep and a `ci:full` pull request run every lane. The
-# validator lane and the adopter-journeys lane split so their wall times run
-# in parallel instead of serially in one job, and the PostgreSQL journeys
+# The breg-contracts matrix lanes. Review runs validation, adopter journeys
+# and provisioning in parallel. The merge queue, the nightly sweep and a
+# `ci:full` pull request run every lane. The PostgreSQL journeys
 # spread across parallel `postgres:i/N` shard lanes. The final partition
 # shares the immediate-actions job to reuse its PostgreSQL feature build.
 BREG_POSTGRES_SHARDS = 4
-# The packages whose provisioning journey runs against the contracts-journeys
+# The packages whose provisioning journey runs against the provisioning
 # lane's TLS-only PostgreSQL service, and the inputs that select that lane.
 PROVISION_JOURNEY_PACKAGES = (
     "registry-adapterctl",
@@ -867,9 +870,9 @@ PROVISION_JOURNEY_INPUTS = (
     ),
 )
 
+BREG_REVIEW_LANES = ("contracts", "contracts-journeys", "provisioning")
 BREG_CONTRACTS_LANES = (
-    "contracts",
-    "contracts-journeys",
+    *BREG_REVIEW_LANES,
     *(f"postgres:{index}/{BREG_POSTGRES_SHARDS}" for index in range(1, BREG_POSTGRES_SHARDS)),
     "immediate-actions",
 )
@@ -1615,6 +1618,17 @@ def classify(
                 seeds.update(DISCOVERY_PACKAGES)
             elif path.startswith("products/manifest/"):
                 seeds.update(MANIFEST_PACKAGES)
+            elif (
+                path.startswith("products/platform/scripts/")
+                and path.endswith(".mjs")
+                and matches(path, *SERVICE_PREVIEW_INPUTS)
+            ) or (
+                path.startswith("products/platform/examples/service-previews/dhis2-publisher/")
+                and path.endswith((".ts", ".mjs", ".md", ".json", ".yaml", ".html"))
+            ):
+                # The installed previews own the Node harness and the offline
+                # DHIS2 example. Other previews feed Rust tests directly.
+                continue
             elif path.startswith("products/platform/"):
                 seeds.update(PLATFORM_PACKAGES)
                 if path.startswith(TOKEN_FIXTURE_CORPUS):
@@ -1988,12 +2002,9 @@ def classify(
     # an input change for tutorial and product contract jobs.
     rust_packages = affected | ({"registry-rstack"} if affected & RSTACK_DEV_HOST_PACKAGES else set())
     matrix = []
-    # Put the usually short developer-tools shard first as a best-effort hint.
+    # Offer the longest suites first within the six-runner limit.
     # GitHub Actions does not guarantee matrix-job scheduling order.
-    shard_order = ("developer-tools",) + tuple(
-        name for name in SHARDS if name != "developer-tools"
-    )
-    for shard_name in shard_order:
+    for shard_name in dict.fromkeys(("developer-tools", "breg", "casework", "evidence", *SHARDS)):
         shard_packages = SHARDS[shard_name]
         selected = sorted(rust_packages.intersection(shard_packages))
         if selected:
@@ -2023,8 +2034,8 @@ def classify(
             for path in paths
         )
     )
-    # The provisioning PostgreSQL suite runs in the contracts-journeys lane,
-    # after that lane's TLS proof makes its PostGIS 17 service TLS-only. It
+    # The provisioning PostgreSQL suite runs in its own lane,
+    # after the TLS setup makes its PostGIS 17 service TLS-only. It
     # joins only the breg_contracts output: breg_integration and
     # casework_postgres read the selection above, so the provisioning crate
     # on its own does not select them.
@@ -2057,6 +2068,13 @@ def classify(
 
     outputs = {
         "full_sweep": full_sweep,
+        # A checkpoint includes the contract tests. Exercise the standalone
+        # wrappers as well when either entry point changes or on a full sweep.
+        "standalone_contracts": full_sweep or run_all or any(
+            path.startswith(("products/scheduling/", "products/messaging/", "products/documents/"))
+            and path.endswith(("/check-contracts.sh", "/check-checkpoint.sh", "/check-schemas.sh"))
+            for path in paths
+        ),
         "deployment": complete
         or any(matches(
             path,
@@ -2086,7 +2104,6 @@ def classify(
             # The service function tests compile their bundle against this contract.
             "clients/typescript/tests/fixtures/breg-list.openapi.json",
             "products/casework/examples/standalone-decision/**",
-            "products/platform/scripts/prepare-service-preview-locks.mjs",
             ".github/workflows/ci.yml",
             # The function host network test renders these release overlays.
             "release/scripts/candidate-host*.compose.yaml",
@@ -2109,7 +2126,6 @@ def classify(
             "deploy/examples/business-registration/**",
             "clients/typescript/*.ts",
             "clients/typescript/tsconfig*.json",
-            "products/platform/scripts/prepare-service-preview-locks.mjs",
             ".github/workflows/ci.yml",
             *SERVICE_PREVIEW_INPUTS,
         ) for path in paths),
@@ -2145,7 +2161,7 @@ def classify(
         ),
         "bregctl_wasm_in_rust": bregctl_wasm_in_rust,
         "breg_contracts_lanes": list(
-            BREG_CONTRACTS_LANES if integration else BREG_CONTRACTS_LANES[:2]
+            BREG_CONTRACTS_LANES if integration else BREG_REVIEW_LANES
         ),
         "casework_postgres": (integration or "registry-platform-activation" in affected)
         and (

@@ -58,21 +58,34 @@ latest attempt; a fast retry does not erase a failed or slow first attempt.
 Use the longest job and total job minutes to distinguish serial work from
 runner contention. The maintainers own this budget alongside the CI workflow.
 Rust test shards run at most six at a time to reduce competition with the longer
-product integration jobs; all selected shards still execute.
+product integration jobs. The longest suites appear first in the matrix, and
+all selected shards still execute.
 
-Post-classification fanout is capped at eighteen static matrix slots by making
-shorter and later-stage jobs wait for the existing Rust policy check. This
+The workflow tests limit immediate fanout to 22 static matrix slots. Shorter
+and later-stage jobs wait for the existing Rust policy check. This
 leaves capacity for the longer product, native client, documentation, and
-security jobs to start. The Base Registry Engine contracts job takes six of
-those slots: its PostgreSQL journeys run as three shards and its adopter
-journeys in a lane of their own, which shortens the longest serial integration
-job. Their original path selectors remain in force and an
+security jobs to start. The Base Registry Engine contracts matrix uses up to
+seven slots. Review runs validation, adopter journeys and provisioning in
+parallel. The integration tier adds four PostgreSQL lanes, including the
+immediate Action tests. Their original path selectors remain in force and an
 explicit [`!cancelled()` status check](https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#status-check-functions)
 lets selected jobs run after a Rust policy failure or skip while still honoring
 workflow cancellation. The same guard requires successful change
 classification, so a classifier failure cannot release downstream jobs. This
 controls dependency ordering; GitHub Actions does not guarantee runner
 scheduling priority.
+
+Installed service previews share the same build as the reference host and
+chart checks. The source preview groups run on isolated Docker hosts. A
+separate matrix entry runs the harness, public functions, Session probes
+and offline DHIS2 export. The unfiltered command still runs the full source
+suite, and release smoke still uses the delivered examples.
+
+Scheduling, Messaging and Document Store PostgreSQL checkpoints include
+contract validation and its tests. Scheduling also checks schema drift there.
+CI runs the standalone contracts when their checkpoint is absent, when the
+entry points change and on full sweeps. Messaging vendor checks keep their
+own gate.
 
 The required Rust workspace check and the CI result summary aggregate the same
 raw Rust job results in parallel. Both accept successful and path-skipped jobs
@@ -143,7 +156,9 @@ the heavy integration tier and the Casework review examples:
   payment and standalone review examples runs only in the nightly sweep and a
   full manual run.
 
-Merge-queue checks and main pushes select affected work using the event's exact
+Pull requests compare the tested merge with the event base after verifying
+both parents. A mismatch selects the full sweep. Merge-queue checks and main
+pushes select affected work using the event's exact
 before/after commits, including every commit in a multi-commit push and both
 owners of a renamed path. Shared build and CI inputs still select the broad
 matrix. A `Cargo.lock` change without them selects the workspace packages that

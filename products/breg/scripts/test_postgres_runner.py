@@ -560,7 +560,7 @@ class PostgresRunnerTests(unittest.TestCase):
     def test_ci_keeps_all_lanes_and_tls_adopter_order(self):
         workflow = yaml.safe_load((SCRIPT_DIR.parents[2] / ".github/workflows/ci.yml").read_text())
         job = workflow["jobs"]["breg-contracts"]
-        # The change classifier owns the lane list: review runs the first two
+        # The change classifier owns the lane list: review runs the first three
         # lanes, and the merge queue and nightly sweep run all of them.
         self.assertEqual("${{ fromJSON(needs.changes.outputs.breg_contracts_lanes) }}", job["strategy"]["matrix"]["lane"])
         ci_changes = self.load_ci_changes()
@@ -571,6 +571,7 @@ class PostgresRunnerTests(unittest.TestCase):
             (
                 "contracts",
                 "contracts-journeys",
+                "provisioning",
                 "postgres:1/4",
                 "postgres:2/4",
                 "postgres:3/4",

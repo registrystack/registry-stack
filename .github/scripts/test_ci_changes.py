@@ -100,9 +100,8 @@ JOURNEY_SCRIPTS = {
     "rstack-dev.sh": "rstack-dev",
 }
 
-# The Base Registry Engine lane that runs the provisioning PostgreSQL suite
-# after its own TLS proof.
-PROVISION_POSTGRES_LANE = "contracts-journeys"
+# The provisioning suite owns its PostgreSQL service and TLS setup.
+PROVISION_POSTGRES_LANE = "provisioning"
 
 # The steps that give a coverage job the provisioning suite's two TLS
 # servers, in their order before the coverage run, and the step after it
@@ -114,7 +113,7 @@ PROVISION_SERVER_STEPS = (
     "Bundle the provisioning servers' CAs",
 )
 PROVISION_STOP_STEP = "Stop PostgreSQL 16 for the provisioning floor test"
-# The steps a coverage job shares, key for key, with the contracts-journeys lane.
+# The steps a coverage job shares, key for key, with the provisioning lane.
 PROVISION_LANE_STEPS = PROVISION_SERVER_STEPS[1:3] + (PROVISION_STOP_STEP,)
 
 
@@ -757,15 +756,12 @@ class CiChangesTest(unittest.TestCase):
 
         self.assertEqual(expected, direct)
         slots = sum(self.static_matrix_slots(self.workflow_jobs[name]) for name in direct)
-        # The budget admits the parallel PostgreSQL shard lanes and the split
-        # contracts-journeys lane: they replace the longest serial integration
-        # jobs, so the pool trades extra directly-eligible slots for the
-        # shorter critical path.
+        # Provisioning runs alongside the adopter journeys within the budget.
         # Evidence doctor and the shared binary builder each use one runner.
         # Deployment, the reference host and the chart cluster await the
         # shared binaries before exercising them.
         self.assertLessEqual(slots, 22)
-        self.assertEqual(21, slots)
+        self.assertEqual(22, slots)
 
     def test_deferred_ci_work_keeps_its_selector_and_explicit_status_guard(
         self,
@@ -778,6 +774,7 @@ class CiChangesTest(unittest.TestCase):
             ),
             "scheduling-contracts": (
                 "needs.changes.outputs.scheduling_contracts == 'true'"
+                " && (needs.changes.outputs.scheduling_postgres != 'true' || needs.changes.outputs.standalone_contracts == 'true')"
             ),
             "messaging-postgres": (
                 "needs.changes.outputs.messaging_postgres == 'true'"
@@ -786,6 +783,7 @@ class CiChangesTest(unittest.TestCase):
             "session-gateway": "needs.changes.outputs.session_gateway == 'true'",
             "documents-contracts": (
                 "needs.changes.outputs.documents_contracts == 'true'"
+                " && (needs.changes.outputs.documents_postgres != 'true' || needs.changes.outputs.standalone_contracts == 'true')"
             ),
             "documents-postgres": (
                 "needs.changes.outputs.documents_postgres == 'true'"
@@ -867,6 +865,34 @@ class CiChangesTest(unittest.TestCase):
                     f"{selector} }}}}",
                     self.workflow_jobs[name]["if"],
                 )
+
+    def test_postgres_checkpoints_cover_the_standalone_contracts(self) -> None:
+        for product in ("scheduling", "messaging", "documents"):
+            with self.subTest(product=product):
+                scripts = Path("products") / product / "scripts"
+                checkpoint = (scripts / "check-checkpoint.sh").read_text()
+                steps = self.workflow_jobs[f"{product}-postgres"]["steps"]
+                step = next(step for step in steps if f"{scripts}/check-checkpoint.sh" in step.get("run", ""))
+                self.assertNotIn("if", step)
+                self.assertIn(f"python3 {scripts}/validate_contracts.py", checkpoint)
+                self.assertIn(f"python3 -m unittest discover -s {scripts} -p 'test_*.py'", checkpoint)
+                if product == "scheduling":
+                    self.assertIn(f"{scripts}/check-schemas.sh", checkpoint)
+        messaging = {step["name"]: step for step in self.workflow_jobs["messaging-contracts"]["steps"]}
+        self.assertNotIn("if", messaging["Enforce Messaging vendor neutrality"])
+
+    def test_changed_contract_entry_points_run_even_with_postgres(self) -> None:
+        self.assertTrue(classify(self.workspace, (), full_sweep=True)["standalone_contracts"])
+        self.assertFalse(classify(self.workspace, ("products/adapter/scripts/check-contracts.sh",))["standalone_contracts"])
+        for product in ("scheduling", "messaging", "documents"):
+            ordinary = classify(self.workspace, (f"crates/registry-{product}/src/lib.rs",))
+            self.assertFalse(ordinary["standalone_contracts"])
+            for script in ("check-contracts.sh", "check-checkpoint.sh"):
+                with self.subTest(product=product, script=script):
+                    out = classify(self.workspace, (f"products/{product}/scripts/{script}",))
+                    self.assertTrue(out["standalone_contracts"])
+                    self.assertTrue(out[f"{product}_contracts"])
+                    self.assertTrue(out[f"{product}_postgres"])
 
     def test_event_tiers_reach_the_workflow(self) -> None:
         workflow = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())
@@ -977,6 +1003,7 @@ class CiChangesTest(unittest.TestCase):
             "docs-archives",
             "client-bindings",
             "typescript-clients",
+            "service-previews",
             "typescript-live",
             "release-linux-node-clients",
             "deployment",
@@ -1071,6 +1098,7 @@ class CiChangesTest(unittest.TestCase):
                 "docs",
                 "client-bindings",
                 "typescript-clients",
+                "service-previews",
                 "typescript-live",
                 "release-linux-node-clients",
                 "deployment",
@@ -1132,7 +1160,7 @@ class CiChangesTest(unittest.TestCase):
             final_needs,
             previous_final_needs.difference({"rust-result"}).union(
                 rust_needs,
-                {"typescript-live", "reference-host-smoke", "chart-cluster"},
+                {"typescript-live", "service-previews", "reference-host-smoke", "chart-cluster"},
             ),
         )
         # Platform line coverage publishes from main and the nightly sweep;
@@ -1524,6 +1552,8 @@ class CiChangesTest(unittest.TestCase):
             "breg-wasm": "breg_integration",
             "casework-postgres": "casework_postgres",
             "scheduling-postgres": "scheduling_postgres",
+            "messaging-postgres": "messaging_postgres",
+            "documents-postgres": "documents_postgres",
             "evidence-tutorials": "evidence_tutorial",
             "breg-tutorial": "breg_tutorial",
             "casework-tutorial": "casework_tutorial",
@@ -1534,6 +1564,8 @@ class CiChangesTest(unittest.TestCase):
             "deployment": "deployment",
             "reference-host-smoke": "reference_host_smoke",
             "chart-cluster": "chart_cluster",
+            "service-previews": "service_previews",
+            "typescript-clients": "typescript_clients",
         }
 
         def status(job: str, selected: str, result: str) -> int:
@@ -1564,7 +1596,7 @@ class CiChangesTest(unittest.TestCase):
         self.assertCountEqual(assigned, self.workspace.package_names)
         self.assertEqual(len(assigned), len(set(assigned)))
 
-    def test_developer_tools_starts_first_in_broad_and_sparse_matrices(self) -> None:
+    def test_long_shards_start_first_in_broad_and_sparse_matrices(self) -> None:
         for name, paths, expected_shards in (
             ("broad", (".github/workflows/ci.yml",), set(SHARDS)),
             (
@@ -1576,7 +1608,8 @@ class CiChangesTest(unittest.TestCase):
             with self.subTest(selection=name):
                 matrix = classify(self.workspace, paths)["rust_matrix"]["include"]
                 self.assertGreater(len(matrix), 1)
-                self.assertEqual("developer-tools", matrix[0]["name"])
+                first = [name for name in ("developer-tools", "breg", "casework", "evidence") if name in expected_shards]
+                self.assertEqual(first, [row["name"] for row in matrix[:len(first)]])
                 self.assertEqual(expected_shards, {row["name"] for row in matrix})
 
     def test_evidence_shard_can_select_the_cli_without_the_runtime(self) -> None:
@@ -2737,7 +2770,7 @@ class CiChangesTest(unittest.TestCase):
         )
 
         # The PostgreSQL 16 server is started, secured and removed exactly as
-        # the contracts-journeys lane does it.
+        # the provisioning lane does it.
         lane_steps = {step.get("name"): step for step in lane["steps"]}
         for name in PROVISION_LANE_STEPS:
             with self.subTest(step=name):
@@ -4628,8 +4661,9 @@ on:
         parity = next(step for step in steps if step.get("name") == "Check service preview browser route parity")
         self.assertIn("needs.changes.outputs.service_previews", parity["if"])
         self.assertIn("route-parity.mjs", parity["run"])
-        build = next(step for step in steps if step.get("name") == "Build the preview launcher and product tools")
+        build = next(step for step in steps if step.get("name") == "Build Session for preview gateway tests")
         self.assertIn("-p registry-session", build["run"])
+        self.assertNotIn("-p registry-rstack ", build["run"])
         self.assertLess(steps.index(build), steps.index(parity))
 
     def test_candidate_host_overlays_run_the_function_host_network_render(self) -> None:
@@ -4722,6 +4756,11 @@ on:
             "matrix.profile == 'breg' || matrix.profile == 'casework' || matrix.profile == 'coordinator'",
             browser["if"],
         )
+        chromium = next(step for step in job["steps"] if "install --with-deps chromium" in step.get("run", ""))
+        self.assertEqual(browser["if"], chromium["if"])
+        self.assertLess(job["steps"].index(chromium), job["steps"].index(browser))
+        build = next(step for step in job["steps"] if 'npm --prefix "$client" run build' in step.get("run", ""))
+        self.assertNotIn("if", build)
         run = browser["run"]
         logical_lines = run.replace("\\\n", "").splitlines()
         commands = [words for line in logical_lines if (words := shlex.split(line, comments=True))]
@@ -4897,6 +4936,53 @@ on:
         )
         self.assertNotIn("registry-rstack-dev", unrelated["rust_packages"])
 
+    def test_preview_only_edits_keep_the_installed_proof_without_unrelated_rust(self) -> None:
+        root = "products/platform/examples/service-previews/"
+        for path in (
+            root + "dhis2-publisher/functions/publish-dhis2/host.mjs",
+            root + "dhis2-publisher/restricted/mapping.json",
+            root + "dhis2-publisher/project/tests/journeys.yaml",
+            root + "dhis2-publisher/README.md",
+            root + "dhis2-publisher/web/src/page.ts",
+            "products/platform/scripts/test-service-previews.mjs",
+            "products/platform/scripts/service-previews.test.mjs",
+            "products/platform/scripts/service-preview-current-source.mjs",
+            "products/platform/scripts/service-preview-supervisor-probes.mjs",
+            "products/platform/scripts/service-preview-guardian.mjs",
+            "products/platform/scripts/prepare-service-preview-locks.mjs",
+        ):
+            for pr in (True, False):
+                with self.subTest(path=path, pr=pr):
+                    out = classify(self.workspace, (path,), pull_request=pr)
+                    self.assertTrue(out["service_previews"])
+                    self.assertTrue(out["typescript_clients"])
+                    self.assertTrue(out["ci_binaries"])
+                    self.assertTrue(out["reference_host_smoke"])
+                    self.assertTrue(out["chart_cluster"])
+                    self.assertTrue(out["platform"])
+                    self.assertFalse(out["rust_packages"])
+                    self.assertFalse(out["rust_matrix"]["include"])
+
+    def test_preview_selection_preserves_rust_readers_and_full_sweeps(self) -> None:
+        root = "products/platform/examples/service-previews/"
+        preview = root + "dhis2-publisher/configure.mjs"
+        for path in (
+            root + "business-registration/dev.yaml",
+            root + "permit-review/web/src/page.ts",
+            root + "delegate-invitation/project/registry.yaml",
+            root + "dhis2-publisher/Cargo.toml",
+            root + "dhis2-publisher/src/main.rs",
+            "crates/registry-rstack-dev/src/lib.rs",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    classify(self.workspace, (path,))["rust_packages"],
+                    classify(self.workspace, (preview, path))["rust_packages"],
+                )
+                self.assertIn("registry-rstack-dev", classify(self.workspace, (preview, path))["rust_packages"])
+        sweep = classify(self.workspace, (preview,), full_sweep=True)
+        self.assertEqual(set(self.workspace.package_names), set(sweep["rust_packages"]))
+
     def test_service_preview_inputs_select_installed_browser_proof(self) -> None:
         for path in (
             "crates/registry-rstack-service/src/lib.rs",
@@ -4934,10 +5020,22 @@ on:
                 self.assertTrue(outputs["service_previews"])
                 self.assertTrue(outputs["typescript_clients"])
         self.assertFalse(classify(self.workspace, ("clients/typescript/discovery.ts",))["service_previews"])
-        steps = self.workflow_jobs["typescript-clients"]["steps"]
+        job = self.workflow_jobs["service-previews"]
+        self.assertIn("service_previews", CI_BINARY_CONSUMERS)
+        self.assertEqual("needs.changes.outputs.service_previews == 'true'", job["if"])
+        self.assertEqual(["changes", "ci-binaries"], job["needs"])
+        self.assertFalse(job["strategy"]["fail-fast"])
+        self.assertCountEqual(job["strategy"]["matrix"]["group"], ["ui", "review", "examples", "failures", "probes"])
+        steps = job["steps"]
+        names = [step["name"] for step in steps]
         browser = next(step for step in steps if step.get("name") == "Run installed service previews in Chromium")
-        self.assertIn("needs.changes.outputs.service_previews", browser["if"])
-        self.assertIn('RSTACK_TEST_MULTI_PROJECT_BIN="${GITHUB_WORKSPACE}/target/debug/rstack"', browser["run"])
+        for name in ("Build", "Prepare the preview function sandbox", "Install Chromium for previews",
+                     "Unpack the shared CI-profile binaries"):
+            self.assertLess(names.index(name), steps.index(browser))
+        self.assertEqual("${{ matrix.group }}", browser["env"]["GROUP"])
+        self.assertIn('if [[ "$GROUP" == probes ]]', browser["run"])
+        self.assertIn('"--group=$GROUP"', browser["run"])
+        self.assertIn('RSTACK_TEST_MULTI_PROJECT_BIN="${RUNNER_TEMP}/ci-binaries/rstack"', browser["run"])
         self.assertIn('RSTACK_TEST_MULTI_PROJECT_CLIENT="${RUNNER_TEMP}/${name}"', browser["run"])
         self.assertIn('node --test "${client_dir}/preview/tests/multi-project.test.mjs"', browser["run"])
         unit_tests = 'node --test "${GITHUB_WORKSPACE}/products/platform/scripts/service-previews.test.mjs"'
@@ -4946,16 +5044,22 @@ on:
         self.assertLess(browser["run"].index(unit_tests), browser["run"].index("test-service-previews.mjs"))
         self.assertIn("--public-functions", browser["run"])
         self.assertIn("service-preview-session-probes.mjs", browser["run"])
-        build = next(step for step in steps if step.get("name") == "Build the preview launcher and product tools")
+        dhis2 = next(step for step in steps if step["name"] == "Test the DHIS2 publisher example offline")
+        self.assertEqual("matrix.group == 'probes'", dhis2["if"])
+        self.assertIn("# skipped 0", dhis2["run"])
+        self.assertIn("dev export-preview", dhis2["run"])
         for package in (
             "registry-casework", "registry-caseworkctl", "registry-coordinator", "registry-session",
-            "registry-scheduling", "registry-schedulingctl",
+            "registry-scheduling", "registry-schedulingctl", "registry-documents", "registry-documentsctl",
         ):
-            self.assertIn(f"-p {package}", build["run"])
-        for name in (
-            "CASEWORK", "CASEWORKCTL", "COORDINATOR", "COORDINATORCTL", "SESSION", "SCHEDULING", "SCHEDULINGCTL",
+            self.assertIn(package, CI_BINARY_PACKAGES)
+        for binary in (
+            "breg", "bregctl", "casework", "caseworkctl", "coordinator", "coordinatorctl", "registry-session",
+            "scheduling", "schedulingctl", "documents", "documentsctl",
         ):
-            self.assertIn(f"RSTACK_{name}_BIN", browser["env"])
+            self.assertIn(binary, CI_BINARIES)
+            name = binary.removeprefix("registry-").upper()
+            self.assertEqual(browser["env"][f"RSTACK_{name}_BIN"], "${{ runner.temp }}/ci-binaries/" + binary)
         # A candidate whose release ships the Coordinator installs it and must
         # pass permit-review; only one without it may skip, through the roster.
         candidate = yaml.safe_load(Path(".github/workflows/release-candidate.yml").read_text())
@@ -5976,8 +6080,8 @@ on:
         )
 
     def test_provisioning_changes_select_the_tls_postgres_lane(self) -> None:
-        # The suite runs in the contracts-journeys lane, which review keeps.
-        self.assertIn(PROVISION_POSTGRES_LANE, BREG_CONTRACTS_LANES[:2])
+        # Review must keep the provisioning lane.
+        self.assertIn(PROVISION_POSTGRES_LANE, BREG_CONTRACTS_LANES[:3])
         # Without dependency edges the provisioning crate reaches nothing
         # else, so its own mapping has to select the lane, not a dependent
         # that happens to link it.
@@ -6002,12 +6106,15 @@ on:
         self.assertFalse(alone["breg_integration"])
         self.assertFalse(alone["casework_postgres"])
 
-    def test_contracts_journeys_lane_runs_the_provisioning_postgres_suite(
+    def test_provisioning_lane_runs_the_provisioning_postgres_suite(
         self,
     ) -> None:
         steps = self.workflow_jobs["breg-contracts"]["steps"]
         names = [step.get("name") for step in steps]
-        tls = names.index("Base Registry Engine PostgreSQL TLS proof")
+        plain = names.index("Loopback plaintext provisioning and rstack dev attach against PostgreSQL")
+        tls = names.index("Serve PostgreSQL 17 over TLS for provisioning")
+        self.assertLess(plain, tls)
+        self.assertEqual("BREG_TEST_TLS_SETUP_ONLY=1 products/breg/scripts/test-postgres-tls.sh", steps[tls]["run"])
         start = names.index("Start PostgreSQL 16 for the provisioning floor test")
         secure = names.index("Serve PostgreSQL 16 over TLS for the provisioning floor test")
         suite = names.index("Provisioning PostgreSQL suite")
@@ -6017,7 +6124,7 @@ on:
         self.assertLess(secure, suite)
         self.assertLess(suite, stop)
         lane = f"matrix.lane == '{PROVISION_POSTGRES_LANE}'"
-        for index in (start, secure, suite):
+        for index in (plain, tls, start, secure, suite):
             with self.subTest(step=names[index]):
                 self.assertEqual(lane, steps[index]["if"])
         self.assertEqual("provision-postgres-16", steps[start]["id"])
@@ -6149,7 +6256,7 @@ on:
                         self.assertFalse(outputs["breg_contracts"])
         self.assertGreater(checked, 0)
 
-    def test_contracts_journeys_lane_runs_each_product_provisioning_journey(
+    def test_provisioning_lane_runs_each_product_provisioning_journey(
         self,
     ) -> None:
         steps = self.workflow_jobs["breg-contracts"]["steps"]
@@ -6815,10 +6922,10 @@ class EventScopedSelectionTest(unittest.TestCase):
         for name in heavy:
             with self.subTest(event="pull_request", output=name):
                 self.assertFalse(reviewed[name])
-        # Review keeps the validator and adopter-journeys contract lanes.
+        # Review keeps the validator, adopter and provisioning lanes.
         self.assertTrue(reviewed["breg_contracts"])
         self.assertEqual(
-            ["contracts", "contracts-journeys"], reviewed["breg_contracts_lanes"]
+            ["contracts", "contracts-journeys", "provisioning"], reviewed["breg_contracts_lanes"]
         )
         self.assertTrue(reviewed["rust"])
 
@@ -6834,6 +6941,7 @@ class EventScopedSelectionTest(unittest.TestCase):
                 [
                     "contracts",
                     "contracts-journeys",
+                    "provisioning",
                     "postgres:1/4",
                     "postgres:2/4",
                     "postgres:3/4",
@@ -7139,11 +7247,13 @@ class PinnedYamlGateStepTest(unittest.TestCase):
                     index, step = matches[0]
                     command = " ".join(step["run"].replace("\\\n", " ").split())
                     self.assertIn(f"{self.PINNED} {interpreter}{entry_point}", command)
-                    condition = (
-                        "matrix.lane == 'contracts'"
-                        if name == "ci.yml" and job_name == "breg-contracts"
-                        else None
-                    )
+                    condition = {
+                        ("ci.yml", "breg-contracts"): "matrix.lane == 'contracts'",
+                        ("ci.yml", "messaging-contracts"): (
+                            "needs.changes.outputs.messaging_postgres != 'true' || "
+                            "needs.changes.outputs.standalone_contracts == 'true'"
+                        ),
+                    }.get((name, job_name))
                     self.assertEqual(
                         step.get("if"), condition, "The gate condition must remain unchanged"
                     )

@@ -51,6 +51,22 @@ class EventRoutingTest(unittest.TestCase):
         self.git("commit", "-qm", "Add fixture")
         return self.git("rev-parse", "HEAD")
 
+    def merge_topic(self) -> str:
+        self.git("merge", "--no-ff", "-qm", "Test pull request", "topic")
+        return self.git("rev-parse", "HEAD")
+
+    def change_events(self, path: str, text: str = "fixture\n") -> dict[str, tuple[dict, str]]:
+        base = self.git("rev-parse", "HEAD")
+        self.git("switch", "-qc", "topic")
+        head = self.commit(path, text)
+        self.git("switch", "-q", "main")
+        tested = self.merge_topic()
+        return {
+            "pull_request": ({"pull_request": {"base": {"sha": base}, "head": {"sha": head}}}, tested),
+            "merge_group": ({"merge_group": {"base_sha": base, "head_sha": head}}, head),
+            "push": ({"before": base}, head),
+        }
+
     def test_multi_commit_push_keeps_every_owner(self) -> None:
         paths = ("crates/registry-breg/src/lib.rs", "crates/registry-evidence/src/lib.rs")
         self.commit(paths[0])
@@ -120,22 +136,86 @@ class EventRoutingTest(unittest.TestCase):
         self.assertFalse(selection.full_sweep)
         self.assertEqual(len(selection.paths), 2)
 
-    def test_pr_keeps_event_two_endpoint_comparison(self) -> None:
-        head = self.commit("crates/registry-breg/src/lib.rs")
-        selection = select_event(self.repo, "pull_request", {
-            "pull_request": {"base": {"sha": self.base}, "head": {"sha": head}},
-        }, self.base)
-        self.assertEqual(selection.paths, ("crates/registry-breg/src/lib.rs",))
+    def test_stale_pr_uses_only_changes_in_the_tested_merge(self) -> None:
+        self.git("switch", "-qc", "topic")
+        path = "docs/site/src/content/docs/index.mdx"
+        head = self.commit(path)
+        self.git("switch", "-q", "main")
+        self.commit("Cargo.lock")
+        base = self.commit("Cargo.toml")
+        tested = self.merge_topic()
+        event = {"pull_request": {"base": {"sha": base}, "head": {"sha": head}}}
+        selection = select_event(self.repo, "pull_request", event, tested)
+        self.assertFalse(selection.full_sweep)
+        self.assertEqual(selection.paths, (path,))
+        self.assertIsNone(selection.lock_texts)
+        self.assertEqual(selection.archive_base_ref, base)
+        self.assertTrue(selection.archive_comparison_required)
+        outputs = selection_outputs(self.workspace, selection)
+        self.assertTrue(outputs["docs"])
+        self.assertFalse(outputs["rust"])
+        published = self.run_entrypoint("pull_request", event, tested)
+        self.assertEqual(published["archive_base_ref"], base)
+        self.assertEqual(published["archive_comparison_required"], "true")
+        self.assertEqual(published["docs"], "true")
+        self.assertEqual(published["rust"], "false")
+
+    def test_pr_uses_merged_lock_bytes_and_both_sides_of_a_rename(self) -> None:
+        old = "crates/registry-breg/src/moved.rs"
+        new = "crates/registry-discovery/src/moved.rs"
+        self.commit(old)
+        lock = "first\nunchanged\nlast\n"
+        self.commit("Cargo.lock", lock)
+        self.git("switch", "-qc", "topic")
+        (self.repo / new).parent.mkdir(parents=True)
+        self.git("mv", old, new)
+        head = self.commit("Cargo.lock", lock.replace("last", "topic"))
+        self.git("switch", "-q", "main")
+        base_lock = lock.replace("first", "main")
+        base = self.commit("Cargo.lock", base_lock)
+        tested = self.merge_topic()
+        event = {"pull_request": {"base": {"sha": base}, "head": {"sha": head}}}
+        selection = select_event(self.repo, "pull_request", event, tested)
+        self.assertEqual(set(selection.paths), {old, new, "Cargo.lock"})
+        self.assertEqual(selection.lock_texts, (base_lock, "main\nunchanged\ntopic\n"))
+
+    def test_unverified_pr_merge_requires_full_sweep_and_event_baseline(self) -> None:
+        self.git("switch", "-qc", "topic")
+        head = self.commit("docs/site/src/content/docs/index.mdx")
+        self.git("switch", "-q", "main")
+        base = self.commit("Cargo.toml")
+        tested = self.merge_topic()
+        other = self.git("commit-tree", "HEAD^{tree}", "-p", base, "-p", head, "-m", "Other merge")
+        for first, second, sha in (
+            (base, head, "f" * 40),
+            (base, head, ""),
+            (base, head, head),
+            (base, head, other),
+            (self.base, head, tested),
+            (base, self.base, tested),
+            (head, base, tested),
+            (base, "", tested),
+            ("", head, tested),
+        ):
+            with self.subTest(base=first, head=second, tested=sha):
+                event = {"pull_request": {
+                    "base": {"sha": first} if first else {},
+                    "head": {"sha": second} if second else {},
+                }}
+                selection = select_event(self.repo, "pull_request", event, sha)
+                self.assertTrue(selection.full_sweep)
+                self.assertTrue(selection.archive_comparison_required)
+                self.assertEqual(selection.archive_base_ref, first)
+                self.assertTrue(selection_outputs(self.workspace, selection)["docs_archives"])
+        missing = self.run_entrypoint("pull_request", {"pull_request": {
+            "base": {"sha": base}, "head": None,
+        }}, tested)
+        self.assertEqual(missing["full_sweep"], "true")
+        self.assertEqual(missing["archive_base_ref"], base)
 
     def test_only_pull_requests_defer_broad_assurance(self) -> None:
         path = "crates/registry-platform-crypto/src/lib.rs"
-        head = self.commit(path)
-        events = {
-            "pull_request": {"pull_request": {"base": {"sha": self.base}, "head": {"sha": head}}},
-            "merge_group": {"merge_group": {"base_sha": self.base, "head_sha": head}},
-            "push": {"before": self.base},
-        }
-        for event_name, event in events.items():
+        for event_name, (event, head) in self.change_events(path).items():
             with self.subTest(event=event_name):
                 selection = select_event(self.repo, event_name, event, head)
                 self.assertEqual(selection.pull_request, event_name == "pull_request")
@@ -150,13 +230,7 @@ class EventRoutingTest(unittest.TestCase):
 
     def test_evidence_fuzz_follows_the_platform_assurance_tier(self) -> None:
         path = "crates/registry-evidence-verifier/src/lib.rs"
-        head = self.commit(path)
-        events = {
-            "pull_request": {"pull_request": {"base": {"sha": self.base}, "head": {"sha": head}}},
-            "merge_group": {"merge_group": {"base_sha": self.base, "head_sha": head}},
-            "push": {"before": self.base},
-        }
-        for event_name, event in events.items():
+        for event_name, (event, head) in self.change_events(path).items():
             with self.subTest(event=event_name):
                 selection = select_event(self.repo, event_name, event, head)
                 outputs = selection_outputs(self.workspace, selection)
@@ -170,13 +244,7 @@ class EventRoutingTest(unittest.TestCase):
         # The status ledger and OID4VCI store suites are short, so they stay
         # outside the heavy tier and run on pull requests too.
         path = "crates/registry-evidence/src/lib.rs"
-        head = self.commit(path)
-        events = {
-            "pull_request": {"pull_request": {"base": {"sha": self.base}, "head": {"sha": head}}},
-            "merge_group": {"merge_group": {"base_sha": self.base, "head_sha": head}},
-            "push": {"before": self.base},
-        }
-        for event_name, event in events.items():
+        for event_name, (event, head) in self.change_events(path).items():
             with self.subTest(event=event_name):
                 selection = select_event(self.repo, event_name, event, head)
                 outputs = selection_outputs(self.workspace, selection)
@@ -188,13 +256,7 @@ class EventRoutingTest(unittest.TestCase):
         # The nightly sweep runs the Evidence fuzz roster, so an edit to it
         # proves the Evidence fuzz smoke in the merge queue like platform fuzz.
         path = ".github/workflows/nightly-security.yml"
-        head = self.commit(path)
-        events = {
-            "pull_request": {"pull_request": {"base": {"sha": self.base}, "head": {"sha": head}}},
-            "merge_group": {"merge_group": {"base_sha": self.base, "head_sha": head}},
-            "push": {"before": self.base},
-        }
-        for event_name, event in events.items():
+        for event_name, (event, head) in self.change_events(path).items():
             with self.subTest(event=event_name):
                 selection = select_event(self.repo, event_name, event, head)
                 outputs = selection_outputs(self.workspace, selection)
@@ -206,19 +268,15 @@ class EventRoutingTest(unittest.TestCase):
                 )
 
     def test_ci_full_label_opts_a_pull_request_into_the_heavy_tier(self) -> None:
-        head = self.commit("crates/registry-casework/src/lib.rs")
+        event, tested = self.change_events("crates/registry-casework/src/lib.rs")["pull_request"]
         for labels, expected in (
             ([], False),
             ([{"name": "dependencies"}], False),
             ([{"name": "ci:full"}], True),
         ):
             with self.subTest(labels=labels):
-                event = {"pull_request": {
-                    "base": {"sha": self.base},
-                    "head": {"sha": head},
-                    "labels": labels,
-                }}
-                selection = select_event(self.repo, "pull_request", event, head)
+                event["pull_request"]["labels"] = labels
+                selection = select_event(self.repo, "pull_request", event, tested)
                 self.assertEqual(selection.ci_full, expected)
                 outputs = selection_outputs(self.workspace, selection)
                 self.assertEqual(outputs["casework_postgres"], expected)
@@ -226,24 +284,19 @@ class EventRoutingTest(unittest.TestCase):
 
     def test_lock_only_event_routes_through_locked_consumers(self) -> None:
         lock = (ROOT / "Cargo.lock").read_text(encoding="utf-8")
-        base = self.commit("Cargo.lock", lock)
+        self.commit("Cargo.lock", lock)
         bumped = lock.replace(
             'name = "pdf-writer"\nversion = "0.15.0"\n',
             'name = "pdf-writer"\nversion = "0.15.1"\n', 1,
         )
         self.assertNotEqual(bumped, lock)
-        head = self.commit("Cargo.lock", bumped)
         # registry-render hosts `rstack dev`, so its change also runs the
         # registry-rstack dev_run harness.
         self.assertIn("registry-render", RSTACK_DEV_HOST_PACKAGES)
         expected = sorted(
             self.workspace.affected_packages({"registry-render"}) | {"registry-rstack"}
         )
-        for event_name, event in (
-            ("pull_request", {"pull_request": {"base": {"sha": base}, "head": {"sha": head}}}),
-            ("merge_group", {"merge_group": {"base_sha": base, "head_sha": head}}),
-            ("push", {"before": base}),
-        ):
+        for event_name, (event, head) in self.change_events("Cargo.lock", bumped).items():
             with self.subTest(event=event_name):
                 selection = select_event(self.repo, event_name, event, head)
                 self.assertEqual(selection.paths, ("Cargo.lock",))
@@ -280,19 +333,22 @@ class EventRoutingTest(unittest.TestCase):
             self.assertFalse(selection.full_sweep)
             self.assertEqual(selection.paths, ("crates/registry-breg/src/lib.rs",))
 
-    def test_actual_entrypoint_publishes_selection_and_archive_policy(self) -> None:
+    def run_entrypoint(self, name: str, event: dict, sha: str) -> dict[str, str]:
         event_path = self.repo / "event.json"
-        event_path.write_text("{}", encoding="utf-8")
+        event_path.write_text(json.dumps(event), encoding="utf-8")
         metadata_path = self.repo / "metadata.json"
         metadata_path.write_text(self.metadata, encoding="utf-8")
         output = self.repo / "output"
         subprocess.run([
             "python3", str(ROOT / ".github/scripts/ci_event_routing.py"),
             "--metadata", str(metadata_path), "--github-output", str(output),
-        ], cwd=self.repo, env={**os.environ, "GITHUB_EVENT_NAME": "schedule",
-                              "GITHUB_EVENT_PATH": str(event_path), "GITHUB_SHA": self.base},
+        ], cwd=self.repo, env={**os.environ, "GITHUB_EVENT_NAME": name,
+                              "GITHUB_EVENT_PATH": str(event_path), "GITHUB_SHA": sha},
            check=True, capture_output=True, text=True)
-        values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+    def test_actual_entrypoint_publishes_selection_and_archive_policy(self) -> None:
+        values = self.run_entrypoint("schedule", {}, self.base)
         self.assertEqual(values["archive_comparison_required"], "false")
         self.assertEqual(values["docs_archives"], "true")
         self.assertEqual(values["release_linux_node_clients"], "true")

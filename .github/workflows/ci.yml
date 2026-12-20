@@ -53,6 +53,7 @@ env:
     evidence_contracts
     evidence_assurance
     evidence_postgres
+    standalone_contracts
     scheduling_contracts
     messaging_contracts
     messaging_postgres
@@ -133,6 +134,7 @@ jobs:
       evidence_contracts: ${{ steps.filter.outputs.evidence_contracts }}
       evidence_assurance: ${{ steps.filter.outputs.evidence_assurance }}
       evidence_postgres: ${{ steps.filter.outputs.evidence_postgres }}
+      standalone_contracts: ${{ steps.filter.outputs.standalone_contracts }}
       scheduling_contracts: ${{ steps.filter.outputs.scheduling_contracts }}
       messaging_contracts: ${{ steps.filter.outputs.messaging_contracts }}
       messaging_postgres: ${{ steps.filter.outputs.messaging_postgres }}
@@ -516,7 +518,7 @@ jobs:
             BREG_TEST_TLS_CA_PEM_PATH="${SERVICE_CA_PEM_PATH}" \
             products/breg/scripts/test-postgres-tls.sh
 
-      # The same PostgreSQL 16 steps as the contracts-journeys lane, which
+      # The same PostgreSQL 16 steps as the provisioning lane, which
       # test_ci_changes.py holds equal.
       - name: Start PostgreSQL 16 for the provisioning floor test
         id: provision-postgres-16
@@ -1426,7 +1428,11 @@ jobs:
   scheduling-contracts:
     name: Scheduling product contracts
     needs: [changes, rust-policy]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.scheduling_contracts == 'true' }}
+    # The PostgreSQL checkpoint runs both checks. Exercise the standalone
+    # wrappers on edits to the entry points and on full sweeps as well.
+    if: >-
+      ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.scheduling_contracts == 'true'
+      && (needs.changes.outputs.scheduling_postgres != 'true' || needs.changes.outputs.standalone_contracts == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -1580,6 +1586,7 @@ jobs:
           version: "0.11.16"
 
       - name: Messaging contract consistency
+        if: needs.changes.outputs.messaging_postgres != 'true' || needs.changes.outputs.standalone_contracts == 'true'
         run: uv run --no-project --with PyYAML==6.0.2 products/messaging/scripts/check-contracts.sh
 
       - name: Self-test the Messaging vendor-neutrality gate
@@ -1666,7 +1673,7 @@ jobs:
         env:
           MESSAGING_TEST_DATABASE_URL: postgresql://messaging:messaging_test@localhost:${{ job.services.postgres.ports['5432'] }}/messaging
         # The provisioning journey needs a TLS server and runs in the
-        # contracts-journeys lane.
+        # provisioning lane.
         run: >-
           cargo test --locked -p registry-messagingctl --features postgres-test --tests
           -- --skip provision_then_apply_then_serve_with_split_roles
@@ -1682,7 +1689,9 @@ jobs:
   documents-contracts:
     name: Document Store product contracts
     needs: [changes, rust-policy]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.documents_contracts == 'true' }}
+    if: >-
+      ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.documents_contracts == 'true'
+      && (needs.changes.outputs.documents_postgres != 'true' || needs.changes.outputs.standalone_contracts == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -2049,14 +2058,14 @@ jobs:
     needs: changes
     if: needs.changes.outputs.breg_contracts == 'true'
     runs-on: ubuntu-24.04
-    # Allow 30 minutes for contracts and 55 for contracts-journeys and all
+    # Allow 30 minutes for contracts and 55 for adopter journeys, provisioning and all
     # PostgreSQL shards, including immediate-actions.
     # Shard 2 also runs the native citizen and delegated staff journeys after PostgreSQL.
     timeout-minutes: ${{ matrix.lane == 'contracts' && 30 || 55 }}
     strategy:
       fail-fast: false
       matrix:
-        # Review runs the validator and adopter-journeys lanes; the merge
+        # Review runs the validator, adopter and provisioning lanes. The merge
         # queue, the nightly sweep and a ci:full pull request add the
         # parallel PostgreSQL shard lanes.
         lane: ${{ fromJSON(needs.changes.outputs.breg_contracts_lanes) }}
@@ -2222,11 +2231,11 @@ jobs:
         if: matrix.lane == 'contracts-journeys'
         run: products/breg/scripts/test-immediate-action-examples.sh
 
-      # Runs before the TLS proof turns this service TLS-only, exercising
+      # Runs before the provisioning lane switches its own service to TLS, exercising
       # loopback-plaintext provisioning and rstack dev attach against plain
       # PostgreSQL 17 with zero ignored tests.
       - name: Loopback plaintext provisioning and rstack dev attach against PostgreSQL
-        if: matrix.lane == 'contracts-journeys'
+        if: matrix.lane == 'provisioning'
         shell: bash
         env:
           DATABASE_PORT: ${{ job.services.postgres.ports['5432'] }}
@@ -2291,13 +2300,17 @@ jobs:
         if: matrix.lane == 'contracts-journeys'
         run: products/breg/quickstart/run.sh --spatial --smoke
 
-      # The provisioning suite needs a PostgreSQL 17 superuser with PostGIS
-      # over TLS, which this lane's service is once the TLS proof has run, and
+      # The adopter lane runs the full TLS proof. The provisioning suite
+      # needs its own PostgreSQL 17 superuser with PostGIS over TLS and
       # a server below the floor signed by a CA the suite also trusts. It
       # fails, never skips, when one of its variables is missing.
+      - name: Serve PostgreSQL 17 over TLS for provisioning
+        if: matrix.lane == 'provisioning'
+        run: BREG_TEST_TLS_SETUP_ONLY=1 products/breg/scripts/test-postgres-tls.sh
+
       - name: Start PostgreSQL 16 for the provisioning floor test
         id: provision-postgres-16
-        if: matrix.lane == 'contracts-journeys'
+        if: matrix.lane == 'provisioning'
         shell: bash
         run: |
           set -euo pipefail
@@ -2341,9 +2354,9 @@ jobs:
           printf 'port=%s\n' "${port}" >> "${GITHUB_OUTPUT}"
 
       # Setup-only mode gives this server its own throwaway CA and makes it
-      # TLS-only, the way the proof above does for the lane's service.
+      # TLS-only, as for the lane's PostgreSQL 17 service.
       - name: Serve PostgreSQL 16 over TLS for the provisioning floor test
-        if: matrix.lane == 'contracts-journeys'
+        if: matrix.lane == 'provisioning'
         shell: bash
         env:
           OLD_CONTAINER_ID: ${{ steps.provision-postgres-16.outputs.container_id }}
@@ -2361,7 +2374,7 @@ jobs:
             products/breg/scripts/test-postgres-tls.sh
 
       - name: Provisioning PostgreSQL suite
-        if: matrix.lane == 'contracts-journeys'
+        if: matrix.lane == 'provisioning'
         shell: bash
         env:
           DATABASE_PORT: ${{ job.services.postgres.ports['5432'] }}
@@ -2398,7 +2411,7 @@ jobs:
           done
 
       - name: Product provisioning PostgreSQL journeys
-        if: matrix.lane == 'contracts-journeys'
+        if: matrix.lane == 'provisioning'
         shell: bash
         env:
           DATABASE_PORT: ${{ job.services.postgres.ports['5432'] }}
@@ -2456,7 +2469,7 @@ jobs:
           done
 
       - name: Stop PostgreSQL 16 for the provisioning floor test
-        if: always() && matrix.lane == 'contracts-journeys' && steps.provision-postgres-16.outputs.container_id != ''
+        if: always() && matrix.lane == 'provisioning' && steps.provision-postgres-16.outputs.container_id != ''
         env:
           CONTAINER_ID: ${{ steps.provision-postgres-16.outputs.container_id }}
         shell: bash
@@ -4655,14 +4668,9 @@ jobs:
       - name: Test under Deno
         run: npm --prefix clients/typescript run test:deno
 
-      - name: Build the preview launcher and product tools
+      - name: Build Session for preview gateway tests
         if: needs.changes.outputs.service_previews == 'true'
-        run: >-
-          cargo build --locked --bins --features registry-breg/runtime
-          -p registry-rstack -p registry-breg -p registry-bregctl
-          -p registry-casework -p registry-caseworkctl -p registry-coordinator
-          -p registry-documents -p registry-documentsctl
-          -p registry-scheduling -p registry-schedulingctl -p registry-session
+        run: cargo build --locked --bin registry-session -p registry-session
 
       - name: Check service preview browser route parity
         if: needs.changes.outputs.service_previews == 'true'
@@ -4681,57 +4689,106 @@ jobs:
             browser::session_test::public_origin_signs_in_reads_writes_and_signs_out_via_the_preview_gateway \
             -- --ignored --exact
 
+  # Run each installed preview on its own Docker host. Only the probes leg
+  # runs the harness checks, public functions, Session probes and offline export.
+  service-previews:
+    name: Installed service previews (${{ matrix.group }})
+    needs: [changes, ci-binaries]
+    if: needs.changes.outputs.service_previews == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [ui, review, examples, failures, probes]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.11.0
+          cache: npm
+          cache-dependency-path: clients/typescript/package-lock.json
+
+      - name: Install dependencies
+        run: npm --prefix clients/typescript ci
+
+      - name: Download the shared CI-profile binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-binaries
+          path: ${{ runner.temp }}
+
+      - name: Unpack the shared CI-profile binaries
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/ci-binaries"
+          tar -C "${RUNNER_TEMP}/ci-binaries" -xf "${RUNNER_TEMP}/ci-binaries.tar"
+
+      - name: Build
+        run: npm --prefix clients/typescript run build
+
+      - name: Prepare the preview function sandbox
+        run: bash .github/scripts/prepare-preview-sandbox.sh
+
       - name: Install Chromium for previews
-        if: needs.changes.outputs.service_previews == 'true'
         run: node clients/typescript/node_modules/playwright-core/cli.js install --with-deps chromium
 
       - name: Run installed service previews in Chromium
-        if: needs.changes.outputs.service_previews == 'true'
         timeout-minutes: 32
         env:
-          RSTACK_BREG_BIN: ${{ github.workspace }}/target/debug/breg
-          RSTACK_BREGCTL_BIN: ${{ github.workspace }}/target/debug/bregctl
-          RSTACK_CASEWORK_BIN: ${{ github.workspace }}/target/debug/casework
-          RSTACK_CASEWORKCTL_BIN: ${{ github.workspace }}/target/debug/caseworkctl
-          RSTACK_COORDINATOR_BIN: ${{ github.workspace }}/target/debug/coordinator
-          RSTACK_COORDINATORCTL_BIN: ${{ github.workspace }}/target/debug/coordinatorctl
-          RSTACK_DOCUMENTS_BIN: ${{ github.workspace }}/target/debug/documents
-          RSTACK_DOCUMENTSCTL_BIN: ${{ github.workspace }}/target/debug/documentsctl
-          RSTACK_SCHEDULING_BIN: ${{ github.workspace }}/target/debug/scheduling
-          RSTACK_SCHEDULINGCTL_BIN: ${{ github.workspace }}/target/debug/schedulingctl
-          RSTACK_SESSION_BIN: ${{ github.workspace }}/target/debug/registry-session
+          GROUP: ${{ matrix.group }}
+          RSTACK_BREG_BIN: ${{ runner.temp }}/ci-binaries/breg
+          RSTACK_BREGCTL_BIN: ${{ runner.temp }}/ci-binaries/bregctl
+          RSTACK_CASEWORK_BIN: ${{ runner.temp }}/ci-binaries/casework
+          RSTACK_CASEWORKCTL_BIN: ${{ runner.temp }}/ci-binaries/caseworkctl
+          RSTACK_COORDINATOR_BIN: ${{ runner.temp }}/ci-binaries/coordinator
+          RSTACK_COORDINATORCTL_BIN: ${{ runner.temp }}/ci-binaries/coordinatorctl
+          RSTACK_DOCUMENTS_BIN: ${{ runner.temp }}/ci-binaries/documents
+          RSTACK_DOCUMENTSCTL_BIN: ${{ runner.temp }}/ci-binaries/documentsctl
+          RSTACK_SCHEDULING_BIN: ${{ runner.temp }}/ci-binaries/scheduling
+          RSTACK_SCHEDULINGCTL_BIN: ${{ runner.temp }}/ci-binaries/schedulingctl
+          RSTACK_SESSION_BIN: ${{ runner.temp }}/ci-binaries/registry-session
         run: |
           set -euo pipefail
           client_dir="${GITHUB_WORKSPACE}/clients/typescript"
-          node "${GITHUB_WORKSPACE}/products/platform/scripts/sync-preview-static-types.mjs" --check
           name="$(npm pack "${client_dir}" --ignore-scripts --silent --pack-destination "${RUNNER_TEMP}")"
-          RSTACK_TEST_MULTI_PROJECT_BIN="${GITHUB_WORKSPACE}/target/debug/rstack" \
-            RSTACK_TEST_MULTI_PROJECT_CLIENT="${RUNNER_TEMP}/${name}" \
-            node --test "${client_dir}/preview/tests/multi-project.test.mjs"
-          node --test "${GITHUB_WORKSPACE}/products/platform/scripts/service-previews.test.mjs" \
-            "${GITHUB_WORKSPACE}/products/platform/scripts/service-preview-guardian.test.mjs"
-          node "${GITHUB_WORKSPACE}/products/platform/scripts/test-service-previews.mjs" \
-            "${GITHUB_WORKSPACE}/target/debug/rstack" \
-            "${client_dir}/node_modules/playwright-core/index.mjs" \
-            "${RUNNER_TEMP}/${name}"
-          node "${GITHUB_WORKSPACE}/products/platform/scripts/test-service-previews.mjs" \
-            "${GITHUB_WORKSPACE}/target/debug/rstack" \
-            "${client_dir}/node_modules/playwright-core/index.mjs" \
-            "${RUNNER_TEMP}/${name}" --public-functions
-          node "${GITHUB_WORKSPACE}/products/platform/scripts/service-preview-session-probes.mjs" \
-            "${GITHUB_WORKSPACE}/target/debug/rstack" \
-            "${RSTACK_SESSION_BIN}" "${RSTACK_BREGCTL_BIN}" "${RSTACK_BREG_BIN}" \
-            "${client_dir}/node_modules/playwright-core/index.mjs" \
-            "${RUNNER_TEMP}/${name}"
+          if [[ "$GROUP" == probes ]]; then
+            node "${GITHUB_WORKSPACE}/products/platform/scripts/sync-preview-static-types.mjs" --check
+            RSTACK_TEST_MULTI_PROJECT_BIN="${RUNNER_TEMP}/ci-binaries/rstack" \
+              RSTACK_TEST_MULTI_PROJECT_CLIENT="${RUNNER_TEMP}/${name}" \
+              node --test "${client_dir}/preview/tests/multi-project.test.mjs"
+            node --test "${GITHUB_WORKSPACE}/products/platform/scripts/service-previews.test.mjs" \
+              "${GITHUB_WORKSPACE}/products/platform/scripts/service-preview-guardian.test.mjs"
+            node "${GITHUB_WORKSPACE}/products/platform/scripts/test-service-previews.mjs" \
+              "${RUNNER_TEMP}/ci-binaries/rstack" \
+              "${client_dir}/node_modules/playwright-core/index.mjs" \
+              "${RUNNER_TEMP}/${name}" --public-functions
+            node "${GITHUB_WORKSPACE}/products/platform/scripts/service-preview-session-probes.mjs" \
+              "${RUNNER_TEMP}/ci-binaries/rstack" \
+              "${RSTACK_SESSION_BIN}" "${RSTACK_BREGCTL_BIN}" "${RSTACK_BREG_BIN}" \
+              "${client_dir}/node_modules/playwright-core/index.mjs" \
+              "${RUNNER_TEMP}/${name}"
+          else
+            node "${GITHUB_WORKSPACE}/products/platform/scripts/test-service-previews.mjs" \
+              "${RUNNER_TEMP}/ci-binaries/rstack" \
+              "${client_dir}/node_modules/playwright-core/index.mjs" \
+              "${RUNNER_TEMP}/${name}" "--group=$GROUP"
+          fi
 
       # The example stays out of the preview rosters: only its offline tests run
       # and its preview exports, with no network and no rstack dev start. A skip
       # fails the step.
       - name: Test the DHIS2 publisher example offline
-        if: needs.changes.outputs.service_previews == 'true'
+        if: matrix.group == 'probes'
         timeout-minutes: 5
         env:
-          RSTACK_BREGCTL_BIN: ${{ github.workspace }}/target/debug/bregctl
+          RSTACK_BREGCTL_BIN: ${{ runner.temp }}/ci-binaries/bregctl
         run: |
           set -euo pipefail
           name="$(npm pack "${GITHUB_WORKSPACE}/clients/typescript" --ignore-scripts --silent --pack-destination "${RUNNER_TEMP}")"
@@ -4751,7 +4808,7 @@ jobs:
           (umask 077 && mkdir -p "${copies}/dhis2-publisher/fixture" \
             && printf 'https://dhis2.example.test\n' > "${copies}/dhis2-publisher/fixture/dhis2-base-url" \
             && printf 'synthetic-token\n' > "${copies}/dhis2-publisher/fixture/dhis2-token")
-          RSTACK_DEV_STATE_DIR="${RUNNER_TEMP}/dhis2-publisher-state" "${GITHUB_WORKSPACE}/target/debug/rstack" \
+          RSTACK_DEV_STATE_DIR="${RUNNER_TEMP}/dhis2-publisher-state" "${RUNNER_TEMP}/ci-binaries/rstack" \
             dev export-preview "${copies}/dhis2-publisher" --output "${RUNNER_TEMP}/dhis2-publisher-export" --format json \
             > "${RUNNER_TEMP}/dhis2-publisher-export.json"
           jq -e '.status == "exported"' "${RUNNER_TEMP}/dhis2-publisher-export.json" > /dev/null
@@ -4860,9 +4917,11 @@ jobs:
           cargo build --locked --profile ci --bins --features registry-breg/runtime \
             -p registry-rstack -p registry-session -p registry-breg -p registry-bregctl \
             -p registry-casework -p registry-caseworkctl \
-            -p registry-coordinator -p registry-messaging -p registry-messagingctl
+            -p registry-coordinator -p registry-messaging -p registry-messagingctl \
+            -p registry-documents -p registry-documentsctl \
+            -p registry-scheduling -p registry-schedulingctl
           mkdir -p "${RUNNER_TEMP}/ci-binaries"
-          for binary in rstack registry-session breg bregctl casework caseworkctl coordinator coordinatorctl messaging messagingctl; do
+          for binary in rstack registry-session breg bregctl casework caseworkctl coordinator coordinatorctl messaging messagingctl documents documentsctl scheduling schedulingctl; do
             install -m 0755 "target/ci/${binary}" "${RUNNER_TEMP}/ci-binaries/${binary}"
           done
           # A tar keeps the executable bits an artifact upload would drop.
@@ -4924,13 +4983,16 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/ci-binaries"
           tar -C "${RUNNER_TEMP}/ci-binaries" -xf "${RUNNER_TEMP}/ci-binaries.tar"
 
-      - name: Build the preview client and install Chromium
+      - name: Build the preview client
         run: |
           set -euo pipefail
           client="$GITHUB_WORKSPACE/clients/typescript"
           npm --prefix "$client" ci --ignore-scripts --no-audit --no-fund
           npm --prefix "$client" run build
-          node "$client/node_modules/playwright-core/cli.js" install --with-deps chromium
+
+      - name: Install Chromium for browser receipts
+        if: matrix.profile == 'breg' || matrix.profile == 'casework' || matrix.profile == 'coordinator'
+        run: node clients/typescript/node_modules/playwright-core/cli.js install --with-deps chromium
 
       - name: Verify the function egress proxy
         if: matrix.profile == 'breg'
@@ -5137,6 +5199,7 @@ jobs:
       - docs
       - client-bindings
       - typescript-clients
+      - service-previews
       - typescript-live
       - release-linux-node-clients
       - deployment
@@ -5188,6 +5251,8 @@ jobs:
               "breg-wasm-sdk": "breg_wasm_sdk",
               "casework-postgres": "casework_postgres",
               "scheduling-postgres": "scheduling_postgres",
+              "messaging-postgres": "messaging_postgres",
+              "documents-postgres": "documents_postgres",
               "evidence-tutorials": "evidence_tutorial",
               "breg-tutorial": "breg_tutorial",
               "casework-tutorial": "casework_tutorial",
@@ -5198,6 +5263,8 @@ jobs:
               "deployment": "deployment",
               "reference-host-smoke": "reference_host_smoke",
               "chart-cluster": "chart_cluster",
+              "service-previews": "service_previews",
+              "typescript-clients": "typescript_clients",
               "ci-binaries": "ci_binaries",
           }
           selection = jobs["changes"].get("outputs", {})
