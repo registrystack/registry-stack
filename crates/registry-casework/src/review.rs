@@ -25,6 +25,24 @@ const MAXIMUM_REVIEW_FEED_PAGE: usize = 100;
 const MAXIMUM_REVIEW_DRAFT_BYTES: usize = 16 * 1024;
 const REVIEW_RETENTION_BATCH_SIZE: i64 = 100;
 
+/// Check between maintenance items so an admitted transaction and its audit
+/// can settle together. A manual pass has no host stop signal.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct MaintenanceStop<'a>(pub(crate) Option<&'a tokio::sync::watch::Receiver<bool>>);
+
+impl<'a> MaintenanceStop<'a> {
+    pub(crate) fn requested(self) -> bool {
+        self.0.is_some_and(|stop| *stop.borrow())
+    }
+
+    fn pending<T>(self, items: Vec<T>) -> impl Iterator<Item = T> + 'a
+    where
+        T: 'a,
+    {
+        items.into_iter().take_while(move |_| !self.requested())
+    }
+}
+
 #[derive(Clone, Copy)]
 enum ReviewTaskListView {
     Reviewer(Option<ReviewTaskOwnership>),
@@ -1658,9 +1676,18 @@ impl CaseworkService {
         &self,
         maximum: usize,
     ) -> Result<usize, ReviewRuntimeError> {
+        self.reconcile_review_absences_until(maximum, MaintenanceStop::default())
+            .await
+    }
+
+    pub(crate) async fn reconcile_review_absences_until(
+        &self,
+        maximum: usize,
+        stop: MaintenanceStop<'_>,
+    ) -> Result<usize, ReviewRuntimeError> {
         let candidates = self.store.review_absence_candidates(maximum).await?;
         let mut changed = 0;
-        for task_id in candidates {
+        for task_id in stop.pending(candidates) {
             let membership_kinds = self.review_task_membership_kinds(task_id).await?;
             changed += self
                 .store

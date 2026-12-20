@@ -1,17 +1,40 @@
 //! Bounded review clocks and retention over the pinned review model.
 use super::*;
 impl CaseworkService {
+    #[cfg(feature = "postgres-test")]
+    #[doc(hidden)]
+    pub async fn process_due_review_clocks_for_test(
+        &self,
+        maximum: usize,
+        stopping: &tokio::sync::watch::Receiver<bool>,
+    ) -> Result<usize, ReviewRuntimeError> {
+        self.process_due_review_clocks_until(maximum, MaintenanceStop(Some(stopping)))
+            .await
+    }
+
     pub async fn process_due_review_clocks(
         &self,
         maximum: usize,
     ) -> Result<usize, ReviewRuntimeError> {
+        self.process_due_review_clocks_until(maximum, MaintenanceStop::default())
+            .await
+    }
+
+    pub(crate) async fn process_due_review_clocks_until(
+        &self,
+        maximum: usize,
+        stop: MaintenanceStop<'_>,
+    ) -> Result<usize, ReviewRuntimeError> {
         if !self.store.audit_ready().await {
             return Err(StoreError::AuditUnavailable.into());
         }
-        let expired = self.store.expire_due_review_asks(maximum).await?;
+        let expired = self.store.expire_due_review_asks(maximum, stop).await?;
+        if stop.requested() {
+            return Ok(expired);
+        }
         let candidates = self.store.due_review_clock_tasks(maximum).await?;
         let mut verified = Vec::new();
-        for task_id in candidates {
+        for task_id in stop.pending(candidates) {
             let record = self.store.review_request_for_task(task_id).await?;
             let current = match &record.policy.context {
                 ReviewContextPolicy::Submitted => true,
@@ -809,6 +832,15 @@ fn build_retention_tombstones(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stop_prevents_starting_the_next_maintenance_item() {
+        let (finish, stopped) = tokio::sync::watch::channel(false);
+        let mut pending = MaintenanceStop(Some(&stopped)).pending(vec![1, 2]);
+        assert_eq!(pending.next(), Some(1));
+        finish.send_replace(true);
+        assert_eq!(pending.next(), None);
+    }
 
     #[test]
     fn retention_tombstone_batch_preserves_parallel_arrays_and_null_initiators() {

@@ -1160,8 +1160,13 @@ async fn configured_completion_worker_retries_a_development_response() {
             observations: Arc::clone(&observations),
         });
     let server = tokio::spawn(async move { axum::serve(receiver, app).await.unwrap() });
-    let mut service =
-        tokio::spawn(async move { registry_casework::serve_from_path(&runtime, declared).await });
+    let (stop, shutdown) = tokio::sync::oneshot::channel();
+    let mut service = tokio::spawn(async move {
+        registry_casework::serve_from_path_until(&runtime, declared, async move {
+            shutdown.await.unwrap()
+        })
+        .await
+    });
 
     let await_state = |expected: &'static str| {
         let database = Arc::clone(&database);
@@ -1211,11 +1216,11 @@ async fn configured_completion_worker_retries_a_development_response() {
         },
         () = exercise => {}
     }
-    service.abort();
-    assert!(service
+    stop.send(()).unwrap();
+    service
         .await
-        .expect_err("service task was aborted")
-        .is_cancelled());
+        .unwrap()
+        .expect("Casework drains after delivery");
     server.abort();
     let received = observations.lock().unwrap();
     assert_eq!(received.len(), 2);

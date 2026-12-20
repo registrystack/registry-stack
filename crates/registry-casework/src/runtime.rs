@@ -813,16 +813,26 @@ pub async fn serve_from_path_until(
                 _ = maintenance_stop.changed() => return,
                 _ = interval.tick() => {}
             }
-            if let Err(error) = worker_service.process_due_review_clocks(100).await {
+            let stop = crate::review::MaintenanceStop(Some(&maintenance_stop));
+            if let Err(error) = worker_service.process_due_review_clocks_until(100, stop).await {
                 tracing::warn!(error = %error, "Casework review clock pass did not complete");
             }
             retention_ticks = (retention_ticks + 1) % 30;
             if retention_ticks == 0 {
+                if stop.requested() {
+                    return;
+                }
                 if let Err(error) = worker_service.erase_expired_reviews().await {
                     tracing::warn!(error = %error, "Casework review retention pass did not complete");
                 }
+                if stop.requested() {
+                    return;
+                }
                 if let Err(error) = worker_service.erase_expired_review_staffing().await {
                     tracing::warn!(error = %error, "Casework review staffing retention pass did not complete");
+                }
+                if stop.requested() {
+                    return;
                 }
                 if let Err(error) = worker_service
                     .erase_expired_directory_target_cursors()
@@ -830,10 +840,16 @@ pub async fn serve_from_path_until(
                 {
                     tracing::warn!(error = %error, "Casework directory target cursor retention pass did not complete");
                 }
+                if stop.requested() {
+                    return;
+                }
                 if let Err(error) = worker_service.erase_expired_absence_cursors().await {
                     tracing::warn!(error = %error, "Casework absence cursor retention pass did not complete");
                 }
-                if let Err(error) = worker_service.reconcile_review_absences(100).await {
+                if stop.requested() {
+                    return;
+                }
+                if let Err(error) = worker_service.reconcile_review_absences_until(100, stop).await {
                     tracing::warn!(error = %error, "Casework review absence-cover pass did not complete");
                 }
             }

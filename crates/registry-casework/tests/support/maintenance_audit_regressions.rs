@@ -119,6 +119,34 @@ async fn stopped_writer_blocks_clock_effects_and_empty_passes_emit_no_events() {
 }
 
 #[tokio::test]
+async fn shutdown_finishes_the_active_clock_and_leaves_the_next_for_restart() {
+    let f = Fixture::new(clock_project(true)).await;
+    f.create("second").await;
+    due_clock(&f, "first").await;
+    f.db.batch_execute(
+        "UPDATE casework_review_clock_occurrences
+         SET anchor_at='2020-01-06T09:00:00Z', next_action_at='2020-01-06T09:00:00Z'",
+    )
+    .await
+    .unwrap();
+    let reads = f.state.status_reads.load(Ordering::SeqCst);
+    let (stop, stopping) = tokio::sync::watch::channel(false);
+    *f.state.stop_on_status.lock().unwrap() = Some(stop);
+    f.state.unavailable.store(true, Ordering::SeqCst);
+    f.service
+        .process_due_review_clocks_for_test(100, &stopping)
+        .await
+        .unwrap();
+    assert!(*stopping.borrow());
+    assert_eq!(f.state.status_reads.load(Ordering::SeqCst), reads + 1);
+    assert_eq!(f.audit.responses("review-clock-deferred").len(), 1);
+
+    f.state.unavailable.store(false, Ordering::SeqCst);
+    assert_eq!(f.service.process_due_review_clocks(100).await.unwrap(), 2);
+    assert_eq!(f.audit.responses("review-clock-step-applied").len(), 1);
+}
+
+#[tokio::test]
 async fn source_clock_deferral_requires_audit_admission() {
     let f = Fixture::new(clock_project(true)).await;
     let (request, task) = due_clock(&f, "source-clock-audit-canary").await;
