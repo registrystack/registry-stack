@@ -1793,7 +1793,18 @@ async fn a_stating_profile_refuses_a_party_request_without_a_statement_on_every_
         "get-review-status",
     ];
     let grant = json!({"operations":LIFECYCLE,"readableInputs":["person","school-name"]});
-    let (registry, _) = guardian_registry("coordinator", "other-client", &grant);
+    for (ordinary_client, query) in STATING_PROFILE_CASES {
+        let (registry, app) = stating_profile_router(ordinary_client, &grant);
+        assert_every_grant_without_statement(&registry, &app, query, &LIFECYCLE).await;
+    }
+}
+
+async fn assert_every_grant_without_statement(
+    registry: &CompiledRegistry,
+    app: &Router,
+    query: &str,
+    lifecycle: &[&str],
+) {
     let guardian = |profiles: &[String]| profiles.iter().any(|id| id == "guardian");
     let request = |method: HttpMethod, path: &str| {
         let method = serde_json::to_value(method).unwrap();
@@ -1818,7 +1829,7 @@ async fn a_stating_profile_refuses_a_party_request_without_a_statement_on_every_
         }
     }
     let proposal = format!("/v1/proposals/{PROPOSAL_ID}");
-    for operation in LIFECYCLE {
+    for &operation in lifecycle {
         requests.push(match operation {
             "get-review-status" => ("GET".to_owned(), format!("{proposal}/review-status")),
             "list" => ("GET".to_owned(), "/v1/proposals".to_owned()),
@@ -1829,49 +1840,59 @@ async fn a_stating_profile_refuses_a_party_request_without_a_statement_on_every_
     // Eight Record routes, three Action routes and the ten Proposal operations.
     assert_eq!(requests.len(), 21, "{requests:#?}");
     for (method, path) in &requests {
-        assert_statement_required_on(&grant, method, path).await;
+        assert_statement_required_on(app, query, method, path).await;
     }
     // Availability selects only profiles without actingFor, so a stating grant
     // never admits it, with or without a statement.
     assert_eq!(availability.len(), 1);
     for (method, path) in &availability {
         let forbidden = (StatusCode::FORBIDDEN, "profile.not-authorized");
-        assert_without_statement(&grant, method, path, forbidden).await;
+        assert_without_statement(app, query, method, path, forbidden).await;
     }
 }
 
-async fn assert_statement_required(method: &str, path: &str) {
-    assert_statement_required_on(&get_only(), method, path).await;
+fn stating_profile_router(
+    ordinary_client: &str,
+    proposal_grant: &Value,
+) -> (Arc<CompiledRegistry>, Router) {
+    let (registry, caller) = guardian_registry("coordinator", ordinary_client, proposal_grant);
+    // A revision reader mounts the revisions route. Admission refuses before it is read.
+    let service = service_for(registry.clone(), true).with_revisions(Arc::new(UnreadRevisions));
+    let app = router(Arc::new(service)).layer(Extension(caller));
+    (registry, app)
 }
 
-async fn assert_statement_required_on(proposal_grant: &Value, method: &str, path: &str) {
+async fn assert_statement_required(method: &str, path: &str) {
+    let grant = get_only();
+    for (ordinary_client, query) in STATING_PROFILE_CASES {
+        let (_, app) = stating_profile_router(ordinary_client, &grant);
+        assert_statement_required_on(&app, query, method, path).await;
+    }
+}
+
+async fn assert_statement_required_on(app: &Router, query: &str, method: &str, path: &str) {
     let required = (
         StatusCode::BAD_REQUEST,
         "request.acting-for-statement-required",
     );
-    assert_without_statement(proposal_grant, method, path, required).await;
+    assert_without_statement(app, query, method, path, required).await;
 }
 
 async fn assert_without_statement(
-    proposal_grant: &Value,
+    app: &Router,
+    query: &str,
     method: &str,
     path: &str,
     (status, code): (StatusCode, &str),
 ) {
-    for (ordinary_client, query) in STATING_PROFILE_CASES {
-        let (registry, caller) = guardian_registry("coordinator", ordinary_client, proposal_grant);
-        // A revision reader mounts the revisions route. Admission refuses before it is read.
-        let service = service_for(registry, true).with_revisions(Arc::new(UnreadRevisions));
-        let app = router(Arc::new(service)).layer(Extension(caller));
-        for party in [None, Some(PARTY_ID)] {
-            let mut request = axum::http::Request::builder()
-                .method(method)
-                .uri(format!("{path}{query}"));
-            if let Some(party) = party {
-                request = request.header(ACTING_FOR_HEADER, party);
-            }
-            assert_guardian_admission(&app, request, status, code).await;
+    for party in [None, Some(PARTY_ID)] {
+        let mut request = axum::http::Request::builder()
+            .method(method)
+            .uri(format!("{path}{query}"));
+        if let Some(party) = party {
+            request = request.header(ACTING_FOR_HEADER, party);
         }
+        assert_guardian_admission(app, request, status, code).await;
     }
 }
 

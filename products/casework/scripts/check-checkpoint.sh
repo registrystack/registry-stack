@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 # Offline adopter proof. Database and native producer journeys have separate gates.
-repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/../../.." && pwd)
 . "$repo_root/scripts/cargo-runtime-library-path.sh"
 cd "$repo_root"
 python3 products/casework/scripts/check_dependency_direction.py
@@ -27,7 +27,7 @@ if [ -z "${BREGCTL_BIN:-}" ]; then
 fi
 CASEWORKCTL_BIN=$caseworkctl_bin
 export BREGCTL_BIN CASEWORKCTL_BIN
-cargo test --locked --offline -j2 -p registry-caseworkctl --test provider_add
+cargo test --locked --offline -j2 -p registry-caseworkctl --test provider_add -- --include-ignored
 work=$(mktemp -d "${TMPDIR:-/tmp}/casework-checkpoint.XXXXXX")
 cleanup() { rm -rf -- "$work"; }
 trap cleanup EXIT HUP INT TERM

@@ -282,7 +282,7 @@ sys.exit(37)
         self.assertEqual(
             self.cargo_commands()[-1],
             ["test", "--locked", "--offline", "-j2", "-p", "registry-caseworkctl",
-             "--test", "provider_add"],
+             "--test", "provider_add", "--", "--include-ignored"],
         )
         return invocation
 

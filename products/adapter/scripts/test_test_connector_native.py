@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Hold the Adapter native runner to its source-built job proof."""
 
-import contextlib
 import importlib.util
 import os
 from pathlib import Path
@@ -297,6 +296,17 @@ class JobPostgresGateTests(unittest.TestCase):
                 f"|db:set|target:{target}"
             ])
             cargo = [line for line in calls if line.startswith("cargo:")]
+            source_tests = [
+                args for args in map(str.split, cargo)
+                if args[0] == "cargo:test" and "postgres_source::" in args
+            ]
+            self.assertEqual(len(source_tests), 1, "run the plaintext source library tests once")
+            args = source_tests[0]
+            self.assertEqual(args[args.index("-p") + 1], "registry-adapter-job")
+            self.assertIn("--lib", args)
+            self.assertIn("--test-threads=1", args)
+            features = args[args.index("--features") + 1].split(",")
+            self.assertTrue({"job-postgres", "postgres-test"}.issubset(features))
             self.assertTrue(any(
                 "--features job-hook,postgres-test --test hook_ingress_postgres -- --test-threads=1" in line
                 for line in cargo

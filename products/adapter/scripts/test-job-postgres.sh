@@ -126,6 +126,10 @@ PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --feat
 # refuses legacy or changed selectors without calling the destination.
 PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features job-file,postgres-test,signed-coordinator-event --test job_file_host -- --test-threads=1
 
+# Exercise source activation, plaintext cancellation and bounded reads in
+# the host library. The separate TLS fixture selects only TLS cancellation.
+PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features job-postgres,postgres-test,signed-coordinator-event --lib postgres_source:: -- --test-threads=1
+
 # The read-only PostgreSQL source host: the statement transaction refuses a
 # SELECT with a write effect, the byte bounds hold before delivery, and the
 # compiled source authority survives a replaced runtime file.

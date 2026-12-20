@@ -5854,28 +5854,16 @@ fn with_test_database(command: &mut Command) -> &mut Command {
 }
 
 #[test]
-#[ignore = "requires an independently built matching Casework CLI, no database"]
 fn normal_check_uses_owning_casework_tool_for_exact_run_producer_chain() {
-    let tool = std::path::PathBuf::from(
-        std::env::var_os("RSTACK_TEST_CASEWORKCTL_BIN").expect("set matching Casework CLI"),
-    );
+    let tool = std::env::var_os("RSTACK_TEST_CASEWORKCTL_BIN")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| host("caseworkctl"));
     let scratch = tempfile::tempdir().unwrap();
-    fn copy(source: &std::path::Path, dest: &std::path::Path) {
-        fs::create_dir(dest).unwrap();
-        for entry in fs::read_dir(source).unwrap() {
-            let entry = entry.unwrap();
-            let target = dest.join(entry.file_name());
-            if entry.file_type().unwrap().is_dir() {
-                copy(&entry.path(), &target);
-            } else {
-                fs::copy(entry.path(), target).unwrap();
-            }
-        }
-    }
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../products/breg/acceptance/reviewed-evidence-journey");
     let project = scratch.path().join("project");
-    copy(&source, &project);
+    copy_tree(
+        &example_project("breg/acceptance/reviewed-evidence-journey"),
+        &project,
+    );
     let plan_path = project.join("dev.yaml");
     let mut plan = registry_platform_yaml::Reader::new("dev.yaml")
         .scan(&fs::read(&plan_path).unwrap())
@@ -5898,6 +5886,7 @@ fn normal_check_uses_owning_casework_tool_for_exact_run_producer_chain() {
     fs::write(&plan_path, serde_norway::to_string(&plan).unwrap()).unwrap();
     let product_only = check_with_casework_tool(&project, &state, &tool);
     assert!(product_only.status.success(), "{product_only:?}");
+    assert!(!state.exists());
     let started = start_with_casework_tool(&project, &state, &tool);
     let start_report: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
     // With no administrator URL the run would start its own server, and the
@@ -5933,6 +5922,7 @@ fn normal_check_uses_owning_casework_tool_for_exact_run_producer_chain() {
     fs::write(&plan_path, serde_norway::to_string(&plan).unwrap()).unwrap();
     let refused = check_with_casework_tool(&project, &state, &tool);
     assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stderr.is_empty());
     let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
     assert_eq!(
         report["diagnostics"][0]["path"],

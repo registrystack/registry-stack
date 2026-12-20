@@ -4070,6 +4070,7 @@ async fn a_steward_appoints_and_removes_members_only_in_their_organisation() {
         &remove(&fixture, &steward, &fixture.keys.second_membership).await,
         &remove(&fixture, &steward, &missing).await,
     );
+    fixture.database.cleanup().await;
 }
 
 #[tokio::test]
@@ -4105,6 +4106,7 @@ async fn a_deactivated_steward_is_refused_on_the_next_request() {
         )
         .await,
     );
+    fixture.database.cleanup().await;
 }
 
 #[tokio::test]
@@ -4136,6 +4138,7 @@ async fn a_steward_writes_members_only_through_the_two_actions() {
         .await
         .problem(StatusCode::FORBIDDEN, "profile.not-authorized");
     }
+    fixture.database.cleanup().await;
 }
 
 #[tokio::test]
@@ -4173,6 +4176,7 @@ async fn a_member_read_still_works_beside_the_steward_policy_on_membership() {
     assert!(!members.contains(&fixture.keys.second), "{members}");
     // The member's own facility read is unchanged after the steward's read.
     assert_eq!(facilities_seen_by(&fixture, MEMBER).await, seen);
+    fixture.database.cleanup().await;
 }
 
 #[tokio::test]
@@ -4197,6 +4201,7 @@ async fn a_steward_of_two_organisations_reaches_both_and_no_third() {
         )
         .await,
     );
+    fixture.database.cleanup().await;
 }
 
 #[tokio::test]
@@ -4228,6 +4233,7 @@ async fn a_steward_reads_their_organisation_by_its_identifier_and_no_other() {
     let outside = read(fixture.keys.foreign.clone()).await;
     assert_eq!(outside.status, StatusCode::NOT_FOUND, "{}", outside.body);
     assert_concealed(&outside, &read(Uuid::new_v4().to_string()).await);
+    fixture.database.cleanup().await;
 }
 
 /// A principal's answers on every path a membership probe guards: a facility
@@ -4356,6 +4362,7 @@ async fn a_removed_member_gets_a_strangers_answer_on_every_membership_path() {
         member_answers(&fixture, "removed-member", &open, &etag).await,
         stranger
     );
+    fixture.database.cleanup().await;
 }
 
 #[tokio::test]
@@ -4381,6 +4388,7 @@ async fn removing_an_inactive_member_is_refused_by_the_commit_guard() {
     again.problem(StatusCode::PRECONDITION_FAILED, "action.guard-failed");
     assert_eq!(again.body["guardReason"], "membership-inactive");
     assert_eq!(fixture.durable_state().await, before);
+    fixture.database.cleanup().await;
 }
 
 #[tokio::test]
@@ -4422,6 +4430,7 @@ async fn one_live_appointment_per_person_and_reappointment_creates_a_new_row() {
     assert!(facilities_seen_by(&fixture, "reappointed")
         .await
         .contains("reappointed-facility"));
+    fixture.database.cleanup().await;
 }
 
 #[tokio::test]
@@ -4487,6 +4496,7 @@ async fn a_steward_cannot_reactivate_or_change_any_stewardship_or_membership_dir
         &remove(&fixture, &steward, &Uuid::new_v4().to_string()).await,
     );
     assert_eq!(fixture.durable_state().await, before);
+    fixture.database.cleanup().await;
 }
 
 #[tokio::test]

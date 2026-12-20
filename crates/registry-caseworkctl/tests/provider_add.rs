@@ -21,6 +21,12 @@ const PATTERNS: [&str; 3] = [
 mod cli;
 use cli::{caseworkctl, configure_library_path, dependency_directory};
 
+fn matching_bregctl() -> PathBuf {
+    std::env::var_os("BREGCTL_BIN")
+        .expect("set BREGCTL_BIN to the matching independently built bregctl")
+        .into()
+}
+
 fn json(output: &Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
         panic!(
@@ -173,12 +179,9 @@ fn external_caseworkctl_candidate_is_used() {
 }
 
 #[test]
+#[ignore = "requires the matching BREGCTL_BIN from the Casework checkpoint"]
 fn real_bregctl_facility_generates_and_reruns_every_approval_pattern() {
-    let Some(bregctl) = std::env::var_os("BREGCTL_BIN") else {
-        eprintln!("skipped: set BREGCTL_BIN to the matching independently built bregctl");
-        return;
-    };
-    let bregctl = PathBuf::from(bregctl);
+    let bregctl = matching_bregctl();
     let facility = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../products/breg/examples/facility")
         .canonicalize()
@@ -323,12 +326,9 @@ fn real_bregctl_facility_generates_and_reruns_every_approval_pattern() {
 }
 
 #[test]
+#[ignore = "requires the matching BREGCTL_BIN from the Casework checkpoint"]
 fn printed_authoring_fragments_compile_with_real_bregctl() {
-    let Some(bregctl) = std::env::var_os("BREGCTL_BIN") else {
-        eprintln!("skipped: set BREGCTL_BIN to the matching independently built bregctl");
-        return;
-    };
-    let bregctl = PathBuf::from(bregctl);
+    let bregctl = matching_bregctl();
     for variant in [
         "bounded",
         "unrestricted",
@@ -341,12 +341,9 @@ fn printed_authoring_fragments_compile_with_real_bregctl() {
 }
 
 #[test]
+#[ignore = "requires the matching BREGCTL_BIN from the Casework checkpoint"]
 fn unbound_reviewer_requires_a_human_client_binding() {
-    let Some(bregctl) = std::env::var_os("BREGCTL_BIN") else {
-        eprintln!("skipped: set BREGCTL_BIN to the matching independently built bregctl");
-        return;
-    };
-    let bregctl = PathBuf::from(bregctl);
+    let bregctl = matching_bregctl();
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().canonicalize().unwrap();
     let source = root.join("facility");
@@ -445,46 +442,38 @@ fn unbound_reviewer_requires_a_human_client_binding() {
 }
 
 #[test]
+#[ignore = "requires the matching BREGCTL_BIN from the Casework checkpoint"]
 fn record_backed_context_includes_the_referenced_proposal_target() {
-    let Some(bregctl) = std::env::var_os("BREGCTL_BIN") else {
-        eprintln!("skipped: set BREGCTL_BIN to the matching independently built bregctl");
-        return;
-    };
+    let bregctl = matching_bregctl();
     for variant in [
         "record-reference",
         "reference-input-only",
         "unprojected-reference",
     ] {
-        check_printed_authoring_fragments(Path::new(&bregctl), variant);
+        check_printed_authoring_fragments(&bregctl, variant);
     }
 }
 
 #[test]
+#[ignore = "requires the matching BREGCTL_BIN from the Casework checkpoint"]
 fn encrypted_proposal_writes_block_provider_add_even_with_inputs_only_context() {
-    let Some(bregctl) = std::env::var_os("BREGCTL_BIN") else {
-        eprintln!("skipped: set BREGCTL_BIN to the matching independently built bregctl");
-        return;
-    };
-    check_printed_authoring_fragments(Path::new(&bregctl), "encrypted-write");
+    let bregctl = matching_bregctl();
+    check_printed_authoring_fragments(&bregctl, "encrypted-write");
 }
 
 #[test]
+#[ignore = "requires the matching BREGCTL_BIN from the Casework checkpoint"]
 fn requirement_inputs_are_disclosed_in_generated_review_contexts() {
-    let Some(bregctl) = std::env::var_os("BREGCTL_BIN") else {
-        eprintln!("skipped: set BREGCTL_BIN to the matching independently built bregctl");
-        return;
-    };
-    check_printed_authoring_fragments(Path::new(&bregctl), "requirement-input");
+    let bregctl = matching_bregctl();
+    check_printed_authoring_fragments(&bregctl, "requirement-input");
 }
 
 #[test]
+#[ignore = "requires the matching BREGCTL_BIN from the Casework checkpoint"]
 fn oversized_default_contexts_require_explicit_minimized_contexts() {
-    let Some(bregctl) = std::env::var_os("BREGCTL_BIN") else {
-        eprintln!("skipped: set BREGCTL_BIN to the matching independently built bregctl");
-        return;
-    };
+    let bregctl = matching_bregctl();
     for variant in ["oversized-context", "oversized-changes"] {
-        check_printed_authoring_fragments(Path::new(&bregctl), variant);
+        check_printed_authoring_fragments(&bregctl, variant);
     }
 }
 
@@ -895,12 +884,9 @@ fn check_printed_authoring_fragments(bregctl: &Path, variant: &str) {
 }
 
 #[test]
+#[ignore = "requires the matching BREGCTL_BIN from the Casework checkpoint"]
 fn real_bregctl_preserves_broad_source_namespace_behind_local_bindings() {
-    let Some(bregctl) = std::env::var_os("BREGCTL_BIN") else {
-        eprintln!("skipped: set BREGCTL_BIN to the matching independently built bregctl");
-        return;
-    };
-    let bregctl = PathBuf::from(bregctl);
+    let bregctl = matching_bregctl();
     let facility = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../products/breg/examples/facility")
         .canonicalize()
@@ -967,12 +953,9 @@ fn real_bregctl_preserves_broad_source_namespace_behind_local_bindings() {
 }
 
 #[test]
+#[ignore = "requires the matching BREGCTL_BIN from the Casework checkpoint"]
 fn exact_policy_selection_matches_the_generated_and_existing_policy() {
-    let Some(bregctl) = std::env::var_os("BREGCTL_BIN") else {
-        eprintln!("skipped: set BREGCTL_BIN to the matching independently built bregctl");
-        return;
-    };
-    let bregctl = PathBuf::from(bregctl);
+    let bregctl = matching_bregctl();
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().canonicalize().unwrap();
     let source = root.join("facility");
@@ -1074,11 +1057,9 @@ fn exact_policy_selection_matches_the_generated_and_existing_policy() {
 }
 
 #[test]
+#[ignore = "requires the matching BREGCTL_BIN from the Casework checkpoint"]
 fn reruns_revalidate_required_runtime_scopes_without_rewriting_operator_bindings() {
-    let Some(bregctl) = std::env::var_os("BREGCTL_BIN") else {
-        eprintln!("skipped: set BREGCTL_BIN to the matching independently built bregctl");
-        return;
-    };
+    let bregctl = matching_bregctl();
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().canonicalize().unwrap();
     let source = root.join("facility");
@@ -1164,11 +1145,9 @@ fn reruns_revalidate_required_runtime_scopes_without_rewriting_operator_bindings
 }
 
 #[test]
+#[ignore = "requires the matching BREGCTL_BIN from the Casework checkpoint"]
 fn external_policy_ids_receive_an_actionable_local_compatibility_refusal() {
-    let Some(bregctl) = std::env::var_os("BREGCTL_BIN") else {
-        eprintln!("skipped: set BREGCTL_BIN to the matching independently built bregctl");
-        return;
-    };
+    let bregctl = matching_bregctl();
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().canonicalize().unwrap();
     let source = root.join("facility");

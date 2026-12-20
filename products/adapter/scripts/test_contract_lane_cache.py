@@ -105,5 +105,29 @@ class ContractLaneCacheTests(unittest.TestCase):
         self.assertIn("CARGO_TARGET_DIR", result.stderr)
         self.assertEqual(calls, [])
 
+    def test_contracts_propagate_sqlite_extract_failure(self):
+        shim = r"""
+            python3() { :; }
+            node() { :; }
+            cargo() {
+                if [[ "$1" == run ]]; then exit 0; fi
+                if [[ "$1" == test && " $* " == *" --test sqlite_extract "* ]]; then
+                    printf '%s\n' "$@"
+                    return 19
+                fi
+            }
+            source "$1"
+        """
+        with tempfile.TemporaryDirectory(prefix="adapter-contracts-") as target:
+            env = dict(os.environ, CARGO_TARGET_DIR=target, ADAPTER_CONTRACTS_LANE="contracts")
+            result = subprocess.run(
+                ["bash", "-c", shim, "bash", str(HELPER.with_name("check-contracts.sh"))],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 19, result.stderr)
+            args = result.stdout.splitlines()
+            self.assertEqual(args[args.index("-p") + 1], "registry-adapter-engine")
+            self.assertIn("sqlite-extract", args[args.index("--features") + 1].split(","))
+
 if __name__ == "__main__":
     unittest.main()
