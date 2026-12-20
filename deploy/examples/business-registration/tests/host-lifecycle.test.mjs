@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { fork } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { request } from 'node:http'
@@ -12,6 +13,47 @@ import { bundleDigest } from '../host.mjs'
 
 const executable = fileURLToPath(new URL('../host.mjs', import.meta.url))
 const entry = 'functions/check.mjs'
+
+test('stopping a pinned host during import releases its Unix socket for restart', { timeout: 10_000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'life-'))
+  t.after(() => rm(root, { recursive: true }))
+  const socketPath = join(root, 'host.sock')
+  const bundle = join(root, 'bundle')
+  await mkdir(join(bundle, 'functions'), { recursive: true })
+  await mkdir(join(bundle, 'web'))
+  await writeFile(join(bundle, 'web/index.html'), 'page')
+  const declarationDigest = 'a'.repeat(64)
+  const manifest = JSON.stringify({
+    declarationDigest, serviceId: 'lifecycle-proof', preview: { page: '/' }, staticOutput: 'web',
+    functions: [{
+      id: 'check', entry, secrets: [], timeoutSeconds: 5, bodyBytes: 1024, concurrency: { perCaller: 2, total: 2 },
+    }],
+  })
+  await writeFile(join(bundle, 'manifest.json'), manifest)
+  await writeFile(join(bundle, entry), `
+    process.send('initializing')
+    await new Promise(() => {})
+  `)
+  const env = {
+    TMPDIR: tmpdir(), REGISTRY_FUNCTIONS_BUNDLE: bundle, REGISTRY_FUNCTIONS_BUNDLE_SHA256: await bundleDigest(bundle),
+    REGISTRY_FUNCTIONS_PUBLIC_ORIGIN: 'https://apply.example.test',
+    REGISTRY_FUNCTIONS_PRODUCTS_URL: '127.0.0.1:8130', REGISTRY_FUNCTIONS_LISTEN: 'unix:' + socketPath,
+    REGISTRY_FUNCTIONS_MANIFEST_SHA256: createHash('sha256').update(manifest).digest('hex'),
+    REGISTRY_FUNCTIONS_DECLARATION_SHA256: declarationDigest,
+  }
+  for (const signal of ['SIGTERM', 'SIGINT']) {
+    const child = fork(executable, [], { silent: true, execArgv: [], env })
+    t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL') })
+    const closed = once(child, 'close')
+    const [phase] = await Promise.race([once(child, 'message'), closed])
+    assert.equal(phase, 'initializing')
+    await access(socketPath)
+    child.kill(signal)
+    const status = await closed
+    await assert.rejects(access(socketPath), { code: 'ENOENT' })
+    assert.deepEqual(status, [0, null])
+  }
+})
 
 for (const fault of ['throw', 'reject']) {
   test(`an unhandled ${fault} drains the host and exits nonzero`, { timeout: 10_000 }, async t => {

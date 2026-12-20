@@ -1548,6 +1548,13 @@ async function clearStaleSocket(path) {
   await unlink(path)
 }
 
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href
+
+function closeFailed() {
+  console.error('The reference host could not close its listeners.')
+  process.exit(1)
+}
+
 export async function startHost(directory, expectedDigest, {
   functionsPort = 8300, pagesPort = 8200, publicOrigin, productsUrl,
   secretsDir = defaultSecretsDir, connectionsDir = defaultConnectionsDir, manifestSha256, declarationSha256,
@@ -1591,18 +1598,25 @@ export async function startHost(directory, expectedDigest, {
   // Bind once before acquiring any credentials or running reviewed code. Probing a
   // Unix socket and unlinking it could displace another owner between the two.
   let functions
-  if (pinned) {
-    functions = listen()
-    try {
-      await functions.ready()
-    } catch (error) {
-      if (error.code !== 'EADDRINUSE') throw error
-      throw new HostError('The private function listener is already serving or occupied. Verify the previous owner stopped before removing a stale socket.')
-    }
-  }
+  // Only the CLI owns process signals. A module import may never settle, so
+  // close the reserved socket without waiting for initialization or unlinking a path.
+  const stopStarting = () => functions.close(true).then(() => process.exit(0), closeFailed)
   const { promise: drained, resolve: idle } = Promise.withResolvers()
   let initialized, staticPages
   try {
+    if (pinned) {
+      if (isMain && functionListener.node) {
+        process.once('SIGINT', stopStarting)
+        process.once('SIGTERM', stopStarting)
+      }
+      functions = listen()
+      try {
+        await functions.ready()
+      } catch (error) {
+        if (error.code !== 'EADDRINUSE') throw error
+        throw new HostError('The private function listener is already serving or occupied. Verify the previous owner stopped before removing a stale socket.')
+      }
+    }
     initialized = await initializeFunctions(bundle, door, {
       secretsDir, connectionsDir, connectMigration, connectStore,
       staleSocket: pinned ? undefined : functionListener?.node?.path,
@@ -1624,6 +1638,9 @@ export async function startHost(directory, expectedDigest, {
     initialized?.checked.deregister()
     await initialized?.store?.close()
     throw error
+  } finally {
+    process.off('SIGINT', stopStarting)
+    process.off('SIGTERM', stopStarting)
   }
   // A host that stops answers each new call with its function's notStarted answer, lets the
   // calls in flight end, then closes its listeners once their answers are sent.
@@ -1675,7 +1692,7 @@ async function initializeFunctions(bundle, door, { secretsDir, connectionsDir, c
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain) {
   if (process.argv[2] === '--version') {
     let version = 'development'
     try {
@@ -1711,10 +1728,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       let fatal = false
       const stop = () => host.close().then(() => {
         if (fatal) process.exit(1)
-      }, () => {
-        console.error('The reference host could not close its listeners.')
-        process.exit(1)
-      })
+      }, closeFailed)
       const fault = () => {
         if (fatal) return
         fatal = true
