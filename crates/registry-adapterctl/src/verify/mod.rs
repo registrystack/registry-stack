@@ -39,9 +39,9 @@ mod send;
 use base64::Engine as _;
 use clap::Args;
 use registry_adapter_core::{
-    check_workspace, is_placeholder_name, AdapterPack, AdapterProfile, AdapterProject,
-    AdapterRuntimeConfig, EndpointAuthentication, EndpointBinding, Expression, HttpMethod,
-    RuntimeCredential, SendComponent, Step, ToParameters, ToStep, Workspace,
+    is_placeholder_name, AdapterPack, AdapterProfile, AdapterProject, AdapterRuntimeConfig,
+    EndpointAuthentication, EndpointBinding, Expression, HttpMethod, RuntimeCredential,
+    SendComponent, Step, ToParameters, ToStep, Workspace,
 };
 use registry_platform_config::{SecretProvider, SecretResolver};
 use registry_platform_httputil::destination::{
@@ -216,13 +216,20 @@ pub(crate) fn run(
         .profile
         .clone()
         .unwrap_or_else(|| directory.join("profile.yaml"));
-    let profile_doc = crate::check::read::<AdapterProfile>(
-        &profile_path,
-        &crate::check::PROFILE_FORMAT,
-        &mut report,
-        &mut files,
-    )
-    .map_err(io)?;
+    let built_in = project_doc
+        .as_ref()
+        .is_some_and(|(p, _)| crate::check::uses_built_in_govstack(&p.value));
+    let profile_doc = if built_in {
+        None
+    } else {
+        crate::check::read::<AdapterProfile>(
+            &profile_path,
+            &crate::check::PROFILE_FORMAT,
+            &mut report,
+            &mut files,
+        )
+        .map_err(io)?
+    };
     let pack_path = args
         .pack
         .clone()
@@ -253,16 +260,23 @@ pub(crate) fn run(
         return Err(refused_now(report, files));
     }
     let (project_decoded, _project_bytes) = project_doc.expect("the project decoded");
-    let (profile_decoded, profile_bytes) = profile_doc.expect("the profile decoded");
     let (pack_decoded, pack_bytes) = pack_doc.expect("the pack decoded");
     let project = project_decoded.value;
-    let profile = profile_decoded.value;
+    let (profile, profile_bytes) = match profile_doc {
+        Some((decoded, bytes)) => (decoded.value, bytes),
+        None => (
+            registry_adapter::govstack::built_in_profile(&project),
+            Vec::new(),
+        ),
+    };
     let pack = pack_decoded.value;
     let runtime = runtime.expect("the runtime decoded");
 
     // The tool-side verifications `check` owns, over the same bytes.
     let pinned =
         crate::check::verify_digest_pins(&pack, &pack_path, &mut report, &mut files).map_err(io)?;
+    crate::check::verify_project_artifacts(&project, &project_path, &mut report, &mut files)
+        .map_err(io)?;
     crate::check::verify_entrypoints(&pack, &pack_path, &pinned, &mut report);
     crate::check::verify_query_files(&pack, &pack_path, &pinned, &mut report);
     crate::check::verify_graphql_operations(&pack, &pack_path, &pinned, &mut report);
@@ -288,8 +302,10 @@ pub(crate) fn run(
         runtime: Some(&runtime),
         fixtures: &[],
     };
-    for diagnostic in check_workspace(&workspace) {
-        report.push(diagnostic);
+    crate::check::compose(&workspace, &project_path, &mut report);
+    if !report.has_errors() {
+        crate::check::verify_govstack_native_replay(&project, &pack, &project_path, &mut report);
+        crate::check::verify_govstack_inputs(&project, &pack, &project_path, &mut report);
     }
     if report.has_errors() {
         return Err(refused_now(report, files));

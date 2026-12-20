@@ -1,0 +1,20 @@
+[
+  {
+    "district": "N",
+    "id": "E1",
+    "pupilId": "U1",
+    "schoolId": "S1"
+  },
+  {
+    "district": "N",
+    "id": "E2",
+    "pupilId": "U2",
+    "schoolId": "S1"
+  },
+  {
+    "district": "N",
+    "id": "E3",
+    "pupilId": "U1",
+    "schoolId": "S2"
+  }
+]

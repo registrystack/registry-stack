@@ -1,0 +1,44 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/adapter/project/project.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1
+kind: AdapterProject
+project:
+  id: pupil-consultation
+  version: "1.0.0"
+consultation:
+  contract: https://registry.example/contracts/1.0.0-draft/openapi.yaml
+  collections:
+    - recordType: pupils
+      registry: https://registry.example/registries/pupils
+      dataSchema: pupil
+      transform:
+        script: pupil
+        entrypoint: project_pupil
+pack:
+  id: pupil-source
+  version: "1"
+  digest: sha256:33a83fffb4d5a9768b6b57a2734abef2e1b19eb1a1405603e9b27f87a5094443
+artifacts:
+  scripts:
+    - id: pupil
+      file: scripts/pupil.rhai
+      digest: sha256:8cf551203234cd5b8f6d18138b1a3d06e1df665df942eb6877827b3ad6a34ad5
+      mapping:
+        file: pupil.mapping.yaml
+        digest: sha256:c6bd56e53d2c49abaa6b60ec79617ce5f2101192eceadbb88a0b4e317362c711
+  schemas:
+    - id: pupil
+      file: schemas/pupil.schema.json
+      digest: sha256:186b6232b78163d9809b7a4e0fdecc488092575b6c6b9f674f8e4358cadb626c
+templatedRoutes:
+  - routeTemplate: read-pupil
+    routeId: pupil-read
+bindings:
+  - id: pupil-retrieve
+    operation: retrieve
+    recordType: pupils
+    route: pupil-read
+accessProfiles:
+  - id: pupil-reader
+    scopes: [records.read]
+    operations: [retrieve]
+    recordTypes: [pupils]

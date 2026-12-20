@@ -839,8 +839,9 @@ Alternative sufficient inputs and additional disambiguators are separate named
 profiles. A national identifier is optional and possession of any selector
 value never creates authority.
 
-The authoritative provider owns record lookup. Evidence accepts only
-`match`, `no_match`, or `ambiguous`; only `match` carries facts. Evidence does
+The authoritative provider owns record lookup. An Adapter route returns
+`matched`, `no-match`, `ambiguous` or `unresolved`. Only `matched` carries
+facts for an optional source projection. Evidence does
 not fetch broad candidates, follow pages, score candidates, choose a provider
 record, or expose counts, records, confidence, near-match hints, or per-field
 diagnostics. A reviewed deterministic derivation may compare its explicitly
@@ -968,8 +969,9 @@ trust-all mode. Version 1 ignores `HTTP_PROXY`,
 
 After successful authentication, the configured audit sink must durably accept
 a minimal authorization-refusal event before a generic `403` is returned. It
-must durably accept one access-attempt event before each actual evidence-data
-source read. That access event captures the effective immutable acquisition
+must durably accept one access-attempt event before each Source acquisition.
+A linked lookup uses one acquisition for both HTTP requests.
+That access event captures the effective immutable acquisition
 limits in the closed `executionBounds` object before credential resolution or
 source effects. The sink must also accept the disclosure-release event after
 final serialization and any signing, and before response release. Any failure
@@ -1024,9 +1026,9 @@ Audit and operational logging are separate channels and operators must not
 confuse them. The audit log is the accountability record: durable, complete,
 and it has no severity levels and no way to turn records off; tamper evidence
 comes from the append-only storage it is shipped to.
-Every authorized evidence evaluation writes one access-attempt event durable
-before each actual source read and the disclosure-release or terminal event
-required by its outcome. Every authenticated authorization refusal writes one
+Every authorized evaluation durably records an access attempt before each
+Source acquisition and the disclosure-release or terminal event required by
+its outcome. Every authenticated authorization refusal writes one
 minimal denial event before its response. Those gates are pinned by frozen
 Version 1 security invariants and are not configurable. The `tracing` channel
 is the operational and diagnostic record: it has levels, it is buffered and

@@ -4812,7 +4812,7 @@ formats:
       apiVersion: id.registrystack.org/formats/adapter/mapping/v1alpha1
       kind: AdapterMapping
       checkedBy:
-        file: crates/registry-adapter-core/src/naming.rs
+        file: crates/registry-adapter-transform/src/lib.rs
         symbol: ADAPTER_MAPPING_API_VERSION
     target:
       apiVersion: id.registrystack.org/formats/adapter/mapping/v1alpha1
@@ -4831,7 +4831,7 @@ formats:
     check: adapterctl mapping check {file}
     example: products/adapter/examples/formats/mapping/tracked-entity-request.mapping.yaml
     conformance:
-      requiredText: /mapping/entrypoint
+      requiredText: /mapping/targetSchema
       optionalText: none
       integer: none
       boolean: none
@@ -4865,11 +4865,11 @@ formats:
       file: crates/registry-adapterctl/src/mapping.rs
       function: read_expectations
       type: AdapterPreviewExpectations
-    check: adapterctl mapping preview {project}/mappings/register-household.mapping.yaml --input {project}/preview/accepted-string-id.json --input {project}/preview/accepted-integer-id.json --input {project}/preview/missing-respondent.json
-    example: products/adapter/examples/kobotoolbox-job/preview/expected.yaml
+    check: adapterctl mapping preview {project}/pupil.mapping.yaml --pack {project}/pack.yaml --input {project}/preview/good.json --input {project}/preview/bad-role.json
+    example: products/adapter/examples/pupil-consultation/preview/expected.yaml
     conformance:
       requiredText: none
-      optionalText: /samples/missing-respondent/target
+      optionalText: /samples/good/outputFile
       integer: none
       boolean: none
     securityMembers: []

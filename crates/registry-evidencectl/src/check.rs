@@ -439,6 +439,14 @@ fn render_source(source: &Value, out: &mut dyn io::Write) -> io::Result<()> {
             projection["schema"].as_str().unwrap_or("unknown"),
             projection["digest"].as_str().unwrap_or("unknown")
         )?;
+        if let Some(mapping) = projection.get("mapping").filter(|pin| pin.is_object()) {
+            writeln!(
+                out,
+                "      Reviewed mapping {} ({})",
+                mapping["file"].as_str().unwrap_or("unknown"),
+                mapping["digest"].as_str().unwrap_or("unknown")
+            )?;
+        }
     }
     writeln!(out, "      Inputs: {}", source_inputs(&source["inputs"]))?;
     writeln!(
@@ -585,6 +593,157 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn explain_keeps_the_mapping_and_both_reads_for_the_same_source() {
+        use registry_platform_config::sha256_uri;
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        copy_tree(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../products/evidence/examples/linked-lookups"),
+            root,
+        );
+        let project = root.join("evidence.yaml");
+        let mut manifest =
+            crate::authored::runtime_document("evidence.yaml", &fs::read(&project).unwrap())
+                .unwrap();
+        let model = json!({
+            "apiVersion":registry_adapter_core::ADAPTER_MAPPING_API_VERSION, "kind":"AdapterMapping",
+            "mapping":{"id":"district","target":"evidence","targetSchema":"district.json",
+                "script":"district.rhai","entrypoint":"project_facts"},
+            "assignments":[{"target":"code","from":"code"}]
+        });
+        let bytes = serde_json::to_vec(&model).unwrap();
+        let parsed = serde_json::from_value(model).unwrap();
+        let mut schema: Value = serde_json::from_slice(
+            &fs::read(root.join("adapter-packs/districts/schemas/facts.json")).unwrap(),
+        )
+        .unwrap();
+        schema["$schema"] = json!("https://json-schema.org/draft/2020-12/schema");
+        schema["$id"] = json!("https://registry.example/schemas/district/1.0.0");
+        let script = registry_adapter_core::generate(
+            &parsed,
+            &schema,
+            "district.mapping.yaml",
+            &sha256_uri(&serde_json::to_vec(&parsed).unwrap()),
+        )
+        .unwrap();
+        fs::write(root.join("district.mapping.yaml"), &bytes).unwrap();
+        fs::write(root.join("district.json"), schema.to_string()).unwrap();
+        fs::write(root.join("district.rhai"), script).unwrap();
+        let pin = json!({"file":"district.mapping.yaml","digest":sha256_uri(&bytes)});
+        manifest["sources"]["person-district"]["projection"] = json!({
+            "source":"district.rhai","schema":"district.json","entrypoint":"project_facts",
+            "mapping":pin
+        });
+        fs::write(project, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+        let report = crate::normalized::inspect(root, None, "explain")
+            .unwrap()
+            .report;
+        let district = report["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|source| source["id"] == "person-district")
+            .unwrap();
+        assert_eq!(district["projection"]["mapping"], pin);
+        let review = report["lookupReview"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|review| review["project"]["uses"][0]["definition"] == "residence-region")
+            .unwrap();
+        assert_eq!(
+            review["project"]["reads"][1]["path"],
+            "/districts/{{district-id}}"
+        );
+    }
+
+    #[test]
+    fn check_captures_only_the_declared_mapping_and_checks_generation_against_pack_tables() {
+        use registry_platform_config::sha256_uri;
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        copy_tree(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../products/evidence/examples/standalone"),
+            root,
+        );
+        let project = root.join("evidence.yaml");
+        let model = json!({
+            "apiVersion":registry_adapter_core::ADAPTER_MAPPING_API_VERSION,"kind":"AdapterMapping",
+            "mapping":{"id":"person","target":"evidence","targetSchema":"facts.json",
+                "script":"facts.rhai","entrypoint":"project_facts"},
+            "assignments":[
+                {"target":"\"birth-date\"","from":"\"birth-date\""},
+                {"target":"\"residence-region\"","from":"\"residence-region\"","codeMap":"regions"}
+            ]
+        });
+        let model_bytes = serde_json::to_vec(&model).unwrap();
+        let parsed = serde_json::from_value(model).unwrap();
+        let mut schema: Value =
+            serde_json::from_slice(&fs::read(root.join("schemas/person-facts.json")).unwrap())
+                .unwrap();
+        schema["properties"]["optionalCount"] = json!({"type":"integer","maximum":u64::MAX});
+        let schema = serde_json::to_vec(&schema).unwrap();
+        let script = registry_adapter_core::generate(
+            &parsed,
+            &serde_json::from_slice(&schema).unwrap(),
+            "person.mapping.yaml",
+            &sha256_uri(&serde_json::to_vec(&parsed).unwrap()),
+        )
+        .unwrap();
+        fs::create_dir(root.join("review")).unwrap();
+        fs::write(root.join("review/facts.json"), schema).unwrap();
+        fs::write(root.join("review/facts.rhai"), &script).unwrap();
+        fs::write(root.join("review/person.mapping.yaml"), &model_bytes).unwrap();
+        fs::write(root.join("review/unselected.mapping.yaml"), "not a model").unwrap();
+        let mut manifest =
+            crate::authored::runtime_document("evidence.yaml", &fs::read(&project).unwrap())
+                .unwrap();
+        manifest["sources"]["person-record"]["projection"] = json!({
+            "source":"review/facts.rhai","schema":"review/facts.json","entrypoint":"project_facts",
+            "mapping":{"file":"review/person.mapping.yaml","digest":sha256_uri(&model_bytes)}
+        });
+        fs::write(project, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let inspect = || crate::normalized::inspect(root, None, "explain");
+        assert!(inspect()
+            .unwrap_err()
+            .to_string()
+            .contains("source-projection-mapping"));
+        let pack = root.join("adapter-packs/synthetic-register/pack.yaml");
+        let original = fs::read_to_string(&pack).unwrap();
+        let tables = "codeMaps:\n  - id: regions\n    entries: {north: north, south: south}\n";
+        fs::write(pack, format!("{original}\n{tables}")).unwrap();
+        let checked = inspect().unwrap();
+        let source = checked.report["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|source| source["id"] == "person-record")
+            .unwrap();
+        assert_eq!(
+            source["projection"]["mapping"],
+            manifest["sources"]["person-record"]["projection"]["mapping"]
+        );
+        let mut output = Vec::new();
+        render_human(&checked.report, &checked.diagnostics, &mut output).unwrap();
+        assert!(String::from_utf8(output)
+            .unwrap()
+            .contains("review/person.mapping.yaml"));
+        let compiled = crate::normalized::compile(root).unwrap().1;
+        assert!(!compiled
+            .artifacts
+            .keys()
+            .any(|path| path.contains("unselected")));
+        fs::write(root.join("review/facts.rhai"), format!("{script}\n")).unwrap();
+        assert!(inspect()
+            .unwrap_err()
+            .to_string()
+            .contains("source-projection-mapping"));
+    }
+
     #[test]
     fn reading_target_explicit_settings_returns_the_file_error() {
         let directory = tempfile::tempdir().unwrap();

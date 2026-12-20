@@ -618,6 +618,12 @@ pub struct DestinationMapping {
     pub entrypoint: String,
     /// The exact sha256 digest of the mapping source bytes.
     pub digest: Digest,
+    /// Reviewed mapping model and target schema, pinned relative to the job.
+    /// These are always supplied together for a bound transformation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<crate::MappingPin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<crate::MappingPin>,
 }
 
 impl AdapterJob {
@@ -662,10 +668,10 @@ impl AdapterJob {
 /// The projection is the job's data-minimization declaration. The
 /// source route shapes each item's `value` as a projection of the
 /// destination's fields, not the captured source record,
-/// and the job host enforces the declared list at hand-off: for each item it delivers, the pass builds an object with one
-/// member per declared field, in declaration order, carrying the value
-/// at that path (or `null` where the path misses), and hands the
-/// destination that object. A member the route shaped beyond the
+/// and the job host enforces the declared list at hand-off. The pass
+/// carries each scalar field under its literal dotted name, or `null`
+/// where the path misses. A reviewed mapping groups explicit array
+/// children under their parent, in source order. A member beyond the
 /// declared fields never leaves the job host. The item digest covers
 /// the projected object, or under [`ProjectionDigestOf::Value`] the item
 /// `value` as the route shaped it together with the sorted declared
@@ -679,7 +685,9 @@ impl AdapterJob {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectionDecl {
     /// The projected paths, each a dotted identifier path whose segments
-    /// carry ASCII letters, digits, underscores, and dashes, at most
+    /// carry ASCII letters, digits, underscores, and dashes. A reviewed
+    /// mapping selects array children explicitly, such as `contacts[].id`.
+    /// Each path has at most
     /// [`MAXIMUM_PROJECTION_SEGMENTS`] segments and
     /// [`MAXIMUM_PROJECTION_FIELD_CHARACTERS`] characters; at most
     /// [`MAXIMUM_PROJECTION_FIELDS`] paths and at most
@@ -1280,7 +1288,9 @@ pub fn check_job(job: &AdapterJob, pack: &AdapterPack) -> Vec<Diagnostic> {
     findings.extend(profile_read_checks(job, pack));
     findings.extend(profile_endpoint_checks(job, pack));
     findings.extend(destination_checks(&job.destination));
-    findings.extend(projection_checks(&job.projection));
+    let reviewed = matches!(&job.destination, JobDestination::DirectBreg { mapping, .. }
+        if mapping.model.is_some());
+    findings.extend(projection_checks(&job.projection, reviewed));
     findings.extend(trigger_checks(&job.triggers));
     findings.extend(call_budget_checks(job, pack));
     findings
@@ -1326,6 +1336,19 @@ fn destination_checks(destination: &JobDestination) -> Vec<Diagnostic> {
                     "/destination/mapping/file",
                     "the direct destination mapping path is not a clean bounded job-relative path",
                     "Declare a non-empty relative path of at most 256 bytes with no empty, dot, parent, or backslash segment.",
+                ));
+            }
+            if mapping.model.is_some() != mapping.schema.is_some()
+                || [&mapping.model, &mapping.schema]
+                    .into_iter()
+                    .flatten()
+                    .any(|pin| !clean_job_artifact_path(&pin.file))
+            {
+                findings.push(job_finding(
+                    JobCode::DestinationShape,
+                    "/destination/mapping",
+                    "the reviewed mapping requires both a model and a schema inside the job directory",
+                    "Pin both files by clean relative path and digest alongside the generated script.",
                 ));
             }
             if !visible_bounded(&mapping.entrypoint, 128) {
@@ -1564,7 +1587,7 @@ fn profile_endpoint_checks(job: &AdapterJob, pack: &AdapterPack) -> Vec<Diagnost
 /// under `adapter.job.projection-shape`, size faults under
 /// `adapter.job.projection-bound`; the field named in the message, never
 /// the value.
-fn projection_checks(projection: &ProjectionDecl) -> Vec<Diagnostic> {
+fn projection_checks(projection: &ProjectionDecl, reviewed: bool) -> Vec<Diagnostic> {
     let mut findings = Vec::new();
     if projection.fields.is_empty() {
         findings.push(job_finding(
@@ -1582,6 +1605,7 @@ fn projection_checks(projection: &ProjectionDecl) -> Vec<Diagnostic> {
             "the projection declares more than the 64-field bound",
             "Declare at most 64 projected fields.",
         ));
+        return findings;
     }
     for (index, field) in projection.fields.iter().enumerate() {
         if field.chars().count() > MAXIMUM_PROJECTION_FIELD_CHARACTERS {
@@ -1591,12 +1615,17 @@ fn projection_checks(projection: &ProjectionDecl) -> Vec<Diagnostic> {
                 "the projected path is longer than its 128-character bound",
                 "Declare each projected path inside 128 characters.",
             ));
-        } else if !is_dotted_identifier_path(field) {
+        } else if !is_projection_path(field, reviewed)
+            || (reviewed
+                && projection.fields[..index]
+                    .iter()
+                    .any(|prior| projection_overlap(prior, field)))
+        {
             findings.push(job_finding(
                 JobCode::ProjectionShape,
                 &format!("/projection/fields/{index}"),
-                "the projected path is not a dotted identifier path of at most 8 segments",
-                "Write each projected path as dot-separated segments of ASCII letters, digits, underscores, and dashes, at most 8 segments.",
+                "the projected path is invalid or overlaps another field",
+                "Declare distinct dotted paths of up to 8 identifiers. For a reviewed mapping, select each array child explicitly, such as contacts[].name.",
             ));
         }
     }
@@ -1620,13 +1649,29 @@ fn projection_checks(projection: &ProjectionDecl) -> Vec<Diagnostic> {
 
 /// Whether a path is a non-empty dotted identifier path: at most
 /// [`MAXIMUM_PROJECTION_SEGMENTS`] segments, each a non-empty run of
-/// ASCII letters, digits, underscores, and dashes.
-fn is_dotted_identifier_path(path: &str) -> bool {
+/// ASCII letters, digits, underscores, and dashes. In a reviewed mapping
+/// an intermediate segment can select the rows of an array with `[]`.
+fn is_projection_path(path: &str, reviewed: bool) -> bool {
     let segments = path.split('.').collect::<Vec<_>>();
     segments.len() <= MAXIMUM_PROJECTION_SEGMENTS
-        && segments
-            .iter()
-            .all(|segment| !segment.is_empty() && segment.bytes().all(is_identifier_byte))
+        && segments.iter().enumerate().all(|(i, &segment)| {
+            let name = if reviewed && i + 1 < segments.len() {
+                segment.strip_suffix("[]").unwrap_or(segment)
+            } else {
+                segment
+            };
+            !name.is_empty() && name.bytes().all(is_identifier_byte)
+        })
+}
+
+// A path cannot be both an array and an object, or both a leaf and a parent.
+fn projection_overlap(left: &str, right: &str) -> bool {
+    for (a, b) in left.split('.').zip(right.split('.')) {
+        if a != b {
+            return a.trim_end_matches("[]") == b.trim_end_matches("[]");
+        }
+    }
+    true
 }
 
 fn is_identifier_byte(byte: u8) -> bool {
@@ -2433,6 +2478,47 @@ mod tests {
         assert_eq!(findings.len(), 1, "{findings:?}");
         assert_eq!(findings[0].code, JobCode::ProjectionShape.code());
         assert_eq!(findings[0].path, "/projection/fields");
+    }
+
+    #[test]
+    fn reviewed_destination_requires_both_clean_pins_and_unambiguous_child_paths() {
+        let mut definition = job("kobo-submissions");
+        let mut destination = serde_json::json!({
+            "type":"direct-breg","binding":"ingestion","accessProfile":"writer","action":"create",
+            "mode":"immediate","receiptRetentionDays":7,
+            "mapping":{"file":"map.rhai","entrypoint":"map_item","digest":DIGEST,
+                "model":{"file":"map.mapping.yaml","digest":DIGEST},
+                "schema":{"file":"target.json","digest":DIGEST}}
+        });
+        definition.destination = serde_json::from_value(destination.clone()).unwrap();
+        definition.projection.fields = vec!["contacts[].id".into(), "contacts[].name".into()];
+        assert!(check_job(&definition, &pack()).is_empty());
+        for invalid in [
+            "contacts",
+            "contacts.id",
+            "contacts[]",
+            "contacts[].id.extra",
+            "contacts[].id",
+            "contacts[][].id",
+        ] {
+            definition.projection.fields[1] = invalid.into();
+            assert!(
+                check_job(&definition, &pack())
+                    .iter()
+                    .any(|d| d.code == JobCode::ProjectionShape.code()),
+                "{invalid}"
+            );
+        }
+        for invalid in [
+            serde_json::Value::Null,
+            serde_json::json!({"file":"../schema.json","digest":DIGEST}),
+        ] {
+            destination["mapping"]["schema"] = invalid;
+            definition.destination = serde_json::from_value(destination.clone()).unwrap();
+            assert!(check_job(&definition, &pack())
+                .iter()
+                .any(|d| d.code == JobCode::DestinationShape.code()));
+        }
     }
 
     /// A projected path that is not a dotted identifier path refuses

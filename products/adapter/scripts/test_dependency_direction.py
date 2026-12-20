@@ -21,6 +21,8 @@ NAMES = {
     "payment-mifos": "registry-payment-mifos-connector",
     "engine": "registry-adapter",
     "shared-engine": "registry-adapter-engine",
+    "transform": "registry-adapter-transform",
+    "offline": "registry-transform",
     "core": "registry-adapter-core",
     "ctl": "registry-adapterctl",
     "job": "registry-adapter-job",
@@ -55,6 +57,8 @@ NAMES = {
     "coordinator-core": "registry-coordinator-core",
     "axum-alias": "axum",
     "postgres-alias": "tokio-postgres",
+    "sqlite": "rusqlite",
+    "clap": "clap",
 }
 
 INTENDED = {
@@ -62,9 +66,11 @@ INTENDED = {
     "payment-provider": ["payment-protocol", "platform", "serde"],
     "payment-mifos": ["payment-protocol", "platform", "serde"],
     "engine": ["shared-engine", "core", "platform", "platform-script", "serde", ("platform-testing", "dev")],
-    "shared-engine": ["core", "platform", "platform-script", "serde"],
-    "core": ["platform", "serde"],
-    "ctl": ["core", ("engine", "dev")],
+    "shared-engine": ["core", "transform", "platform", "platform-script", "serde"],
+    "core": ["transform", "platform", "serde"],
+    "transform": ["platform-config", "platform-script", "serde"],
+    "offline": ["transform", "core", "clap"],
+    "ctl": ["core", "transform", ("engine", "dev")],
     "job": ["shared-engine", "core", "connectors", "platform", "serde"],
     # The job's off-by-default direct feature reaches a connector with exactly
     # one product client. The closure check reads it with all features on, so
@@ -92,7 +98,7 @@ INTENDED = {
     "coordinator": ["breg-client", "platform"],
     "coordinator-client": ["platform"],
     "stack-client": ["breg-client", "coordinator-client"],
-    "cli-docs": ["engine", "ctl", "job"],
+    "cli-docs": ["engine", "ctl", "job", "offline"],
     "cli-report": ["serde"],
     "platform-config": ["serde"],
     "thunderid-tooling": ["platform-config"],
@@ -172,6 +178,68 @@ def metadata(**changes: list) -> dict:
 
 def failures(**changes: list) -> str:
     return "\n".join(MODULE.violations(metadata(**changes)))
+
+
+class TransformTests(unittest.TestCase):
+    def test_runtime_hosts_link_the_library_even_without_test_dependencies(self):
+        for owner in ("shared-engine", "offline"):
+            with self.subTest(owner=owner):
+                found = failures(**{owner: ["core", ("transform", "dev")]})
+                self.assertIn(f"{NAMES[owner]} must link registry-adapter-transform", found)
+
+    def test_offline_and_shared_code_refuse_hosts_and_database_dependencies(self):
+        for owner in ("transform", "offline"):
+            for dependency in (
+                "shared-engine", "engine", "job", "connectors", "ctl", "payment-protocol",
+                "breg-client", "axum-alias", "postgres-alias", "sqlite",
+            ):
+                with self.subTest(owner=owner, dependency=dependency):
+                    graph = metadata(**{owner: [*INTENDED[owner], (dependency, "dev")]})
+                    self.assertTrue(any(
+                        error.startswith(f"{NAMES[owner]} reaches") and NAMES[dependency] in error
+                        for error in MODULE.violations(graph)
+                    ))
+
+    def test_library_cannot_reach_core_cli_or_transitive_database_driver(self):
+        for dependency in ("core", "offline", "clap", "postgres-alias", "sqlite"):
+            with self.subTest(dependency=dependency):
+                graph = metadata(platform_config=[dependency])
+                self.assertTrue(any(
+                    error.startswith("registry-adapter-transform reaches")
+                    and NAMES[dependency] in error
+                    for error in MODULE.violations(graph)
+                ))
+
+    def test_embedding_products_may_only_reach_the_library_through_adapter(self):
+        for dependency in ("transform", "offline"):
+            with self.subTest(dependency=dependency):
+                found = failures(evidence=[*INTENDED["evidence"], dependency])
+                self.assertIn(f"it is not listed for: {NAMES[dependency]}", found)
+
+    def test_authoring_does_not_activate_the_runtime(self):
+        # All-feature workspace metadata unifies features. Resolve each consumer
+        # alone so its own feature choices determine the actual build.
+        for package, features, runtime in (
+            ("transform", ["--no-default-features"], False),
+            ("transform", ["--no-default-features", "--features", "schema"], False),
+            ("core", ["--features", "schema"], False),
+            ("transform", [], True),
+            ("shared-engine", [], True),
+            ("offline", [], True),
+        ):
+            with self.subTest(package=package, features=features):
+                tree = subprocess.run(
+                    ["cargo", "tree", "--locked", "-p", NAMES[package], *features,
+                     "--target", "all", "--edges", "normal,build", "--prefix", "none"],
+                    cwd=SCRIPT.resolve().parents[3],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                names = {line.split()[0] for line in tree.stdout.splitlines() if line.strip()}
+                self.assertIn(NAMES["transform"], names)
+                for dependency in ("registry-platform-script", "rhai", "jsonschema"):
+                    self.assertEqual(dependency in names, runtime, dependency)
 
 
 class EngineTests(unittest.TestCase):
@@ -439,59 +507,25 @@ class DependentTests(unittest.TestCase):
                     found,
                 )
 
-    def test_cli_docs_carries_only_the_engine_command_trees(self):
+    def test_cli_docs_carries_the_host_and_offline_command_trees(self):
+        shared = frozenset({
+            "registry-adapter-core", "registry-adapter-engine", "registry-adapter-transform"
+        })
         self.assertEqual(
             MODULE.ALLOWED_DEPENDENTS,
             {
-                "registry-cli-docs": frozenset(
-                    {
-                        "registry-adapter",
-                        "registry-adapter-core",
-                        "registry-adapter-engine",
-                        "registry-adapter-connectors",
-                        "registry-adapter-job",
-                        "registry-adapterctl",
-                    }
-                ),
-                "registry-breg": frozenset(
-                    {"registry-adapter-core", "registry-adapter-engine"}
-                ),
-                "registry-bregctl": frozenset(
-                    {"registry-adapter-core", "registry-adapter-engine"}
-                ),
-                "registry-evidence": frozenset(
-                    {
-                        "registry-adapter-core",
-                        "registry-adapter-engine",
-                    }
-                ),
-                "registry-casework": frozenset(
-                    {
-                        "registry-adapter-core",
-                        "registry-adapter-engine",
-                    }
-                ),
-                "registry-caseworkctl": frozenset(
-                    {"registry-adapter-core", "registry-adapter-engine"}
-                ),
-                "registry-discovery-client": frozenset(
-                    {
-                        "registry-adapter-core",
-                        "registry-adapter-engine",
-                    }
-                ),
-                "registry-evidence-client": frozenset(
-                    {
-                        "registry-adapter-core",
-                        "registry-adapter-engine",
-                    }
-                ),
-                "registry-evidencectl": frozenset(
-                    {
-                        "registry-adapter-core",
-                        "registry-adapter-engine",
-                    }
-                ),
+                "registry-cli-docs": shared | {
+                    "registry-adapter", "registry-adapter-connectors",
+                    "registry-adapter-job", "registry-adapterctl", "registry-transform",
+                },
+                "registry-breg": shared,
+                "registry-bregctl": shared,
+                "registry-evidence": shared,
+                "registry-casework": shared,
+                "registry-caseworkctl": shared,
+                "registry-discovery-client": shared,
+                "registry-evidence-client": shared,
+                "registry-evidencectl": shared,
             },
         )
 

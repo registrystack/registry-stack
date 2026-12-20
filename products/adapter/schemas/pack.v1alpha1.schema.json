@@ -316,7 +316,7 @@
     },
     "CodeMap": {
       "additionalProperties": false,
-      "description": "One code map: an explicit conversion table, the port of Camel's type\nconverter. No\nconverter chains; a key with no entry raises `conversion.unmapped`.\nThe member stays small enough for CFG-YAML-6 so its content can move to\na digest-pinned data file without a format change.",
+      "description": "One code map: an explicit conversion table, the port of Camel's type\nconverter. A missing key raises `conversion.unmapped` on a route or\n`mapping.unmapped` in a checked assignment. Converters cannot be chained.\nThe member stays small enough for CFG-YAML-6 so its content can move to\na digest-pinned data file without a format change.",
       "properties": {
         "entries": {
           "additionalProperties": true,

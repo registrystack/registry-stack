@@ -17,7 +17,8 @@ and valid for 300 seconds. Source identifiers and rosters remain private.
 ## Check and replay
 
 Copy this directory to a writable location. From the copy, run these commands
-with matching `evidencectl` and `evidence` binaries on your path.
+with `evidencectl` and `evidence` built from the same checkout as this example.
+With a matching managed installation, use `rstack evidence` in place of `evidencectl`.
 
 ```sh
 umask 077

@@ -6603,7 +6603,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "7122c8f569543547d9a7bfb7ba9078b95193c7a624b3c319638fea57b1182770"
+        "sha256": "61fec5e438b985558afd09aee8335fa84c4f4c6884b1555ef1997e20f8afcde1"
       },
       "artifact": {
         "path": "products/adapter/schemas/effective-contract.v1alpha1.schema.json",
@@ -6621,7 +6621,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "7122c8f569543547d9a7bfb7ba9078b95193c7a624b3c319638fea57b1182770"
+        "sha256": "61fec5e438b985558afd09aee8335fa84c4f4c6884b1555ef1997e20f8afcde1"
       },
       "artifact": {
         "path": "products/adapter/schemas/fixture.v1alpha1.schema.json",
@@ -6639,7 +6639,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "7122c8f569543547d9a7bfb7ba9078b95193c7a624b3c319638fea57b1182770"
+        "sha256": "61fec5e438b985558afd09aee8335fa84c4f4c6884b1555ef1997e20f8afcde1"
       },
       "artifact": {
         "path": "products/adapter/schemas/job-runtime.v1alpha1.schema.json",
@@ -6657,11 +6657,11 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "7122c8f569543547d9a7bfb7ba9078b95193c7a624b3c319638fea57b1182770"
+        "sha256": "61fec5e438b985558afd09aee8335fa84c4f4c6884b1555ef1997e20f8afcde1"
       },
       "artifact": {
         "path": "products/adapter/schemas/job.v1alpha1.schema.json",
-        "sha256": "a4555f995aa6d63ba633e21b64e04ca3f37da14092d46f163925e3371ad149f2",
+        "sha256": "0306aabc81fc7d0385d1e09bb9e0f43b85281072b3a6a2b15dc883b91dd27248",
         "mediaType": "application/schema+json"
       }
     },
@@ -6675,11 +6675,11 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "7122c8f569543547d9a7bfb7ba9078b95193c7a624b3c319638fea57b1182770"
+        "sha256": "61fec5e438b985558afd09aee8335fa84c4f4c6884b1555ef1997e20f8afcde1"
       },
       "artifact": {
         "path": "products/adapter/schemas/mapping.v1alpha1.schema.json",
-        "sha256": "1a713af021f69a27c5c7f58b22464cd227972173f9935b2fc3a0a48eda51e6f5",
+        "sha256": "0cd5fdff40f68f51f3d2e807aa53b8cb7a5035015fc5d3a3be8c2b54c7ea61f6",
         "mediaType": "application/schema+json"
       }
     },
@@ -6693,11 +6693,11 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "7122c8f569543547d9a7bfb7ba9078b95193c7a624b3c319638fea57b1182770"
+        "sha256": "61fec5e438b985558afd09aee8335fa84c4f4c6884b1555ef1997e20f8afcde1"
       },
       "artifact": {
         "path": "products/adapter/schemas/pack.v1alpha1.schema.json",
-        "sha256": "931d91891b131c37b047673e02a1d88e246d89ac6b172f77a056fd889ed76426",
+        "sha256": "674f5b3395bb3de55af920d1941e1613ffb4dafc9e6e3373032faa180d6ad00f",
         "mediaType": "application/schema+json"
       }
     },
@@ -6711,7 +6711,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "7122c8f569543547d9a7bfb7ba9078b95193c7a624b3c319638fea57b1182770"
+        "sha256": "61fec5e438b985558afd09aee8335fa84c4f4c6884b1555ef1997e20f8afcde1"
       },
       "artifact": {
         "path": "products/adapter/schemas/payment-provider-fixture.v1alpha1.schema.json",
@@ -6729,7 +6729,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "7122c8f569543547d9a7bfb7ba9078b95193c7a624b3c319638fea57b1182770"
+        "sha256": "61fec5e438b985558afd09aee8335fa84c4f4c6884b1555ef1997e20f8afcde1"
       },
       "artifact": {
         "path": "products/adapter/schemas/payment-provider-pack.v1alpha1.schema.json",
@@ -6747,7 +6747,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "7122c8f569543547d9a7bfb7ba9078b95193c7a624b3c319638fea57b1182770"
+        "sha256": "61fec5e438b985558afd09aee8335fa84c4f4c6884b1555ef1997e20f8afcde1"
       },
       "artifact": {
         "path": "products/adapter/schemas/payments.v1alpha1.schema.json",
@@ -6765,11 +6765,11 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "7122c8f569543547d9a7bfb7ba9078b95193c7a624b3c319638fea57b1182770"
+        "sha256": "61fec5e438b985558afd09aee8335fa84c4f4c6884b1555ef1997e20f8afcde1"
       },
       "artifact": {
         "path": "products/adapter/schemas/preview-expectations.v1alpha1.schema.json",
-        "sha256": "05ca00c30b9126084ea5d52e17db5002f7afb46e9aceac121fe42489afc5caa1",
+        "sha256": "b30539baa5783cabff1ec844ff62c2ed15e58d46bf8fc9575a05a1b864b51298",
         "mediaType": "application/schema+json"
       }
     },
@@ -6783,7 +6783,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "7122c8f569543547d9a7bfb7ba9078b95193c7a624b3c319638fea57b1182770"
+        "sha256": "61fec5e438b985558afd09aee8335fa84c4f4c6884b1555ef1997e20f8afcde1"
       },
       "artifact": {
         "path": "products/adapter/schemas/profile.v1alpha1.schema.json",
@@ -6801,11 +6801,11 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "7122c8f569543547d9a7bfb7ba9078b95193c7a624b3c319638fea57b1182770"
+        "sha256": "61fec5e438b985558afd09aee8335fa84c4f4c6884b1555ef1997e20f8afcde1"
       },
       "artifact": {
         "path": "products/adapter/schemas/project.v1alpha1.schema.json",
-        "sha256": "fbe1dc24cff779884ca86d6530bbdb83dddeec0ba2789bb7b2d116ca2ca2f2a0",
+        "sha256": "b57dfaeccb6f75d9ab98e0971ebbf248e80c73246f9ddc099dc06d6f0bd01790",
         "mediaType": "application/schema+json"
       }
     },
@@ -6819,7 +6819,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "7122c8f569543547d9a7bfb7ba9078b95193c7a624b3c319638fea57b1182770"
+        "sha256": "61fec5e438b985558afd09aee8335fa84c4f4c6884b1555ef1997e20f8afcde1"
       },
       "artifact": {
         "path": "products/adapter/schemas/runtime.v1alpha1.schema.json",
@@ -7575,11 +7575,11 @@
       "description": "Evidence frozen Version 1 contract and configuration schemas, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/bundle.schema.yaml",
-        "sha256": "05642f31f54b502aea54dd1ad654ec99e6e87f8c9a4a6c836ed7f0516090c384"
+        "sha256": "44c52f6be7901f2927559b145da962e17f70fba23e10023c24c0fdb4a8b5a739"
       },
       "artifact": {
         "path": "products/evidence/contracts/bundle.schema.yaml",
-        "sha256": "05642f31f54b502aea54dd1ad654ec99e6e87f8c9a4a6c836ed7f0516090c384",
+        "sha256": "44c52f6be7901f2927559b145da962e17f70fba23e10023c24c0fdb4a8b5a739",
         "mediaType": "application/yaml"
       }
     },
@@ -7759,7 +7759,7 @@
       },
       "artifact": {
         "path": "crates/registry-evidencectl/schemas/authoring/project.schema.json",
-        "sha256": "c6eebd8fe4fb05dc2c4f61d4255490d63eb4958c0eb470f194688ee68cfdd27f",
+        "sha256": "58649aff185d50c1f44c1a36d29a218e8909682c49a3b82d40e32c78e278bc7f",
         "mediaType": "application/schema+json"
       }
     },

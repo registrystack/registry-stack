@@ -21,11 +21,9 @@ use sha2::{Digest as _, Sha256};
 
 use crate::destination::{
     breg_item_code, DeliverableItem, DeliveryFamily, DeliveryIdentity, HandOffOutcome,
-    JobDestination,
+    JobDestination, PreparedDelivery, MAPPING_REFUSED,
 };
 
-const REVISED_ITEM: &str = "adapter.job.revised-item";
-const MAPPING_REFUSED: &str = "adapter.job.breg-mapping-refused";
 const DESTINATION_AUTHORITY: &str = "adapter.job.breg-authority-unavailable";
 const DESTINATION_BINDING: &str = "adapter.job.breg-binding-changed";
 const DESTINATION_UNAVAILABLE: &str = "adapter.job.breg-unavailable";
@@ -179,22 +177,39 @@ impl<M> DirectBregDestination<M> {
     }
 }
 
-impl<M: DirectBregMapper> DirectBregDestination<M> {
-    fn deliver_item(&self, job: &JobIdentity, item: &DeliverableItem) -> HandOffOutcome {
+impl<'a> PreparedDelivery<'a> {
+    /// Map once per attempt, including when a pending delivery resumes.
+    fn direct_breg(
+        receiver: [u8; 32],
+        item: &'a DeliverableItem,
+        mapper: &impl DirectBregMapper,
+        send: impl FnOnce(DirectBregOperation) -> HandOffOutcome + Send + 'a,
+    ) -> Self {
         if item.admitted_before {
-            return HandOffOutcome::Held {
-                code: REVISED_ITEM.to_string(),
-                run_id: item.prior_run_id.clone(),
+            return Self {
+                identity: None,
+                delivery: Box::pin(async move { item.revised_hold() }),
             };
         }
-        let operation = match self.mapper.map(item) {
-            Ok(operation) => operation,
-            Err(DirectBregMappingRefused) => {
-                return HandOffOutcome::Refused {
-                    code: MAPPING_REFUSED.to_string(),
-                };
-            }
-        };
+        Self::mapped(
+            DeliveryFamily::Breg,
+            receiver,
+            mapper
+                .map(item)
+                .map_err(|DirectBregMappingRefused| MAPPING_REFUSED),
+            operation_identity,
+            send,
+        )
+    }
+}
+
+impl<M: DirectBregMapper> DirectBregDestination<M> {
+    fn deliver_operation(
+        &self,
+        job: &JobIdentity,
+        item: &DeliverableItem,
+        operation: DirectBregOperation,
+    ) -> HandOffOutcome {
         match operation {
             DirectBregOperation::ImmediateAction { input } => {
                 let action = self.connector.action_invoke();
@@ -256,26 +271,25 @@ impl<M: DirectBregMapper> DirectBregDestination<M> {
 }
 
 impl<M: DirectBregMapper> JobDestination for DirectBregDestination<M> {
+    fn prepare_delivery<'a>(
+        &'a self,
+        job: &'a JobIdentity,
+        item: &'a DeliverableItem,
+    ) -> PreparedDelivery<'a> {
+        PreparedDelivery::direct_breg(self.receiver, item, &self.mapper, move |operation| {
+            self.deliver_operation(job, item, operation)
+        })
+    }
+
     /// An item handed off before is held, never sent, so only a delivery that
     /// reaches BReg freezes an identity. A mapping refusal has no operation
     /// to identify; the pass treats it as a body that cannot be confirmed.
     fn delivery_identity(
         &self,
-        _job: &JobIdentity,
+        job: &JobIdentity,
         item: &DeliverableItem,
     ) -> Option<DeliveryIdentity> {
-        if item.admitted_before {
-            return None;
-        }
-        Some(DeliveryIdentity {
-            family: DeliveryFamily::Breg,
-            receiver: self.receiver,
-            canonical_body: self
-                .mapper
-                .map(item)
-                .map(|operation| operation_identity(&operation))
-                .map_err(|DirectBregMappingRefused| ()),
-        })
+        self.prepare_delivery(job, item).identity
     }
 
     fn deliver<'a>(
@@ -283,7 +297,7 @@ impl<M: DirectBregMapper> JobDestination for DirectBregDestination<M> {
         job: &'a JobIdentity,
         item: &'a DeliverableItem,
     ) -> Pin<Box<dyn Future<Output = HandOffOutcome> + Send + 'a>> {
-        Box::pin(async move { self.deliver_item(job, item) })
+        self.prepare_delivery(job, item).delivery
     }
 }
 
@@ -384,6 +398,55 @@ fn command_key(job: &JobIdentity, item: &DeliverableItem, step: &str) -> Command
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_attempt_sends_only_the_operation_it_identified() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let item = DeliverableItem {
+            key: "submissions/a".to_owned(),
+            sequence: 1,
+            digest: "digest".to_owned(),
+            prior_run_id: None,
+            admitted_before: false,
+            first_seen: std::time::SystemTime::UNIX_EPOCH,
+            event_time: std::time::SystemTime::UNIX_EPOCH,
+            delivery_attempt: 2,
+            projected: serde_json::json!({"id":"a"}),
+        };
+        let maps = AtomicUsize::new(0);
+        let sent = std::sync::OnceLock::new();
+        let mapper = |row: &DeliverableItem| {
+            if maps.fetch_add(1, Ordering::SeqCst) != 0 {
+                return Err(DirectBregMappingRefused);
+            }
+            Ok(DirectBregOperation::Proposal {
+                start_input: row.projected.clone(),
+                submit_body: serde_json::json!({}),
+            })
+        };
+        let send = |operation| {
+            sent.set(operation_identity(&operation))
+                .expect("only one operation may be sent");
+            HandOffOutcome::Acknowledged { run_id: None }
+        };
+        let prepared = PreparedDelivery::direct_breg([1; 32], &item, &mapper, send);
+        let identity = prepared.identity.unwrap().canonical_body.unwrap();
+        assert!(sent.get().is_none());
+        assert_eq!(
+            prepared.delivery.await,
+            HandOffOutcome::Acknowledged { run_id: None }
+        );
+        assert_eq!(sent.get(), Some(&identity));
+        assert_eq!(maps.load(Ordering::SeqCst), 1);
+        let refused = PreparedDelivery::direct_breg([1; 32], &item, &mapper, send);
+        assert!(refused.identity.unwrap().canonical_body.is_err());
+        assert_eq!(
+            refused.delivery.await,
+            HandOffOutcome::Refused {
+                code: MAPPING_REFUSED.to_owned()
+            }
+        );
+    }
 
     #[test]
     fn command_keys_are_stable_bounded_and_step_specific() {

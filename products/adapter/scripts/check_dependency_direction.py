@@ -20,10 +20,13 @@ transport primitives.
 
 `registry-adapter-engine` is the listener-free engine used by ingestion,
 the facade, Evidence and BReg external projections. Its resolved closure may reach only
-`registry-adapter-core`, shared platform crates, and non-workspace support.
+`registry-adapter-core`, `registry-adapter-transform`, shared platform crates,
+and non-workspace support. The offline `registry-transform` CLI and the engine
+each link the transformation library. Neither the library nor the CLI reaches
+a host or database, and the library has no CLI or engine dependencies.
 The source check separately refuses facade-only dependencies, including
 Axum and PostgreSQL clients. Evidence and BReg may reach only Adapter core
-and engine.
+and engine, with their transitive transformation support.
 
 Adapterctl may directly use the shared CLI report and ThunderID identity
 tooling. The rstack dev runner also carries ThunderID tooling for adopter
@@ -57,10 +60,14 @@ _DEV_RUNNER = _dev_runner_gate["DEV_RUNNER"]
 _DEV_RUNNER_HOSTS = _dev_runner_gate["ALLOWLIST"][_DEV_RUNNER]
 
 ADAPTER_PREFIX = "registry-adapter"
+TRANSFORM_LIBRARY = "registry-adapter-transform"
+TRANSFORM_CLI = "registry-transform"
 
 # Hosts and engine crates checked here. The facade host has the explicit
 # payment exception; authoring may inherit it through that host edge only.
 ADAPTER_ENGINE = (
+    TRANSFORM_LIBRARY,
+    TRANSFORM_CLI,
     "registry-adapter-engine",
     "registry-adapter",
     "registry-adapter-core",
@@ -92,18 +99,16 @@ GOVSTACK_WIRE_TEXT = (
     "/govstack/registries",
 )
 
+CORE_SURFACE = frozenset({"registry-adapter-core", TRANSFORM_LIBRARY})
+ENGINE_SURFACE = CORE_SURFACE | {ENGINE_CRATE}
 ADAPTER_REACH = {
-    "registry-adapter-engine": frozenset({"registry-adapter-core"}),
-    "registry-adapter": frozenset(
-        {"registry-adapter-core", "registry-adapter-engine"}
-    ),
-    "registry-adapter-core": frozenset(),
-    "registry-adapter-job": frozenset(
-        {"registry-adapter-core", "registry-adapter-engine"}
-    ),
-    "registry-adapterctl": frozenset(
-        {"registry-adapter", "registry-adapter-core", "registry-adapter-engine"}
-    ),
+    TRANSFORM_LIBRARY: frozenset(),
+    TRANSFORM_CLI: CORE_SURFACE,
+    "registry-adapter-core": frozenset({TRANSFORM_LIBRARY}),
+    ENGINE_CRATE: CORE_SURFACE,
+    "registry-adapter": ENGINE_SURFACE,
+    JOB_HOST: ENGINE_SURFACE,
+    "registry-adapterctl": ENGINE_SURFACE | {"registry-adapter"},
 }
 
 # The facade modules of registry-adapter, staying beside the listener
@@ -131,6 +136,14 @@ FACADE_DEPENDENCIES = (
     "jsonwebtoken",
     "registry_platform_oidc",
 )
+
+# Database and data-source dependencies used by the workspace, in addition
+# to the PostgreSQL clients already covered by FACADE_DEPENDENCIES.
+DATABASE_DEPENDENCIES = frozenset({
+    "registry-platform-postgres", "registry-platform-sqlite", "pg_query",
+    "postgres", "postgres-protocol", "postgres-types", "rusqlite", "libsqlite3-sys",
+    "sqlx", "sqlx-core",
+})
 
 # The one product-surface exception: `registry-adapter-connectors` reaches
 # exactly one maintained product client, `registry-breg-client`, behind its
@@ -185,68 +198,34 @@ CLIENT_SUPPORT = {
 # Adapter crates they may reach.
 ALLOWED_DEPENDENTS = {
     # Builds the published CLI reference from every binary's command
-    # tree, adapterctl included.
-    "registry-cli-docs": frozenset(
-        {
-            "registry-adapter",
-            "registry-adapter-core",
-            "registry-adapter-engine",
-            # Transitive through the job host only, under its exact
-            # off-by-default direct-breg feature.
-            "registry-adapter-connectors",
-            "registry-adapter-job",
-            "registry-adapterctl",
-        }
-    ),
+    # tree, including adapterctl and the offline transformation CLI.
+    "registry-cli-docs": ENGINE_SURFACE | {
+        TRANSFORM_CLI,
+        "registry-adapter",
+        # Transitive through the job host only, under its exact
+        # off-by-default direct-breg feature.
+        "registry-adapter-connectors",
+        "registry-adapter-job",
+        "registry-adapterctl",
+    },
     # BReg owns external-projection grants, storage and disclosure. Its
     # acquisition host embeds only the listener-free Adapter boundary.
-    "registry-breg": frozenset(
-        {"registry-adapter-core", "registry-adapter-engine"}
-    ),
+    "registry-breg": ENGINE_SURFACE,
     # The BReg authoring tool reaches the same code through registry-breg.
-    "registry-bregctl": frozenset(
-        {"registry-adapter-core", "registry-adapter-engine"}
-    ),
+    "registry-bregctl": ENGINE_SURFACE,
     # Evidence embeds the listener-free engine and core contract, never the
     # facade host, job host, connector, or Adapter tooling.
-    "registry-evidence": frozenset(
-        {
-            "registry-adapter-core",
-            "registry-adapter-engine",
-        }
-    ),
+    "registry-evidence": ENGINE_SURFACE,
     # Evidence's public runtime surface carries its listener-free Adapter
     # engine implementation to these maintained consumers. None may reach
     # the facade, job host, connector, or Adapter tooling.
-    "registry-casework": frozenset(
-        {
-            "registry-adapter-core",
-            "registry-adapter-engine",
-        }
-    ),
+    "registry-casework": ENGINE_SURFACE,
     # Casework's PostgreSQL proof can link BReg, and caseworkctl can reach
     # that feature-enabled runtime. This adds no new Adapter host edge.
-    "registry-caseworkctl": frozenset(
-        {"registry-adapter-core", "registry-adapter-engine"}
-    ),
-    "registry-discovery-client": frozenset(
-        {
-            "registry-adapter-core",
-            "registry-adapter-engine",
-        }
-    ),
-    "registry-evidence-client": frozenset(
-        {
-            "registry-adapter-core",
-            "registry-adapter-engine",
-        }
-    ),
-    "registry-evidencectl": frozenset(
-        {
-            "registry-adapter-core",
-            "registry-adapter-engine",
-        }
-    ),
+    "registry-caseworkctl": ENGINE_SURFACE,
+    "registry-discovery-client": ENGINE_SURFACE,
+    "registry-evidence-client": ENGINE_SURFACE,
+    "registry-evidencectl": ENGINE_SURFACE,
 }
 
 
@@ -309,7 +288,14 @@ def linked_closure(start: str, linked: dict[str, set[str]]) -> set[str]:
 
 
 def engine_may_reach(owner: str, name: str) -> bool:
-    if owner == ENGINE_CRATE and name.replace("-", "_") in FACADE_DEPENDENCIES:
+    if (
+        owner in (ENGINE_CRATE, TRANSFORM_LIBRARY, TRANSFORM_CLI)
+        and name.replace("-", "_") in FACADE_DEPENDENCIES
+    ):
+        return False
+    if owner in (TRANSFORM_LIBRARY, TRANSFORM_CLI) and name in DATABASE_DEPENDENCIES:
+        return False
+    if owner == TRANSFORM_LIBRARY and name == "clap":
         return False
     if not name.startswith("registry-"):
         return True
@@ -321,7 +307,7 @@ def engine_may_reach(owner: str, name: str) -> bool:
 def connector_may_reach(name: str) -> bool:
     if not name.startswith("registry-"):
         return True
-    if name.startswith("registry-platform-") or name == "registry-adapter-core":
+    if name.startswith("registry-platform-") or name in CORE_SURFACE:
         return True
     return name in CONNECTOR_CLIENTS or name in CLIENT_SUPPORT
 
@@ -336,37 +322,37 @@ def payment_host_may_reach(name: str) -> bool:
     )
 
 
+def authoring_may_reach(dependency: str, name: str) -> bool:
+    """Check each adapterctl subtree under its direct dependency's policy."""
+    if dependency == PAYMENT_HOST:
+        return payment_host_may_reach(name)
+    if dependency in PAYMENT_PROVIDERS:
+        return (
+            not name.startswith("registry-")
+            or name == dependency
+            or name == PAYMENT_PROTOCOL
+            or name.startswith("registry-platform-")
+        )
+    return (
+        engine_may_reach("registry-adapterctl", name)
+        or name == CLI_REPORT
+        or (name == IDENTITY_TOOLING and dependency == IDENTITY_TOOLING)
+        or (
+            "registry-adapterctl" in _DEV_RUNNER_HOSTS
+            and (name == _DEV_RUNNER or (name == IDENTITY_TOOLING and dependency == _DEV_RUNNER))
+        )
+    )
+
+
 def authoring_refused(start, names, every, linked) -> set[str]:
     """Authoring may inherit the host closure and replay a payment provider, not link product clients itself."""
     refused = set()
     for dependency in every.get(start, set()):
-        dependency_name = names[dependency]
-        if dependency_name == PAYMENT_HOST:
-            permits = payment_host_may_reach
-        elif dependency_name in PAYMENT_PROVIDERS:
-            permits = lambda name: (
-                not name.startswith("registry-")
-                or name == dependency_name
-                or name == PAYMENT_PROTOCOL
-                or name.startswith("registry-platform-")
-            )
-        else:
-            permits = lambda name: (
-                engine_may_reach("registry-adapterctl", name)
-                or name == CLI_REPORT
-                or (name == IDENTITY_TOOLING and dependency_name == IDENTITY_TOOLING)
-                or (
-                    "registry-adapterctl" in _DEV_RUNNER_HOSTS
-                    and (
-                        name == _DEV_RUNNER
-                        or (name == IDENTITY_TOOLING and dependency_name == _DEV_RUNNER)
-                    )
-                )
-            )
         for reached in {dependency, *linked_closure(dependency, linked)}:
             # The host is the declared authoring edge itself.
-            if names[reached] != PAYMENT_HOST and not permits(names[reached]):
-                refused.add(names[reached])
+            name = names[reached]
+            if name != PAYMENT_HOST and not authoring_may_reach(names[dependency], name):
+                refused.add(name)
     return refused
 
 
@@ -496,6 +482,9 @@ def violations(metadata: dict) -> list[str]:
     failures: list[str] = []
     for package_id, name in sorted(names.items(), key=lambda item: item[1]):
         reached = {names[item] for item in closure(package_id, every, linked)}
+        if name in (ENGINE_CRATE, TRANSFORM_CLI):
+            if TRANSFORM_LIBRARY not in {names[item] for item in linked[package_id]}:
+                failures.append(f"{name} must link {TRANSFORM_LIBRARY} directly")
         if name in ADAPTER_ENGINE:
             if name == JOB_HOST:
                 refused = sorted(job_refused(package_id, names, every, linked))
@@ -528,7 +517,7 @@ def violations(metadata: dict) -> list[str]:
             if refused:
                 failures.append(
                     f"{name} reaches package(s) outside the product clients, "
-                    f"registry-adapter-core, and registry-platform-*: "
+                    f"registry-adapter-transform, registry-adapter-core, and registry-platform-*: "
                     f"{', '.join(refused)}"
                 )
             unified = sorted(item for item in reached if item == UNIFIED_CLIENT)
@@ -542,12 +531,15 @@ def violations(metadata: dict) -> list[str]:
                 f"{name} is an Adapter crate this gate does not know; name its rule here"
             )
         else:
-            adapter = {item for item in reached if item.startswith(ADAPTER_PREFIX)}
+            adapter = {
+                item for item in reached if item.startswith(ADAPTER_PREFIX) or item == TRANSFORM_CLI
+            }
             permitted = ALLOWED_DEPENDENTS.get(name, frozenset())
             refused_set = adapter - permitted
             direct = {names[item] for item in every.get(package_id, set())}
-            if CONNECTOR in direct:
-                refused_set.add(CONNECTOR)
+            # Outside products may inherit these packages only through the
+            # existing host, core and engine edges.
+            refused_set.update(direct & {CONNECTOR, TRANSFORM_LIBRARY})
             refused = sorted(refused_set)
             if refused:
                 failures.append(
@@ -738,6 +730,7 @@ def main() -> int:
             print(f"dependency-direction violation: {failure}", file=sys.stderr)
         return 1
     print("Adapter dependency direction holds: the engine is source-neutral;")
+    print("the offline CLI and engine share a host-free transformation library;")
     print("the engine crate names no facade module or facade-only dependency;")
     print("fixed GovStack wire behavior stays in the facade host;")
     print("the job's off-by-default direct-BReg path reaches the connector,")

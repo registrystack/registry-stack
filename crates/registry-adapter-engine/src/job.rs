@@ -23,19 +23,19 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use registry_adapter_core::{
-    check_endpoint_bindings, check_job, check_project_pins, check_workspace, AdapterJob,
-    AdapterPack, AdapterProfile, AdapterProject, ComponentKind, DestinationMapping, JobDestination,
-    RecordLocator, Step, Workspace, ADAPTER_JOB_API_VERSION, ADAPTER_JOB_KIND,
+    check_endpoint_bindings, check_job, check_project_pins, check_workspace_with_mappings,
+    AdapterJob, AdapterPack, AdapterProfile, AdapterProject, ComponentKind, DestinationMapping,
+    JobDestination, RecordLocator, Step, Workspace, ADAPTER_JOB_API_VERSION, ADAPTER_JOB_KIND,
     ADAPTER_JOB_RUNTIME_KIND, ADAPTER_PACK_API_VERSION, ADAPTER_PACK_KIND,
     ADAPTER_PROFILE_API_VERSION, ADAPTER_PROFILE_KIND, ADAPTER_PROJECT_API_VERSION,
     ADAPTER_PROJECT_KIND, FILE_ROW_IDENTITY_VERSION,
 };
+use registry_adapter_transform::{Budget, TransformPlan};
 use registry_platform_config::{sha256_uri, SecretProvider, SecretResolver};
 use registry_platform_yaml::{Diagnostic, Severity};
 use serde_json::Value;
@@ -52,6 +52,8 @@ use crate::route::{
     check_job_servable, is_served_auth, run_job_route, EndpointRuntime, RouteContext, RouteTable,
 };
 use crate::scripts::{CodeMaps, ScriptFailure, ScriptLoadError, ScriptSet};
+
+mod mapping;
 
 /// The exchange property carrying the page cursor into the source route.
 /// The name sits under the engine's reserved `Adapter` prefix, so the
@@ -155,6 +157,7 @@ pub struct JobProgram {
     pub steps: Arc<Vec<Step>>,
     pub(crate) endpoints: BTreeMap<String, EndpointRuntime>,
     pub(crate) scripts: ScriptSet,
+    mapping: Option<TransformPlan>,
     pub(crate) code_maps: CodeMaps,
     pub(crate) resilience: ResilienceRuntime,
     pub(crate) routes: RouteTable,
@@ -187,6 +190,13 @@ impl JobProgram {
         self.item_identity_digest
     }
 
+    /// The immutable transformation identity for pending direct deliveries.
+    /// Legacy scripts have no separately reviewed model or code tables.
+    #[must_use]
+    pub fn mapping_identity(&self) -> Option<&str> {
+        self.mapping.as_ref().map(TransformPlan::identity)
+    }
+
     /// Run the job's already compiled, digest-pinned destination mapping
     /// over one declared projection. The host supplies only the selected
     /// mapping reference and projection; destination clients and runtime
@@ -201,6 +211,19 @@ impl JobProgram {
         mapping: &DestinationMapping,
         projection: &Value,
     ) -> Result<Value, ScriptFailure> {
+        if !matches!(&self.job.destination, JobDestination::DirectBreg { mapping: selected, .. } if selected == mapping)
+        {
+            return Err(ScriptFailure::Failed);
+        }
+        if let Some(plan) = &self.mapping {
+            let body = projection.get("body").ok_or(ScriptFailure::Failed)?;
+            return plan
+                .apply(body, Budget::default())
+                .map_err(|failure| match failure.code {
+                    "mapping.budget" => ScriptFailure::Budget,
+                    _ => ScriptFailure::Failed,
+                });
+        }
         self.scripts
             .call_job_mapping(&self.code_maps, mapping, projection)
     }
@@ -580,29 +603,16 @@ struct JobArtifactDirectory<'a>(&'a Path);
 
 impl ArtifactSource for JobArtifactDirectory<'_> {
     fn read_bounded(&self, path: &str, limit: usize) -> Result<Vec<u8>, ArtifactReadError> {
-        let root = std::fs::canonicalize(self.0).map_err(|_| ArtifactReadError::Unavailable)?;
-        let candidate =
-            std::fs::canonicalize(self.0.join(path)).map_err(|_| ArtifactReadError::Unavailable)?;
-        if !candidate.starts_with(&root) {
-            return Err(ArtifactReadError::Unavailable);
-        }
-        let file = std::fs::File::open(candidate).map_err(|_| ArtifactReadError::Unavailable)?;
-        let length = file
-            .metadata()
-            .map_err(|_| ArtifactReadError::Unavailable)?
-            .len();
-        if length > limit as u64 {
-            return Err(ArtifactReadError::TooLarge);
-        }
-        let mut bytes = Vec::with_capacity(limit.min(length as usize));
-        file.take(limit.saturating_add(1) as u64)
-            .read_to_end(&mut bytes)
-            .map_err(|_| ArtifactReadError::Unavailable)?;
-        if bytes.len() > limit {
-            Err(ArtifactReadError::TooLarge)
-        } else {
-            Ok(bytes)
-        }
+        self.0.read_reviewed(path, Path::new(""), limit)
+    }
+
+    fn read_reviewed(
+        &self,
+        path: &str,
+        scope: &Path,
+        limit: usize,
+    ) -> Result<Vec<u8>, ArtifactReadError> {
+        self.0.read_reviewed(path, scope, limit)
     }
 }
 
@@ -727,8 +737,19 @@ fn compile_job_from_source<S: ArtifactSource + ?Sized, J: ArtifactSource + ?Size
         runtime: None,
         fixtures: &[],
     };
+    findings.extend(check_job(job, pack));
+    if !findings.is_empty() {
+        return Err(job_error(findings));
+    }
+    let mapping = mapping::compile(job_artifacts, job, pack, pack_bytes)?;
+    let tables = mapping
+        .as_ref()
+        .map(TransformPlan::code_map_ids)
+        .unwrap_or_default();
     let mut runtime_findings = check_endpoint_bindings(&workspace, runtime);
-    for diagnostic in check_workspace(&workspace) {
+    for diagnostic in
+        check_workspace_with_mappings(&workspace, &tables.into_iter().collect::<Vec<_>>())
+    {
         runtime_findings.push(diagnostic);
     }
     for diagnostic in runtime_findings {
@@ -742,7 +763,6 @@ fn compile_job_from_source<S: ArtifactSource + ?Sized, J: ArtifactSource + ?Size
         }
         findings.push(diagnostic);
     }
-    findings.extend(check_job(job, pack));
     if !findings.is_empty() {
         return Err(job_error(findings));
     }
@@ -848,7 +868,9 @@ fn compile_job_from_source<S: ArtifactSource + ?Sized, J: ArtifactSource + ?Size
     compile_source_scripts(pack, artifacts, &steps, &mut scripts).map_err(|error| {
         runtime_error(&format!("a source route script could not compile: {error}"))
     })?;
-    compile_destination_script(job_artifacts, &job.destination, &mut scripts)?;
+    if mapping.is_none() {
+        compile_destination_script(job_artifacts, &job.destination, &mut scripts)?;
+    }
     ensure_sends_resolve(&endpoints, &steps, &authored.routes)?;
 
     // The resilience state covers the source steps and every internal
@@ -866,6 +888,7 @@ fn compile_job_from_source<S: ArtifactSource + ?Sized, J: ArtifactSource + ?Size
         steps,
         endpoints,
         scripts,
+        mapping,
         code_maps: authored.code_maps,
         resilience,
         routes: authored.routes,
@@ -2263,6 +2286,7 @@ mod tests {
             steps: Arc::new(Vec::new()),
             endpoints: BTreeMap::new(),
             scripts,
+            mapping: None,
             code_maps: Arc::new(BTreeMap::new()),
             resilience: ResilienceRuntime::empty(),
             routes: BTreeMap::new(),

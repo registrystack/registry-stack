@@ -19,6 +19,7 @@ mod tests {
 
     fn compiled(source: &[u8]) -> CompiledProjectInputTransform {
         let script = ProjectScript {
+            mapping: None,
             id: LocalId::new("write-input").expect("local id"),
             file: "transforms/write-input.rhai".to_owned(),
             digest: Digest::new(sha256_uri(source)).expect("digest"),
@@ -221,6 +222,9 @@ fn compile_parts_from<S: ArtifactSource + ?Sized>(
     transform: &BindingTransform,
     artifacts: &S,
 ) -> Result<CompiledProjectInputTransform, ProjectInputTransformError> {
+    if script.mapping.is_some() {
+        return Err(ProjectInputTransformError::ScriptInvalid);
+    }
     let mut scripts = ScriptSet::default();
     scripts
         .add_project_transform_from(artifacts, script, transform)

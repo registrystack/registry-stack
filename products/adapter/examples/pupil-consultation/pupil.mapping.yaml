@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/adapter/mapping/mapping.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/adapter/mapping/v1alpha1
+kind: AdapterMapping
+mapping:
+  id: pupil
+  target: consultation
+  targetSchema: schemas/pupil.schema.json
+  script: scripts/pupil.rhai
+  entrypoint: project_pupil
+assignments:
+  - target: localId
+    from: userIds[type = "personLIN"].identifier
+  - target: number
+    from: userIds[type = "studentID"].identifier
+  - target: role
+    from: role
+    codeMap: roles

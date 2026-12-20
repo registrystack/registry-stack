@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://registry.example/schemas/pupil/1/schema.json",
+  "title": "Pupil identifiers and role",
+  "type": "object",
+  "properties": {
+    "localId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "number": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "role": { "type": "string", "enum": ["P"] }
+  },
+  "required": ["localId", "number", "role"],
+  "additionalProperties": false
+}

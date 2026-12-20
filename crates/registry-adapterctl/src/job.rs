@@ -17,7 +17,7 @@ use clap::{Args, Subcommand};
 use registry_adapter_core::{AdapterJob, JobDestination};
 use registry_platform_yaml::{Diagnostic, Digest, Report, Source};
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use crate::check::{digest_of, read, CheckFailure, JOB_FORMAT, PACK_FORMAT};
 use crate::project::{is_bare_sha256_uri, LockFailure, PinStatus};
@@ -241,6 +241,11 @@ fn mapping_drift(
     let registry_adapter_core::JobDestination::DirectBreg { mapping, .. } = &job.destination else {
         return None;
     };
+    // A bound script has already passed an exact check against the captured
+    // model and schema. Do not read a second, possibly different snapshot.
+    if mapping.model.is_some() {
+        return None;
+    }
     let directory = job_path
         .parent()
         .unwrap_or_else(|| std::path::Path::new(""));
@@ -260,6 +265,9 @@ fn mapping_unprojected(
     let registry_adapter_core::JobDestination::DirectBreg { mapping, .. } = &job.destination else {
         return Vec::new();
     };
+    if mapping.model.is_some() {
+        return Vec::new();
+    }
     let directory = job_path
         .parent()
         .unwrap_or_else(|| std::path::Path::new(""));
@@ -301,6 +309,9 @@ pub(crate) struct JobLockRun {
 /// document.
 const MAPPING_POINTER: &str = "/destination/mapping/digest";
 const PACK_POINTER: &str = "/source/pack/digest";
+const MODEL_POINTER: &str = "/destination/mapping/model/digest";
+const SCHEMA_POINTER: &str = "/destination/mapping/schema/digest";
+const POINTERS: [&str; 4] = [MAPPING_POINTER, PACK_POINTER, MODEL_POINTER, SCHEMA_POINTER];
 
 /// Lock one job. The job is read with the same format and reader as
 /// `job check`: a job the reader refuses is reported and nothing is
@@ -328,21 +339,43 @@ pub(crate) fn run_lock(args: &JobLockArgs) -> Result<JobLockRun, LockFailure> {
     };
     let job_directory = args.job.parent().unwrap_or_else(|| Path::new(""));
 
-    let mapping_digest = match &decoded.value.destination {
-        JobDestination::DirectBreg { mapping, .. } => {
-            let digest = pinned_digest(
-                &job_directory.join(&mapping.file),
-                &mapping.file,
-                MAPPING_POINTER,
-                Some(Path::new(&mapping.file)),
+    let mut digests = [None, None, None, None];
+    if let JobDestination::DirectBreg { mapping, .. } = &decoded.value.destination {
+        if mapping.model.is_some() != mapping.schema.is_some() {
+            report.push(job_finding(
+                "adapter.job.destination-shape",
+                "/destination/mapping",
                 &args.job,
-                &mut report,
-                &mut files,
-            )?;
-            Some(digest)
+                &mapping.file,
+                "the reviewed mapping is missing a pin",
+                "Declare both model and schema pins before locking the job.",
+            ));
+            return Ok(run(report, files, None, None));
         }
-        JobDestination::SignedCoordinatorEvent { .. } => None,
-    };
+        for (slot, file) in [
+            (0, Some(&mapping.file)),
+            (2, mapping.model.as_ref().map(|pin| &pin.file)),
+            (3, mapping.schema.as_ref().map(|pin| &pin.file)),
+        ] {
+            if let Some(file) = file {
+                let scope = mapping
+                    .model
+                    .as_ref()
+                    .filter(|_| slot != 2)
+                    .and_then(|model| Path::new(&model.file).parent())
+                    .unwrap_or_else(|| Path::new(""));
+                digests[slot] = pinned_digest(
+                    &job_directory.join(file),
+                    file,
+                    POINTERS[slot],
+                    Some(scope),
+                    &args.job,
+                    &mut report,
+                    &mut files,
+                )?;
+            }
+        }
+    }
     let pack_digest = match &args.pack {
         // A missing pack gets the same refusal as a missing mapping.
         Some(pack) if !pack.exists() => Some(pinned_digest(
@@ -366,14 +399,13 @@ pub(crate) fn run_lock(args: &JobLockArgs) -> Result<JobLockRun, LockFailure> {
     if report.has_errors() {
         return Ok(run(report, files, None, None));
     }
-    let mapping_digest = mapping_digest.flatten();
-    let pack_digest = pack_digest.flatten();
+    digests[1] = pack_digest.flatten();
 
     let text = std::str::from_utf8(&job_bytes).map_err(|source| LockFailure::Io {
         path: args.job.display().to_string(),
         source: io::Error::new(io::ErrorKind::InvalidData, source),
     })?;
-    let rewritten = match rewrite_pins(text, mapping_digest.as_ref(), pack_digest.as_ref()) {
+    let rewritten = match rewrite_pins(text, digests.each_ref().map(Option::as_ref)) {
         Ok(rewritten) => rewritten,
         Err(pointers) => {
             for pointer in pointers {
@@ -399,36 +431,58 @@ pub(crate) fn run_lock(args: &JobLockArgs) -> Result<JobLockRun, LockFailure> {
 
 /// Read one pinned file and digest its bytes. `None` means a finding was
 /// reported instead: the path leaves the job's directory, or the file does
-/// not exist. `relative` is the path a job document names, which must be
-/// clean; the pack path is none, because the operator passes it on the
+/// not exist. `scope` anchors a script or schema under its model. The
+/// pack path has no scope, because the operator passes it on the
 /// command line.
 fn pinned_digest(
     path: &Path,
     shown: &str,
     pointer: &str,
-    relative: Option<&Path>,
+    scope: Option<&Path>,
     job: &Path,
     report: &mut Report,
     files: &mut usize,
 ) -> Result<Option<Digest>, LockFailure> {
-    let contained = relative.is_none_or(|relative| {
-        relative
-            .components()
-            .all(|component| matches!(component, Component::Normal(_)))
-    });
-    if !contained {
-        report.push(job_finding(
-            "adapterctl.job-lock-path-invalid",
-            pointer,
-            job,
-            shown,
-            "the pinned file is not a clean relative path inside the job's directory",
-            "Name the file by a relative path without `..` beside the job document.",
-        ));
-        return Ok(None);
-    }
-    match std::fs::read(path) {
-        Ok(bytes) => {
+    let resolved = scope
+        .map(|scope| {
+            let directory = job
+                .parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            registry_adapter::engine::artifacts::reviewed_path(directory, shown, scope)
+        })
+        .transpose();
+    let path = match &resolved {
+        Ok(Some(resolved)) => resolved.as_path(),
+        Ok(None) => path,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => path,
+        Err(_) => {
+            report.push(job_finding(
+                "adapterctl.job-lock-path-invalid",
+                pointer,
+                job,
+                shown,
+                "the pinned file is not a clean relative path inside the job's directory",
+                "Name the file by a relative path without `..` beside the job document.",
+            ));
+            return Ok(None);
+        }
+    };
+    let limit = match pointer {
+        MAPPING_POINTER => registry_adapter_core::MAXIMUM_GENERATED_SCRIPT_BYTES,
+        SCHEMA_POINTER => crate::check::MAXIMUM_PROJECT_SCHEMA_BYTES,
+        _ => registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES,
+    };
+    match crate::check::read_bounded_file(path, limit) {
+        Ok(crate::check::BoundedRead::TooLarge) => {
+            report.push(job_finding(
+                "adapterctl.job-lock-pinned-file-too-large", pointer, job, shown,
+                "the pinned file is over its authoring bound",
+                "Reduce the reviewed file to the supported bound, then run adapterctl job lock again.",
+            ));
+            Ok(None)
+        }
+        Ok(crate::check::BoundedRead::Bytes(bytes)) => {
             *files += 1;
             Ok(Some(digest_of(&bytes)))
         }
@@ -521,21 +575,17 @@ struct Rewritten {
     pack: Option<PinStatus>,
 }
 
-/// Rewrite the `digest:` line of `destination.mapping` and `source.pack`
+/// Rewrite the digest lines of the mapping, its model and schema, and source pack
 /// (each only when its digest is given). The rewriter is deliberately
 /// narrow: it tracks block-mapping keys by indentation, edits an unquoted
 /// `sha256:` value, and refuses with the pointers it could not reach
 /// (flow, quoted or missing pins) so a rewrite never silently leaves a pin
 /// behind. Everything outside the digest values, comments and line endings
 /// included, is preserved.
-fn rewrite_pins(
-    text: &str,
-    mapping: Option<&Digest>,
-    pack: Option<&Digest>,
-) -> Result<Rewritten, Vec<&'static str>> {
+fn rewrite_pins(text: &str, pins: [Option<&Digest>; 4]) -> Result<Rewritten, Vec<&'static str>> {
     let mut stack: Vec<(usize, &str)> = Vec::new();
-    let mut seen = [false; 2];
-    let mut changed = [false; 2];
+    let mut seen = [false; 4];
+    let mut changed = [false; 4];
     let mut faults: Vec<&'static str> = Vec::new();
     let mut out = String::with_capacity(text.len());
     for raw in text.split_inclusive('\n') {
@@ -555,13 +605,14 @@ fn rewrite_pins(
             continue;
         };
         let path: Vec<&str> = stack.iter().map(|(_, key)| *key).collect();
-        let target = match (key, path.as_slice()) {
-            ("digest", ["destination", "mapping"]) => {
-                mapping.map(|digest| (0, MAPPING_POINTER, digest))
-            }
-            ("digest", ["source", "pack"]) => pack.map(|digest| (1, PACK_POINTER, digest)),
+        let slot = match (key, path.as_slice()) {
+            ("digest", ["destination", "mapping"]) => Some(0),
+            ("digest", ["source", "pack"]) => Some(1),
+            ("digest", ["destination", "mapping", "model"]) => Some(2),
+            ("digest", ["destination", "mapping", "schema"]) => Some(3),
             _ => None,
         };
+        let target = slot.and_then(|i| pins[i].map(|digest| (i, POINTERS[i], digest)));
         let Some((slot, pointer, digest)) = target else {
             // A key with no value opens a nested block, and so does one
             // whose value is only a comment (`mapping: # note`, CFG-YAML-7).
@@ -601,17 +652,16 @@ fn rewrite_pins(
         }
         out.push_str(terminator);
     }
-    if mapping.is_some() && !seen[0] {
-        faults.push(MAPPING_POINTER);
-    }
-    if pack.is_some() && !seen[1] {
-        faults.push(PACK_POINTER);
+    for (slot, pin) in pins.iter().enumerate() {
+        if pin.is_some() && !seen[slot] {
+            faults.push(POINTERS[slot]);
+        }
     }
     if !faults.is_empty() {
         return Err(faults);
     }
-    let status = |wanted: bool, slot: usize| {
-        wanted.then_some(if changed[slot] {
+    let status = |wanted: bool, updated: bool| {
+        wanted.then_some(if updated {
             PinStatus::Updated
         } else {
             PinStatus::Unchanged
@@ -619,8 +669,8 @@ fn rewrite_pins(
     };
     Ok(Rewritten {
         text: out,
-        mapping: status(mapping.is_some(), 0),
-        pack: status(pack.is_some(), 1),
+        mapping: status(pins[0].is_some(), changed[0] || changed[2] || changed[3]),
+        pack: status(pins[1].is_some(), changed[1]),
     })
 }
 
@@ -802,7 +852,7 @@ mod tests {
 
     fn rewrite(text: &str, pack: bool) -> Result<Rewritten, Vec<&'static str>> {
         let digest = Digest::new(NEW).expect("digest");
-        rewrite_pins(text, Some(&digest), pack.then_some(&digest))
+        rewrite_pins(text, [Some(&digest), pack.then_some(&digest), None, None])
     }
 
     /// CRLF line endings and a trailing comment survive the rewrite.

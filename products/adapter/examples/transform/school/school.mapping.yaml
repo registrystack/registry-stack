@@ -1,0 +1,36 @@
+apiVersion: id.registrystack.org/formats/adapter/mapping/v1alpha1
+kind: AdapterMapping
+mapping:
+  id: school
+  target: consultation
+  targetSchema: school.schema.json
+  script: school.rhai
+  entrypoint: project_school
+joins:
+  - from: enrollments
+    with: orgs
+    as: campus
+    type: left
+    cardinality: many-to-one
+    "on":
+      - { left: school.sourcedId, right: sourcedId }
+assignments:
+  - target: localId
+    from: user.userIds[type = "personLIN"].identifier
+  - target: number
+    from: user.userIds[type = "studentID"].identifier
+  - target: schools
+    each:
+      from: enrollments
+      uniqueBy: school.sourcedId
+      requireEqual:
+        item: user.sourcedId
+        root: user.sourcedId
+      assignments:
+        - target: id
+          from: school.sourcedId
+        - target: name
+          from: campus.name
+        - target: role
+          from: role
+          codeMap: roles

@@ -16,6 +16,8 @@ product or any `registry-adapter*` crate.
 
 | Area | Owns |
 |---|---|
+| `crates/registry-adapter-transform` | Checked mapping model, code tables, bounded joins, field projection and validation of in-memory data |
+| `crates/registry-transform` | Experimental offline CLI for local files, built from source |
 | `crates/registry-adapter-core` | Source-neutral Adapter model, wire DTOs, `adapter.*` problem codes, and pure authoring checks; no I/O (it depends on `registry-platform-httputil` only for its pure header predicates and bounds, and on `registry-platform-audit` only for the shared `audit` destination types) |
 | `crates/registry-adapter-engine` | Bounded route engine, components, compilation and replay shared by facade, jobs and Evidence; no listener or PostgreSQL client |
 | `crates/registry-adapter` | Governed facade, caller security, audit journal and idempotency custody over the shared engine; optional typed payment host and PostgreSQL attempts |
@@ -39,7 +41,10 @@ processors, mapping, disclosure) never moves into a platform crate. The
 generic primitives under `throttle`, `circuitBreaker`, and redelivery live in
 `registry-platform-ratelimit` and `registry-platform-resilience`; the
 processors and the redelivery loop stay in the Adapter engine. The engine is
-shared by facade, jobs and Evidence through named execution profiles. Evidence
+shared by facade, jobs and Evidence through named execution profiles.
+The transformation library has no host or file dependencies. The offline
+CLI owns local files and can read an Adapter pack through core.
+Evidence
 links only Adapter core and engine; its authorization, assertion meaning,
 signing and access/disclosure audit remain Evidence-owned. Shared platform
 changes preserve each consuming product's policy and have consumer proof.
@@ -74,7 +79,7 @@ products/adapter/scripts/test-postgres.sh
 `check_dependency_direction.py`), and the CI Adapter job runs it through
 this script. It then runs the verification floor: `cargo fmt --check`
 over the workspace plus clippy and tests over the facade, core, shared
-engine, job host, connectors and authoring crates, including the explicit
+engine, transformation library, offline CLI, job host, connectors and authoring crates, including the explicit
 source, destination and hook features,
 the `adapterctl verify --live` synthetic TLS proof under the `tls-test`
 feature, the generated schemas held to their generator, the platform

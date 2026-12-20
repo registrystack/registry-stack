@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Bounded project-owned public JSON Schemas. Runtime compilation resolves no
+//! Bounded public JSON Schemas. Runtime compilation resolves no
 //! filesystem or network references: a schema is one digest-pinned document,
 //! and every reference remains inside that document.
 
@@ -10,6 +10,8 @@ use jsonschema::{Draft, JSONSchema, SchemaResolver, SchemaResolverError};
 use serde_json::Value;
 use thiserror::Error;
 use url::Url;
+
+use crate::schema_keywords;
 
 const MAXIMUM_SCHEMA_BYTES: usize = 256 * 1024;
 const MAXIMUM_SCHEMA_DEPTH: usize = 64;
@@ -255,37 +257,19 @@ fn visit_subschemas<E>(
     object: &serde_json::Map<String, Value>,
     mut visit: impl FnMut(&Value) -> Result<(), E>,
 ) -> Result<(), E> {
-    for keyword in [
-        "additionalProperties",
-        "unevaluatedProperties",
-        "propertyNames",
-        "contains",
-        "items",
-        "unevaluatedItems",
-        "if",
-        "then",
-        "else",
-        "not",
-        "contentSchema",
-    ] {
+    for keyword in schema_keywords::SINGLE {
         if let Some(subschema) = object.get(keyword) {
             visit(subschema)?;
         }
     }
-    for keyword in ["allOf", "anyOf", "oneOf", "prefixItems"] {
+    for keyword in schema_keywords::LIST {
         if let Some(subschemas) = object.get(keyword).and_then(Value::as_array) {
             for subschema in subschemas {
                 visit(subschema)?;
             }
         }
     }
-    for keyword in [
-        "$defs",
-        "definitions",
-        "properties",
-        "patternProperties",
-        "dependentSchemas",
-    ] {
+    for keyword in schema_keywords::MAP {
         if let Some(subschemas) = object.get(keyword).and_then(Value::as_object) {
             for subschema in subschemas.values() {
                 visit(subschema)?;
@@ -319,37 +303,19 @@ fn visit_subschemas_mut(
     object: &mut serde_json::Map<String, Value>,
     mut visit: impl FnMut(&mut Value),
 ) {
-    for keyword in [
-        "additionalProperties",
-        "unevaluatedProperties",
-        "propertyNames",
-        "contains",
-        "items",
-        "unevaluatedItems",
-        "if",
-        "then",
-        "else",
-        "not",
-        "contentSchema",
-    ] {
+    for keyword in schema_keywords::SINGLE {
         if let Some(subschema) = object.get_mut(keyword) {
             visit(subschema);
         }
     }
-    for keyword in ["allOf", "anyOf", "oneOf", "prefixItems"] {
+    for keyword in schema_keywords::LIST {
         if let Some(subschemas) = object.get_mut(keyword).and_then(Value::as_array_mut) {
             for subschema in subschemas {
                 visit(subschema);
             }
         }
     }
-    for keyword in [
-        "$defs",
-        "definitions",
-        "properties",
-        "patternProperties",
-        "dependentSchemas",
-    ] {
+    for keyword in schema_keywords::MAP {
         if let Some(subschemas) = object.get_mut(keyword).and_then(Value::as_object_mut) {
             for subschema in subschemas.values_mut() {
                 visit(subschema);

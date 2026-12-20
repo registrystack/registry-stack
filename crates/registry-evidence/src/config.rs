@@ -5050,6 +5050,15 @@ pub struct SourceProjectionConfig {
     pub script: ArtifactPath,
     pub entrypoint: String,
     pub digest: Digest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapping: Option<registry_adapter_core::MappingPin>,
+}
+
+impl SourceProjectionConfig {
+    pub(crate) fn artifact_paths(&self) -> impl Iterator<Item = String> + '_ {
+        std::iter::once(self.script.as_str().to_owned())
+            .chain(self.mapping.iter().map(|pin| pin.file.clone()))
+    }
 }
 
 impl SourceConfig {
@@ -5068,6 +5077,12 @@ impl SourceConfig {
                 return invalid("a source projection requires record-transformed posture");
             }
             require_artifact_prefix(&projection.script, "derivations/")?;
+            if let Some(pin) = &projection.mapping {
+                require_artifact_prefix(&ArtifactPath::parse(&pin.file)?, "derivations/")?;
+                if !pin.file.ends_with(".mapping.yaml") {
+                    return invalid("a source projection mapping must name a .mapping.yaml file");
+                }
+            }
             if !projection.script.as_str().ends_with(".rhai")
                 || projection.entrypoint.is_empty()
                 || projection.entrypoint.len() > 128
@@ -9878,6 +9893,42 @@ mod tests {
         );
         assert_eq!(source.connection(), "provider");
         assert_eq!(source.posture(), AcquisitionPosture::FieldProjected);
+    }
+
+    #[test]
+    fn mapped_projection_contract_requires_a_closed_model_pin() {
+        let schema = bundle_contract_validator();
+        let mut document = bundle_contract_instance(acceptance_fixture().as_bytes());
+        let source = document["sources"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+            .next()
+            .unwrap();
+        let digest = format!("sha256:{}", "0".repeat(64));
+        source["posture"] = serde_json::json!("record-transformed");
+        source["projection"] = serde_json::json!({
+            "script":"derivations/facts.rhai", "digest":digest, "entrypoint":"project_facts",
+            "mapping":{"file":"derivations/facts.mapping.yaml","digest":digest}
+        });
+        let reads = |value: &serde_json::Value| {
+            EvidenceConfig::parse_yaml(&serde_json::to_vec(value).unwrap()).is_ok()
+        };
+        assert!(schema.is_valid(&document) && reads(&document));
+        for invalid in [
+            serde_json::json!({"file":"derivations/facts.mapping.yaml"}),
+            serde_json::json!({"file":"schemas/facts.mapping.yaml","digest":digest}),
+            serde_json::json!({"file":"derivations/facts.mapping.yaml","digest":digest,"tables":[]}),
+        ] {
+            let mut bad = document.clone();
+            bad["sources"]
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+                .next()
+                .unwrap()["projection"]["mapping"] = invalid;
+            assert!(!schema.is_valid(&bad) && !reads(&bad));
+        }
     }
 
     #[test]

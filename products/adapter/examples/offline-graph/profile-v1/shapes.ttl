@@ -1,0 +1,20 @@
+@prefix edu: <urn:example:education:> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+
+edu:PupilShape a sh:NodeShape ;
+    sh:targetClass edu:Pupil ;
+    sh:property [
+        sh:path edu:attends ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:class edu:School
+    ] .
+
+edu:SchoolShape a sh:NodeShape ;
+    sh:targetClass edu:School ;
+    sh:property [
+        sh:path edu:kind ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:in ( "primary" "secondary" )
+    ] .

@@ -1169,7 +1169,11 @@ async fn postgres_source_reaches_native_breg_and_holds_a_revised_row() {
     let destination = DirectBregDestination::new(
         connector.clone(),
         move |item: &DeliverableItem| {
-            observed_mapping_calls.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(
+                observed_mapping_calls.fetch_add(1, Ordering::SeqCst),
+                0,
+                "the operation identified for this row must be the operation sent"
+            );
             assert_eq!(
                 item.projected,
                 json!({"id": "a", "label": "0457193", "target": expected_target})
@@ -1187,6 +1191,7 @@ async fn postgres_source_reaches_native_breg_and_holds_a_revised_row() {
     assert_eq!(first.items_read, 1);
     assert_eq!(first.items_new, 1);
     assert_eq!(first.items_acknowledged, 1);
+    assert_eq!(mapping_calls.load(Ordering::SeqCst), 1);
     let item_key = postgres_native_source::only_item_key(&pool).await;
     let client = pool.get().await.expect("a native item-store client");
     let admitted = store::inspect_item(&client, "case-daily", &item_key)
@@ -1206,9 +1211,9 @@ async fn postgres_source_reaches_native_breg_and_holds_a_revised_row() {
     let repeated = run_pass(&pool, &program, &destination, PassOptions::default()).await;
     assert_eq!(repeated.stopped, None);
     assert_eq!(repeated.items_skipped, 1);
-    // One mapping freezes the operation identity before the send and one
-    // builds the send; a skipped or held item is never mapped again.
-    assert_eq!(mapping_calls.load(Ordering::SeqCst), 2);
+    // The first attempt prepared one operation. Neither skipping an
+    // acknowledged item nor holding its revision needs another mapping.
+    assert_eq!(mapping_calls.load(Ordering::SeqCst), 1);
 
     source.revise_label().await;
     let revised = run_pass(
@@ -1228,7 +1233,7 @@ async fn postgres_source_reaches_native_breg_and_holds_a_revised_row() {
         revised.holds_by_code.get("adapter.job.revised-item"),
         Some(&1)
     );
-    assert_eq!(mapping_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(mapping_calls.load(Ordering::SeqCst), 1);
     let client = pool.get().await.expect("a native item-store client");
     let held = store::inspect_item(&client, "case-daily", &item_key)
         .await

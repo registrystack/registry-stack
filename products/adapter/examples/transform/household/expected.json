@@ -1,0 +1,15 @@
+{
+  "householdId": "H1",
+  "members": [
+    {
+      "memberId": "M2",
+      "clinicId": "C2",
+      "clinicName": "West Test Clinic"
+    },
+    {
+      "memberId": "M1",
+      "clinicId": "C1",
+      "clinicName": "East Test Clinic"
+    }
+  ]
+}

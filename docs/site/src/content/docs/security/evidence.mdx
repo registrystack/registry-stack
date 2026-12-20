@@ -81,6 +81,18 @@ must be checked again between reads, leave the route disabled.
     crates/registry-evidence/src/linked_lookups_tests.rs, caller_controls_and_name_only_selectors_never_reach_a_provider;
     products/evidence/examples/linked-lookups/README.md. */}
 
+## Review source projections before signing
+
+A [generated field mapping](../../configure/adapter/#field-mapping) works on one authorised source result.
+Evidence checks the model, generated script, schema and selected pack as part of the approved bundle.
+Changing a referenced table requires a new review even if the generated script stays the same.
+If one child fails projection, Evidence withholds the assertion.
+Treat that failure as an unavailable result. It says nothing about the person's eligibility.
+
+{/* Evidence: crates/registry-evidence/src/runtime_tests/mapped_projection_tests.rs
+    only_a_complete_mapped_snapshot_can_reach_the_signer,
+    the_mapping_and_tables_are_governed_requirement_dependencies. */}
+
 ## The public certificate check
 
 Experimental `POST /v1/public-check` is unauthenticated and exists only when declared in `publicCheck` and activated by target authority.

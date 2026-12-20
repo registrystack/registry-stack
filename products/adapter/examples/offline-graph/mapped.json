@@ -1,0 +1,4 @@
+{
+  "pupils": [{"id": "p1", "schoolId": "s1"}],
+  "schools": [{"id": "s1", "kind": "primary"}]
+}

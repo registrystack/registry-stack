@@ -350,10 +350,9 @@ fn set_const(schema: &mut Value, property: &str, expected: &str) {
     }
 }
 
-/// Rewrite the definitions whose wire form a manual serde impl defines,
-/// which the derive behind `schemars` cannot see. The table is closed over
-/// the model's hand-written impls; the generator's tests hold each rewrite
-/// to the reader's behavior.
+/// Supplement derived wire types with manual serde forms and field
+/// dependencies that schemars cannot infer. Tests check each rewrite
+/// against the reader's behavior.
 fn apply_manual_wire_forms(schema: &mut Value, file: &str) {
     let definitions = schema
         .get_mut("$defs")
@@ -361,6 +360,10 @@ fn apply_manual_wire_forms(schema: &mut Value, file: &str) {
         .expect("schemars derives the format's definitions");
     match file {
         "job.v1alpha1.schema.json" => {
+            let pins = definitions
+                .get_mut("DestinationMapping")
+                .expect("the job defines mapping pins");
+            pins["dependentRequired"] = serde_json::json!({"model":["schema"],"schema":["model"]});
             internally_tagged(
                 definitions
                     .get_mut("JobDestination")
@@ -368,6 +371,7 @@ fn apply_manual_wire_forms(schema: &mut Value, file: &str) {
                 "type",
             );
         }
+        "mapping.v1alpha1.schema.json" => rewrite_mapping_forms(definitions),
         "pack.v1alpha1.schema.json" => {
             rewrite_send_uri(definitions);
             rewrite_error_class(definitions);
@@ -414,6 +418,50 @@ fn apply_manual_wire_forms(schema: &mut Value, file: &str) {
         }
         _ => {}
     }
+}
+
+fn rewrite_mapping_forms(definitions: &mut serde_json::Map<String, Value>) {
+    use serde_json::json;
+    let header = definitions
+        .get_mut("MappingHeader")
+        .expect("the mapping defines its header");
+    for key in ["script", "entrypoint"] {
+        header["properties"][key]["minLength"] = json!(1);
+    }
+    header["allOf"] = json!([
+        {
+            "if":{"properties":{"target":{"const":"document"}}},
+            "then":{"not":{"anyOf":[{"required":["script"]},{"required":["entrypoint"]}]}},
+            "else":{"required":["script","entrypoint"]}
+        },
+        {
+            "if":{"properties":{"target":{"const":"ingestion"}}},
+            "then":{"required":["ingestionMode"]},
+            "else":{"not":{"required":["ingestionMode"]}}
+        }
+    ]);
+    let field = definitions
+        .get_mut("Assignment")
+        .expect("the mapping defines assignments");
+    field["oneOf"] = json!([{"required":["from"]},{"required":["constant"]},{"required":["each"]}]);
+    field["allOf"] = json!([
+        {
+            "if":{"required":["codeMap"]},
+            "then":{"required":["from"],"not":{"required":["convert"]}}
+        },
+        {
+            "if":{"required":["each"]},
+            "then":{"not":{"required":["convert"]},"properties":{"whenMissing":{"const":"fail"}}}
+        },
+        {
+            "if":{"required":["constant"]},
+            "then":{"properties":{"convert":{"const":"none"},"whenMissing":{"const":"fail"}}}
+        }
+    ]);
+    let each = definitions
+        .get_mut("Each")
+        .expect("the mapping defines child projections");
+    each["properties"]["assignments"]["minItems"] = json!(1);
 }
 
 /// `SendUri`'s serde is a manual impl: the wire form is the static URI text
@@ -784,6 +832,73 @@ mod tests {
             "jwksSource": {"type": "static", "documentRef": "secret:file/context-jwks"}
         }});
         (validator, runtime)
+    }
+
+    #[test]
+    fn published_mapping_schema_distinguishes_document_headers_and_assignment_sources() {
+        use serde_json::json;
+        let docs = documents().unwrap();
+        let schema: Value = serde_json::from_str(&docs["mapping.v1alpha1.schema.json"]).unwrap();
+        let validator = jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .compile(&schema)
+            .unwrap();
+        let mut value = registry_platform_yaml::Reader::new("district.mapping.yaml")
+            .scan(include_bytes!(
+                "../../../products/adapter/examples/transform/district/district.mapping.yaml"
+            ))
+            .unwrap()
+            .unwrap()
+            .to_json_value();
+        assert!(validator.is_valid(&value));
+        for key in ["entrypoint", "script", "ingestionMode"] {
+            let mut invalid = value.clone();
+            invalid["mapping"][key] = json!("proposal");
+            assert!(!validator.is_valid(&invalid), "{key}");
+        }
+        value["mapping"]["target"] = json!("consultation");
+        assert!(!validator.is_valid(&value));
+        value["mapping"]["entrypoint"] = json!("project");
+        value["mapping"]["script"] = json!("district.rhai");
+        assert!(validator.is_valid(&value));
+        value["mapping"]["target"] = json!("ingestion");
+        assert!(!validator.is_valid(&value));
+        value["mapping"]["ingestionMode"] = json!("immediate");
+        assert!(validator.is_valid(&value));
+        for bad in [
+            json!({"target":"id"}),
+            json!({"target":"id","from":"id","constant":"any"}),
+            json!({"target":"id","constant":"any","codeMap":"roles"}),
+            json!({"target":"id","constant":"any","whenMissing":"omit"}),
+            json!({"target":"id","each":{"from":"list","assignments":[{"target":"id","from":"id"}]},"convert":"none"}),
+            json!({"target":"id","from":"id","codeMap":"roles","convert":"none"}),
+            json!({"target":"id","each":{"from":"list","assignments":[]}}),
+        ] {
+            value["assignments"][0]["each"]["assignments"][0] = bad;
+            assert!(!validator.is_valid(&value));
+        }
+    }
+
+    #[test]
+    fn published_job_schema_pairs_the_model_and_schema_pins() {
+        let docs = documents().unwrap();
+        let mut schema: Value = serde_json::from_str(&docs["job.v1alpha1.schema.json"]).unwrap();
+        let mut entry = schema["$defs"]["DestinationMapping"].clone();
+        entry["$defs"] = schema["$defs"].take();
+        let validator = jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .compile(&entry)
+            .unwrap();
+        let digest = format!("sha256:{}", "0".repeat(64));
+        let mut mapping =
+            serde_json::json!({"file":"script.rhai","entrypoint":"project","digest":digest});
+        assert!(validator.is_valid(&mapping));
+        mapping["schema"] = serde_json::json!({"file":"s.json","digest":digest});
+        assert!(!validator.is_valid(&mapping));
+        mapping["model"] = serde_json::json!({"file":"m.mapping.yaml","digest":digest});
+        assert!(validator.is_valid(&mapping));
+        mapping.as_object_mut().unwrap().remove("schema");
+        assert!(!validator.is_valid(&mapping));
     }
 
     #[test]

@@ -98,6 +98,22 @@ test('renders the committed catalogue while keeping the job host unreviewed and 
   assert.doesNotMatch(pages.get('index.mdx'), /\(\.\/adapter-job\/\)/u);
 });
 
+test('keeps the offline transformation commands draft and source-only', async () => {
+  const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+  const docsRoot = fileURLToPath(new URL('../', import.meta.url));
+  const catalog = validateCatalog(await loadCatalog(repoRoot));
+  const metadata = YAML.parse(await readFile(join(docsRoot, 'src/data/cli-reference.yaml'), 'utf8'));
+  assert.ok(metadata.unreviewed_binaries.includes('registry-transform'));
+  assert.ok(metadata.source_build_only_binaries.includes('registry-transform'));
+  const pages = renderCatalog(catalog, metadata);
+  for (const path of ['registry-transform.mdx', 'registry-transform/check.mdx', 'registry-transform/run.mdx']) {
+    assert.match(pages.get(path), /status: draft\ndraft: true/u);
+    assert.match(pages.get(path), /last_reviewed: "unreviewed"/u);
+    assert.match(pages.get(path), /no numbered-release asset/u);
+  }
+  assert.doesNotMatch(pages.get('index.mdx'), /\(\.\/registry-transform\/\)/u);
+});
+
 test('keeps the session service unreviewed with its numbered-release asset', async () => {
   const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
   const docsRoot = fileURLToPath(new URL('../', import.meta.url));

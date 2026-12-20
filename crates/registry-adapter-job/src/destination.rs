@@ -7,7 +7,8 @@
 //! projection, never the raw source item and never a credential. The
 //! seam's contract:
 //!
-//! - [`JobDestination::deliver`] is called once per new or changed item,
+//! - A refused reviewed BReg mapping ends before delivery. Otherwise
+//!   the pass dispatches one prepared delivery per new or changed item,
 //!   and once more per unchanged `pending` item the pass re-delivers.
 //!   An item-scoped refusal returns [`HandOffOutcome::Refused`] and the
 //!   pass continues with the next item. An item that cannot safely be
@@ -40,6 +41,8 @@ use serde_json::Value;
 /// body outside the seam's answer shape). A destination that received
 /// the delivery answers with its own code instead.
 pub const DESTINATION_UNREACHABLE: &str = "adapter.job.destination-unreachable";
+
+pub(crate) const MAPPING_REFUSED: &str = "adapter.job.breg-mapping-refused";
 
 /// The stop code of a destination answer the item table cannot hold: a
 /// refusal or stop code, or an acknowledgement's reference, that is
@@ -134,10 +137,20 @@ pub struct DeliverableItem {
     pub event_time: SystemTime,
     /// The positive, persisted delivery attempt for this sequence.
     pub delivery_attempt: i64,
-    /// The job's declared projection of the item value: one member per
-    /// declared field, missing fields as `null`. A destination never
+    /// The job's declared projection of the item value, with missing scalar
+    /// leaves as `null` and explicit child fields grouped by row. A destination never
     /// sees more of the item than this.
     pub projected: Value,
+}
+
+impl DeliverableItem {
+    /// Preserve the prior reference when a revision requires operator review.
+    pub(crate) fn revised_hold(&self) -> HandOffOutcome {
+        HandOffOutcome::Held {
+            code: "adapter.job.revised-item".to_string(),
+            run_id: self.prior_run_id.clone(),
+        }
+    }
 }
 
 /// Which destination a [`DeliveryIdentity`] fences, so a stopped pass names
@@ -166,15 +179,66 @@ pub struct DeliveryIdentity {
     pub canonical_body: Result<[u8; 32], ()>,
 }
 
+/// One item and attempt only. The pass checks the identity before polling
+/// the delivery. A stopped pass drops the future and its captured operation.
+pub struct PreparedDelivery<'a> {
+    /// What the pass must freeze before sending, if the receiver is fenced.
+    pub identity: Option<DeliveryIdentity>,
+    /// A single deferred hand-off of the operation identified above.
+    pub delivery: Pin<Box<dyn Future<Output = HandOffOutcome> + Send + 'a>>,
+}
+
+impl<'a> PreparedDelivery<'a> {
+    /// Hash a mapped operation by reference and move it into the deferred
+    /// hand-off. A failed mapping has no canonical body and cannot send.
+    pub fn mapped<T: Send + 'a>(
+        family: DeliveryFamily,
+        receiver: [u8; 32],
+        operation: Result<T, &'static str>,
+        identify: impl FnOnce(&T) -> [u8; 32],
+        send: impl FnOnce(T) -> HandOffOutcome + Send + 'a,
+    ) -> Self {
+        Self {
+            identity: Some(DeliveryIdentity {
+                family,
+                receiver,
+                canonical_body: operation.as_ref().map(identify).map_err(|_| ()),
+            }),
+            delivery: Box::pin(async move {
+                match operation {
+                    Ok(operation) => send(operation),
+                    Err(code) => HandOffOutcome::Refused {
+                        code: code.to_owned(),
+                    },
+                }
+            }),
+        }
+    }
+}
+
 /// The destination seam. Implementations are shared across passes, so
 /// they are `Send + Sync`; the futures they return are `Send` so a pass
 /// runs under the operator's own runtime. The boxed futures keep the
 /// trait an object, which the pass takes as `&dyn JobDestination`, so a
 /// destination is a configuration choice and not a compile-time one.
 pub trait JobDestination: Send + Sync {
+    /// Prepare a hand-off without sending. Destinations whose identity
+    /// depends on a mapped operation retain it only in the returned future.
+    /// The default keeps the original split callbacks and their ordering.
+    fn prepare_delivery<'a>(
+        &'a self,
+        job: &'a JobIdentity,
+        item: &'a DeliverableItem,
+    ) -> PreparedDelivery<'a> {
+        PreparedDelivery {
+            identity: self.delivery_identity(job, item),
+            delivery: Box::pin(async move { self.deliver(job, item).await }),
+        }
+    }
+
     /// The identities a fenced destination freezes before it sends, or `None`
     /// when this destination does not use the delivery-identity fence. The pass
-    /// freezes both before calling [`Self::deliver`], so a pending retry
+    /// freezes both before dispatching the hand-off, so a pending retry
     /// cannot silently move the same event identity to another target or
     /// change the event bytes. The two identities travel together because a
     /// receiver identity without a body identity could never be checked.

@@ -713,6 +713,39 @@ pub struct SourceProjection {
     pub source: String,
     pub entrypoint: String,
     pub schema: String,
+    /// The exact reviewed AdapterMapping that generated this projection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapping: Option<ProjectionMapping>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectionMapping {
+    pub file: String,
+    pub digest: registry_platform_yaml::Digest,
+}
+
+impl SourceProjection {
+    /// Only the paths named by the project can supply bytes to the compiler.
+    pub fn assets(&self) -> impl Iterator<Item = (&str, &'static str, u64)> {
+        [
+            (
+                self.source.as_str(),
+                "rhai",
+                crate::layout::MAX_DERIVATION_BYTES,
+            ),
+            (self.schema.as_str(), "json", 256 * 1024),
+        ]
+        .into_iter()
+        .chain(self.mapping.iter().map(|pin| {
+            (
+                pin.file.as_str(),
+                "mapping.yaml",
+                crate::layout::MAX_DERIVATION_BYTES,
+            )
+        }))
+    }
 }
 
 fn external_id_map<'de, D, V>(deserializer: D) -> Result<BTreeMap<String, V>, D::Error>
@@ -1647,13 +1680,14 @@ fn validate_project_without_id_collisions(project: &EvidenceProject) -> Vec<Find
                         "a project-owned facts projection requires record-transformed posture",
                     );
                 }
-                if !valid_asset(&projection.source, "rhai")
-                    || !valid_asset(&projection.schema, "json")
+                if projection
+                    .assets()
+                    .any(|(path, extension, _)| !valid_asset(path, extension))
                 {
                     push(
                         at.clone().key("projection"),
                         "source-projection-asset",
-                        "name project-relative Rhai and JSON Schema assets without traversal",
+                        "name project-relative Rhai, JSON Schema and any .mapping.yaml assets without traversal",
                     );
                 }
                 if projection.entrypoint.is_empty()

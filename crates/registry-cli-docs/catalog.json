@@ -1576,6 +1576,15 @@
               ],
               "options": [
                 {
+                  "display": "--pack <FILE>",
+                  "description": "Adapter pack supplying the model's code maps. Required for `codeMap`",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
                   "display": "--deny-warnings",
                   "description": "Exit 1 when a warning is reported. Development posture listings do not count",
                   "always_required": false,
@@ -1629,6 +1638,15 @@
                 }
               ],
               "options": [
+                {
+                  "display": "--pack <FILE>",
+                  "description": "Adapter pack supplying the model's code maps. Required for `codeMap`",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
                 {
                   "display": "--force",
                   "description": "Overwrite a handwritten script (one without the generated header) at the path the model names",
@@ -1684,8 +1702,17 @@
               ],
               "options": [
                 {
+                  "display": "--pack <FILE>",
+                  "description": "Adapter pack supplying the model's code maps. Required for `codeMap`",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
                   "display": "--input <FILE>",
-                  "description": "A JSON or YAML file holding one source value; repeatable. A YAML input cannot hold `null`; use JSON for that. An `expected.yaml` beside the inputs records the result each sample should give, named by its file name without the extension; the run exits 1 when a result differs. The `expected.yaml` itself is never a sample",
+                  "description": "A JSON or YAML file holding one source value; repeatable. A YAML input cannot hold `null`; use JSON for that. An `expected.yaml` beside the inputs records the result each sample should give, named by its file name without the extension; the run exits 1 when a result differs. For an accepted sample, set `outputFile: outputs/name.json` to compare the complete result. The `expected.yaml` itself is never a sample",
                   "always_required": true,
                   "repeatable": true,
                   "default_values": [],
@@ -31540,6 +31567,179 @@
               "subcommands": []
             }
           ]
+        }
+      ]
+    },
+    {
+      "name": "registry-transform",
+      "invocation": "registry-transform",
+      "about": "Check and run experimental Adapter mappings on local files, offline",
+      "long_about": null,
+      "usage": "registry-transform <COMMAND>",
+      "arguments": [],
+      "options": [
+        {
+          "display": "-h, --help",
+          "description": "Print help",
+          "always_required": false,
+          "repeatable": false,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        },
+        {
+          "display": "-V, --version",
+          "description": "Print version",
+          "always_required": false,
+          "repeatable": false,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        }
+      ],
+      "constraints": [],
+      "subcommands": [
+        {
+          "name": "check",
+          "invocation": "registry-transform check",
+          "about": "Compile the model, schema and referenced code maps without reading any data",
+          "long_about": null,
+          "usage": "registry-transform check [OPTIONS] <MODEL>",
+          "arguments": [
+            {
+              "display": "<MODEL>",
+              "description": "AdapterMapping YAML file. Its targetSchema resolves beside this file",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "options": [
+            {
+              "display": "--pack <FILE>",
+              "description": "Reviewed AdapterPack YAML file supplying referenced code maps",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--deny-warnings",
+              "description": "Refuse the model if a configuration check reports a warning",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": []
+        },
+        {
+          "name": "run",
+          "invocation": "registry-transform run",
+          "about": "Transform one complete snapshot and publish the validated JSON to a new file",
+          "long_about": null,
+          "usage": "registry-transform run [OPTIONS] --output <FILE> <--input <FILE>|--dataset <NAME=FILE>> <MODEL>",
+          "arguments": [
+            {
+              "display": "<MODEL>",
+              "description": "AdapterMapping YAML file. Its targetSchema resolves beside this file",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "options": [
+            {
+              "display": "--pack <FILE>",
+              "description": "Reviewed AdapterPack YAML file supplying referenced code maps",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--deny-warnings",
+              "description": "Refuse the model if a configuration check reports a warning",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--input <FILE>",
+              "description": "One JSON document. For joins, supply the root object with all named arrays",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--dataset <NAME=FILE>",
+              "description": "One JSON array for each named dataset in the joins. Repeat for each name",
+              "always_required": false,
+              "repeatable": true,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--output <FILE>",
+              "description": "Create a JSON file here. Existing files are never replaced",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [
+            {
+              "kind": "required-exactly-one",
+              "when": null,
+              "arguments": [
+                "--input <FILE>",
+                "--dataset <NAME=FILE>"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--dataset <NAME=FILE>",
+                "--input <FILE>"
+              ]
+            }
+          ],
+          "subcommands": []
         }
       ]
     },

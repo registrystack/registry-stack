@@ -49,6 +49,21 @@ class ContractLaneCacheTests(unittest.TestCase):
         self.assertEqual(sum(cmd.startswith("cargo test ") for cmd in ingestion), 4)
         self.assertTrue(any("--features breg " in cmd for cmd in connectors))
 
+    def test_contracts_lane_checks_transform_features_and_offline_cli(self):
+        commands = self.lane_commands("contracts")
+        check = "cargo check --locked -p registry-adapter-transform --no-default-features"
+        self.assertIn(check, commands)
+        self.assertIn(f"{check} --features schema", commands)
+        self.assertIn("cargo test --locked -p registry-adapter-transform --example approved_snapshot", commands)
+        for action in ("clippy", "test"):
+            packages = set()
+            for line in commands:
+                if line.startswith(f"cargo {action} ") and "--example" not in line:
+                    args = shlex.split(line)
+                    packages.update(args[i + 1] for i, arg in enumerate(args) if arg == "-p")
+            self.assertIn("registry-adapter-transform", packages)
+            self.assertIn("registry-transform", packages)
+
     def test_unknown_lane_fails_before_running_any_check(self):
         for lane in ("", "misspelled"):
             with self.subTest(lane=lane):
@@ -96,8 +111,18 @@ class ContractLaneCacheTests(unittest.TestCase):
         result, args = self.run_helper("1", "/private/tmp/owned target")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(args[:3], ["clean", "--target-dir", "/private/tmp/owned target"])
-        self.assertEqual(args[3::2], ["-p"] * 6)
-        self.assertEqual(set(args[4::2]), {"registry-adapter", "registry-adapter-core", "registry-adapter-engine", "registry-adapterctl", "registry-adapter-job", "registry-adapter-connectors"})
+        expected = {
+            "registry-adapter",
+            "registry-adapter-core",
+            "registry-adapter-engine",
+            "registry-adapter-transform",
+            "registry-transform",
+            "registry-adapterctl",
+            "registry-adapter-job",
+            "registry-adapter-connectors",
+        }
+        self.assertEqual(args[3::2], ["-p"] * len(expected))
+        self.assertEqual(set(args[4::2]), expected)
 
     def test_missing_target_fails_before_any_cargo_call(self):
         result, calls = self.run_helper("1", None)

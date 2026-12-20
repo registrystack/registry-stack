@@ -35,6 +35,7 @@ const binaries = [
   'adapter',
   'adapter-job',
   'adapterctl',
+  'registry-transform',
 ];
 
 /** @param {string} path */

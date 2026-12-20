@@ -737,6 +737,11 @@ async fn activate_pass_destination<'a>(
         return Ok(None);
     }
     if fixture {
+        if program.mapping_identity().is_some() {
+            return Err(
+                "--fixture would skip the reviewed BReg mapping. Use adapterctl mapping preview to check the mapped result. Where the source supports --dry-run, it shows item metadata by default.".into(),
+            );
+        }
         let url =
             fixture_url.ok_or_else(|| "--fixture-url names the fixture receiver".to_string())?;
         let destination = FixtureDestination::new(url)
@@ -880,11 +885,13 @@ fn next_step_for_stop_text(text: &str) -> Option<&'static str> {
     } else if text.contains(registry_adapter_job::pass::BREG_IDENTITY_UNRECORDED) {
         Some("A pending BReg delivery was staged before store schema 103 recorded its receiver and operation identity, so this binary cannot prove a retry is the same write. Restore the pre-upgrade database backup, run passes with the previous binary until adapter-job status lists no pending items, then upgrade and run init-store again.")
     } else if text.contains(registry_adapter_job::pass::BREG_BODY_CHANGED) {
-        Some("A pending BReg delivery was first attempted under a different job.version, mapping or projection. Restore the previous job definition, run passes until the pending item settles (adapter-job status lists the pending keys), then ship the change.")
+        Some("A pending BReg delivery was staged under a different job.version, mapping, projection or operation. Restore the previous job definition and its approved pack, code tables, mapping, script and schema. Run passes until the pending item settles (adapter-job status lists the pending keys), then ship the change.")
     } else if text.contains(registry_adapter_job::pass::BREG_RECEIVER_CHANGED) {
         Some("A pending BReg delivery was first attempted against a different BReg binding, base URL, token endpoint, caller, client assertion audience, TLS trust profile, access profile, Action or mode. If the destination configuration changed, restore the original and run passes until the pending item settles (adapter-job status lists the pending keys), then ship the change. If the item was left pending by a previous binary whose stored receiver identity did not include the client assertion audience, no configuration clears it: restore the pre-upgrade database backup, run passes with the previous binary until adapter-job status lists no pending items, then upgrade and run init-store again.")
     } else if text.contains(registry_adapter_job::pass::PROJECTION_FLAT_DOTTED_NAME) {
         Some("A dotted field in projection.fields (household.size) reads a nested object, but the source row carries it as one flat column of that name. Group the columns into a nested object in the route (a setBody that builds {\"household\": {\"size\": ...}}), or read a source that delivers the nested object, then run the job again. Nothing on the page was delivered.")
+    } else if text.contains(registry_adapter_core::JobCode::ProjectionShape.code()) {
+        Some("Check projection.fields against every item. Supply each declared list as an array of objects, using [] for an empty list, and select only scalar fields. Nothing on the page was delivered. Correct the source or projection and run the job again.")
     } else if text.contains(PAGE_BYTES_BOUND) {
         Some("The page built was larger than profile.maximumPageBytes and the cursor did not move. Lower profile.read.maximumRowsPerPage (or the file source's maxMessagesPerPoll) so a page fits, or raise profile.maximumPageBytes (at most profile.maximumResponseBytes), then run the job again.")
     } else {
@@ -1698,7 +1705,15 @@ mod tests {
             code: registry_adapter_job::pass::BREG_BODY_CHANGED.to_owned(),
         };
         let next = stop_next_step(&drift).expect("operation drift names its recovery");
-        for step in ["BReg", "mapping", "Restore the previous job definition"] {
+        for step in [
+            "BReg",
+            "mapping",
+            "Restore the previous job definition",
+            "pack",
+            "code tables",
+            "schema",
+            "script",
+        ] {
             assert!(next.contains(step), "missing {step:?}: {next}");
         }
         assert_eq!(
@@ -1780,6 +1795,27 @@ mod tests {
             record: None,
         };
         assert_eq!(stop_next_step(&items), None);
+    }
+
+    #[test]
+    fn a_malformed_projection_names_the_whole_page_recovery() {
+        let code = registry_adapter_core::JobCode::ProjectionShape.code();
+        let stop = StopReason::PageFault {
+            code: code.to_owned(),
+            record: None,
+        };
+        let next = stop_next_step(&stop).expect("a shape refusal names its fix");
+        for step in [
+            "projection.fields",
+            "[]",
+            "Nothing on the page was delivered",
+        ] {
+            assert!(next.contains(step), "missing {step:?}: {next}");
+        }
+        assert_eq!(
+            next_step_for_stop_text(&format!("page-fault:{code}")),
+            Some(next)
+        );
     }
 
     #[test]

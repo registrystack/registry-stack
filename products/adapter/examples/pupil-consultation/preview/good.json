@@ -1,0 +1,8 @@
+{
+  "userIds": [
+    { "type": "personLIN", "identifier": "L-02" },
+    { "type": "studentID", "identifier": "0007" }
+  ],
+  "role": "student",
+  "comment": "omit"
+}

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use registry_adapter_core::{
-    check_project_pins, check_workspace, AdapterPack, AdapterProfile, AdapterProject,
+    check_project_pins, check_workspace_with_mappings, AdapterPack, AdapterProfile, AdapterProject,
     AdapterRuntimeConfig, AggregationStrategy, ComponentKind, Endpoint, SendComponent,
     ServedFilter, Step, ToParameters, Workspace, ADAPTER_FACADE_REMOVED_KEYS,
     ADAPTER_PACK_API_VERSION, ADAPTER_PACK_KIND, ADAPTER_PROFILE_API_VERSION, ADAPTER_PROFILE_KIND,
@@ -51,6 +51,7 @@ use serde_json::Value;
 
 /// The ceiling on any upstream reply body a send keeps, and the unit the
 /// script bounds scale from; an endpoint declares its own bound beneath it.
+#[cfg(test)]
 pub(crate) const MAXIMUM_RESPONSE_BYTES: usize =
     registry_adapter_core::MAXIMUM_RESPONSE_BYTES as usize;
 
@@ -789,13 +790,27 @@ fn load_inner(
     ) {
         findings.push(located_reason(&diagnostic));
     }
-    for diagnostic in check_workspace(&Workspace {
-        profile: &profile,
-        pack: &pack,
-        project: &project,
-        runtime: Some(&runtime),
-        fixtures: &[],
-    }) {
+    let tables: Vec<_> = target
+        .iter()
+        .flat_map(|attachment| attachment.operations.values())
+        .filter_map(|op| match op {
+            crate::target::TargetOperation::Read(read) => {
+                Some(read.project_transform.code_map_ids())
+            }
+            crate::target::TargetOperation::Write(_) => None,
+        })
+        .flatten()
+        .collect();
+    for diagnostic in check_workspace_with_mappings(
+        &Workspace {
+            profile: &profile,
+            pack: &pack,
+            project: &project,
+            runtime: Some(&runtime),
+            fixtures: &[],
+        },
+        &tables,
+    ) {
         if diagnostic.severity == Severity::Error {
             findings.push(located_reason(&diagnostic));
         }

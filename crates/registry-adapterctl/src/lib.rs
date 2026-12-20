@@ -1162,7 +1162,7 @@ fn render_human(report: &Value, checked: &Report, stdout: &mut dyn io::Write) ->
     // `nextStep` is always the closing `Next:` line.
     let own: &[&str] = match command {
         "mapping check" => &["targetTitle", "targetTree"],
-        "mapping generate" => &["modelDigest", "scriptDigest", "existed"],
+        "mapping generate" => &["modelDigest", "modelFileDigest", "scriptDigest", "existed"],
         "mapping preview" => &["accepted", "refused", "mismatched", "results"],
         _ => &[],
     };

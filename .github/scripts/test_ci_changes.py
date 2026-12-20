@@ -1927,6 +1927,45 @@ class CiChangesTest(unittest.TestCase):
         self.assertTrue(outputs["evidence_postgres"])
         self.assertTrue(outputs["adapter_contracts"])
 
+    def test_shared_transform_selects_offline_and_embedded_consumers(self) -> None:
+        outputs = classify(
+            self.workspace, ("crates/registry-adapter-transform/src/lib.rs",), pull_request=True
+        )
+        selected = {
+            package for row in outputs["rust_matrix"]["include"] for package in row["packages"]
+        }
+        self.assertLessEqual(
+            {
+                "registry-adapter-transform",
+                "registry-transform",
+                "registry-adapter-core",
+                "registry-adapter-engine",
+                "registry-adapter-connectors",
+                "registry-adapter-job",
+                "registry-adapter",
+                "registry-adapterctl",
+                "registry-breg",
+                "registry-evidence",
+                "registry-evidencectl",
+            },
+            selected,
+        )
+        for gate in ("adapter_contracts", "breg_contracts", "evidence_contracts"):
+            self.assertTrue(outputs[gate], gate)
+
+    def test_standalone_transform_selects_its_own_tests_and_cli_reference(self) -> None:
+        outputs = classify(
+            self.workspace, ("crates/registry-transform/src/main.rs",), pull_request=True
+        )
+        self.assertEqual(outputs["rust_packages"], ["registry-cli-docs", "registry-transform"])
+        self.assertEqual(
+            {row["name"]: row["packages"] for row in outputs["rust_matrix"]["include"]},
+            {"adapter": ["registry-transform"], "developer-tools": ["registry-cli-docs"]},
+        )
+        self.assertTrue(outputs["adapter_contracts"])
+        self.assertFalse(outputs["breg_contracts"])
+        self.assertFalse(outputs["evidence_contracts"])
+
     def test_payment_components_select_their_tests_and_consumers(self) -> None:
         for package in (
             "registry-payment-protocol",
@@ -6443,6 +6482,7 @@ class LockfileSelectionTest(unittest.TestCase):
                 {
                     "registry-adapter",
                     "registry-adapter-engine",
+                    "registry-adapter-transform",
                     "registry-breg",
                     "registry-coordinator",
                     "registry-evidence",

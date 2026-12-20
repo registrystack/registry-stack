@@ -2,7 +2,7 @@
 
 //! `adapterctl project lock`: rewrite a project's optional profile and pack
 //! digest pins, the pack's script and query-file digest pins, and the
-//! project's script and schema digest pins from the bytes of the artifacts
+//! project's script, mapping and schema digest pins from the bytes of the artifacts
 //! beside them (CFG-ID-4), the way `bregctl project lock` recomputes module
 //! digests. An adopter authors or refreshes a pinned artifact, runs the lock,
 //! and commits with pins that match the bytes; `adapterctl check` holds every
@@ -285,60 +285,17 @@ fn repin_project_inventory(
     files: &mut usize,
 ) -> Result<InventoryRewrite, LockFailure> {
     let mut resolved = Vec::new();
-    let mut counted: BTreeSet<PathBuf> = BTreeSet::new();
-    let mut missing = false;
-    for (section, entries) in [
-        (
-            "scripts",
-            project
-                .artifacts
-                .scripts
-                .iter()
-                .map(|entry| entry.file.as_str())
-                .collect::<Vec<_>>(),
-        ),
-        (
-            "schemas",
-            project
-                .artifacts
-                .schemas
-                .iter()
-                .map(|entry| entry.file.as_str())
-                .collect::<Vec<_>>(),
-        ),
-    ] {
-        for (index, file) in entries.into_iter().enumerate() {
-            let path = project_path
-                .parent()
-                .map(|directory| directory.join(file))
-                .unwrap_or_else(|| PathBuf::from(file));
-            let bytes = match std::fs::read(&path) {
-                Ok(bytes) => bytes,
-                Err(source) if source.kind() == io::ErrorKind::NotFound => {
-                    report.push(project_artifact_finding(
-                        project_path,
-                        &format!("/artifacts/{section}/{index}"),
-                        "the pinned project artifact is missing",
-                        "Restore the file beside the project document, or remove the inventory entry.",
-                        file,
-                    ));
-                    missing = true;
-                    continue;
-                }
-                Err(source) => {
-                    return Err(LockFailure::Io {
-                        path: path.display().to_string(),
-                        source,
-                    });
-                }
-            };
-            if counted.insert(path) {
-                *files += 1;
-            }
-            resolved.push((section, index, digest_of(&bytes)));
-        }
-    }
-    if missing {
+    crate::check::visit_project_artifacts(
+        project,
+        project_path,
+        report,
+        files,
+        |artifact, bytes, _| {
+            resolved.push((artifact.section, artifact.index, digest_of(bytes)));
+        },
+    )
+    .map_err(io_failure)?;
+    if report.has_errors() {
         return Ok(InventoryRewrite::Refused);
     }
     if resolved.is_empty() {
@@ -600,6 +557,7 @@ fn rewrite_project_inventory_lines(
         .map(|(section, index, digest)| ((*section, *index), digest))
         .collect();
     let mut artifacts_indent = None::<usize>;
+    let mut mapping_indent = None::<usize>;
     let mut section = None::<(&str, usize)>;
     let mut entry = None::<usize>;
     let mut items: BTreeMap<&str, usize> = BTreeMap::new();
@@ -614,6 +572,9 @@ fn rewrite_project_inventory_lines(
             continue;
         }
         let indent = line.len() - trimmed.len();
+        if mapping_indent.is_some_and(|parent| indent <= parent) {
+            mapping_indent = None;
+        }
         if artifacts_indent.is_some_and(|artifacts| indent <= artifacts) {
             artifacts_indent = None;
             section = None;
@@ -649,13 +610,29 @@ fn rewrite_project_inventory_lines(
             lines.push(line.to_owned());
             continue;
         }
-        if is_entry {
+        let member = if is_entry {
             let next = items.entry(open_section).or_insert(0);
             entry = Some(*next);
             *next += 1;
-            lines.push(line.to_owned());
-            continue;
+            trimmed[1..].trim_start()
+        } else {
+            trimmed
+        };
+        if open_section == "scripts"
+            && member.strip_prefix("mapping:").is_some_and(|rest| {
+                let value = rest.trim_start();
+                value.is_empty() || (value.starts_with('#') && value.len() < rest.len())
+            })
+        {
+            // In `- mapping:` the key's column, not the dash, marks where
+            // the script's own members resume after the nested model.
+            mapping_indent = Some(line.len() - member.len());
         }
+        let open_section = if mapping_indent.is_some() {
+            "mapping"
+        } else {
+            open_section
+        };
         let Some(rest) = trimmed.strip_prefix("digest:") else {
             lines.push(line.to_owned());
             continue;
@@ -665,7 +642,10 @@ fn rewrite_project_inventory_lines(
             lines.push(line.to_owned());
             continue;
         };
-        seen.insert((open_section, index));
+        if !seen.insert((open_section, index)) {
+            faults.push(inventory_pointer(open_section, index));
+            continue;
+        }
         let Some(digest) = expected.get(&(open_section, index)) else {
             faults.push(format!("/artifacts/{open_section}/{index}/digest"));
             lines.push(line.to_owned());
@@ -695,7 +675,7 @@ fn rewrite_project_inventory_lines(
     }
     for (section, index, _) in resolved {
         if !seen.contains(&(*section, *index)) {
-            faults.push(format!("/artifacts/{section}/{index}/digest"));
+            faults.push(inventory_pointer(section, *index));
         }
     }
     if !faults.is_empty() {
@@ -713,6 +693,14 @@ fn rewrite_project_inventory_lines(
     Ok((rewritten, if updated { Updated } else { Unchanged }))
 }
 
+fn inventory_pointer(section: &str, index: usize) -> String {
+    if section == "mapping" {
+        format!("/artifacts/scripts/{index}/mapping/digest")
+    } else {
+        format!("/artifacts/{section}/{index}/digest")
+    }
+}
+
 /// The layout refusal for one inventory pin. Value-free (CFG-SEC-3): the
 /// message names the rule, never the pack's contents.
 fn inventory_layout_finding(pointer: &str) -> Diagnostic {
@@ -727,27 +715,6 @@ fn inventory_layout_finding(pointer: &str) -> Diagnostic {
         "the digest pin is not in the block form the lock rewrites",
         action,
     )
-}
-
-fn project_artifact_finding(
-    project_path: &Path,
-    pointer: &str,
-    message: &str,
-    action: &str,
-    artifact_path: &str,
-) -> Diagnostic {
-    let mut diagnostic = Diagnostic::error(
-        "adapter.project.digest-pin-required",
-        pointer,
-        message,
-        action,
-    );
-    diagnostic.source = Some(Source {
-        file: format!("{} ({artifact_path})", project_path.display()),
-        line: None,
-        column: None,
-    });
-    diagnostic
 }
 
 /// The warning for a pack that does not decode: the lock cannot learn the

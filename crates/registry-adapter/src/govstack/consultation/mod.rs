@@ -784,11 +784,12 @@ pub fn target_attachment(
                 ))
             })?;
         let transform = Arc::new(
-            crate::engine::project_transform::CompiledProjectTransform::compile_from_directory(
+            crate::engine::project_transform::CompiledProjectTransform::compile_with_tables(
                 project,
                 binding.id.as_str(),
                 data_schema,
                 project_directory,
+                &pack.code_maps,
             )
             .map_err(|_| {
                 crate::engine::load::LoadError::Runtime(format!(

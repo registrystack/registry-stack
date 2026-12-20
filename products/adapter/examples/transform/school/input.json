@@ -1,0 +1,13 @@
+{
+  "user": {
+    "sourcedId": "U1",
+    "userIds": [
+      { "type": "personLIN", "identifier": "L-02" },
+      { "type": "studentID", "identifier": "0007" }
+    ]
+  },
+  "orgs": [{ "sourcedId": "S1", "name": "Fjord Test School", "type": "school" }],
+  "enrollments": [
+    { "user": { "sourcedId": "U1" }, "school": { "sourcedId": "S1" }, "role": "student" }
+  ]
+}

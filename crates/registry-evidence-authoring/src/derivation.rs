@@ -51,6 +51,7 @@ fn parser() -> rhai::Engine {
 pub(crate) enum ProjectionFunctionError {
     Compile,
     Signature,
+    MissingMapping,
 }
 
 /// Check one project-owned source projection without executing it. The named
@@ -58,6 +59,7 @@ pub(crate) enum ProjectionFunctionError {
 pub(crate) fn validate_projection_function(
     source: &str,
     entrypoint: &str,
+    has_mapping: bool,
 ) -> Result<(), ProjectionFunctionError> {
     let mut engine = parser();
     for symbol in ["import", "export", "eval", "print", "debug"] {
@@ -76,6 +78,18 @@ pub(crate) fn validate_projection_function(
         if function.name == entrypoint {
             entry = Some(function);
         }
+    }
+    // A generated bound script needs the reviewed selection even if someone
+    // has removed its header. An ordinary local function retains its meaning.
+    if !has_mapping
+        && !names.contains("mapping_bound")
+        && !ast.walk(&mut |path| {
+            !matches!(path.last(),
+                Some(rhai::ASTNode::Expr(rhai::Expr::FnCall(call,_))
+                    | rhai::ASTNode::Stmt(rhai::Stmt::FnCall(call,_))) if call.name == "mapping_bound")
+        })
+    {
+        return Err(ProjectionFunctionError::MissingMapping);
     }
     if entry.is_some_and(|function| {
         function.access == rhai::FnAccess::Public && function.params.as_slice() == ["source"]

@@ -16,6 +16,7 @@ registry-adapter.workspace = true
 registry-adapter-job.workspace = true
 clap.workspace = true
 registry-adapterctl.workspace = true
+registry-transform.workspace = true
 registry-coordinator.workspace = true
 registry-cli-reference.workspace = true
 registry-evidence.workspace = true

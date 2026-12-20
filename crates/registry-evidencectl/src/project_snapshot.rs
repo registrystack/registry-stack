@@ -7,6 +7,7 @@ use registry_evidence_authoring::layout::{
 };
 use registry_platform_yaml::{Diagnostic, Report, Severity, MAXIMUM_DOCUMENT_BYTES};
 use std::{
+    collections::BTreeMap,
     ffi::{OsStr, OsString},
     fs::{self, File},
     io::{self, Read as _},
@@ -98,6 +99,7 @@ struct Capture {
     root: PathBuf,
     directories: Vec<PathBuf>,
     entries: usize,
+    projection_bounds: BTreeMap<PathBuf, u64>,
 }
 
 impl Capture {
@@ -176,6 +178,7 @@ fn capture_project_in(project: &Path, temporary_root: &Path) -> Result<ProjectSn
         directories: vec![root.clone()],
         root,
         entries: 0,
+        projection_bounds: BTreeMap::new(),
     };
 
     for (relative, bound) in [
@@ -193,6 +196,7 @@ fn capture_project_in(project: &Path, temporary_root: &Path) -> Result<ProjectSn
             bound,
         )?;
     }
+    capture.projection_bounds = projection_bounds(&capture.root)?;
     for (relative, bound) in [
         ("functions", Bound::Refuse(MAX_DERIVATION_BYTES)),
         ("projections", Bound::Refuse(MAX_DERIVATION_BYTES)),
@@ -224,12 +228,21 @@ fn capture_project_in(project: &Path, temporary_root: &Path) -> Result<ProjectSn
         )?;
     }
     capture_root_yaml(&project_descriptor, &mut capture)?;
-    capture_projection_assets(&project_descriptor, &mut capture)?;
+    // Also collect assets outside the standard inventories, without
+    // enumerating the rest of their directories or reopening captured files.
+    for (relative, bound) in std::mem::take(&mut capture.projection_bounds) {
+        capture_declared_asset(
+            &project_descriptor,
+            &mut capture,
+            &relative,
+            Bound::Refuse(bound),
+        )?;
+    }
 
     let Capture {
         root,
         mut directories,
-        entries: _,
+        ..
     } = capture;
     directories.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
     let snapshot = ProjectSnapshot {
@@ -246,44 +259,37 @@ fn capture_project_in(project: &Path, temporary_root: &Path) -> Result<ProjectSn
     Ok(snapshot)
 }
 
-/// Select projection assets from the captured manifest, then read each path
-/// through the original root descriptor. Only the declared files are copied;
-/// their containing directories do not become additional asset inventories.
-fn capture_projection_assets(project: &rustix::fd::OwnedFd, capture: &mut Capture) -> Result<()> {
+/// Use the role declared in the captured manifest even inside a standard
+/// directory. A schema next to a script can be larger than the script, and
+/// a script under schemas/ must still fit the smaller script limit.
+fn projection_bounds(root: &Path) -> Result<BTreeMap<PathBuf, u64>> {
+    let mut bounds = BTreeMap::new();
     let file = registry_evidence_authoring::project::PROJECT_FILE;
-    let path = capture.root.join(file);
+    let path = root.join(file);
     match fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.file_type().is_file() => {}
         // The owning reader refuses a missing or linked project document.
-        Ok(_) => return Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Ok(_) => return Ok(bounds),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(bounds),
         Err(error) => return Err(error).context("inspecting the captured project manifest"),
     }
     let bytes = authored::read_authored_file(&path, "captured project manifest")?;
     let Ok(decoded) = registry_evidence_authoring::project::read_project(file, &bytes) else {
         // The owning authoring reader diagnoses these exact captured bytes.
         // An invalid document supplies no asset-selection authority here.
-        return Ok(());
+        return Ok(bounds);
     };
     for source in decoded.value.sources.values() {
         let Some(projection) = &source.projection else {
             continue;
         };
-        for (relative, extension, bound) in [
-            (&projection.source, "rhai", MAX_DERIVATION_BYTES),
-            (&projection.schema, "json", 256 * 1024),
-        ] {
+        for (relative, extension, bound) in projection.assets() {
             if registry_evidence_authoring::project::valid_asset(relative, extension) {
-                capture_declared_asset(
-                    project,
-                    capture,
-                    Path::new(relative),
-                    Bound::Refuse(bound),
-                )?;
+                bounds.insert(PathBuf::from(relative), bound);
             }
         }
     }
-    Ok(())
+    Ok(bounds)
 }
 
 fn capture_declared_asset(
@@ -577,6 +583,11 @@ fn capture_snapshot_entry_at(
             Ok(descriptor) => descriptor,
             Err(error) => return Err(snapshot_open_error(error, relative, "input")),
         };
+        let bound = capture
+            .projection_bounds
+            .get(relative)
+            .copied()
+            .map_or(bound, Bound::Refuse);
         let bytes = read_bounded_descriptor(descriptor, bound, relative)?;
         fs::write(&destination, bytes)?;
         fs::set_permissions(&destination, fs::Permissions::from_mode(0o400))?;
@@ -1006,6 +1017,41 @@ mod tests {
     }
 
     #[test]
+    fn declared_projection_files_keep_their_own_limits_inside_standard_directories() {
+        let temporary = temporary();
+        let project = temporary.path().join("project");
+        fs::create_dir_all(project.join("projections/person")).unwrap();
+        fs::create_dir_all(project.join("schemas")).unwrap();
+        let schema = "projections/person/facts.json";
+        let script = "schemas/person.rhai";
+        put_projection_manifest(&project, script, schema);
+        let mut bytes = b"{}".to_vec();
+        bytes.resize(256 * 1024, b' ');
+        fs::write(project.join(schema), &bytes).unwrap();
+        fs::write(project.join(script), "fn project_facts(x) { x }").unwrap();
+        let snapshot = capture_project_in(&project, temporary.path()).unwrap();
+        assert_eq!(fs::read(snapshot.root().join(schema)).unwrap(), bytes);
+
+        let rejected = |path: &str| {
+            let error = capture_project_in(&project, temporary.path()).unwrap_err();
+            let finding = error.downcast_ref::<InspectionDiagnostic>().unwrap();
+            assert_eq!(finding.path, path);
+            assert!(matches!(finding.condition, Inspection::TooLarge));
+        };
+        bytes.push(b' ');
+        fs::write(project.join(schema), &bytes).unwrap();
+        rejected(schema);
+        fs::write(project.join(schema), "{}").unwrap();
+        let oversized = vec![b'x'; MAX_DERIVATION_BYTES as usize + 1];
+        fs::write(project.join(script), &oversized).unwrap();
+        rejected(script);
+        fs::write(project.join(script), "fn project_facts(x) { x }").unwrap();
+        let unrelated = "projections/person/other.json";
+        fs::write(project.join(unrelated), oversized).unwrap();
+        rejected(unrelated);
+    }
+
+    #[test]
     fn project_snapshot_captures_bounded_source_projections_and_schemas() {
         let temporary = temporary();
         let project = temporary.path().join("project");
@@ -1323,6 +1369,7 @@ mod tests {
             root: snapshot.clone(),
             directories: vec![snapshot.clone(), snapshot.join("functions")],
             entries: 0,
+            projection_bounds: BTreeMap::new(),
         };
         capture_directory_contents(
             &functions,

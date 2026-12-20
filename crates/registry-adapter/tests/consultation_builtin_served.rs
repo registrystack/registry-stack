@@ -2,13 +2,16 @@
 
 //! Black-box acceptance for the built-in GovStack Consultation host.
 //! These tests use a project-owned output schema and transformation over the
-//! maintained DHIS2, OpenCRVS and OpenSPP packs. They do not use the legacy
+//! maintained DHIS2, OpenCRVS, OpenSPP and synthetic pupil packs. They do not use the legacy
 //! configurable facade profile. Needs `ADAPTER_TEST_DATABASE_URL`.
 #![cfg(feature = "postgres-test")]
 
 #[allow(dead_code)]
 #[path = "support/served/mod.rs"]
 mod served_harness;
+
+#[path = "consultation_builtin_served/mapping.rs"]
+mod mapping;
 
 use serde_json::Value;
 use served_harness::upstream::{Response, UpstreamDouble};

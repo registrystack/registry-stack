@@ -102,11 +102,9 @@ pub const BREG_RECEIVER_CHANGED: &str = "adapter.job.breg-receiver-changed";
 /// staged it.
 pub const BREG_IDENTITY_UNRECORDED: &str = "adapter.job.breg-identity-unrecorded";
 
-/// A pending direct BReg delivery would now map to a different operation (the
-/// mapping, the projection or the job definition changed since it was first
-/// attempted). The pass stops before any BReg call, because a new operation
-/// could write a second time for the same item; restoring the previous
-/// definition lets the pending item settle.
+/// The reviewed plan or resulting BReg operation changed since staging.
+/// The pass stops before any BReg call. Restoring the previous approved
+/// set lets the pending item settle without risking a second write.
 pub const BREG_BODY_CHANGED: &str = "adapter.job.breg-body-changed";
 
 /// The positive durable delivery-attempt counter cannot advance without
@@ -369,13 +367,28 @@ pub async fn run_pass(
     let source_receipt = page_result.source_receipt;
     let page = page_result.page;
     report.items_read = page.items.len() as u32;
-    // A flat dotted member would project as null; refuse the page before
-    // any item is staged, so nothing is delivered without the field.
-    if page
+    // A flat dotted member would project as null. Keep its specific fault,
+    // then check every reviewed shape before staging or sending any item.
+    let plan = program.mapping_identity();
+    let marker = plan.map(staging_marker);
+    let reviewed = plan.is_some();
+    let projection_fault = if page
         .items
         .iter()
         .any(|item| projection::flat_dotted_member(&job.projection, &item.value).is_some())
     {
+        Some(PROJECTION_FLAT_DOTTED_NAME)
+    } else if reviewed
+        && page
+            .items
+            .iter()
+            .any(|item| projection::check_reviewed(&job.projection, &item.value).is_err())
+    {
+        Some(registry_adapter_core::JobCode::ProjectionShape.code())
+    } else {
+        None
+    };
+    if let Some(code) = projection_fault {
         return finish_stopped(
             db,
             job_id,
@@ -383,7 +396,7 @@ pub async fn run_pass(
             lease_token,
             report,
             StopReason::PageFault {
-                code: PROJECTION_FLAT_DOTTED_NAME.to_owned(),
+                code: code.to_owned(),
                 record: None,
             },
         )
@@ -410,17 +423,36 @@ pub async fn run_pass(
     let mut lease_tracker = LeaseRenewalTracker::new(page_lease_ttl, Instant::now());
     let mut consecutive = ConsecutiveRefusals::new(options.refusal_limit);
     for item in &page.items {
+        let projected = if reviewed {
+            match projection::reviewed(&job.projection, &item.value) {
+                Ok(projected) => projected,
+                Err(_) => {
+                    return finish_stopped(
+                        db,
+                        job_id,
+                        &options,
+                        lease_token,
+                        report,
+                        StopReason::PageFault {
+                            code: registry_adapter_core::JobCode::ProjectionShape
+                                .code()
+                                .to_owned(),
+                            record: None,
+                        },
+                    )
+                    .await
+                }
+            }
+        } else {
+            projection::project(&job.projection, &item.value)
+        };
+        let digest = projection::projected_digest(&job.projection, &item.value, &projected);
         #[cfg(feature = "job-rabbitmq")]
         let digest = {
-            let projected_digest = projection::item_digest(&job.projection, &item.value);
-            source_receipt
-                .as_ref()
-                .map_or(projected_digest.clone(), |receipt| {
-                    rabbitmq_item_digest(receipt.expected_revision(), &projected_digest)
-                })
+            source_receipt.as_ref().map_or(digest.clone(), |receipt| {
+                rabbitmq_item_digest(receipt.expected_revision(), &digest)
+            })
         };
-        #[cfg(not(feature = "job-rabbitmq"))]
-        let digest = projection::item_digest(&job.projection, &item.value);
         let staged_at = SystemTime::now();
         let staged = if options.dry_run {
             store::peek_from_prior(
@@ -429,6 +461,7 @@ pub async fn run_pass(
                 &digest,
                 options.rescan,
                 staged_at,
+                marker.as_ref(),
             )
         } else if prefetched.get(&item.key).is_some_and(|prior| {
             store::decide(Some(prior), &digest, options.rescan) == store::Decision::Skip
@@ -452,7 +485,7 @@ pub async fn run_pass(
             // Drop any prefetched row for this key before staging so a
             // duplicate key later in the same page always reads fresh state.
             prefetched.remove(&item.key);
-            let result = store::stage_item(
+            let result = store::stage_with_plan(
                 &mut client,
                 job_id,
                 &item.key,
@@ -461,6 +494,7 @@ pub async fn run_pass(
                 staged_at,
                 lease_token,
                 page_lease_ttl,
+                marker.as_ref(),
             )
             .await;
             if result.is_ok() {
@@ -623,10 +657,29 @@ pub async fn run_pass(
             first_seen: staged.first_seen,
             event_time: staged.event_time,
             delivery_attempt: staged.delivery_attempt,
-            projected: projection::project(&job.projection, &item.value),
+            projected,
         };
-        if !options.dry_run {
-            if let Some(identity) = destination.delivery_identity(&job.job, &deliverable) {
+        let mut mapping_refused = false;
+        // A reviewed revision is a local hold. No destination callback may
+        // turn it into a write, even if it supplies no delivery identity.
+        let mut hold_revision = !options.dry_run && reviewed && staged.admitted_before;
+        let prepared = (!options.dry_run && !hold_revision)
+            .then(|| destination.prepare_delivery(&job.job, &deliverable));
+        if let Some(prepared) = &prepared {
+            if reviewed && prepared.identity.map(|id| id.family) != Some(DeliveryFamily::Breg) {
+                return finish_stopped(
+                    db,
+                    job_id,
+                    &options,
+                    lease_token,
+                    report,
+                    StopReason::DestinationStop {
+                        code: BREG_RECEIVER_CHANGED.to_owned(),
+                    },
+                )
+                .await;
+            }
+            if let Some(identity) = prepared.identity {
                 let body_identity = match identity.canonical_body {
                     Ok(body_identity) => Some(body_identity),
                     Err(()) if staged.receipt_uncertain => {
@@ -646,12 +699,27 @@ pub async fn run_pass(
                         )
                         .await;
                     }
-                    Err(()) => None,
+                    Err(()) => {
+                        // Do not call the mapper a second time after a refusal:
+                        // even a transient failure must leave nothing to send
+                        // without a frozen body identity.
+                        mapping_refused = identity.family == DeliveryFamily::Breg && reviewed;
+                        None
+                    }
                 };
                 if let Some(body_identity) = body_identity {
-                    let allow_rebind = staged.classification == StagedClassification::Redelivered
+                    let body_identity = match (identity.family, plan) {
+                        (DeliveryFamily::Breg, Some(plan)) => {
+                            bound_body_identity(plan, body_identity)
+                        }
+                        _ => body_identity,
+                    };
+                    // Reviewed rescans stage a fresh marker only after a
+                    // completed refusal. Always require that marker to agree.
+                    let allow_rebind = !reviewed
+                        && staged.classification == StagedClassification::Redelivered
                         && !staged.receipt_uncertain;
-                    if let Err(error) = store::bind_delivery_identity(
+                    if let Err(error) = store::bind_with_plan(
                         &mut client,
                         job_id,
                         &staged.key,
@@ -661,6 +729,7 @@ pub async fn run_pass(
                         allow_rebind,
                         lease_token,
                         page_lease_ttl,
+                        marker.as_ref(),
                     )
                     .await
                     {
@@ -670,13 +739,51 @@ pub async fn run_pass(
                     }
                     lease_tracker.record_renewed(Instant::now());
                 }
+            } else if staged.receipt_uncertain {
+                // A replacement job may omit the model altogether. Its
+                // fixture must still honour the original delivery identity.
+                match store::check_unfenced_retry(&client, job_id, &staged.key).await {
+                    Ok(()) => {}
+                    // With no revised receiver the only local outcome for a
+                    // previously bound revision is an operator hold.
+                    Err(store::StoreError::ReceiverIdentityChanged) if staged.admitted_before => {
+                        hold_revision = true;
+                    }
+                    Err(error) => {
+                        let family = match &job.destination {
+                            registry_adapter_core::JobDestination::DirectBreg { .. } => {
+                                DeliveryFamily::Breg
+                            }
+                            registry_adapter_core::JobDestination::SignedCoordinatorEvent {
+                                ..
+                            } => DeliveryFamily::Coordinator,
+                        };
+                        return finish_stopped(
+                            db,
+                            job_id,
+                            &options,
+                            lease_token,
+                            report,
+                            delivery_identity_stop_reason(family, &error),
+                        )
+                        .await;
+                    }
+                }
             }
         }
-        let outcome = if direct_receipt_expired(&job.destination, &staged, staged_at) {
+        let outcome = if hold_revision {
+            deliverable.revised_hold()
+        } else if mapping_refused {
+            HandOffOutcome::Refused {
+                code: crate::destination::MAPPING_REFUSED.to_owned(),
+            }
+        } else if direct_receipt_expired(&job.destination, &staged, staged_at) {
             HandOffOutcome::Held {
                 code: "adapter.job.breg-receipt-horizon".to_string(),
                 run_id: None,
             }
+        } else if let Some(prepared) = prepared {
+            prepared.delivery.await
         } else {
             destination.deliver(&job.job, &deliverable).await
         };
@@ -916,6 +1023,29 @@ fn rabbitmq_item_digest(source_revision: &str, projected_digest: &str) -> String
     let material =
         format!("registry-adapter:rabbitmq-item-digest:v1\0{source_revision}\0{projected_digest}");
     sha256_uri(material.as_bytes())
+}
+
+/// Before the first receiver bind, only the plan is known. Use a separate
+/// domain from the complete delivery identity and the source digest.
+fn staging_marker(plan: &str) -> [u8; 32] {
+    use sha2::{Digest as _, Sha256};
+    Sha256::new()
+        .chain_update(b"registry-adapter/direct-breg-staged-plan/v1\0")
+        .chain_update(plan.as_bytes())
+        .finalize()
+        .into()
+}
+
+/// Keep the source digest (hence item sequence) stable while fencing retries
+/// against changes to the reviewed mapping, even if this operation is identical.
+fn bound_body_identity(plan: &str, operation: [u8; 32]) -> [u8; 32] {
+    use sha2::{Digest as _, Sha256};
+    Sha256::new()
+        .chain_update(b"registry-adapter/direct-breg-transform/v1\0")
+        .chain_update(operation)
+        .chain_update(plan.as_bytes())
+        .finalize()
+        .into()
 }
 
 fn direct_receipt_expired(

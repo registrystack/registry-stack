@@ -81,11 +81,14 @@ Bounded route rules:
 
 - Transformation: `setBody`, `transform`, `setHeader`, `setProperty`, `removeHeader`,
   `removeProperty`, and `script` (mutates properties only, leaves body untouched).
-- Conversion: `convertBodyTo`, `convertHeaderTo`, and `convertPropertyTo` map exact case-sensitive
-  strings through a declared `codeMap:<id>` to a JSON scalar (`mandatory` defaults `true`, `null`/
-  absent passes through, non-string or miss raises `conversion.unmapped` unless `mandatory: false`,
-  Rhai also calls `code_map(id, key)`). Every declared code map must be referenced by a typed
-  conversion step (`adapterctl check` refuses unused maps).
+- `convertBodyTo`, `convertHeaderTo` and `convertPropertyTo` look up an exact, case-sensitive
+  string in a declared `codeMap:<id>` and return a JSON scalar.
+  Missing and `null` inputs leave the target unchanged. Other non-string inputs always raise `conversion.unmapped`.
+  An unknown string raises the same error by default. With `mandatory: false` it clears the target instead.
+  Rhai scripts can call `code_map(id, key)`. Reference each map in a typed conversion step
+  or in a [field mapping](../adapter/#field-mapping) selected and verified by the project or job.
+  A standalone pack check counts only conversion steps. A handwritten Rhai call or a
+  mapping listed only in the project inventory cannot claim a map.
 - Routing: `to` (static URI, `http` may follow an origin-pinned `httpUri`), `choice` (`when`/
   `otherwise`), `filter` (optional `statusPropertyName`), `stop`, `validate` (raises `validation`),
   and `throwException` (catchable error class + constant message).
@@ -111,6 +114,10 @@ Bounded route rules:
   `maximumIterations`, raising `loop.maximum-iterations-reached` on overflow).
 
 {/* Evidence: crates/registry-adapter/tests/camel_conversion.rs;
+    crates/registry-adapter-engine/src/processor/convert.rs lookup;
+    crates/registry-adapterctl/tests/reviewed_project.rs only_selected_verified_models_can_claim_a_table;
+    crates/registry-adapter-core/src/checks.rs pack_refuses_a_code_map_no_conversion_references;
+    crates/registry-adapter-job/tests/reviewed_mapping.rs;
     crates/registry-adapter/tests/camel_resilience.rs;
     crates/registry-adapter/tests/upstream_faults.rs;
     crates/registry-adapter/tests/adapter_continuation.rs;
@@ -164,6 +171,10 @@ If the first lookup reports no match, ambiguity or an unresolved relationship,
 the route stops there. An invalid reference or a failed second lookup prevents
 an answer. An incomplete roster cannot support a negative answer.
 Do not use this step for paging, fan-out, writes or a second authorization decision.
+
+Before enabling the route, [review each request and its destination](../../products/registry-evidence/source-exports/#review-a-linked-lookup)
+and [approve both reads](../../security/evidence/#approve-both-reads-of-a-linked-source).
+A [source projection](../../security/evidence/#review-source-projections-before-signing) receives only the final matched facts.
 
 {/* Evidence: crates/registry-adapter-core/src/handoff.rs, check_handoff_steps;
     crates/registry-adapter-engine/src/processor/handoff.rs, handoff_compares_rendered_path_query_and_post_on_every_attempt;

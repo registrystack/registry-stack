@@ -10,6 +10,7 @@ clear_completed_adapter_lane() {
   fi
   : "${CARGO_TARGET_DIR:?Set CARGO_TARGET_DIR to the lane-owned Cargo target.}"
   PATH="$HOME/.cargo/bin:$PATH" cargo clean --target-dir "$CARGO_TARGET_DIR" \
+    -p registry-adapter-transform -p registry-transform \
     -p registry-adapter -p registry-adapter-core -p registry-adapter-engine \
     -p registry-adapterctl -p registry-adapter-job -p registry-adapter-connectors
 }

@@ -5654,6 +5654,7 @@ dependencies = [
  "base64 0.23.1",
  "ipnet",
  "jsonpath-rust",
+ "registry-adapter-transform",
  "registry-platform-audit",
  "registry-platform-config",
  "registry-platform-httputil",
@@ -5679,6 +5680,7 @@ dependencies = [
  "pest",
  "pg_query",
  "registry-adapter-core",
+ "registry-adapter-transform",
  "registry-platform-authcommon",
  "registry-platform-canonical-json",
  "registry-platform-config",
@@ -5755,6 +5757,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "registry-adapter-transform"
+version = "0.61.0"
+dependencies = [
+ "jsonschema",
+ "registry-platform-canonical-json",
+ "registry-platform-config",
+ "registry-platform-script",
+ "registry-platform-yaml",
+ "rhai",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "url",
+]
+
+[[package]]
 name = "registry-adapterctl"
 version = "0.61.0"
 dependencies = [
@@ -5766,6 +5785,7 @@ dependencies = [
  "rcgen",
  "registry-adapter",
  "registry-adapter-core",
+ "registry-adapter-transform",
  "registry-cli-report",
  "registry-payment-mifos-connector",
  "registry-platform-audit",
@@ -6322,6 +6342,7 @@ dependencies = [
  "registry-scheduling",
  "registry-schedulingctl",
  "registry-session",
+ "registry-transform",
  "serde",
  "serde_json",
 ]
@@ -8381,6 +8402,22 @@ dependencies = [
  "tokio",
  "url",
  "zeroize",
+]
+
+[[package]]
+name = "registry-transform"
+version = "0.61.0"
+dependencies = [
+ "clap",
+ "registry-adapter-core",
+ "registry-adapter-transform",
+ "registry-platform-buildinfo",
+ "registry-platform-config",
+ "registry-platform-yaml",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "unicode-normalization",
 ]
 
 [[package]]

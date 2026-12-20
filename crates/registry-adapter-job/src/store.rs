@@ -961,19 +961,29 @@ pub(crate) struct PriorRow {
     pub event_time: SystemTime,
     /// The latest delivery attempt persisted for the current sequence.
     pub delivery_attempt: i64,
+    /// Only present between staging a reviewed plan and binding a receiver.
+    unbound_plan: Option<Vec<u8>>,
 }
 
 impl PriorRow {
-    /// Whether a re-delivery of this row may repeat an event that was
-    /// admitted under the stored identities: a pending row, whose latest
-    /// attempt may still be outstanding, or a refused row whose refusal
-    /// did not answer a revised event that may have been admitted.
+    /// Keep the stored identities on every pending row, even before its
+    /// first delivery, and on a refusal that did not settle a revised
+    /// event that may have been admitted.
     fn redelivery_fenced(&self) -> bool {
         match self.status {
             ItemStatus::Pending => true,
             ItemStatus::Refused => self.revision_possibly_admitted,
             ItemStatus::Acknowledged | ItemStatus::Held => false,
         }
+    }
+
+    /// A pending row keeps its plan even if the process stopped before
+    /// binding a receiver. Only that same plan can settle a mapping refusal
+    /// without an outstanding receipt. A bound delivery stays uncertain.
+    fn receipt_uncertain(&self, plan: Option<&[u8; 32]>) -> bool {
+        let never_sent = self.status == ItemStatus::Pending
+            && plan.is_some_and(|p| self.unbound_plan.as_deref() == Some(p.as_slice()));
+        self.redelivery_fenced() && !never_sent
     }
 }
 
@@ -1020,8 +1030,9 @@ pub struct StagedItem {
     /// re-delivery advances it only after receiver identity agrees.
     pub delivery_attempt: i64,
     /// Whether this is a retry of a hand-off whose receipt may have been
-    /// lost: a pending row, or a refused row whose revised event may have
-    /// been admitted. Such a retry binds only the stored receiver and body
+    /// lost. This includes pending rows without proof they were never sent
+    /// and refused rows whose revised events may have been admitted.
+    /// Such a retry binds only the stored receiver and body
     /// identities, and its refusal keeps the item possibly admitted. Only
     /// this state is governed by BReg's receipt horizon.
     pub receipt_uncertain: bool,
@@ -1047,7 +1058,8 @@ const RENEW_LEASE_SQL: &str = "UPDATE adapter_job_state \
 
 const PREFETCH_ITEMS_SQL: &str = "SELECT item_key, last_digest, sequence, status, run_id, \
     prior_run_id, admitted_before, first_seen, event_time, delivery_attempt, \
-    revision_possibly_admitted \
+    revision_possibly_admitted, \
+    CASE WHEN receiver_identity_known AND receiver_identity IS NULL THEN canonical_body_identity END \
     FROM adapter_job_items WHERE job_id = $1 AND item_key = ANY($2::text[])";
 
 /// Read the stored rows for one page's item keys in a single query.
@@ -1082,6 +1094,7 @@ pub(crate) async fn prefetch_items(
                 event_time: row.get(8),
                 delivery_attempt: row.get(9),
                 revision_possibly_admitted: row.get(10),
+                unbound_plan: row.get(11),
             },
         );
     }
@@ -1111,6 +1124,37 @@ pub async fn stage_item(
     token: i64,
     ttl: Duration,
 ) -> Result<Option<StagedItem>, StoreError> {
+    stage_with_plan(
+        client,
+        job_id,
+        key,
+        digest,
+        retry_refused,
+        now,
+        token,
+        ttl,
+        None,
+    )
+    .await
+}
+
+/// While the receiver is still NULL the body slot holds the reviewed
+/// plan marker, or NULL for a legacy job. The first successful bind replaces
+/// it with the complete operation identity in the same write as the receiver.
+/// A crash between the two transactions must not reopen plan selection.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn stage_with_plan(
+    client: &mut Object,
+    job_id: &str,
+    key: &str,
+    digest: &str,
+    retry_refused: bool,
+    now: SystemTime,
+    token: i64,
+    ttl: Duration,
+    plan: Option<&[u8; 32]>,
+) -> Result<Option<StagedItem>, StoreError> {
+    let marker = plan.map(<[u8; 32]>::as_slice);
     let now = storage_time(now);
     let tx = client.transaction().await?;
     renew_lease(&tx, job_id, token, ttl).await?;
@@ -1122,9 +1166,10 @@ pub async fn stage_item(
             tx.execute(
                 "INSERT INTO adapter_job_items \
                  (job_id, item_key, last_digest, sequence, status, first_seen, last_seen, \
-                  event_time, delivery_attempt, receiver_identity_known, canonical_body_identity_known) \
-                 VALUES ($1, $2, $3, 1, 'pending', $4, $4, $4, 1, true, true)",
-                &[&job_id, &key, &digest, &now],
+                  event_time, delivery_attempt, receiver_identity_known, canonical_body_identity_known, \
+                  canonical_body_identity) \
+                 VALUES ($1, $2, $3, 1, 'pending', $4, $4, $4, 1, true, true, $5)",
+                &[&job_id, &key, &digest, &now, &marker],
             )
             .await?;
             Some(StagedItem {
@@ -1153,10 +1198,10 @@ pub async fn stage_item(
                      code = NULL, run_id = NULL, prior_run_id = COALESCE(run_id, prior_run_id), \
                      admitted_before = $4, last_seen = $5, event_time = $5, \
                      delivery_attempt = 1, receiver_identity = NULL, receiver_identity_known = true, \
-                     canonical_body_identity = NULL, canonical_body_identity_known = true, \
+                     canonical_body_identity = $6, canonical_body_identity_known = true, \
                      revision_possibly_admitted = false \
                      WHERE job_id = $1 AND item_key = $2",
-                    &[&job_id, &key, &digest, &admitted_before, &now],
+                    &[&job_id, &key, &digest, &admitted_before, &now, &marker],
                 )
                 .await?;
             if row != 1 {
@@ -1195,10 +1240,10 @@ pub async fn stage_item(
                 "UPDATE adapter_job_items SET status = 'pending', code = NULL, last_seen = $3, \
                  receiver_identity = CASE WHEN $4 THEN NULL ELSE receiver_identity END, \
                  receiver_identity_known = receiver_identity_known OR $4, \
-                 canonical_body_identity = CASE WHEN $4 THEN NULL ELSE canonical_body_identity END, \
+                 canonical_body_identity = CASE WHEN $4 THEN $5 ELSE canonical_body_identity END, \
                  canonical_body_identity_known = canonical_body_identity_known OR $4 \
                  WHERE job_id = $1 AND item_key = $2",
-                &[&job_id, &key, &now, &clear],
+                &[&job_id, &key, &now, &clear, &marker],
             )
             .await?;
             Some(StagedItem {
@@ -1210,7 +1255,7 @@ pub async fn stage_item(
                 first_seen: prior.first_seen,
                 event_time: prior.event_time,
                 delivery_attempt,
-                receipt_uncertain: fenced,
+                receipt_uncertain: prior.receipt_uncertain(plan),
                 classification: StagedClassification::Redelivered,
             })
         }
@@ -1227,6 +1272,7 @@ pub(crate) fn peek_from_prior(
     digest: &str,
     retry_refused: bool,
     now: SystemTime,
+    plan: Option<&[u8; 32]>,
 ) -> Result<Option<StagedItem>, StoreError> {
     let now = storage_time(now);
     let decision = decide(prior, digest, retry_refused);
@@ -1271,7 +1317,7 @@ pub(crate) fn peek_from_prior(
                 .delivery_attempt
                 .checked_add(1)
                 .ok_or(StoreError::DeliveryAttemptExhausted)?,
-            receipt_uncertain: prior.redelivery_fenced(),
+            receipt_uncertain: prior.receipt_uncertain(plan),
             classification: StagedClassification::Redelivered,
         }),
         // A changed digest or re-delivery implies a prior row; the
@@ -1296,7 +1342,7 @@ pub async fn peek_item(
     now: SystemTime,
 ) -> Result<Option<StagedItem>, StoreError> {
     let prior = read_prior(client, job_id, key, false).await?;
-    peek_from_prior(prior.as_ref(), key, digest, retry_refused, now)
+    peek_from_prior(prior.as_ref(), key, digest, retry_refused, now, None)
 }
 
 async fn read_prior(
@@ -1307,11 +1353,13 @@ async fn read_prior(
 ) -> Result<Option<PriorRow>, StoreError> {
     let query = if for_update {
         "SELECT last_digest, sequence, status, run_id, prior_run_id, admitted_before, first_seen, \
-         event_time, delivery_attempt, revision_possibly_admitted \
+         event_time, delivery_attempt, revision_possibly_admitted, \
+         CASE WHEN receiver_identity_known AND receiver_identity IS NULL THEN canonical_body_identity END \
          FROM adapter_job_items WHERE job_id = $1 AND item_key = $2 FOR UPDATE"
     } else {
         "SELECT last_digest, sequence, status, run_id, prior_run_id, admitted_before, first_seen, \
-         event_time, delivery_attempt, revision_possibly_admitted \
+         event_time, delivery_attempt, revision_possibly_admitted, \
+         CASE WHEN receiver_identity_known AND receiver_identity IS NULL THEN canonical_body_identity END \
          FROM adapter_job_items WHERE job_id = $1 AND item_key = $2"
     };
     let row = client.query_opt(query, &[&job_id, &key]).await?;
@@ -1323,10 +1371,40 @@ async fn read_prior(
         prior_run_id: row.get(4),
         admitted_before: row.get(5),
         revision_possibly_admitted: row.get(9),
+        unbound_plan: row.get(10),
         first_seen: row.get(6),
         event_time: row.get(7),
         delivery_attempt: row.get(8),
     }))
+}
+
+/// An unfenced fixture may resume its own interrupted attempt, but it cannot
+/// settle a pending plan or a bound delivery by omitting the identity check.
+/// Only the exceptional retry without an identity needs this extra read.
+pub(crate) async fn check_unfenced_retry(
+    client: &impl GenericClient,
+    job_id: &str,
+    key: &str,
+) -> Result<(), StoreError> {
+    let row = client
+        .query_opt(
+            "SELECT receiver_identity_known AND canonical_body_identity_known, \
+                    receiver_identity IS NOT NULL, canonical_body_identity IS NOT NULL \
+             FROM adapter_job_items WHERE job_id = $1 AND item_key = $2",
+            &[&job_id, &key],
+        )
+        .await?
+        .ok_or_else(missing_item)?;
+    if !row.get::<_, bool>(0) {
+        return Err(StoreError::ReceiverIdentityUnknown);
+    }
+    if row.get::<_, bool>(1) {
+        return Err(StoreError::ReceiverIdentityChanged);
+    }
+    if row.get::<_, bool>(2) {
+        return Err(StoreError::CanonicalBodyIdentityChanged);
+    }
+    Ok(())
 }
 
 /// Freeze or verify the selected public receiver identity before a signed
@@ -1362,6 +1440,36 @@ pub async fn bind_delivery_identity(
     token: i64,
     ttl: Duration,
 ) -> Result<(), StoreError> {
+    bind_with_plan(
+        client,
+        job_id,
+        key,
+        receiver_identity,
+        canonical_body_identity,
+        delivery_attempt,
+        allow_rebind,
+        token,
+        ttl,
+        None,
+    )
+    .await
+}
+
+/// Compare the marker before first binding and the complete operation on
+/// subsequent attempts. A handwritten job cannot claim a reviewed marker.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn bind_with_plan(
+    client: &mut Object,
+    job_id: &str,
+    key: &str,
+    receiver_identity: &[u8; 32],
+    canonical_body_identity: &[u8; 32],
+    delivery_attempt: i64,
+    allow_rebind: bool,
+    token: i64,
+    ttl: Duration,
+    plan: Option<&[u8; 32]>,
+) -> Result<(), StoreError> {
     let tx = client.transaction().await?;
     renew_lease(&tx, job_id, token, ttl).await?;
     let row = tx
@@ -1379,7 +1487,6 @@ pub async fn bind_delivery_identity(
     let body_known: bool = row.get(2);
     let stored_body: Option<Vec<u8>> = row.get(3);
     let agrees = stored.as_deref() == Some(receiver_identity.as_slice());
-    let body_agrees = stored_body.as_deref() == Some(canonical_body_identity.as_slice());
     if !allow_rebind && !known {
         return Err(StoreError::ReceiverIdentityUnknown);
     }
@@ -1389,7 +1496,11 @@ pub async fn bind_delivery_identity(
     if !allow_rebind && !body_known {
         return Err(StoreError::CanonicalBodyIdentityUnknown);
     }
-    if !allow_rebind && stored_body.is_some() && !body_agrees {
+    if stored.is_none() {
+        if stored_body.as_deref() != plan.map(<[u8; 32]>::as_slice) {
+            return Err(StoreError::CanonicalBodyIdentityChanged);
+        }
+    } else if !allow_rebind && stored_body.as_deref() != Some(canonical_body_identity.as_slice()) {
         return Err(StoreError::CanonicalBodyIdentityChanged);
     }
     tx.execute(
@@ -2445,6 +2556,7 @@ mod prefetch_decision_tests {
             first_seen: base,
             event_time: base,
             delivery_attempt: 1,
+            unbound_plan: None,
         }
     }
 
@@ -2458,7 +2570,7 @@ mod prefetch_decision_tests {
         assert_eq!(decide(None, same, false), Decision::DeliverNew);
         assert_eq!(decide(None, same, true), Decision::DeliverNew);
         assert_eq!(
-            peek_from_prior(None, "k1", same, false, now)
+            peek_from_prior(None, "k1", same, false, now, None)
                 .unwrap()
                 .unwrap()
                 .classification,
@@ -2470,16 +2582,16 @@ mod prefetch_decision_tests {
             let row = prior_with(status, same);
             assert_eq!(decide(Some(&row), same, false), Decision::Skip);
             assert_eq!(decide(Some(&row), same, true), Decision::Skip);
-            assert!(peek_from_prior(Some(&row), "k1", same, false, now)
+            assert!(peek_from_prior(Some(&row), "k1", same, false, now, None)
                 .unwrap()
                 .is_none());
-            assert!(peek_from_prior(Some(&row), "k1", same, true, now)
+            assert!(peek_from_prior(Some(&row), "k1", same, true, now, None)
                 .unwrap()
                 .is_none());
             // A changed digest always delivers.
             assert_eq!(decide(Some(&row), changed, false), Decision::DeliverChanged);
             assert_eq!(
-                peek_from_prior(Some(&row), "k1", changed, false, now)
+                peek_from_prior(Some(&row), "k1", changed, false, now, None)
                     .unwrap()
                     .unwrap()
                     .classification,
@@ -2490,15 +2602,17 @@ mod prefetch_decision_tests {
         // Unchanged refused skips on normal pass, redelivers on rescan.
         let refused = prior_with(ItemStatus::Refused, same);
         assert_eq!(decide(Some(&refused), same, false), Decision::Skip);
-        assert!(peek_from_prior(Some(&refused), "k1", same, false, now)
-            .unwrap()
-            .is_none());
+        assert!(
+            peek_from_prior(Some(&refused), "k1", same, false, now, None)
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(
             decide(Some(&refused), same, true),
             Decision::DeliverRedelivery
         );
         assert_eq!(
-            peek_from_prior(Some(&refused), "k1", same, true, now)
+            peek_from_prior(Some(&refused), "k1", same, true, now, None)
                 .unwrap()
                 .unwrap()
                 .classification,
@@ -2515,10 +2629,30 @@ mod prefetch_decision_tests {
             decide(Some(&pending), same, true),
             Decision::DeliverRedelivery
         );
-        let preview = peek_from_prior(Some(&pending), "k1", same, false, now)
+        let preview = peek_from_prior(Some(&pending), "k1", same, false, now, None)
             .unwrap()
             .unwrap();
         assert_eq!(preview.classification, StagedClassification::Redelivered);
         assert!(preview.receipt_uncertain);
+    }
+
+    #[test]
+    fn a_dry_run_recognises_only_its_own_unbound_plan() {
+        let mut pending = prior_with(ItemStatus::Pending, "same");
+        pending.unbound_plan = Some(vec![1; 32]);
+        for (marker, uncertain) in [(Some([1; 32]), false), (Some([2; 32]), true), (None, true)] {
+            let preview = peek_from_prior(
+                Some(&pending),
+                "k1",
+                "same",
+                false,
+                pending.first_seen,
+                marker.as_ref(),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(preview.receipt_uncertain, uncertain);
+            assert!(pending.redelivery_fenced());
+        }
     }
 }

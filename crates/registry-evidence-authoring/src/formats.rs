@@ -324,6 +324,7 @@ pub fn finding_action(code: &str) -> &'static str {
         "definition-count" | "requirement-unique" => "Give each assertion definition a stable local ID and distinct Requirement URI.",
         "subject-count" | "subject-role-unique" | "subject-profile-reference" => "Declare complete subject roles and named selector profile references.",
         "acquisition-source" | "source-reference" => "Name a Source declared in this EvidenceProject and preserve the acquisition contract.",
+        "source-projection-mapping" => "Review the model and selected pack tables, update the file digest and regenerate the projection with adapterctl mapping generate.",
         "output-type" | "output-bounds" | "output-concept" => "Declare one retained Output type with exactly its required constraints and an absolute concept URI.",
         "output-schema" | "codelist-asset" | "codelist-identity" => "Supply the reviewed project-relative schema or codelist asset and matching identity/version.",
         "derivation-compile" | "derivation-signature" | "derivation-interface" | "derivation-source" => "Correct the named Derivation and its declared interface, then check its call sites.",

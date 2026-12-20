@@ -114,6 +114,82 @@ fn job_check(root: &tempfile::TempDir, extra: &[&str]) -> (ExitCode, Value) {
     run_json(&arguments)
 }
 
+#[test]
+fn job_lock_refuses_oversized_artifacts_without_repinning_anything() {
+    let root = workspace();
+    let job = stale_job(&root);
+    let pins=format!("    model:\n      file: model.yaml\n      digest: {STALE}\n    schema:\n      file: schema.json\n      digest: {STALE}\n    digest: {STALE}");
+    let text = std::fs::read_to_string(&job)
+        .unwrap()
+        .replace(&format!("    digest: {STALE}"), &pins);
+    std::fs::write(&job, &text).unwrap();
+    std::fs::write(root.path().join("model.yaml"), "model").unwrap();
+    std::fs::write(root.path().join("schema.json"), "schema").unwrap();
+    for (file, limit) in [
+        ("model.yaml", registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES),
+        ("schema.json", 256 * 1024),
+        (
+            "mappings/register-household.rhai",
+            registry_adapter_core::MAXIMUM_GENERATED_SCRIPT_BYTES,
+        ),
+    ] {
+        let path = root.path().join(file);
+        std::fs::write(&path, vec![b' '; limit + 1]).unwrap();
+        let (exit, report) = run_json(&["job", "lock", &job]);
+        assert_eq!(exit, ExitCode::from(1), "{report}");
+        assert!(
+            codes(&report)
+                .iter()
+                .any(|c| c == "adapterctl.job-lock-pinned-file-too-large"),
+            "{report}"
+        );
+        assert_eq!(std::fs::read_to_string(&job).unwrap(), text);
+        std::fs::write(path, "short").unwrap();
+    }
+}
+
+#[test]
+fn lock_updates_the_whole_reviewed_mapping_and_pack_atomically() {
+    let root = workspace();
+    let job = stale_job(&root);
+    let pack = path(&root, "pack/pack.yaml");
+    let pins = format!("    model:\n      file: model.yaml\n      digest: {STALE}\n    schema:\n      file: schema.json\n      digest: {STALE}\n    digest: {STALE}");
+    let text = std::fs::read_to_string(&job)
+        .unwrap()
+        .replace(&format!("    digest: {STALE}"), &pins)
+        .replace(SHIPPED_PACK_PIN, STALE);
+    std::fs::write(&job, &text).unwrap();
+    std::fs::write(root.path().join("model.yaml"), "model").unwrap();
+    let args = ["job", "lock", &job, "--pack", &pack];
+    let (exit, report) = run_json(&args);
+    assert_eq!(exit, ExitCode::from(1), "{report}");
+    assert!(
+        codes(&report)
+            .iter()
+            .any(|c| c == "adapterctl.job-lock-pinned-file-missing"),
+        "{report}"
+    );
+    assert_eq!(std::fs::read_to_string(&job).unwrap(), text);
+    std::fs::write(root.path().join("schema.json"), "schema").unwrap();
+    let (exit, report) = run_json(&args);
+    assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+    assert_eq!(report["filesChecked"], 5);
+    let locked = std::fs::read_to_string(&job).unwrap();
+    for digest in [
+        SHIPPED_PACK_PIN,
+        SHIPPED_MAPPING_PIN,
+        &registry_platform_config::sha256_uri(b"model"),
+        &registry_platform_config::sha256_uri(b"schema"),
+    ] {
+        assert!(locked.contains(digest));
+    }
+    std::fs::write(root.path().join("schema.json"), "revised").unwrap();
+    let (_, report) = run_json(&args);
+    assert_eq!(report["mapping"], "updated");
+    let (_, report) = run_json(&args);
+    assert_eq!(report["mapping"], "unchanged");
+}
+
 /// A stale mapping pin is refused at the pin, and the refusal names the
 /// command that repins it.
 #[test]
@@ -315,6 +391,28 @@ fn lock_refuses_a_missing_pinned_file_and_leaves_the_job_untouched() {
         "{report}"
     );
     assert_eq!(std::fs::read(&job).unwrap(), before);
+}
+
+#[test]
+#[cfg(unix)]
+fn job_lock_requires_the_schema_to_remain_in_the_model_directory() {
+    let root = workspace();
+    let job = stale_job(&root);
+    let pins=format!("    model:\n      file: mappings/model.yaml\n      digest: {STALE}\n    schema:\n      file: mappings/schema.json\n      digest: {STALE}\n    digest: {STALE}");
+    let text = std::fs::read_to_string(&job)
+        .unwrap()
+        .replace(&format!("    digest: {STALE}"), &pins);
+    std::fs::write(&job, &text).unwrap();
+    std::fs::write(root.path().join("mappings/model.yaml"), "model").unwrap();
+    std::fs::write(root.path().join("other.json"), "schema").unwrap();
+    std::os::unix::fs::symlink("../other.json", root.path().join("mappings/schema.json")).unwrap();
+    let (exit, report) = run_json(&["job", "lock", &job]);
+    assert_eq!(exit, ExitCode::from(1), "{report}");
+    assert!(
+        codes(&report).contains(&"adapterctl.job-lock-path-invalid".to_owned()),
+        "{report}"
+    );
+    assert_eq!(std::fs::read_to_string(&job).unwrap(), text);
 }
 
 #[test]

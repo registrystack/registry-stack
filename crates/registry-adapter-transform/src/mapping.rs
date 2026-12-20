@@ -14,8 +14,11 @@ use registry_platform_yaml::{Diagnostic, LocalId, Severity};
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 
-use crate::checks::clean_project_artifact_path;
-use crate::naming::{ADAPTER_MAPPING_API_VERSION, ADAPTER_MAPPING_KIND};
+use crate::Join;
+use crate::{ADAPTER_MAPPING_API_VERSION, ADAPTER_MAPPING_KIND};
+
+mod bound;
+pub(crate) mod projection;
 
 /// The most dotted segments a target path or selector may carry.
 pub const MAXIMUM_MAPPING_PATH_SEGMENTS: usize = 16;
@@ -43,7 +46,14 @@ pub const MAXIMUM_GENERATED_SCRIPT_BYTES: usize = 65_536;
 /// file named by the model only after this holds.
 #[must_use]
 pub fn is_clean_mapping_path(path: &str) -> bool {
-    clean_project_artifact_path(path)
+    !path.is_empty()
+        && path.len() <= 256
+        && !path.starts_with('/')
+        && !path.contains('\\')
+        && !path.contains(':')
+        && path
+            .split('/')
+            .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
 }
 
 /// Prefix reserved for the generator's fixed helper functions.
@@ -163,6 +173,10 @@ pub struct AdapterMapping {
     pub kind: String,
     /// What the mapping targets and where its generated script lives.
     pub mapping: MappingHeader,
+    /// Relationships within one complete, authorised snapshot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(length(max = 8)))]
+    pub joins: Vec<Join>,
     /// The ordered field assignments.
     pub assignments: Vec<Assignment>,
 }
@@ -188,13 +202,45 @@ pub struct MappingHeader {
     /// A clean relative path to the target JSON Schema.
     pub target_schema: String,
     /// A clean relative path to the generated Rhai script.
+    #[serde(
+        default,
+        deserialize_with = "nonempty",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub script: String,
     /// The generated entrypoint's Rhai identifier; it must not start with
     /// `mapping_`.
+    #[serde(
+        default,
+        deserialize_with = "nonempty",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub entrypoint: String,
     /// Required exactly when `target` is `ingestion`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub ingestion_mode: Option<IngestionMode>,
+}
+
+// The empty sentinel represents a missing host header only. An authored
+// empty name must not silently opt into a document mapping.
+fn nonempty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let value = String::deserialize(d)?;
+    if value.is_empty() {
+        return Err(serde::de::Error::custom(
+            "omit this member or provide a nonempty name",
+        ));
+    }
+    Ok(value)
+}
+
+pub(crate) fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 /// What a mapping produces, which fixes the entrypoint signature.
@@ -202,6 +248,8 @@ pub struct MappingHeader {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MappingTarget {
+    /// One closed JSON object for an embedded caller or offline tool.
+    Document,
     /// A Consultation public view: `fn <entrypoint>(source)`.
     Consultation,
     /// An Evidence projection: `fn <entrypoint>(source)`.
@@ -255,8 +303,10 @@ impl Conversion {
         }
     }
 
-    fn is_none(&self) -> bool {
-        matches!(self, Self::None)
+    // Keep the pre-existing canonical model (and its generated digest)
+    // identical when an ordinary selector explicitly says convert: none.
+    fn omitted(value: &Option<Self>) -> bool {
+        matches!(value, None | Some(Self::None))
     }
 
     /// The target types the conversion can fill; `None` fits any target.
@@ -349,7 +399,7 @@ impl<'de> Deserialize<'de> for MappingConstant {
 }
 
 /// One target property and where its value comes from: exactly one of
-/// `from` and `constant`.
+/// `from`, `constant` or `each`.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -368,12 +418,63 @@ pub struct Assignment {
     /// A constant value instead of a selector.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub constant: Option<MappingConstant>,
+    /// Exact lookup in one reviewed pack table.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub code_map: Option<LocalId>,
+    /// Project a fresh object for each surviving row.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub each: Option<Each>,
     /// The conversion applied to a read value.
-    #[serde(default, skip_serializing_if = "Conversion::is_none")]
-    pub convert: Conversion,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Conversion::omitted"
+    )]
+    #[cfg_attr(feature = "schema", schemars(with = "Conversion"))]
+    pub convert: Option<Conversion>,
     /// Whether an absent value fails or leaves the property out.
     #[serde(default, skip_serializing_if = "WhenMissing::is_fail")]
     pub when_missing: WhenMissing,
+}
+
+/// A root array or a to-many relationship of the enclosing row.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Each {
+    pub from: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub unique_by: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub require_equal: Option<RequireEqual>,
+    pub assignments: Vec<Assignment>,
+}
+
+/// Require nonempty matching strings before projecting any child.
+/// The item path is relative to that child. The root path always starts
+/// at the supplied document, even inside a nested projection.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequireEqual {
+    pub item: String,
+    pub root: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -635,7 +736,7 @@ fn is_name_continue(character: char) -> bool {
 }
 
 /// Whether `text` is a plain name segment (no quoting needed).
-fn is_plain_name(text: &str) -> bool {
+pub(crate) fn is_plain_name(text: &str) -> bool {
     let mut characters = text.chars();
     characters.next().is_some_and(is_name_start) && characters.all(is_name_continue)
 }
@@ -665,6 +766,8 @@ pub enum MappingCode {
     AssignmentInvalid,
     ConversionTargetMismatch,
     EntrypointInvalid,
+    ExpectationOutputInvalid,
+    ExpectationSampleAmbiguous,
     ExpectationSampleUnknown,
     ExpectationTargetUnknown,
     HeaderInvalid,
@@ -686,6 +789,8 @@ impl MappingCode {
         Self::AssignmentInvalid,
         Self::ConversionTargetMismatch,
         Self::EntrypointInvalid,
+        Self::ExpectationOutputInvalid,
+        Self::ExpectationSampleAmbiguous,
         Self::ExpectationSampleUnknown,
         Self::ExpectationTargetUnknown,
         Self::HeaderInvalid,
@@ -707,6 +812,8 @@ impl MappingCode {
             Self::AssignmentInvalid => "adapter.mapping.assignment-invalid",
             Self::ConversionTargetMismatch => "adapter.mapping.conversion-target-mismatch",
             Self::EntrypointInvalid => "adapter.mapping.entrypoint-invalid",
+            Self::ExpectationOutputInvalid => "adapter.mapping.expectation-output-invalid",
+            Self::ExpectationSampleAmbiguous => "adapter.mapping.expectation-sample-ambiguous",
             Self::ExpectationSampleUnknown => "adapter.mapping.expectation-sample-unknown",
             Self::ExpectationTargetUnknown => "adapter.mapping.expectation-target-unknown",
             Self::HeaderInvalid => "adapter.mapping.header-invalid",
@@ -797,7 +904,7 @@ fn type_names(node: &Value) -> Option<Vec<&str>> {
 /// JSON equality where `5` and `5.0` are the same number. Numbers compare
 /// exactly, as the runtime's schema validation does: an integer never equals
 /// a float it only rounds to, nor another integer the same float rounds to.
-fn json_equal(left: &Value, right: &Value) -> bool {
+pub(crate) fn json_equal(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Number(left), Value::Number(right)) => number_equal(left, right),
         _ => left == right,
@@ -1014,6 +1121,14 @@ pub fn check_mapping_findings(
 ) -> Vec<MappingFinding> {
     let mut findings = Findings::default();
     check_header(&mapping.mapping, &mut findings);
+    if !mapping.has_current_envelope() {
+        findings.push(finding(
+            MappingCode::HeaderInvalid,
+            "/apiVersion".into(),
+            "the mapping version or kind is unsupported".into(),
+            "Use the current AdapterMapping envelope.",
+        ));
+    }
 
     let root_ok = match root_fault(target_schema) {
         Some(reason) => {
@@ -1028,7 +1143,7 @@ pub fn check_mapping_findings(
         None => true,
     };
 
-    if mapping.assignments.len() > MAXIMUM_MAPPING_ASSIGNMENTS {
+    if mapping.assignment_count() > MAXIMUM_MAPPING_ASSIGNMENTS {
         findings.push(finding(
             MappingCode::AssignmentInvalid,
             "/assignments".to_string(),
@@ -1037,24 +1152,59 @@ pub fn check_mapping_findings(
         ));
     }
 
-    let mut parsed: Vec<Option<Vec<String>>> = Vec::with_capacity(mapping.assignments.len());
-    for (index, assignment) in mapping.assignments.iter().enumerate() {
-        parsed.push(check_assignment(
-            index,
-            assignment,
-            target_schema,
-            &mapping.mapping.target_schema,
-            root_ok,
-            &mut findings,
-        ));
+    projection::check(mapping, target_schema, root_ok, &mut findings);
+    findings.0
+}
+
+fn check_assignments(
+    mapping: &AdapterMapping,
+    assignments: &[Assignment],
+    target_schema: &Value,
+    root_ok: bool,
+    scope: Option<projection::Parent<'_>>,
+    findings: &mut Findings,
+) {
+    let mut parsed: Vec<Option<Vec<String>>> = Vec::with_capacity(assignments.len());
+    for (index, assignment) in assignments.iter().enumerate() {
+        let target = if let Some(each) = &assignment.each {
+            projection::check_each(
+                mapping,
+                assignment,
+                each,
+                index,
+                target_schema,
+                scope,
+                findings,
+            )
+        } else {
+            projection::check_read(mapping, assignment, index, scope.map(|p| p.from), findings);
+            check_assignment(
+                index,
+                assignment,
+                target_schema,
+                &mapping.mapping.target_schema,
+                root_ok,
+                findings,
+            )
+        };
+        if let (Some(parent), Some(target)) = (scope, &target) {
+            if !parent.fits(target) {
+                findings.push(finding(
+                    MappingCode::TargetInvalid,
+                    format!("/assignments/{index}/target"),
+                    "the full child target exceeds the mapping path limit".into(),
+                    "Keep the complete target, including array parents, within 16 segments and 256 characters.",
+                ));
+            }
+        }
+        parsed.push(target);
     }
 
-    check_conflicts(&parsed, &mut findings);
+    check_conflicts(&parsed, findings);
     if root_ok {
         let targets: Vec<&[String]> = parsed.iter().flatten().map(Vec::as_slice).collect();
-        check_required(target_schema, &mut Vec::new(), &targets, &mut findings);
+        check_required(target_schema, &mut Vec::new(), &targets, findings);
     }
-    findings.0
 }
 
 /// The checks that need the model's own file name: the generated script must
@@ -1086,11 +1236,33 @@ pub fn check_mapping_file(mapping: &AdapterMapping, model_file_name: &str) -> Ve
 }
 
 fn check_header(header: &MappingHeader, findings: &mut Findings) {
+    if header.target == MappingTarget::Document {
+        if !header.script.is_empty()
+            || !header.entrypoint.is_empty()
+            || header.ingestion_mode.is_some()
+        {
+            findings.push(finding(
+                MappingCode::HeaderInvalid,
+                "/mapping".into(),
+                "a document has no host script, entrypoint or ingestion mode".into(),
+                "Remove script, entrypoint and ingestionMode for a document.",
+            ));
+        }
+        if !is_clean_mapping_path(&header.target_schema) {
+            findings.push(finding(
+                MappingCode::PathInvalid,
+                "/mapping/targetSchema".into(),
+                "mapping.targetSchema is not a clean relative path".into(),
+                "Place the schema beside the mapping.",
+            ));
+        }
+        return;
+    }
     for (member, path) in [
         ("targetSchema", &header.target_schema),
         ("script", &header.script),
     ] {
-        if !clean_project_artifact_path(path) {
+        if !is_clean_mapping_path(path) {
             findings.push(finding(
                 MappingCode::PathInvalid,
                 format!("/mapping/{member}"),
@@ -1099,7 +1271,7 @@ fn check_header(header: &MappingHeader, findings: &mut Findings) {
             ));
         }
     }
-    if clean_project_artifact_path(&header.script) {
+    if is_clean_mapping_path(&header.script) {
         if !header.script.ends_with(SCRIPT_FILE_SUFFIX) {
             findings.push(finding(
                 MappingCode::PathInvalid,
@@ -1178,7 +1350,7 @@ fn check_assignment(
         _ => {}
     }
     if assignment.constant.is_some() {
-        if assignment.convert != Conversion::None {
+        if assignment.convert.unwrap_or_default() != Conversion::None {
             findings.push(finding(
                 MappingCode::AssignmentInvalid,
                 at("convert"),
@@ -1284,8 +1456,16 @@ fn check_against_schema(
     };
     let leaf_types = type_names(leaf);
 
-    if !assignment.convert.fits(leaf_types.as_deref()) {
-        let needed = assignment.convert.target_types().unwrap_or_default();
+    if !assignment
+        .convert
+        .unwrap_or_default()
+        .fits(leaf_types.as_deref())
+    {
+        let needed = assignment
+            .convert
+            .unwrap_or_default()
+            .target_types()
+            .unwrap_or_default();
         findings.push(finding(
             MappingCode::ConversionTargetMismatch,
             at("convert"),
@@ -1487,10 +1667,16 @@ pub fn target_tree(schema: &Value) -> Option<Vec<TargetNode>> {
     if root_fault(schema).is_some() {
         return None;
     }
-    Some(target_children(schema, schema, &mut Vec::new()))
+    Some(target_children(schema, schema, &mut Vec::new(), "", 0))
 }
 
-fn target_children(root: &Value, node: &Value, prefix: &mut Vec<String>) -> Vec<TargetNode> {
+fn target_children(
+    root: &Value,
+    node: &Value,
+    prefix: &mut Vec<String>,
+    parent: &str,
+    parent_segments: usize,
+) -> Vec<TargetNode> {
     let required = required_of(node);
     let Some(properties) = properties_of(node) else {
         return Vec::new();
@@ -1503,8 +1689,31 @@ fn target_children(root: &Value, node: &Value, prefix: &mut Vec<String>) -> Vec<
             Resolution::NotALeaf => (false, true),
             Resolution::Unknown | Resolution::Unsupported(_) => (false, false),
         };
-        let path = render_path(prefix);
-        let is_leaf = is_leaf && parse_target_path(&path).is_ok();
+        let relative = render_path(prefix);
+        let path = format!("{parent}{relative}");
+        let segments = parent_segments + prefix.len();
+        let addressable = segments <= MAXIMUM_MAPPING_PATH_SEGMENTS
+            && path.chars().count() <= MAXIMUM_MAPPING_PATH_CHARACTERS
+            && parse_target_path(&relative).is_ok();
+        let children = if is_object {
+            Some(target_children(
+                root,
+                child,
+                prefix,
+                parent,
+                parent_segments,
+            ))
+        } else {
+            projection::array_items(child).map(|items| {
+                let depth = if addressable {
+                    segments
+                } else {
+                    MAXIMUM_MAPPING_PATH_SEGMENTS
+                };
+                target_children(items, items, &mut Vec::new(), &format!("{path}[]."), depth)
+            })
+        };
+        let is_leaf = is_leaf && addressable;
         let types = type_names(child);
         let schema_type = if is_object {
             Some("object".to_string())
@@ -1530,7 +1739,7 @@ fn target_children(root: &Value, node: &Value, prefix: &mut Vec<String>) -> Vec<
                     .map(Conversion::name)
                     .collect()
             }),
-            children: is_object.then(|| target_children(root, child, prefix)),
+            children,
         });
         prefix.pop();
     }
@@ -1927,9 +2136,12 @@ pub fn generate(
         return Err(findings);
     }
 
+    if mapping.requires_binding() {
+        return bound::generate(mapping, model_reference, model_digest);
+    }
     let entrypoint = &mapping.mapping.entrypoint;
     let root = match mapping.mapping.target {
-        MappingTarget::Consultation | MappingTarget::Evidence => "source",
+        MappingTarget::Document | MappingTarget::Consultation | MappingTarget::Evidence => "source",
         MappingTarget::Ingestion => "source",
         MappingTarget::SourceRequest => "exchange",
     };
@@ -1954,11 +2166,12 @@ pub fn generate(
         let steps = steps_literal(&segments, &format!("{pointer}/from"))?;
         let walk = format!("mapping_walk({root}, {steps}, {path_text})");
         used.walk = true;
-        mark_conversion(assignment.convert, &mut used);
+        let conversion = assignment.convert.unwrap_or_default();
+        mark_conversion(conversion, &mut used);
 
         if assignment.when_missing == WhenMissing::Omit {
             let variable = format!("value_{index}");
-            let converted = match conversion_call(assignment.convert) {
+            let converted = match conversion_call(conversion) {
                 Some(call) => format!("{call}({variable}, {path_text})"),
                 None => variable.clone(),
             };
@@ -1975,7 +2188,7 @@ pub fn generate(
         } else {
             used.required = true;
             let required = format!("mapping_required({walk}, {path_text})");
-            let expression = match conversion_call(assignment.convert) {
+            let expression = match conversion_call(conversion) {
                 Some(call) => format!("{call}({required}, {path_text})"),
                 None => required,
             };
@@ -1986,6 +2199,34 @@ pub fn generate(
     }
 
     let body = render_object(&tree, 4)?;
+    let mut script = script_prelude(model_reference, model_digest, &used);
+    let build = format!("    let out = {body};\n{omitted}    out\n");
+    script.push('\n');
+    match mapping.mapping.target {
+        MappingTarget::Document
+        | MappingTarget::Consultation
+        | MappingTarget::Evidence
+        | MappingTarget::SourceRequest => {
+            script.push_str(&format!("fn {entrypoint}({root}) {{\n{build}}}\n"));
+        }
+        MappingTarget::Ingestion => {
+            script.push_str(&format!("fn {entrypoint}_input(source) {{\n{build}}}\n\n"));
+            let wrapped = match mapping.mapping.ingestion_mode {
+                Some(IngestionMode::Immediate) => format!("{entrypoint}_input(exchange.body)"),
+                _ => format!(
+                    "#{{\n        startInput: #{{ input: {entrypoint}_input(exchange.body) }},\n        submitBody: #{{}}\n    }}"
+                ),
+            };
+            script.push_str(&format!(
+                "fn {entrypoint}(exchange) {{\n    {wrapped}\n}}\n"
+            ));
+        }
+    }
+
+    checked_script(script)
+}
+
+fn script_prelude(model_reference: &str, model_digest: &str, used: &HelperUse) -> String {
     let mut script = String::new();
     script.push_str(HEADER_FIRST_LINE);
     script.push('\n');
@@ -2006,27 +2247,10 @@ pub fn generate(
             script.push_str(helper);
         }
     }
+    script
+}
 
-    let build = format!("    let out = {body};\n{omitted}    out\n");
-    script.push('\n');
-    match mapping.mapping.target {
-        MappingTarget::Consultation | MappingTarget::Evidence | MappingTarget::SourceRequest => {
-            script.push_str(&format!("fn {entrypoint}({root}) {{\n{build}}}\n"));
-        }
-        MappingTarget::Ingestion => {
-            script.push_str(&format!("fn {entrypoint}_input(source) {{\n{build}}}\n\n"));
-            let wrapped = match mapping.mapping.ingestion_mode {
-                Some(IngestionMode::Immediate) => format!("{entrypoint}_input(exchange.body)"),
-                _ => format!(
-                    "#{{\n        startInput: #{{ input: {entrypoint}_input(exchange.body) }},\n        submitBody: #{{}}\n    }}"
-                ),
-            };
-            script.push_str(&format!(
-                "fn {entrypoint}(exchange) {{\n    {wrapped}\n}}\n"
-            ));
-        }
-    }
-
+fn checked_script(script: String) -> Result<String, Vec<Diagnostic>> {
     if script.len() > MAXIMUM_GENERATED_SCRIPT_BYTES {
         return Err(vec![finding(
             MappingCode::ScriptTooLarge,

@@ -1,0 +1,16 @@
+apiVersion: id.registrystack.org/formats/adapter/mapping/v1alpha1
+kind: AdapterMapping
+mapping:
+  id: site
+  target: document
+  targetSchema: site.schema.json
+assignments:
+  - target: site
+    from: id
+  - target: contacts
+    each:
+      from: contacts
+      uniqueBy: id
+      assignments:
+        - { target: id, from: id }
+        - { target: name, from: name }

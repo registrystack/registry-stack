@@ -341,25 +341,7 @@ pub enum GraphQlOperationKind {
     Mutation,
 }
 
-/// One code map: an explicit conversion table, the port of Camel's type
-/// converter. No
-/// converter chains; a key with no entry raises `conversion.unmapped`.
-/// The member stays small enough for CFG-YAML-6 so its content can move to
-/// a digest-pinned data file without a format change.
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CodeMap {
-    /// The map identifier.
-    pub id: LocalId,
-    /// The conversion entries; each key is the upstream's own code value,
-    /// the wire name the source system documents (CFG-ID-2).
-    #[cfg_attr(
-        feature = "schema",
-        schemars(schema_with = "crate::model::external_id_map_schema::<serde_json::Value>")
-    )]
-    pub entries: std::collections::BTreeMap<ExternalId, serde_json::Value>,
-}
+pub use registry_adapter_transform::CodeMap;
 
 /// Whether a source route's scan ends: the closed set the
 /// item contract pins.
@@ -502,23 +484,6 @@ pub struct SourceRouteDecl {
 impl registry_platform_yaml::Identified for SourceRouteDecl {
     fn id(&self) -> &str {
         self.id.as_str()
-    }
-}
-
-impl registry_platform_yaml::Identified for CodeMap {
-    fn id(&self) -> &str {
-        self.id.as_str()
-    }
-}
-
-impl CodeMap {
-    /// The entry one conversion looks up: exact and case-sensitive over
-    /// a string key. A key
-    /// that is not a valid external id matches no entry.
-    #[must_use]
-    pub fn lookup(&self, key: &str) -> Option<&serde_json::Value> {
-        let key = ExternalId::new(key).ok()?;
-        self.entries.get(&key)
     }
 }
 

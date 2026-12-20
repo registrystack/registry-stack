@@ -2,8 +2,84 @@
   "$defs": {
     "Assignment": {
       "additionalProperties": false,
-      "description": "One target property and where its value comes from: exactly one of\n`from` and `constant`.",
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "codeMap"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "convert"
+              ]
+            },
+            "required": [
+              "from"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "each"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "convert"
+              ]
+            },
+            "properties": {
+              "whenMissing": {
+                "const": "fail"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "constant"
+            ]
+          },
+          "then": {
+            "properties": {
+              "convert": {
+                "const": "none"
+              },
+              "whenMissing": {
+                "const": "fail"
+              }
+            }
+          }
+        }
+      ],
+      "description": "One target property and where its value comes from: exactly one of\n`from`, `constant` or `each`.",
+      "oneOf": [
+        {
+          "required": [
+            "from"
+          ]
+        },
+        {
+          "required": [
+            "constant"
+          ]
+        },
+        {
+          "required": [
+            "each"
+          ]
+        }
+      ],
       "properties": {
+        "codeMap": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Exact lookup in one reviewed pack table."
+        },
         "constant": {
           "$ref": "#/$defs/MappingConstant",
           "description": "A constant value instead of a selector."
@@ -11,6 +87,10 @@
         "convert": {
           "$ref": "#/$defs/Conversion",
           "description": "The conversion applied to a read value."
+        },
+        "each": {
+          "$ref": "#/$defs/Each",
+          "description": "Project a fresh object for each surviving row."
         },
         "from": {
           "description": "The selector read from the source root: dotted names or \"quoted\"\nkeys, each optionally filtered with `[key = \"value\"]`. A key that\nholds a dot is quoted, for example `'\"household.household_size\"'`.\nA quoted key or value takes any character except a control\ncharacter, a text-direction control or a line or paragraph separator;\n`\\\"` and `\\\\` are its only escapes. Keys compare byte for\nbyte, with no Unicode normalisation.",
@@ -29,6 +109,14 @@
         "target"
       ],
       "type": "object"
+    },
+    "Cardinality": {
+      "enum": [
+        "one-to-one",
+        "one-to-many",
+        "many-to-one"
+      ],
+      "type": "string"
     },
     "Conversion": {
       "description": "The value conversion applied after a value is read.",
@@ -55,6 +143,41 @@
         }
       ]
     },
+    "Coverage": {
+      "enum": [
+        "left",
+        "right",
+        "both"
+      ],
+      "type": "string"
+    },
+    "Each": {
+      "additionalProperties": false,
+      "description": "A root array or a to-many relationship of the enclosing row.",
+      "properties": {
+        "assignments": {
+          "items": {
+            "$ref": "#/$defs/Assignment"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "from": {
+          "type": "string"
+        },
+        "requireEqual": {
+          "$ref": "#/$defs/RequireEqual"
+        },
+        "uniqueBy": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "assignments"
+      ],
+      "type": "object"
+    },
     "IngestionMode": {
       "description": "How an ingestion mapping hands its item to the destination.",
       "oneOf": [
@@ -69,6 +192,77 @@
           "type": "string"
         }
       ]
+    },
+    "Join": {
+      "additionalProperties": false,
+      "description": "An equijoin on a root dataset or on a preceding alias.",
+      "properties": {
+        "as": {
+          "description": "Name of the matches in the left row's scope.",
+          "type": "string"
+        },
+        "cardinality": {
+          "$ref": "#/$defs/Cardinality",
+          "description": "Which original keys must be unique, including unmatched rows."
+        },
+        "from": {
+          "description": "Root dataset, or the alias of an earlier join.",
+          "type": "string"
+        },
+        "on": {
+          "description": "Ordered pairs of row-relative paths to nonempty strings.",
+          "items": {
+            "$ref": "#/$defs/JoinKey"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array"
+        },
+        "requireAll": {
+          "$ref": "#/$defs/Coverage",
+          "description": "Require every original row on the named side to have a surviving match."
+        },
+        "type": {
+          "$ref": "#/$defs/JoinKind"
+        },
+        "with": {
+          "description": "Another array in the same input object.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "with",
+        "as",
+        "type",
+        "cardinality",
+        "on"
+      ],
+      "type": "object"
+    },
+    "JoinKey": {
+      "additionalProperties": false,
+      "description": "One component of an ordered join key.",
+      "properties": {
+        "left": {
+          "type": "string"
+        },
+        "right": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "left",
+        "right"
+      ],
+      "type": "object"
+    },
+    "JoinKind": {
+      "enum": [
+        "left",
+        "inner"
+      ],
+      "type": "string"
     },
     "LocalId": {
       "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
@@ -94,10 +288,65 @@
     },
     "MappingHeader": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "else": {
+            "required": [
+              "script",
+              "entrypoint"
+            ]
+          },
+          "if": {
+            "properties": {
+              "target": {
+                "const": "document"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "script"
+                  ]
+                },
+                {
+                  "required": [
+                    "entrypoint"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "else": {
+            "not": {
+              "required": [
+                "ingestionMode"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "target": {
+                "const": "ingestion"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "ingestionMode"
+            ]
+          }
+        }
+      ],
       "description": "The mapping's identity, target, and generated-script location. Every path\nresolves against the model file's directory.",
       "properties": {
         "entrypoint": {
           "description": "The generated entrypoint's Rhai identifier; it must not start with\n`mapping_`.",
+          "minLength": 1,
           "type": "string"
         },
         "id": {
@@ -110,6 +359,7 @@
         },
         "script": {
           "description": "A clean relative path to the generated Rhai script.",
+          "minLength": 1,
           "type": "string"
         },
         "target": {
@@ -124,15 +374,18 @@
       "required": [
         "id",
         "target",
-        "targetSchema",
-        "script",
-        "entrypoint"
+        "targetSchema"
       ],
       "type": "object"
     },
     "MappingTarget": {
       "description": "What a mapping produces, which fixes the entrypoint signature.",
       "oneOf": [
+        {
+          "const": "document",
+          "description": "One closed JSON object for an embedded caller or offline tool.",
+          "type": "string"
+        },
         {
           "const": "consultation",
           "description": "A Consultation public view: `fn <entrypoint>(source)`.",
@@ -154,6 +407,23 @@
           "type": "string"
         }
       ]
+    },
+    "RequireEqual": {
+      "additionalProperties": false,
+      "description": "Require nonempty matching strings before projecting any child.\nThe item path is relative to that child. The root path always starts\nat the supplied document, even inside a nested projection.",
+      "properties": {
+        "item": {
+          "type": "string"
+        },
+        "root": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "root"
+      ],
+      "type": "object"
     },
     "WhenMissing": {
       "description": "What happens when the source value is absent.",
@@ -186,6 +456,14 @@
       "items": {
         "$ref": "#/$defs/Assignment"
       },
+      "type": "array"
+    },
+    "joins": {
+      "description": "Relationships within one complete, authorised snapshot.",
+      "items": {
+        "$ref": "#/$defs/Join"
+      },
+      "maxItems": 8,
       "type": "array"
     },
     "kind": {

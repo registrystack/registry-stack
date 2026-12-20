@@ -155,6 +155,8 @@ documentation credits Camel and the EIP book regardless.
 
 | Crate | Owns |
 |---|---|
+| `crates/registry-adapter-transform` | Checked mapping model, code tables, bounded joins, field projection and validation of in-memory data |
+| `crates/registry-transform` | Experimental offline CLI for local files, built from source |
 | `crates/registry-adapter-core` | Source-neutral model, wire DTOs, `adapter.*` problem codes, and the pure authoring checks; no I/O |
 | `crates/registry-adapter-engine` | Listener-free route compilation, execution, components and replay shared by the facade, job host and Evidence |
 | `crates/registry-adapter` | The `adapter` binary: the governed facade, its audit journal through the platform audit writer, and the PostgreSQL idempotency store a write needs |
@@ -211,6 +213,20 @@ profile, pack and fixtures; `scripts/check-contracts.sh` runs each one. The
 job examples use `adapterctl job check` instead; `kobotoolbox-job`,
 `odk-central-job` and `postgres-source` give the command in their README or
 `job.yaml` header.
+
+## Review a transformation offline
+
+Use the [pupil example](examples/pupil-consultation/README.md) to check
+two identifiers and an exact role code, then replay a complete Consultation
+response. Use [the district example](examples/transform/README.md) to
+join local exports and write a single JSON document without a deployment.
+Both use the same experimental mapping model. Build the tools and host
+from a matching checkout before using new mapping fields.
+
+The host controls access, checks source identity and completeness and
+decides whether to release the result. An optional [offline graph
+example](examples/offline-graph/README.md) checks references and expected
+identities before signing. It uses synthetic rules and separate dependencies.
 
 ## Recover a multi-effect facade write
 

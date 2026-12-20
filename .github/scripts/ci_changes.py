@@ -107,6 +107,8 @@ SHARDS = {
         "registry-documents-client",
     ),
     "adapter": (
+        "registry-adapter-transform",
+        "registry-transform",
         "registry-adapter-core",
         "registry-adapter-engine",
         "registry-adapter",

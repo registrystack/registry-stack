@@ -582,6 +582,71 @@ fn a_project_projection_changes_facts_without_changing_the_source_pack() {
 }
 
 #[test]
+fn mapped_projection_captures_the_exact_reviewed_closure_and_refuses_stale_pins() {
+    let mut authored = serde_json::to_value(project()).unwrap();
+    let mut assets = scripts();
+    let model = "models/family.mapping.yaml";
+    let script = "models/project.rhai";
+    let schema = "models/facts.json";
+    let mut facts = checked_route().facts_schema;
+    facts["$id"] = json!("https://registry.example/family/v1/facts");
+    assets.insert(schema.into(), serde_json::to_string_pretty(&facts).unwrap());
+    assets.insert(script.into(), "fn project_facts(source) { source }".into());
+    assets.insert(model.into(), "kind: AdapterMapping\n".into());
+    authored["sources"]["family"]["projection"] = json!({
+        "source":script,"entrypoint":"project_facts","schema":schema,
+        "mapping":{"file":model,"digest":sha256_uri(assets[model].as_bytes())}
+    });
+    let project: project::EvidenceProject = serde_json::from_value(authored.clone()).unwrap();
+    let compile = |assets: &BTreeMap<String, String>| {
+        compile::compile_with_pack_routes(&project, assets, &[checked_route()])
+    };
+    let compiled = compile(&assets).unwrap();
+    let source = &compiled.model["sources"]["family"];
+    for (path, original) in [
+        (&source["projection"]["mapping"]["file"], model),
+        (&source["projection"]["script"], script),
+        (&source["factSchema"], schema),
+    ] {
+        assert!(path.as_str().unwrap().ends_with(original));
+        assert_eq!(
+            compiled.artifacts[path.as_str().unwrap()],
+            assets[original].as_bytes()
+        );
+    }
+    for bytes in [Some("changed".to_owned()), None] {
+        if let Some(bytes) = bytes {
+            assets.insert(model.into(), bytes);
+        } else {
+            assets.remove(model);
+        }
+        assert!(compile(&assets)
+            .unwrap_err()
+            .iter()
+            .any(|finding| finding.code == "source-projection-mapping"));
+    }
+    for invalid in [
+        "reviewed mapping/family.mapping.yaml".to_owned(),
+        format!("{}/family.mapping.yaml", "a".repeat(230)),
+    ] {
+        authored["sources"]["family"]["projection"]["mapping"]["file"] = json!(invalid);
+        let project = serde_json::from_value(authored.clone()).unwrap();
+        assets.insert(invalid, "kind: AdapterMapping\n".into());
+        let findings =
+            compile::compile_with_pack_routes(&project, &assets, &[checked_route()]).unwrap_err();
+        assert!(findings
+            .iter()
+            .any(|finding| finding.code == "source-projection-asset"));
+    }
+    authored["sources"]["family"]["projection"]["mapping"]["file"] =
+        json!("../family.mapping.yaml");
+    let invalid = serde_json::from_value(authored).unwrap();
+    assert!(project::validate_project(&invalid)
+        .iter()
+        .any(|finding| finding.code == "source-projection-asset"));
+}
+
+#[test]
 fn a_project_projection_refuses_missing_assets_and_traversal() {
     let mut authored = serde_json::to_value(project()).unwrap();
     authored["sources"]["family"]["projection"] = json!({
@@ -668,6 +733,14 @@ fn a_project_projection_refuses_scripts_without_one_unique_unary_entrypoint() {
     for (script, code) in [
         ("fn project_facts(source) {", "source-projection-compile"),
         (
+            "fn project_facts(source) { mapping_bound(source) }",
+            "source-projection-mapping",
+        ),
+        (
+            "fn project_facts(source) { mapping_row_0(mapping_bound(source)) }",
+            "source-projection-mapping",
+        ),
+        (
             "fn another_function(source) { source }",
             "source-projection-signature",
         ),
@@ -701,6 +774,6 @@ fn a_project_projection_refuses_scripts_without_one_unique_unary_entrypoint() {
         assets.insert("schemas/family-facts.json".to_owned(), schema.to_string());
         let findings = compile::compile_with_pack_routes(&project, &assets, &[checked_route()])
             .expect_err("an inadmissible projection entrypoint must fail authoring");
-        assert!(findings.iter().any(|finding| finding.code == code));
+        assert!(findings.iter().any(|finding| finding.code == code), "expected {code} but got {findings:?}");
     }
 }

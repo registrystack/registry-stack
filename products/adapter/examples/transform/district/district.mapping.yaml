@@ -1,0 +1,40 @@
+apiVersion: id.registrystack.org/formats/adapter/mapping/v1alpha1
+kind: AdapterMapping
+mapping:
+  id: district
+  target: document
+  targetSchema: district.schema.json
+joins:
+  - from: pupils
+    with: enrollments
+    as: registrations
+    type: left
+    cardinality: one-to-many
+    requireAll: right
+    "on":
+      - { left: district, right: district }
+      - { left: id, right: pupilId }
+  - from: registrations
+    with: schools
+    as: campus
+    type: inner
+    cardinality: many-to-one
+    requireAll: left
+    "on":
+      - { left: district, right: district }
+      - { left: schoolId, right: id }
+assignments:
+  - target: pupils
+    each:
+      from: pupils
+      assignments:
+        - { target: district, from: district }
+        - { target: id, from: id }
+        - target: enrollments
+          each:
+            from: registrations
+            uniqueBy: id
+            assignments:
+              - { target: id, from: id }
+              - { target: schoolId, from: campus.id }
+              - { target: schoolName, from: campus.name }
