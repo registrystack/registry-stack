@@ -24,6 +24,29 @@ def metadata(package, dependency, kind=None):
 
 
 class DevRunnerReachTests(unittest.TestCase):
+    def test_service_runtime_inherits_only_coordinator_cli_dependencies(self):
+        runtime = "registry-service-runtime"
+        self.assertNotIn(runtime, DEV_RUNNER_HOSTS)
+        for tool in (DEV_RUNNER, "registry-thunderid-tooling"):
+            with self.subTest(tool=tool):
+                self.assertTrue(dependency_violations(metadata(runtime, tool)))
+                graph = metadata(runtime, "registry-coordinator")
+                graph["packages"].extend([
+                    {"id": "coordinator", "name": "registry-coordinator", "dependencies": []},
+                    {"id": "other", "name": "registry-other", "dependencies": []},
+                    {"id": "tool", "name": tool, "dependencies": []},
+                ])
+                nodes = graph["resolve"]["nodes"]
+                edge = {"pkg": "tool", "dep_kinds": [{"kind": None}]}
+                nodes[0]["deps"] = [{"pkg": "coordinator", "dep_kinds": [{"kind": None}]}]
+                nodes.extend([{"id": "coordinator", "deps": [edge]}, {"id": "tool", "deps": []}])
+                self.assertEqual(dependency_violations(graph), [])
+                nodes[0]["deps"].append({"pkg": "other", "dep_kinds": [{"kind": None}]})
+                nodes.append({"id": "other", "deps": [edge]})
+                self.assertEqual(dependency_violations(graph), [
+                    f"Unapproved normal dependency: {runtime} -> registry-other -> {tool}",
+                ])
+
     def test_missing_resolution_graph_fails(self):
         graph = metadata("registry-adapter-job", "registry-platform-testing")
         del graph["resolve"]
