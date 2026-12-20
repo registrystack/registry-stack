@@ -267,11 +267,11 @@ jobs:
       - name: Test the README start path
         run: python3 -I -m unittest discover -s products/platform/scripts -p test_readme_start_path.py
 
-      - name: Test platform fuzz runner and example service inventories
-        run: >-
-          uv run --no-project --with PyYAML==6.0.2 python -m unittest
-          products/platform/scripts/test_run_fuzz_smoke.py
-          products/platform/scripts/test_service_inventory.py
+      - name: Test platform fuzz runner
+        run: uv run --no-project --with PyYAML==6.0.2 python -m unittest products/platform/scripts/test_run_fuzz_smoke.py
+
+      - name: Test example service inventories
+        run: uv run --no-project --with PyYAML==6.0.2 python -m unittest products/platform/scripts/test_service_inventory.py
 
       - name: Test evidence fuzz runner
         run: uv run --no-project --with PyYAML==6.0.2 python -m unittest products/evidence/scripts/test_run_fuzz_smoke.py
@@ -2862,7 +2862,13 @@ jobs:
         run: python3 -m unittest release/scripts/test_release_supporting_images.py
 
       - name: Test release image build command
-        run: python3 -m unittest release/scripts/test_build_release_image.py release/scripts/test_service_runtime_image.py
+        run: python3 -m unittest release/scripts/test_build_release_image.py
+
+      - name: Test serving image verification
+        run: python3 -m unittest release/scripts/test_service_runtime_image.py
+
+      - name: Test the production serving probes
+        run: uv run --frozen --project prototypes/compact python -m unittest discover -s prototypes/compact -p 'test_production*.py'
 
       - name: Test candidate reference host inputs and workflow
         run: uv run --no-project --with PyYAML==6.0.2 python3 -m unittest release/scripts/test_candidate_host_smoke.py

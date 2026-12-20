@@ -24,10 +24,6 @@ from bench import (
     servers,
 )
 from common import free_port
-
-sys.path.insert(
-    0, str(Path(__file__).resolve().parents[2] / "deploy/examples/service-runtime")
-)
 import functions_host
 
 

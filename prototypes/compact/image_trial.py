@@ -10,7 +10,6 @@ from contextlib import contextmanager, ExitStack
 import json
 from pathlib import Path
 import re
-import select
 import subprocess
 import sys
 import time
@@ -19,6 +18,7 @@ from uuid import uuid4
 
 import bench
 from database import cluster
+from image_fixture import docker, image_id, python_home, receive
 from qualify import closed, wrong_caller
 
 LAYOUTS = ("split", "compact", "isolated")
@@ -136,15 +136,6 @@ def candidate_command(name, volume, image, args):
     ]
 
 
-def docker(*args):
-    result = subprocess.run(
-        ["docker", *args], capture_output=True, text=True, timeout=90
-    )
-    if result.returncode:
-        raise RuntimeError(f"docker {args[0]} failed (exit {result.returncode})")
-    return result.stdout.strip()
-
-
 @contextmanager
 def candidates(name, volume, image, launches):
     with ExitStack() as cleanup:
@@ -154,26 +145,14 @@ def candidates(name, volume, image, launches):
         yield
 
 
-def receive(worker, stage):
-    if select.select([worker.stdout], [], [], 300)[0]:
-        try:
-            return json.loads(worker.stdout.readline())
-        except ValueError:
-            pass
-    raise RuntimeError(f"fixture failed during {stage}")
-
-
 def run(args):
     name = "compact-fixture-" + uuid4().hex
-    homes = {
-        path.resolve().parents[1] for path in args.python_root.glob("*/bin/python3.13")
-    }
-    if len(homes) != 1:
-        raise ValueError(
-            "expected one Linux Python 3.13 installation under --python-root"
-        )
     command = fixture_command(
-        name, args.fixture_image, args.binaries.resolve(), homes.pop(), *args.layout
+        name,
+        args.fixture_image,
+        args.binaries.resolve(),
+        python_home(args.python_root),
+        *args.layout,
     )
     with subprocess.Popen(
         ["docker", *command],
@@ -212,12 +191,6 @@ def run(args):
                 raise
         if worker.returncode:
             raise RuntimeError("fixture shutdown failed")
-
-
-def image_id(value):
-    if not re.fullmatch("sha256:[0-9a-f]{64}", value):
-        raise argparse.ArgumentTypeError("pass the full local Docker image ID")
-    return value
 
 
 if __name__ == "__main__":

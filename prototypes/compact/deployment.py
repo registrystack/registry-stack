@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Inspect or run one prepared development service on a single Unix host."""
+"""Inspect or run the compact experiment on a single Unix host with disposable inputs."""
 
 import argparse
 from contextlib import ExitStack, contextmanager

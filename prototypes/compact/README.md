@@ -62,7 +62,7 @@ Use `--inspect` before `--development` to check the project inputs against each 
 The inspector compares the packaged inputs for BReg and Casework, the declared Messaging templates and providers, the compiled Evidence definitions and the complete workflow snapshots.
 The host requires distinct loopback addresses and separate writable audit files.
 The products still check credentials, database state and policy at startup.
-For a reviewed placement and local process ownership checks, use the [development installer](../../deploy/examples/service-runtime/README.md).
+For plan review, local ownership checks and the experimental Docker image, see the [development launcher](DEVELOPMENT.md).
 
 For existing development projects that declare `products` in `dev.yaml`, move that mapping intact to the sibling `service.yaml` and remove the old mapping in the same change.
 Keep the existing names and relative paths.
@@ -95,7 +95,6 @@ registry_cargo_build "$PWD" --locked --release \
   --features registry-breg/runtime --bins --example compact --example reviewed-notice-input
 bins="${CARGO_TARGET_DIR:-target}/release"
 lab=prototypes/compact
-uv run --frozen --project "$lab" python -m unittest discover -s "$lab"
 uv run --frozen --project "$lab" python "$lab/qualify.py" --binaries "$bins"
 uv run --frozen --project "$lab" python "$lab/qualify_installation.py" --binaries "$bins"
 uv run --frozen --project "$lab" python "$lab/qualify_installation.py" --binaries "$bins" --native
@@ -103,7 +102,8 @@ uv run --frozen --project "$lab" python "$lab/notice_journey.py" --binaries "$bi
 uv run --frozen --project "$lab" python "$lab/notice_journey.py" --binaries "$bins" --lose-reply
 ```
 
-The installer tests compare all placements against the same durable work, refuse changed inputs and an occupied listener, and check each native server without a service declaration.
+The [full unit suite](#run-a-registry-function-alongside-the-five) also needs Node 24 for the Functions tests.
+The launcher tests compare all placements against the same durable work, refuse changed inputs and an occupied listener, and check each native server without a service declaration.
 They also stop and restart Evidence under its own supervisor in every layout that keeps it separate.
 The four peers must continue answering authenticated requests while the issuer is offline.
 The [reviewed notice](notice_journey.py) test starts the four-product permit example in separate processes, resumes a review in a shared process, then returns to separate processes and checks for exactly one notice in its private inbox.
@@ -143,7 +143,7 @@ private socket. Do not expose that network or use institutional keys.
 
 Use the local Docker image ID from the [serving image verification](../../release/SERVICE-RUNTIME.md).
 Use a Docker engine with volume subpaths and set `fixture_image` and
-`python_root` as in the [fixture requirements](../../deploy/examples/service-runtime/README.md#verify-image-behavior-and-storage).
+`python_root` as in the [fixture requirements](DEVELOPMENT.md#verify-image-behavior-and-storage).
 Set `bins` to matching Linux builds of `evidence` and `evidencectl`.
 Use the same architecture for all of these inputs. Both images must already
 be local, with full `sha256:` IDs. Set `image` to the serving image ID.
@@ -241,6 +241,7 @@ The following `npm ci` commands replace the respective dependency directories.
 npm --prefix clients/typescript ci --ignore-scripts
 npm --prefix clients/typescript run build
 npm --prefix deploy/examples/business-registration ci --ignore-scripts
+uv run --frozen --project "$lab" python -m unittest discover -s "$lab"
 node --test "$lab/functions.test.mjs"
 uv run --frozen --project "$lab" python "$lab/qualify_installation.py" --binaries "$bins" --functions
 uv run --frozen --project "$lab" python "$lab/run_functions.py" --binaries "$bins"

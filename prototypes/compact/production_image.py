@@ -12,7 +12,7 @@ import subprocess
 import sys
 from uuid import uuid4
 
-from image_trial import docker, image_id, receive
+from image_fixture import docker, image_id, python_home, receive
 import production_permit as permit
 from production_probe import REQUIREMENT, check_audit, exercise, probe, transit
 
@@ -77,16 +77,11 @@ def serving_command(name, volume, image, directory):
 
 def fixture_command(name, network, args):
     root = args.python_root.resolve()
-    homes = {p.resolve().parents[1] for p in root.glob("*/bin/python3.13")}
-    if len(homes) != 1:
-        raise ValueError(
-            "expected one Linux Python 3.13 installation under --python-root"
-        )
     repo = Path(__file__).resolve().parents[2]
     mounts = {
         "/bins/evidence": args.binaries.resolve() / "evidence",
         "/bins/evidencectl": args.binaries.resolve() / "evidencectl",
-        "/py": homes.pop(),
+        "/py": python_home(root),
         "/deps": root / "lib",
         "/src/prototypes/compact": repo / "prototypes/compact",
         "/src/products/evidence/examples/standalone": repo

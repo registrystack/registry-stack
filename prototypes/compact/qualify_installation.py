@@ -19,10 +19,7 @@ from bench import PRODUCTS, environment, launches, servers
 from common import free_port
 from qualify import closed, wrong_caller
 
-INSTALL = (
-    Path(__file__).resolve().parents[2]
-    / "deploy/examples/service-runtime/deployment.py"
-)
+INSTALL = Path(__file__).resolve().with_name("deployment.py")
 
 
 @contextmanager
