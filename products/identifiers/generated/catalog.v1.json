@@ -6697,7 +6697,7 @@
       },
       "artifact": {
         "path": "products/adapter/schemas/pack.v1alpha1.schema.json",
-        "sha256": "1a2b6fc1af37461379e31dc93a35237eb5a758de8c0d3520709db57668c2622a",
+        "sha256": "931d91891b131c37b047673e02a1d88e246d89ac6b172f77a056fd889ed76426",
         "mediaType": "application/schema+json"
       }
     },

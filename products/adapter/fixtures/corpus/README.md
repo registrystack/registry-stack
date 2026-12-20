@@ -73,7 +73,7 @@ digest pins and the GraphQL query-file checks). Route findings report
 once at the authored position: `/routeTemplates/N` when the defect sits
 in a template body,
 `/routes/{id}` otherwise, so every member refuses with exactly one
-finding per code. The corpus holds 194 members.
+finding per code. The corpus holds 195 members.
 
 `base-job/` is the clean governed-ingestion control:
 a pack whose source route polls a bounded `file` endpoint through
@@ -196,6 +196,7 @@ and deployment custody aligned. Each refuses with its directory's exact code.
 | `adapter.pack.graphql-operation-kind-mismatch` | The pinned operation is a mutation, but the endpoint operation declares `graphql: query` | `adapter.pack.graphql-operation-kind-mismatch` | tool |
 | `adapter.pack.code-map-entry-not-scalar` | One code-map entry is an object rather than a whole JSON scalar | `adapter.pack.code-map-entry-not-scalar` | checks |
 | `adapter.pack.code-map-unreferenced` | A declared code map is referenced by no conversion step | `adapter.pack.code-map-unreferenced` | checks |
+| `adapter.pack.handoff-invalid` | A facade route template uses a handoff reserved for Evidence source reads | `adapter.pack.handoff-invalid` | checks |
 
 `adapter.route.nesting-depth-exceeded` has no corpus member: it fires when
 the worst-case walk saturates past the reader's depth bound, and a YAML
