@@ -8,101 +8,130 @@ cd "$repo_root"
 
 # shellcheck source=products/adapter/scripts/contract-lane-cache.sh
 source "$repo_root/products/adapter/scripts/contract-lane-cache.sh"
-python3 -m unittest discover -s products/adapter/scripts -p 'test_contract_lane_cache.py'
-python3 -m unittest discover -s products/adapter/scripts -p 'test_effective_contract_example.py'
-node --test "$repo_root/products/adapter/scripts/payment-native-support.test.mjs"
 
-# The dependency-direction gate runs first, before any cargo build: its
-# unittest, then the check against the resolved graph and the engine
-# module's imports. Both are cheap and a violation should not wait on a
-# cold compile.
-python3 -m unittest discover -s products/adapter/scripts -p 'test_dependency_direction.py'
-python3 products/adapter/scripts/check_dependency_direction.py
-python3 -m unittest discover -s products/adapter/scripts -p 'test_test_connector_native.py'
+# Run all checks in order by default. CI selects one group per job.
+lane=${ADAPTER_CONTRACTS_LANE-all}
+case "$lane" in
+all | contracts | ingestion | connectors) ;;
+*)
+  printf 'check-contracts: ADAPTER_CONTRACTS_LANE must be all, contracts, ingestion or connectors.\n' >&2
+  exit 2
+  ;;
+esac
 
-# The verification floor: format over the workspace, then clippy and tests
-# over the adapter crates. Cargo runs in the caller's explicit worktree
-# target, so an omitted target cannot fill the source volume before the
-# example generator rejects it. PATH keeps cargo reachable when it is not on
-# the caller's PATH.
-PATH="$HOME/.cargo/bin:$PATH" cargo fmt --all --check
-clear_completed_adapter_lane
-PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter -p registry-adapter-core -p registry-adapter-engine -p registry-adapter-job -p registry-adapterctl -p registry-payment-protocol -p registry-payment-client -p registry-payment-simulator-connector -p registry-payment-mifos-connector --all-targets -- -D warnings
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter -p registry-adapter-core -p registry-adapter-engine -p registry-adapter-job -p registry-adapterctl -p registry-payment-protocol -p registry-payment-client -p registry-payment-simulator-connector -p registry-payment-mifos-connector --no-fail-fast
-# The BReg connector is default-off. Compile every connector target with its
-# feature and execute its scripted suites here; the real-runtime scenarios
-# remain isolated under test-connector-native.py because they provision BReg
-# and PostgreSQL explicitly.
-clear_completed_adapter_lane
-PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter-connectors --features breg --all-targets -- -D warnings
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-connectors --features breg --no-fail-fast
-# The signed Coordinator event connector is its own default-off feature: its
-# admission matrix, retry byte identity, and signature checks run here, not
-# only behind the job host.
-clear_completed_adapter_lane
-PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter-connectors --features coordinator-event --all-targets -- -D warnings
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-connectors --features coordinator-event --lib
-# The live verifier's HTTPS policy is proven against a deterministic local
-# private-CA server. Keep this feature build after the default suite so the
-# default adapterctl binary used by the product checks remains the production
-# build; the PostgreSQL gate builds its own feature binary serially later.
-PATH="$HOME/.cargo/bin:$PATH" cargo test -p registry-adapterctl --locked --features tls-test --test verify
-# The governed-ingestion job sources (ingestion jobs): each default-off
-# feature gate holds its own clippy and test lane, so a gate can never
-# rot behind the default build. The first lane builds registry-adapter and
-# registry-adapter-engine on their own: the combined run above links
-# registry-adapterctl, which turns both gates on, so only this lane runs the
-# suites that hold a build without them to its refusals.
-clear_completed_adapter_lane
-PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter -p registry-adapter-engine --all-targets -- -D warnings
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter -p registry-adapter-engine
-# The legacy payment signature against a real local OpenBao Transit and its
-# token-injecting Unix proxy is proven by test-payments-openbao.sh, which
-# runs on its own.
-clear_completed_adapter_lane
-PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter -p registry-adapter-engine --features registry-adapter/job-file,registry-adapter-engine/job-file --all-targets -- -D warnings
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter -p registry-adapter-engine --features registry-adapter/job-file,registry-adapter-engine/job-file
-clear_completed_adapter_lane
-PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter -p registry-adapter-engine --features registry-adapter/job-postgres,registry-adapter-engine/job-postgres --all-targets -- -D warnings
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter -p registry-adapter-engine --features registry-adapter/job-postgres,registry-adapter-engine/job-postgres
-clear_completed_adapter_lane
-PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter -p registry-adapter-engine --features registry-adapter/job-file,registry-adapter/job-postgres,registry-adapter-engine/job-file,registry-adapter-engine/job-postgres --all-targets -- -D warnings
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter -p registry-adapter-engine --features registry-adapter/job-file,registry-adapter/job-postgres,registry-adapter-engine/job-file,registry-adapter-engine/job-postgres
+includes_lane() {
+  [[ "$lane" == all || "$lane" == "$1" ]]
+}
 
-# SFTP uses an in-process loopback SSH fixture here. Its real CLI and item-store
-# acceptance runs in test-job-postgres.sh with a disposable PostgreSQL database.
-clear_completed_adapter_lane
-PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter-engine -p registry-adapter-job --features registry-adapter-job/job-sftp --all-targets -- -D warnings
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-engine -p registry-adapter-job --features registry-adapter-job/job-sftp
+if includes_lane contracts; then
+  python3 -m unittest discover -s products/adapter/scripts -p 'test_contract_lane_cache.py'
+  python3 -m unittest discover -s products/adapter/scripts -p 'test_effective_contract_example.py'
+  node --test "$repo_root/products/adapter/scripts/payment-native-support.test.mjs"
 
-# The broker host remains default-off. Keep its production feature graph and
-# in-process seams here; broker transport and durable settlement run serially
-# with the service fixtures in test-job-postgres.sh.
-clear_completed_adapter_lane
-PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter-engine -p registry-adapter-job --features registry-adapter-job/job-rabbitmq --all-targets -- -D warnings
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-engine -p registry-adapter-job --features registry-adapter-job/job-rabbitmq
-PATH="$HOME/.cargo/bin:$PATH" cargo check --locked -p registry-adapter-job --features job-sftp,job-rabbitmq
+  # The dependency-direction gate runs before this group's first build: its
+  # unittest, then the check against the resolved graph and the engine
+  # module's imports. Both are cheap and a violation should not wait on a
+  # cold compile.
+  python3 -m unittest discover -s products/adapter/scripts -p 'test_dependency_direction.py'
+  python3 products/adapter/scripts/check_dependency_direction.py
+  python3 -m unittest discover -s products/adapter/scripts -p 'test_test_connector_native.py'
 
-# Hook ingress is separate from facade admission and default-off. Exercise its
-# real local HTTP boundary and trigger coalescing; the CLI/store acceptance is
-# mandatory in test-job-postgres.sh.
-clear_completed_adapter_lane
-PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter-job --features job-hook --all-targets -- -D warnings
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features job-hook --lib
+  # The verification floor: format over the workspace, then clippy and tests
+  # over the adapter crates. Cargo runs in the caller's explicit worktree
+  # target, so an omitted target cannot fill the source volume before the
+  # example generator rejects it. PATH keeps cargo reachable when it is not on
+  # the caller's PATH.
+  PATH="$HOME/.cargo/bin:$PATH" cargo fmt --all --check
+  clear_completed_adapter_lane
+  PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter -p registry-adapter-core -p registry-adapter-engine -p registry-adapter-job -p registry-adapterctl -p registry-payment-protocol -p registry-payment-client -p registry-payment-simulator-connector -p registry-payment-mifos-connector --all-targets -- -D warnings
+  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter -p registry-adapter-core -p registry-adapter-engine -p registry-adapter-job -p registry-adapterctl -p registry-payment-protocol -p registry-payment-client -p registry-payment-simulator-connector -p registry-payment-mifos-connector --no-fail-fast
+  clear_completed_adapter_lane
+fi
 
-# Each job destination is a default-off host feature with its own clippy and
-# unit-test lane; the PostgreSQL-backed destination suites run in
-# test-job-postgres.sh.
-clear_completed_adapter_lane
-PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter-job --features direct-breg --all-targets -- -D warnings
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features direct-breg --lib
-clear_completed_adapter_lane
-PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter-job --features signed-coordinator-event --all-targets -- -D warnings
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features signed-coordinator-event --lib
-# The file host's integration suite runs the real job check against the
-# signed destination, so the shared source-origin rule is held at runtime.
-# Hold the file-to-Coordinator fixture's CLI posture report to the same contract.
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features signed-coordinator-event,job-file --test job_file_host --test posture
+if includes_lane connectors; then
+  # The BReg connector is default-off. Compile every connector target with its
+  # feature and execute its scripted suites here; the real-runtime scenarios
+  # remain isolated under test-connector-native.py because they provision BReg
+  # and PostgreSQL explicitly.
+  PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter-connectors --features breg --all-targets -- -D warnings
+  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-connectors --features breg --no-fail-fast
+  # The signed Coordinator event connector is its own default-off feature: its
+  # admission matrix, retry byte identity, and signature checks run here, not
+  # only behind the job host.
+  clear_completed_adapter_lane
+  PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter-connectors --features coordinator-event --all-targets -- -D warnings
+  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-connectors --features coordinator-event --lib
+  # The live verifier's HTTPS policy is proven against a deterministic local
+  # private-CA server. CI isolates it from the default adapterctl build. In
+  # the local run keep this feature build after the default suite and before
+  # the rebuild for product checks. PostgreSQL builds its own feature binary.
+  PATH="$HOME/.cargo/bin:$PATH" cargo test -p registry-adapterctl --locked --features tls-test --test verify
+fi
+
+if includes_lane ingestion; then
+  # The governed-ingestion job sources (ingestion jobs): each default-off
+  # feature gate holds its own clippy and test lane, so a gate can never
+  # rot behind the default build. The first lane builds registry-adapter and
+  # registry-adapter-engine on their own: the combined run above links
+  # registry-adapterctl, which turns both gates on, so only this lane runs the
+  # suites that hold a build without them to its refusals.
+  clear_completed_adapter_lane
+  PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter -p registry-adapter-engine --all-targets -- -D warnings
+  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter -p registry-adapter-engine
+  # The legacy payment signature against a real local OpenBao Transit and its
+  # token-injecting Unix proxy is proven by test-payments-openbao.sh, which
+  # runs on its own.
+  clear_completed_adapter_lane
+  PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter -p registry-adapter-engine --features registry-adapter/job-file,registry-adapter-engine/job-file --all-targets -- -D warnings
+  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter -p registry-adapter-engine --features registry-adapter/job-file,registry-adapter-engine/job-file
+  clear_completed_adapter_lane
+  PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter -p registry-adapter-engine --features registry-adapter/job-postgres,registry-adapter-engine/job-postgres --all-targets -- -D warnings
+  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter -p registry-adapter-engine --features registry-adapter/job-postgres,registry-adapter-engine/job-postgres
+  clear_completed_adapter_lane
+  PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter -p registry-adapter-engine --features registry-adapter/job-file,registry-adapter/job-postgres,registry-adapter-engine/job-file,registry-adapter-engine/job-postgres --all-targets -- -D warnings
+  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter -p registry-adapter-engine --features registry-adapter/job-file,registry-adapter/job-postgres,registry-adapter-engine/job-file,registry-adapter-engine/job-postgres
+fi
+
+if includes_lane connectors; then
+  # SFTP uses an in-process loopback SSH fixture here. Its real CLI and item-store
+  # acceptance runs in test-job-postgres.sh with a disposable PostgreSQL database.
+  clear_completed_adapter_lane
+  PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter-engine -p registry-adapter-job --features registry-adapter-job/job-sftp --all-targets -- -D warnings
+  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-engine -p registry-adapter-job --features registry-adapter-job/job-sftp
+
+  # The broker host remains default-off. Keep its production feature graph and
+  # in-process seams here; broker transport and durable settlement run serially
+  # with the service fixtures in test-job-postgres.sh.
+  clear_completed_adapter_lane
+  PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter-engine -p registry-adapter-job --features registry-adapter-job/job-rabbitmq --all-targets -- -D warnings
+  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-engine -p registry-adapter-job --features registry-adapter-job/job-rabbitmq
+  PATH="$HOME/.cargo/bin:$PATH" cargo check --locked -p registry-adapter-job --features job-sftp,job-rabbitmq
+
+  # Hook ingress is separate from facade admission and default-off. Exercise its
+  # real local HTTP boundary and trigger coalescing; the CLI/store acceptance is
+  # mandatory in test-job-postgres.sh.
+  clear_completed_adapter_lane
+  PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter-job --features job-hook --all-targets -- -D warnings
+  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features job-hook --lib
+
+  # Each job destination is a default-off host feature with its own clippy and
+  # unit-test lane; the PostgreSQL-backed destination suites run in
+  # test-job-postgres.sh.
+  clear_completed_adapter_lane
+  PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter-job --features direct-breg --all-targets -- -D warnings
+  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features direct-breg --lib
+  clear_completed_adapter_lane
+  PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter-job --features signed-coordinator-event --all-targets -- -D warnings
+  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features signed-coordinator-event --lib
+  # The file host's integration suite runs the real job check against the
+  # signed destination, so the shared source-origin rule is held at runtime.
+  # Hold the file-to-Coordinator fixture's CLI posture report to the same contract.
+  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features signed-coordinator-event,job-file --test job_file_host --test posture
+fi
+
+if ! includes_lane contracts; then
+  exit 0
+fi
 
 # The generated schemas are held to their generator (CFG-SCHEMA-2), and the
 # adapter formats are held to the configuration-format convention

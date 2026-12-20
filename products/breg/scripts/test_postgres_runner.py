@@ -406,9 +406,12 @@ class PostgresRunnerTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual([shlex.split(
             "test --locked -p registry-breg --features postgres-test,tooling,schema "
-            "--test postgres_hook_changes --test postgres_proposal_review_delivery "
-            "--test postgres_disclosure --test postgres_package"
+            "--test postgres_membership_access --test postgres_hook_changes "
+            "--test postgres_proposal_review_delivery --test postgres_disclosure"
         )], calls)
+        second, calls = self.run_lane("--lane", "postgres:2/4")
+        self.assertEqual(0, second.returncode, second.stderr)
+        self.assertEqual(1, sum("postgres_package" in call for call in calls))
 
     def test_runner_runs_under_the_bash_3_macos_ships(self):
         # A stock macOS `/usr/bin/env bash` finds bash 3.2, so the documented
@@ -560,8 +563,8 @@ class PostgresRunnerTests(unittest.TestCase):
     def test_ci_keeps_all_lanes_and_tls_adopter_order(self):
         workflow = yaml.safe_load((SCRIPT_DIR.parents[2] / ".github/workflows/ci.yml").read_text())
         job = workflow["jobs"]["breg-contracts"]
-        # The change classifier owns the lane list: review runs the first three
-        # lanes, and the merge queue and nightly sweep run all of them.
+        # The classifier owns the review lanes and adds the PostgreSQL shards
+        # in the merge queue and nightly sweep.
         self.assertEqual("${{ fromJSON(needs.changes.outputs.breg_contracts_lanes) }}", job["strategy"]["matrix"]["lane"])
         ci_changes = self.load_ci_changes()
         # The PostgreSQL lane runs as parallel shard lanes; the shard count is
@@ -570,6 +573,7 @@ class PostgresRunnerTests(unittest.TestCase):
         self.assertEqual(
             (
                 "contracts",
+                "schema-clients",
                 "contracts-journeys",
                 "provisioning",
                 "postgres:1/4",
@@ -580,7 +584,7 @@ class PostgresRunnerTests(unittest.TestCase):
             ci_changes.BREG_CONTRACTS_LANES,
         )
         self.assertEqual(
-            "${{ matrix.lane == 'contracts' && 30 || 55 }}",
+            "${{ (matrix.lane == 'contracts' || matrix.lane == 'schema-clients') && 30 || 55 }}",
             job["timeout-minutes"],
         )
         self.assertFalse(job["strategy"]["fail-fast"])
@@ -590,6 +594,7 @@ class PostgresRunnerTests(unittest.TestCase):
         # on the second, worker and S3 runs on the third.
         steps = {step["name"]: step for step in job["steps"]}
         for name, condition in (
+            ("Base Registry Engine schema-gated tests", "matrix.lane == 'schema-clients'"),
             ("Native citizen gateway and review authority journey", "matrix.lane == 'postgres:2/4'"),
             ("Native delegated staff MCP authority journey", "matrix.lane == 'postgres:2/4'"),
             ("Base Registry Engine PostgreSQL worker and startup tests", "matrix.lane == 'postgres:3/4'"),
@@ -602,6 +607,8 @@ class PostgresRunnerTests(unittest.TestCase):
         lane_commands = (
             ("contracts", (
                 "uv run --no-project --with PyYAML==6.0.2 products/breg/scripts/check-contracts.sh",
+            )),
+            ("schema-clients", (
                 "products/breg/scripts/check-client-contract.sh",
                 "products/breg/scripts/check-mcp-gateway-boundary.sh",
                 "products/breg/scripts/check-service-dependencies.sh",

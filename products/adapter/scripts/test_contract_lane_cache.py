@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Keep identical Adapter test builds together and cleanup scoped to CI."""
+"""Check Adapter contract partitioning and the scope of optional CI cleanup."""
 import os
 from pathlib import Path
 import shlex
@@ -11,13 +11,55 @@ import unittest
 HELPER = Path(__file__).with_name("contract-lane-cache.sh")
 
 class ContractLaneCacheTests(unittest.TestCase):
+    def lane_commands(self, lane, expected_status=0):
+        # Record the script's actual commands through the handoff to the
+        # schema and example checks, without building or cleaning any target.
+        shim = r"""
+            python3() { printf 'python3 %s\n' "$*"; }
+            node() { printf 'node %s\n' "$*"; }
+            cargo() {
+              printf 'cargo %s\n' "$*"
+              if [[ "$1" == run ]]; then exit 0; fi
+            }
+            source "$1"
+        """
+        with tempfile.TemporaryDirectory(prefix="adapter-contracts-") as target:
+            env = dict(os.environ, CARGO_TARGET_DIR=target, ADAPTER_CONTRACTS_CLEAN_BETWEEN_LANES="1")
+            env.pop("ADAPTER_CONTRACTS_LANE", None)
+            if lane is not None:
+                env["ADAPTER_CONTRACTS_LANE"] = lane
+            result = subprocess.run(
+                ["bash", "-c", shim, "bash", str(HELPER.with_name("check-contracts.sh"))],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, expected_status, result.stderr)
+            if expected_status:
+                self.assertIn("ADAPTER_CONTRACTS_LANE", result.stderr)
+            return result.stdout.replace(target, "TARGET").splitlines()
+
+    def test_ci_lanes_partition_the_local_contract_checks(self):
+        local = self.lane_commands(None)
+        self.assertEqual(self.lane_commands("all"), local)
+        contracts = self.lane_commands("contracts")
+        ingestion = self.lane_commands("ingestion")
+        connectors = self.lane_commands("connectors")
+        self.assertCountEqual(contracts + ingestion + connectors, local)
+        self.assertIn("cargo fmt --all --check", contracts)
+        self.assertIn("registry-adapterctl -- schemas --check", contracts[-1])
+        self.assertEqual(sum(cmd.startswith("cargo test ") for cmd in ingestion), 4)
+        self.assertTrue(any("--features breg " in cmd for cmd in connectors))
+
+    def test_unknown_lane_fails_before_running_any_check(self):
+        for lane in ("", "misspelled"):
+            with self.subTest(lane=lane):
+                self.assertEqual(self.lane_commands(lane, expected_status=2), [])
+
     def test_file_to_coordinator_targets_share_one_build(self):
-        script = HELPER.with_name("check-contracts.sh").read_text(encoding="utf-8")
         targets = {"posture", "job_file_host"}
         commands = []
-        for line in script.splitlines():
-            if "cargo test " in line:
-                args = shlex.split(line.partition("cargo test ")[2])
+        for line in self.lane_commands("connectors"):
+            if line.startswith("cargo test "):
+                args = shlex.split(line)
                 if targets.intersection(args):
                     commands.append(args)
         self.assertEqual(len(commands), 1, commands)

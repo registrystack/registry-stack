@@ -188,7 +188,9 @@ run_sharded_targets() {
   for target in "$@"; do
     target_shard=$((position % round_robin_count + 1))
     case "$shard_count:$target" in
-      4:postgres_disclosure | 4:postgres_hook_changes | 4:postgres_package | 4:postgres_proposal_review_delivery)
+      # Keep the membership suite off shard two, which also runs the native
+      # citizen and staff journeys. The package suite stays in round-robin.
+      4:postgres_disclosure | 4:postgres_hook_changes | 4:postgres_membership_access | 4:postgres_proposal_review_delivery)
         target_shard=4
         ;;
     esac

@@ -28,6 +28,7 @@ from ci_changes import (
     CI_BINARY_PACKAGES,
     RSTACK_DEV_HOST_PACKAGES,
     BREG_CONTRACTS_LANES,
+    BREG_REVIEW_LANES,
     BREG_TUTORIAL_INPUTS,
     CASEWORK_TUTORIAL_INPUTS,
     CLI_REFERENCE_INPUTS,
@@ -736,7 +737,6 @@ class CiChangesTest(unittest.TestCase):
             "platform-hygiene",
             "rust-policy",
             "evidence-contracts",
-            "evidence-doctor",
             "discovery-contracts",
             "breg-contracts",
             "breg-postgres-18",
@@ -757,7 +757,8 @@ class CiChangesTest(unittest.TestCase):
         self.assertEqual(expected, direct)
         slots = sum(self.static_matrix_slots(self.workflow_jobs[name]) for name in direct)
         # Provisioning runs alongside the adopter journeys within the budget.
-        # Evidence doctor and the shared binary builder each use one runner.
+        # Evidence doctor waits for Rust policy so the longer schema checks
+        # can start alongside contract validation.
         # Deployment, the reference host and the chart cluster await the
         # shared binaries before exercising them.
         self.assertLessEqual(slots, 22)
@@ -767,6 +768,7 @@ class CiChangesTest(unittest.TestCase):
         self,
     ) -> None:
         selectors = {
+            "evidence-doctor": "needs.changes.outputs.evidence_doctor == 'true'",
             "breg-wasm-sdk": "needs.changes.outputs.breg_wasm_sdk == 'true'",
             "casework-postgres": "needs.changes.outputs.casework_postgres == 'true'",
             "scheduling-postgres": (
@@ -1554,6 +1556,8 @@ class CiChangesTest(unittest.TestCase):
             "scheduling-postgres": "scheduling_postgres",
             "messaging-postgres": "messaging_postgres",
             "documents-postgres": "documents_postgres",
+            "evidence-doctor": "evidence_doctor",
+            "adapter-contracts": "adapter_contracts",
             "evidence-tutorials": "evidence_tutorial",
             "breg-tutorial": "breg_tutorial",
             "casework-tutorial": "casework_tutorial",
@@ -2086,7 +2090,14 @@ class CiChangesTest(unittest.TestCase):
                     self.assertTrue(outputs["coordinator"])
 
     def test_adapter_contract_job_runs_the_facade_recovery_runner(self) -> None:
-        steps = self.workflow_jobs["adapter-contracts"]["steps"]
+        job = self.workflow_jobs["adapter-contracts"]
+        self.assertFalse(job["strategy"]["fail-fast"])
+        self.assertCountEqual(job["strategy"]["matrix"]["lane"], ["contracts", "ingestion", "connectors"])
+        steps = job["steps"]
+        check = next(step for step in steps if step.get("run") == "products/adapter/scripts/check-contracts.sh")
+        self.assertNotIn("if", check)
+        self.assertEqual(check["env"]["ADAPTER_CONTRACTS_LANE"], "${{ matrix.lane }}")
+        self.assertEqual(check["env"]["ADAPTER_CONTRACTS_CLEAN_BETWEEN_LANES"], "1")
         runner = next(
             step
             for step in steps
@@ -2096,6 +2107,7 @@ class CiChangesTest(unittest.TestCase):
             runner["run"],
             "products/adapter/scripts/test-facade-recovery-runner.sh",
         )
+        self.assertEqual("matrix.lane == 'contracts'", runner["if"])
 
     def test_adapter_contract_job_is_the_same_in_every_tier(self) -> None:
         # The OpenBao Transit proof has its own job, so the contract job runs
@@ -4158,6 +4170,70 @@ class CiChangesTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(classify(self.workspace, (path,))["client_bindings"])
 
+    def test_changelogs_keep_release_checks_without_seeding_product_crates(self) -> None:
+        source = "crates/registry-session/src/lib.rs"
+        for file in Path("products").glob("*/CHANGELOG.md"):
+            path = file.as_posix()
+            for pr in (True, False):
+                with self.subTest(path=path, pr=pr):
+                    out = classify(self.workspace, (path,), pull_request=pr)
+                    self.assertTrue(out["release_tool"])
+                    self.assertFalse(out["rust"])
+                    self.assertEqual([], out["rust_matrix"]["include"])
+                    if path == "products/manifest/CHANGELOG.md":
+                        self.assertTrue(out["docs"])
+                    if path == "products/platform/CHANGELOG.md":
+                        self.assertTrue(out["platform"])
+                        self.assertEqual(not pr, out["platform_assurance"])
+                    mixed = classify(self.workspace, (source, path), pull_request=pr)
+                    self.assertEqual(mixed["rust_packages"], classify(self.workspace, (source,))["rust_packages"])
+        for path in ("products/new/CHANGELOG.md", "products/render/nested/CHANGELOG.md"):
+            out = classify(self.workspace, (path,))
+            self.assertEqual(set(self.workspace.package_names), set(out["rust_packages"]))
+
+    def test_changelogs_do_not_suppress_scheduling_integration_tests(self) -> None:
+        out = classify(self.workspace, ("products/scheduling/CHANGELOG.md", "crates/registry-scheduling/src/lib.rs"))
+        self.assertTrue(out["release_tool"])
+        self.assertTrue(out["rust"])
+        steps = {step["name"]: step for step in self.workflow_jobs["rust-policy"]["steps"]}
+        self.assertNotIn("if", steps["Install uv"])
+        self.assertNotIn("if", steps["Test Scheduling integrations"])
+        for suite in ("calendar-busy", "finite-series", "operational-reporting"):
+            self.assertIn(suite, steps["Test Scheduling integrations"]["run"])
+
+    def test_assembled_clients_keep_native_packaging_and_tutorial_coverage(self) -> None:
+        for path in (
+            "crates/registry-stack-client-node/render/client.js",
+            "crates/registry-stack-client-node/package.json",
+            "crates/registry-stack-client-py/python/registry_client/__init__.py",
+            "crates/registry-stack-client-py/pyproject.toml",
+        ):
+            for pr in (True, False):
+                with self.subTest(path=path, pr=pr):
+                    out = classify(self.workspace, (path,), pull_request=pr)
+                    for gate in ("client_bindings", "release_tool", "release_source_proof", "docs"):
+                        self.assertTrue(out[gate], gate)
+                    for gate in ("breg_tutorial", "casework_tutorial", "evidence_tutorial"):
+                        self.assertEqual(not pr, out[gate], gate)
+                    if path.endswith("/package.json"):
+                        self.assertTrue(out["typescript_clients"])
+                    self.assertFalse(out["rust"])
+                    self.assertFalse(out["rust_matrix"]["include"])
+
+    def test_assembled_clients_keep_embedded_types_and_unknown_files_in_rust(self) -> None:
+        node = "crates/registry-stack-client-node/"
+        types = node + "casework/client.d.ts"
+        source = "crates/registry-casework/src/lib.rs"
+        expected = classify(self.workspace, (source,))["rust_packages"]
+        self.assertIn("registry-casework", expected)
+        self.assertEqual(expected, classify(self.workspace, (types,))["rust_packages"])
+        self.assertEqual(expected, classify(self.workspace, (node + "index.js", source))["rust_packages"])
+        for name in ("src/lib.rs", "Cargo.toml", "future.input"):
+            out = classify(self.workspace, (node + name,))
+            self.assertEqual(set(self.workspace.package_names), set(out["rust_packages"]))
+        full = classify(self.workspace, (node + "index.js",), full_sweep=True)
+        self.assertEqual(set(self.workspace.package_names), set(full["rust_packages"]))
+
     def test_render_bindings_and_facades_run_native_clients(self) -> None:
         for path in (
             "crates/registry-render-client-node/src/lib.rs",
@@ -5040,10 +5116,17 @@ on:
         self.assertIn('node --test "${client_dir}/preview/tests/multi-project.test.mjs"', browser["run"])
         unit_tests = 'node --test "${GITHUB_WORKSPACE}/products/platform/scripts/service-previews.test.mjs"'
         self.assertIn(unit_tests, browser["run"])
+        # The short failure group also runs the multi-project and harness
+        # tests. Session probes and public functions run on another host.
+        harness = browser["run"].split('if [[ "$GROUP" == failures ]]', 1)[1].split("fi\n", 1)[0]
+        self.assertIn(unit_tests, harness)
+        self.assertIn("multi-project.test.mjs", harness)
+        probes = browser["run"].split('if [[ "$GROUP" == probes ]]', 1)[1].split("else\n", 1)[0]
+        self.assertIn("--public-functions", probes)
+        self.assertIn("service-preview-session-probes.mjs", probes)
+        self.assertNotIn("multi-project.test.mjs", probes)
         self.assertIn("test-service-previews.mjs", browser["run"])
         self.assertLess(browser["run"].index(unit_tests), browser["run"].index("test-service-previews.mjs"))
-        self.assertIn("--public-functions", browser["run"])
-        self.assertIn("service-preview-session-probes.mjs", browser["run"])
         dhis2 = next(step for step in steps if step["name"] == "Test the DHIS2 publisher example offline")
         self.assertEqual("matrix.group == 'probes'", dhis2["if"])
         self.assertIn("# skipped 0", dhis2["run"])
@@ -6081,7 +6164,7 @@ on:
 
     def test_provisioning_changes_select_the_tls_postgres_lane(self) -> None:
         # Review must keep the provisioning lane.
-        self.assertIn(PROVISION_POSTGRES_LANE, BREG_CONTRACTS_LANES[:3])
+        self.assertIn(PROVISION_POSTGRES_LANE, BREG_REVIEW_LANES)
         # Without dependency edges the provisioning crate reaches nothing
         # else, so its own mapping has to select the lane, not a dependent
         # that happens to link it.
@@ -6922,10 +7005,10 @@ class EventScopedSelectionTest(unittest.TestCase):
         for name in heavy:
             with self.subTest(event="pull_request", output=name):
                 self.assertFalse(reviewed[name])
-        # Review keeps the validator, adopter and provisioning lanes.
+        # Review keeps validator, schema, adopter and provisioning checks.
         self.assertTrue(reviewed["breg_contracts"])
         self.assertEqual(
-            ["contracts", "contracts-journeys", "provisioning"], reviewed["breg_contracts_lanes"]
+            ["contracts", "schema-clients", "contracts-journeys", "provisioning"], reviewed["breg_contracts_lanes"]
         )
         self.assertTrue(reviewed["rust"])
 
@@ -6940,6 +7023,7 @@ class EventScopedSelectionTest(unittest.TestCase):
             self.assertEqual(
                 [
                     "contracts",
+                    "schema-clients",
                     "contracts-journeys",
                     "provisioning",
                     "postgres:1/4",
@@ -7346,6 +7430,7 @@ class SharedBinariesTest(unittest.TestCase):
             "cargo build --locked --profile ci --bins --features registry-breg/runtime", build
         )
         self.assertIn(f"for binary in {' '.join(CI_BINARIES)}; do", build)
+        self.assertIn('install -s -m 0755 "target/ci/${binary}" "${RUNNER_TEMP}/ci-binaries/${binary}"', build)
         self.assertIn('tar -C "${RUNNER_TEMP}/ci-binaries" -cf "${RUNNER_TEMP}/ci-binaries.tar" .', build)
         upload = steps["Upload the shared CI-profile binaries"]
         self.assertEqual(

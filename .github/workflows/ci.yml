@@ -881,7 +881,6 @@ jobs:
           tool: cargo-deny@0.19.8
 
       - name: Install uv
-        if: needs.changes.outputs.release_tool != 'true'
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.11.16"
@@ -908,7 +907,6 @@ jobs:
           python3 products/casework/scripts/check_dependency_direction.py
 
       - name: Test Scheduling integrations
-        if: needs.changes.outputs.release_tool != 'true'
         run: |
           uv run --locked --directory products/scheduling/integrations/calendar-busy \
             python -m unittest -v test_calendar_busy.py
@@ -1161,8 +1159,8 @@ jobs:
 
   evidence-doctor:
     name: Evidence runtime doctor
-    needs: changes
-    if: needs.changes.outputs.evidence_doctor == 'true'
+    needs: [changes, rust-policy]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.evidence_doctor == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -1777,7 +1775,7 @@ jobs:
         run: cargo test --locked -p registry-documents --features postgres-test --test postgres_content_verifier --test postgres_metrics --test refusal_golden --test refusal_key_source --test staff_scope_guard
 
   adapter-contracts:
-    name: Registry Adapter product contracts
+    name: Registry Adapter product contracts (${{ matrix.lane }})
     needs: [changes, rust-policy]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.adapter_contracts == 'true' }}
     runs-on: ubuntu-24.04
@@ -1790,6 +1788,10 @@ jobs:
     # builds its own adapterctl there and refuses to guess a binary
     # without it.
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [contracts, ingestion, connectors]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -1811,11 +1813,13 @@ jobs:
 
       - name: Registry Adapter contract consistency
         env:
+          ADAPTER_CONTRACTS_LANE: ${{ matrix.lane }}
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
           ADAPTER_CONTRACTS_CLEAN_BETWEEN_LANES: "1"
         run: products/adapter/scripts/check-contracts.sh
 
       - name: Registry Adapter facade recovery runner
+        if: matrix.lane == 'contracts'
         run: products/adapter/scripts/test-facade-recovery-runner.sh
 
   adapter-job-postgres:
@@ -2058,14 +2062,14 @@ jobs:
     needs: changes
     if: needs.changes.outputs.breg_contracts == 'true'
     runs-on: ubuntu-24.04
-    # Allow 30 minutes for contracts and 55 for adopter journeys, provisioning and all
-    # PostgreSQL shards, including immediate-actions.
+    # Keep the 30-minute limit on contract and schema checks. Adopter journeys,
+    # provisioning and PostgreSQL shards retain their 55-minute limit.
     # Shard 2 also runs the native citizen and delegated staff journeys after PostgreSQL.
-    timeout-minutes: ${{ matrix.lane == 'contracts' && 30 || 55 }}
+    timeout-minutes: ${{ (matrix.lane == 'contracts' || matrix.lane == 'schema-clients') && 30 || 55 }}
     strategy:
       fail-fast: false
       matrix:
-        # Review runs the validator, adopter and provisioning lanes. The merge
+        # Review runs contracts, schemas, adopters and provisioning. The merge
         # queue, the nightly sweep and a ci:full pull request add the
         # parallel PostgreSQL shard lanes.
         lane: ${{ fromJSON(needs.changes.outputs.breg_contracts_lanes) }}
@@ -2140,23 +2144,22 @@ jobs:
         if: matrix.lane == 'contracts'
         run: uv run --no-project --with PyYAML==6.0.2 products/breg/scripts/check-contracts.sh
 
-      # No shard enables `schema` on registry-breg, so its schema-gated tests
-      # run here, where check-contracts.sh has already built the dependencies
-      # of this feature set.
+      # The ordinary Rust shard leaves schema off. Run the schema tests
+      # alongside the generators without unifying their feature sets.
       - name: Base Registry Engine schema-gated tests
-        if: matrix.lane == 'contracts'
+        if: matrix.lane == 'schema-clients'
         run: cargo test --locked -p registry-breg --features runtime,tooling,schema --lib --test action_evidence_compiler --test proposal_additional_forms --test proposal_submit_guards --test proposal_hooks --test value_type_consistency
 
       - name: BReg client contract consistency
-        if: matrix.lane == 'contracts'
+        if: matrix.lane == 'schema-clients'
         run: products/breg/scripts/check-client-contract.sh
 
       - name: Enforce the citizen gateway's delegated-agent boundary
-        if: matrix.lane == 'contracts'
+        if: matrix.lane == 'schema-clients'
         run: products/breg/scripts/check-mcp-gateway-boundary.sh
 
       - name: Keep the citizen gateway and review page off the registry runtime
-        if: matrix.lane == 'contracts'
+        if: matrix.lane == 'schema-clients'
         run: products/breg/scripts/check-service-dependencies.sh
 
       - name: Base Registry Engine PostgreSQL journeys
@@ -2176,8 +2179,8 @@ jobs:
       # database. Each single-copy proof is pinned to one PostgreSQL shard so
       # it still executes exactly once while balancing shard wall time: the
       # first shard carries Evidence, the second the native MCP journeys,
-      # the third worker and S3, and the fourth selected long integration
-      # harnesses moved from the third shard.
+      # the third worker and S3, and the fourth the long integration tests
+      # pinned in test-postgres.sh.
       - name: Native citizen gateway and review authority journey
         if: matrix.lane == 'postgres:2/4'
         shell: bash
@@ -4689,8 +4692,8 @@ jobs:
             browser::session_test::public_origin_signs_in_reads_writes_and_signs_out_via_the_preview_gateway \
             -- --ignored --exact
 
-  # Run each installed preview on its own Docker host. Only the probes leg
-  # runs the harness checks, public functions, Session probes and offline export.
+  # Run each group on its own Docker host. Pair the short failure cases with
+  # the multi-project tests so they can run alongside the Session probes.
   service-previews:
     name: Installed service previews (${{ matrix.group }})
     needs: [changes, ci-binaries]
@@ -4758,13 +4761,15 @@ jobs:
           set -euo pipefail
           client_dir="${GITHUB_WORKSPACE}/clients/typescript"
           name="$(npm pack "${client_dir}" --ignore-scripts --silent --pack-destination "${RUNNER_TEMP}")"
-          if [[ "$GROUP" == probes ]]; then
+          if [[ "$GROUP" == failures ]]; then
             node "${GITHUB_WORKSPACE}/products/platform/scripts/sync-preview-static-types.mjs" --check
             RSTACK_TEST_MULTI_PROJECT_BIN="${RUNNER_TEMP}/ci-binaries/rstack" \
               RSTACK_TEST_MULTI_PROJECT_CLIENT="${RUNNER_TEMP}/${name}" \
               node --test "${client_dir}/preview/tests/multi-project.test.mjs"
             node --test "${GITHUB_WORKSPACE}/products/platform/scripts/service-previews.test.mjs" \
               "${GITHUB_WORKSPACE}/products/platform/scripts/service-preview-guardian.test.mjs"
+          fi
+          if [[ "$GROUP" == probes ]]; then
             node "${GITHUB_WORKSPACE}/products/platform/scripts/test-service-previews.mjs" \
               "${RUNNER_TEMP}/ci-binaries/rstack" \
               "${client_dir}/node_modules/playwright-core/index.mjs" \
@@ -4922,7 +4927,7 @@ jobs:
             -p registry-scheduling -p registry-schedulingctl
           mkdir -p "${RUNNER_TEMP}/ci-binaries"
           for binary in rstack registry-session breg bregctl casework caseworkctl coordinator coordinatorctl messaging messagingctl documents documentsctl scheduling schedulingctl; do
-            install -m 0755 "target/ci/${binary}" "${RUNNER_TEMP}/ci-binaries/${binary}"
+            install -s -m 0755 "target/ci/${binary}" "${RUNNER_TEMP}/ci-binaries/${binary}"
           done
           # A tar keeps the executable bits an artifact upload would drop.
           tar -C "${RUNNER_TEMP}/ci-binaries" -cf "${RUNNER_TEMP}/ci-binaries.tar" .
@@ -5253,6 +5258,8 @@ jobs:
               "scheduling-postgres": "scheduling_postgres",
               "messaging-postgres": "messaging_postgres",
               "documents-postgres": "documents_postgres",
+              "evidence-doctor": "evidence_doctor",
+              "adapter-contracts": "adapter_contracts",
               "evidence-tutorials": "evidence_tutorial",
               "breg-tutorial": "breg_tutorial",
               "casework-tutorial": "casework_tutorial",
