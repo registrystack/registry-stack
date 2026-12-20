@@ -60,6 +60,7 @@ RUNNER_REFERENCE = re.compile(
 RUNTIME_REFERENCES = {
     "registry-coordinator": {"cli.rs", "project_check.rs"},
     "registry-render": {"main.rs", "cli.rs", "bundle.rs", "check.rs"},
+    "registry-service-runtime": set(),
 }
 
 
@@ -87,8 +88,15 @@ def dependency_violations(metadata: dict, *, default_features: bool = False) -> 
             for dependency_id in normal_dependencies.get(current, []):
                 if dependency_id in seen:
                     continue
-                seen.add(dependency_id)
                 target = packages[dependency_id]["name"]
+                # Cargo reports coordinatorctl and the server as one package.
+                # Check these CLI edges at their owner. Leave any other route
+                # to the same tooling visible, including direct declarations.
+                if chain == ["registry-service-runtime", "registry-coordinator"] and target in (
+                    DEV_RUNNER, "registry-thunderid-tooling"
+                ):
+                    continue
+                seen.add(dependency_id)
                 next_chain = [*chain, target]
                 if target in ALLOWLIST and name not in ALLOWLIST[target] and target not in reported:
                     failures.append(f"Unapproved normal dependency: {' -> '.join(next_chain)}")
