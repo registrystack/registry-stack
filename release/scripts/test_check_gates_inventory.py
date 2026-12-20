@@ -916,7 +916,8 @@ class GateInventoryTest(unittest.TestCase):
                 "            --test review_postgres \\\n"
                 "            --test review_http \\\n"
                 "            --test review_payment_fixture_postgres \\\n"
-                "            --test breg_review_journey",
+                "            --test breg_review_journey \\\n"
+                "            --test breg_task_context_access_log",
                 "true # Casework review transaction aggregate disabled",
                 "Casework current review transaction aggregate",
             ),
@@ -967,6 +968,19 @@ class GateInventoryTest(unittest.TestCase):
                 # is missing only when no pin survives.
                 text = self.workflow.replace(snippet, replacement)
                 self.assertIn(gate, self.module.missing_gates(text))
+
+    def test_casework_review_aggregate_requires_unfiltered_access_log_target(self) -> None:
+        journey = "--test breg_review_journey"
+        access_log = "--test breg_task_context_access_log"
+        pair = f"{journey} \\\n            {access_log}"
+        self.assertEqual(self.workflow.count(pair), 1)
+        for replacement in (journey, f"{journey} # {access_log}", f"{pair} -- --ignored"):
+            with self.subTest(replacement=replacement):
+                text = self.workflow.replace(pair, replacement)
+                self.assertIn(
+                    "Casework current review transaction aggregate",
+                    self.module.missing_gates(text),
+                )
 
     def test_missing_casework_checkpoint_wrapper_steps_are_reported(self) -> None:
         for snippet, replacement, gate in (

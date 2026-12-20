@@ -16,6 +16,7 @@ import tomllib
 import unittest
 from collections.abc import Callable
 from copy import deepcopy
+from itertools import pairwise
 from pathlib import Path, PurePosixPath
 from typing import Any
 from unittest.mock import patch
@@ -686,6 +687,7 @@ class CiChangesTest(unittest.TestCase):
         cls.workspace = Workspace(cls.metadata)
         workflow = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())
         cls.workflow_jobs = workflow["jobs"]
+        cls.workflow_shell = workflow.get("defaults", {}).get("run", {}).get("shell", "bash")
         cls.routing_flags = workflow["env"]["CI_ROUTING_FLAGS"]
 
     def routing_outputs(self, **outputs: str) -> dict[str, str]:
@@ -3298,12 +3300,83 @@ class CiChangesTest(unittest.TestCase):
         self.assertNotIn("editors", outputs)
 
     def test_casework_postgres_job_names_existing_integration_test_targets(self) -> None:
-        commands = "\n".join(
-            str(step.get("run", ""))
-            for step in self.workflow_jobs["casework-postgres"]["steps"]
+        self.assert_casework_postgres_targets(self.workflow_jobs["casework-postgres"])
+
+    def test_casework_postgres_rejects_skipped_or_nonblocking_aggregate(self) -> None:
+        job = self.workflow_jobs["casework-postgres"]
+        step, = (
+            step for step in job["steps"]
+            if "breg_task_context_access_log" in step.get("run", "")
         )
-        targets = set(re.findall(r"--test\s+([a-zA-Z0-9_-]+)", commands))
-        self.assertIn("breg_task_context_access_log", targets)
+        for scope, change in (
+            (job["strategy"]["matrix"], {"exclude": [{"part": "runtime"}]}),
+            (job, {"continue-on-error": True}),
+            (step, {"shell": "echo {0}"}),
+            (step, {"run": "# comment \\\nexit 0\n" + step["run"]}),
+        ):
+            with (
+                self.subTest(change=change),
+                patch.dict(scope, change),
+                self.assertRaises(AssertionError),
+            ):
+                self.assert_casework_postgres_targets(job)
+
+    def assert_casework_postgres_targets(self, job: dict[str, Any]) -> None:
+        self.assertIs(job.get("continue-on-error", False), False)
+        matrix = job["strategy"]["matrix"]
+        self.assertEqual(set(matrix), {"part"})
+        self.assertIsInstance(matrix["part"], list)
+        self.assertIn("runtime", matrix["part"])
+        shell = job.get("defaults", {}).get("run", {}).get("shell", self.workflow_shell)
+        prefix = ["cargo", "test", "--locked", "-p", "registry-casework", "--features", "postgres-test"]
+        required = {
+            "review_acceptance_postgres",
+            "review_migration_postgres",
+            "review_directory_postgres",
+            "review_postgres",
+            "review_http",
+            "review_payment_fixture_postgres",
+            "breg_review_journey",
+            "breg_task_context_access_log",
+        }
+        databases = ("CASEWORK_REVIEW_TEST_DATABASE_URL", "BREG_TEST_DATABASE_URL")
+        targets = set()
+        selected = False
+        for step in job["steps"]:
+            # A backslash in a comment cannot continue it onto the next command.
+            run = re.sub(r"(?m)^[ \t]*#.*$", "", step.get("run", ""))
+            lines = run.replace("\\\n", "").split("\n")
+            commands = (line for line in lines if line.strip(" \t"))
+            for index, line in enumerate(commands):
+                if "--test" not in line or "\r" in line:
+                    continue
+                # Only a separate shell word starts a comment. An attached # changes the name.
+                args = shlex.split(re.split(r"[ \t]+#", line, maxsplit=1)[0])
+                targets.update(name for flag, name in pairwise(args) if flag == "--test")
+                # Check every target file, but only the first command can supply the aggregate.
+                if index != 0 or args[:len(prefix)] != prefix:
+                    continue
+                if step.get("if") != "matrix.part == 'runtime'" or step.get("continue-on-error"):
+                    continue
+                if step.get("shell", shell) not in {"bash", "sh"}:
+                    continue
+                env = step.get("env") or {}
+                if not all(isinstance(env.get(key), str) and env[key].strip() for key in databases):
+                    continue
+                # The sealed-package journey skips without the matching operator binaries.
+                if env.get("BREGCTL_BIN") != "${{ github.workspace }}/target/debug/bregctl":
+                    continue
+                if env.get("CASEWORKCTL_BIN") != "${{ github.workspace }}/target/debug/caseworkctl":
+                    continue
+                # Accept only --test pairs. A filter can select zero tests and still pass.
+                selectors = args[len(prefix):]
+                if selectors[::2] == ["--test"] * len(required) and set(selectors[1::2]) == required:
+                    selected = True
+        self.assertTrue(
+            selected,
+            "casework-postgres must start the runtime step with all eight unfiltered targets "
+            "including breg_task_context_access_log, with both databases and CLI paths",
+        )
         for target in targets:
             with self.subTest(target=target):
                 self.assertTrue(
