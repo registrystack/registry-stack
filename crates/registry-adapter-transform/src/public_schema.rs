@@ -139,19 +139,21 @@ pub fn check_public_schema(schema: Value) -> Result<CheckedPublicSchema, PublicS
     check_bounds(&schema, 0, &mut nodes)?;
     check_schema(&schema, true)?;
 
-    let mut options = JSONSchema::options();
-    options
-        .with_draft(Draft::Draft202012)
-        .should_validate_formats(true)
-        .with_resolver(NoExternalSchemaResolver);
-    let validator = options
-        .compile(&schema)
-        .map_err(|_| PublicSchemaError::Invalid)?;
+    let validator = compile_validator(&schema)?;
     Ok(CheckedPublicSchema {
         identity,
         value: schema,
         validator,
     })
+}
+
+pub(crate) fn compile_validator(schema: &Value) -> Result<JSONSchema, PublicSchemaError> {
+    JSONSchema::options()
+        .with_draft(Draft::Draft202012)
+        .should_validate_formats(true)
+        .with_resolver(NoExternalSchemaResolver)
+        .compile(schema)
+        .map_err(|_| PublicSchemaError::Invalid)
 }
 
 fn versioned_https_identity(identity: &str) -> bool {

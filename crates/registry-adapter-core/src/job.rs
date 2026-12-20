@@ -672,11 +672,12 @@ impl AdapterJob {
 /// carries each scalar field under its literal dotted name, or `null`
 /// where the path misses. A reviewed mapping groups explicit array
 /// children under their parent, in source order. A member beyond the
-/// declared fields never leaves the job host. The item digest covers
-/// the projected object, or under [`ProjectionDigestOf::Value`] the item
-/// `value` as the route shaped it together with the sorted declared
-/// field list, so a field-list edit re-flags every item either way. The
-/// pass also stores
+/// declared fields never leaves the job host. The default item digest
+/// changes only when the projected object changes. Editing a child field
+/// leaves an empty array unchanged. [`ProjectionDigestOf::Value`] covers
+/// the item `value` as the route shaped it together with the sorted
+/// declared field list, so a field-set edit re-flags every item.
+/// The pass also stores
 /// [`AdapterJob::projection_digest`] on the job's state row so status
 /// shows a projection edit; items re-flag only through their own item
 /// digests.

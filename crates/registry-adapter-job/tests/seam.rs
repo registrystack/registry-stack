@@ -414,7 +414,7 @@ async fn the_projection_rides_the_compiled_engine_path() {
             !projected_text.contains("never-projected"),
             "the projection never carries an undeclared source field"
         );
-        let digest = projection::item_digest(declaration, &item.value);
+        let digest = projection::item_digest(declaration, &item.value).unwrap();
         assert!(digest.starts_with("sha256:"), "the digest is plain sha256");
         let deliverable = DeliverableItem {
             key: item.key.clone(),
@@ -435,12 +435,12 @@ async fn the_projection_rides_the_compiled_engine_path() {
     // changes it, changing an undeclared one does not.
     let changed_projected =
         serde_json::json!({"id": "a", "answers": {"age": "046", "secret": "x"}});
-    let changed = projection::item_digest(declaration, &changed_projected);
+    let changed = projection::item_digest(declaration, &changed_projected).unwrap();
     let changed_undeclared =
         serde_json::json!({"id": "a", "answers": {"age": "0457193", "secret": "x"}});
     assert_ne!(digests[0], changed, "a projected change re-flags the item");
     assert_eq!(
-        projection::item_digest(declaration, &changed_undeclared),
+        projection::item_digest(declaration, &changed_undeclared).unwrap(),
         digests[0],
         "an undeclared field never re-flags the item"
     );

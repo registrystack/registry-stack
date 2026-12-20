@@ -14,7 +14,8 @@ workspace = true
 [features]
 default = ["runtime"]
 schema = ["dep:schemars", "registry-platform-yaml/schema"]
-runtime = ["dep:jsonschema", "dep:registry-platform-script", "dep:rhai", "dep:url"]
+validation = ["dep:jsonschema", "dep:url"]
+runtime = ["validation", "dep:registry-platform-script", "dep:rhai"]
 
 [dependencies]
 jsonschema = { workspace = true, optional = true }

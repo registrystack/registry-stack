@@ -247,6 +247,82 @@ fn nested_require_equal_checks_the_snapshot_root_even_before_inner_filtering() {
 }
 
 #[test]
+fn a_later_malformed_selector_keeps_the_earlier_missing_target() {
+    let mapping = model(json!([
+        {"target":"role","from":"role"},
+        {"target":"nickname","from":"person.name","whenMissing":"omit"}
+    ]));
+    let schema = schema(
+        json!({"role":{"type":"string"},"nickname":{"type":"string"}}),
+        json!(["role"]),
+    );
+    refuses(
+        &plan(&mapping, &schema, &[]),
+        json!({"person":7}),
+        "mapping.missing",
+        "role",
+    );
+}
+
+#[test]
+fn selecting_a_scalar_never_copies_an_object_even_without_a_schema_type() {
+    let mapping = model(json!([{"target":"nickname","from":"person.name","whenMissing":"omit"}]));
+    for target in [json!({"title":"Nickname"}), json!({"type":"string"})] {
+        let schema = schema(json!({"nickname":target}), json!([]));
+        let compiled = plan(&mapping, &schema, &[]);
+        for value in [json!({"private":1}), json!([{"private":1}])] {
+            refuses(
+                &compiled,
+                json!({"person":{"name":value}}),
+                "mapping.conversion",
+                "nickname",
+            );
+        }
+    }
+}
+
+#[test]
+fn optional_selectors_have_the_same_bounds_with_or_without_an_unrelated_table() {
+    let schema = schema(
+        json!({"role":{"type":"string"}, "nickname":{"type":"string"}, "number":{"type":"string"}}),
+        json!(["role"]),
+    );
+    for mapped_role in [false, true] {
+        let mut assignments = json!([
+            {"target":"role","from":"role"},
+            {"target":"nickname","from":"person.name","whenMissing":"omit"},
+            {"target":"number","from":r#"ids[type = "student"].id"#,"whenMissing":"omit"}
+        ]);
+        if mapped_role {
+            assignments[0]["codeMap"] = json!("roles");
+        }
+        let compiled = plan(&model(assignments), &schema, &[roles(json!("student"))]);
+        let mut source = json!({"role":"student","person":{"name":null}});
+        assert_eq!(
+            run(&compiled, source.clone()).unwrap(),
+            json!({"role":"student"})
+        );
+        source["person"] = json!(7);
+        refuses(&compiled, source.clone(), "mapping.conversion", "nickname");
+        source["person"] = json!({"name":"Ada"});
+        for ids in [json!({}), json!([7]), json!([{}]), json!([{"type":1}])] {
+            source["ids"] = ids;
+            refuses(&compiled, source.clone(), "mapping.conversion", "number");
+        }
+        let mut ids = vec![json!({"type":"local"}); 100];
+        ids[99] = json!({"type":"student","id":"0007"});
+        source["ids"] = json!(ids);
+        assert_eq!(
+            run(&compiled, source.clone()).unwrap(),
+            json!({"role":"student","nickname":"Ada","number":"0007"})
+        );
+        ids.push(json!({"type":"local"}));
+        source["ids"] = json!(ids);
+        refuses(&compiled, source, "mapping.budget", "");
+    }
+}
+
+#[test]
 fn exact_code_table_is_checked_and_bound_to_the_field() {
     let mapping = model(json!([
         {"target":"first","from":"role","codeMap":"roles"},

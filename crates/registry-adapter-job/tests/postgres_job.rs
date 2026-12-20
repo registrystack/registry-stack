@@ -850,7 +850,8 @@ async fn a_crash_before_the_answer_replays_identical_bytes() {
         .page;
     let first = &items.items[0];
     let digest =
-        registry_adapter_job::projection::item_digest(&program.job.projection, &first.value);
+        registry_adapter_job::projection::item_digest(&program.job.projection, &first.value)
+            .expect("the item projects");
     // A crashed holder leaves its lease to expire by time; a one-second
     // lease stands in for the crash, so the follow-up pass waits it out
     // instead of finding it held.

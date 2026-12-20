@@ -358,19 +358,25 @@ The accepted result keeps the pupil number's leading zeros and omits the source 
 The pack's `roles` table maps `student` to `P`.
 `Student` is an unknown code and fails with `mapping.unmapped`.
 A table needs a `from` selector and an exact string match.
+Every result in the table must fit the target field's schema, even for codes absent from the sample.
+Put those constraints under `properties`. The table check refuses paths through objects with `patternProperties` because a pattern can impose extra rules on the same field.
 Supply `--pack` for table lookups on check, preview and generation.
 Keep `convert` for separate integer, text or date conversions.
 You can also assign a scalar `constant`.
 
 A missing or null value normally fails with `mapping.missing`.
 Use `whenMissing: omit` for an optional property when the owner accepts its absence.
-An unknown code, malformed parent or duplicate identifier still fails.
+Preview and reviewed mappings still reject an unknown code, a malformed parent or a duplicate identifier.
+For example, `person.name` may be absent, but `{"person":7}` fails because the parent must be an object.
+A filtered selector such as `userIds[type = "studentID"]` can inspect up to 100 entries.
 
 {/* Evidence: products/adapter/examples/pupil-consultation/pupil.mapping.yaml,
     products/adapter/examples/pupil-consultation/preview/outputs/good.json,
     crates/registry-adapter-transform/src/mapping.rs AdapterMapping,
     crates/registry-adapterctl/tests/mapping.rs pack_code_maps_bind_before_generation_and_identify_preview_semantics,
-    crates/registry-adapterctl/tests/consumer_parity.rs. */}
+    crates/registry-adapter-transform/tests/tables.rs check_every_table_result_against_its_target_before_reading_a_record,
+    crates/registry-adapterctl/tests/consumer_parity.rs optional_scalar_paths_reject_malformed_parents_and_filter_rows_across_consumers,
+    crates/registry-adapter-transform/tests/transform.rs optional_selectors_have_the_same_bounds_with_or_without_an_unrelated_table. */}
 
 ### Expected results
 

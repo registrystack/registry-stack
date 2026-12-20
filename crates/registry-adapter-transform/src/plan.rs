@@ -59,7 +59,12 @@ pub const SCRIPT_PROFILE: RhaiProfile = RhaiProfile {
 
 /// Change this identifier whenever execution semantics change independently
 /// of the generated script or checked model.
-const EXECUTION_PROFILE: &str = "adapter/transform/v1";
+const EXECUTION_PROFILE: &str = "adapter/transform/v2";
+
+enum Selection {
+    Scalar(Vec<(usize, Vec<crate::PathSegment>)>),
+    Prepared(Projection),
+}
 
 /// The checked program is immutable. Each application builds and drops
 /// its own indices, selected values, budget and Rhai scope.
@@ -68,7 +73,7 @@ pub struct TransformPlan {
     schema: CheckedPublicSchema,
     script: AST,
     tables: BTreeMap<String, CodeMap>,
-    projection: Option<Projection>,
+    selection: Selection,
     joins: Option<JoinPlan>,
     identity: String,
 }
@@ -133,10 +138,20 @@ impl TransformPlan {
                     .map_err(|_| invalid("/joins", "invalid relationship plan"))?,
             )
         };
-        let projection = if model.requires_binding() {
-            Some(Projection::compile(model, schema.as_value())?)
+        let selection = if model.requires_binding() {
+            Selection::Prepared(Projection::compile(model, schema.as_value())?)
         } else {
-            None
+            let selectors = model
+                .assignments
+                .iter()
+                .enumerate()
+                .filter_map(|(i, a)| {
+                    let path = a.from.as_deref()?;
+                    let steps = crate::parse_selector(path).expect("checked selector");
+                    Some((i, steps))
+                })
+                .collect();
+            Selection::Scalar(selectors)
         };
         let ast = compile_entrypoint(&SCRIPT_PROFILE, &script, model.entrypoint(), &[1]).map_err(
             |_| {
@@ -164,7 +179,7 @@ impl TransformPlan {
             schema,
             script: ast,
             tables: resolved,
-            projection,
+            selection,
             joins,
             identity,
         })
@@ -191,20 +206,30 @@ impl TransformPlan {
     pub fn apply(&self, source: &Value, mut budget: Budget) -> Result<Value, Refusal> {
         budget.charge(1)?;
         check_size(source, budget.bytes)?;
-        let argument = if let Some(projection) = &self.projection {
-            let relations = self
-                .joins
-                .as_ref()
-                .map(|j| j.evaluate(source, &mut budget))
-                .transpose()?;
-            let selected =
-                projection.select(source, relations.as_ref(), &self.tables, &mut budget)?;
-            Dynamic::from(Prepared(selected))
-        } else {
-            if !crate::integers_fit_engine(source) {
-                return Err(Refusal::new("mapping.engine", ""));
+        let argument = match &self.selection {
+            Selection::Prepared(projection) => {
+                let relations = self
+                    .joins
+                    .as_ref()
+                    .map(|j| j.evaluate(source, &mut budget))
+                    .transpose()?;
+                let selected =
+                    projection.select(source, relations.as_ref(), &self.tables, &mut budget)?;
+                Dynamic::from(Prepared(selected))
             }
-            rhai::serde::to_dynamic(source).map_err(|_| Refusal::new("mapping.engine", ""))?
+            Selection::Scalar(selectors) => {
+                for (index, steps) in selectors {
+                    let assignment = &self.model.assignments[*index];
+                    let target = &assignment.target;
+                    let omit = assignment.when_missing == crate::WhenMissing::Omit;
+                    let value = selection::walk(source, steps, target, &mut budget)?;
+                    selection::scalar(value, target, omit, None, &mut budget)?;
+                }
+                if !crate::integers_fit_engine(source) {
+                    return Err(Refusal::new("mapping.engine", ""));
+                }
+                rhai::serde::to_dynamic(source).map_err(|_| Refusal::new("mapping.engine", ""))?
+            }
         };
         let argument = if self.model.mapping.target == MappingTarget::Ingestion {
             let mut exchange = rhai::Map::new();
@@ -221,7 +246,7 @@ impl TransformPlan {
         let mut profile = SCRIPT_PROFILE;
         profile.limits.operations = budget.remaining;
         let engine = build_engine(&profile, Some(budget.deadline), |engine| {
-            if self.projection.is_some() {
+            if matches!(self.selection, Selection::Prepared(_)) {
                 engine.register_fn("mapping_bound", |prepared: Prepared| prepared.0);
             }
         });

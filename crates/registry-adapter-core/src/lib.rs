@@ -70,9 +70,9 @@ pub use problem::*;
 pub use profile::*;
 pub use project::*;
 pub use projection::*;
-pub use registry_adapter_transform::{
-    parse_exact_json, parse_exact_schema_json, verify_mapping_source, ExactJsonError,
-};
+#[cfg(feature = "mapping-validation")]
+pub use registry_adapter_transform::verify_mapping_source;
+pub use registry_adapter_transform::{parse_exact_json, parse_exact_schema_json, ExactJsonError};
 pub use result_schema::*;
 pub use route::*;
 pub use runtime::*;

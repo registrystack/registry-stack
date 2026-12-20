@@ -24,4 +24,7 @@ audit and retries.
 
 The default `runtime` feature builds the evaluator. Disable default
 features for authoring alone and enable `schema` to derive the wire
-schemas. No feature starts a service or retrieves source data.
+schemas. Use `validation` to check reviewed scripts and code tables
+with `verify_mapping_source` without linking Rhai. Adapter core exposes
+that check through `mapping-validation`. No feature starts a service or
+retrieves source data.

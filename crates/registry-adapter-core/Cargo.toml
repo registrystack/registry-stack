@@ -12,6 +12,7 @@ publish = false
 workspace = true
 
 [features]
+mapping-validation = ["registry-adapter-transform/validation"]
 schema = [
     "registry-adapter-transform/schema",
     "dep:schemars",
