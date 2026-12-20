@@ -5,6 +5,7 @@ Start one container per product with its own identity, runtime file, state,
 secrets and network policy. The only application executable is
 `registry-service-runtime`. Its arguments must select one product and an
 absolute runtime file, for example `casework --runtime-config /etc/registry-service-runtime/runtime.yaml`.
+The image has no administrative CLI, Functions host or compact mode.
 Use the existing product tools for migrations and administration.
 
 For Evidence in this image, leave `EVIDENCE_LOG` unset for `info`, or set
@@ -66,11 +67,18 @@ and an interrupted Functions reply.
 
 These checks establish local consistency only. Keep the metadata and staged
 checksum with the trusted build. Never treat a copy supplied alongside an
-untrusted image as authentication. Before any release, complete
-[image onboarding](OPERATIONS.md#onboard-a-new-release-image), including the
-versioned inventory, advisory review and private candidate. For deployment,
-require the exact digest in the [authenticated release manifest](VERIFY.md#verify-release-identity-and-image-bindings).
+untrusted image as authentication.
 
-For a source deployment, review the
+For a private source deployment, approve the build under your own policy.
+Copy the verified OCI layout to your registry with a tool that preserves
+digests. Check that the registry serves the exact `containerimage.digest`
+from the verified metadata, including the index if present. Use that
+`registry/repository@sha256:…` reference in the
 [separate workload procedure](../deploy/helm/registry-stack/README.md#one-serving-image-with-separate-processes).
-The image has no administrative CLI, Functions host or compact mode.
+The local Docker image ID may identify only the configuration.
+
+If your policy requires a published image, use the native images in the
+[authenticated release manifest](VERIFY.md#verify-release-identity-and-image-bindings).
+Publishing the common image first requires
+[image onboarding](OPERATIONS.md#onboard-a-new-release-image), including the
+versioned inventory, advisory review and private candidate.

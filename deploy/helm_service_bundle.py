@@ -72,19 +72,23 @@ def service_plan(args):
     return plan
 
 
-def runtime_selection(plan, image):
+def declared_products(plan):
+    products = set()
+    for item in plan["products"]:
+        product = item["product"]
+        if product in products:
+            raise BundleError(f"The reference Helm chart serves one {product} project per release.")
+        products.add(product)
+    if not products:
+        raise BundleError("Declare at least one product in service.yaml.")
+    return products
+
+
+def runtime_selection(products, declaration_digest, image):
     match = RUNTIME_IMAGE.fullmatch(image)
     if not match or match[2] == "sha256:" + "0" * 64:
         raise BundleError("Supply a digest-pinned service runtime image (registry/repository@sha256:...).")
-    products = [item["product"] for item in plan["products"]]
-    if not products:
-        raise BundleError("Declare at least one product in service.yaml.")
-    for product in products:
-        if product not in RUNTIME_PRODUCTS:
-            raise BundleError(f"The service runtime cannot serve {product}.")
-        if products.count(product) != 1:
-            raise BundleError(f"The reference Helm chart serves one {product} project per release.")
-    return {"repository": match[1], "digest": match[2], "declarationDigest": plan["deploymentDeclarationDigest"],
+    return {"repository": match[1], "digest": match[2], "declarationDigest": declaration_digest,
             "products": sorted(products)}
 
 
@@ -176,20 +180,7 @@ def check_function_access_report(args, application, declaration_digest, handlers
             raise error
 
 
-def enable_workloads(values, plan, *, coordinator=False):
-    products = [item["product"] for item in plan["products"]]
-    require_supported_bundle_workloads(values, products, coordinator=coordinator)
-    declared = set()
-    for product in products:
-        if product not in PRODUCTS:
-            raise BundleError(f"The reference Helm chart has no workload for {product}.")
-        if product in declared:
-            raise BundleError(f"The reference Helm chart serves one {product} project per release.")
-        declared.add(product)
-    if coordinator and "coordinator" not in declared:
-        raise BundleError("Supply --coordinator-runtime only for a declared Coordinator.")
-    if "breg" not in declared or not plan.get("ui"):
-        raise BundleError("Declare a BReg project and a UI in service.yaml for this Helm bundle.")
+def enable_workloads(values, declared):
     for product in sorted(PRODUCTS | {"appKit"}):
         settings = values.get(product, {})
         if settings.get("ingress", {}).get("enabled"):
@@ -397,18 +388,25 @@ def render_chart(args, stage, values):
 def generate(args, stage):
     plan = service_plan(args)
     declaration_digest = plan["deploymentDeclarationDigest"]
-    values = enable_workloads(
-        read_json(args.values.read_text(encoding="utf-8"), "Helm settings"),
-        plan, coordinator=args.coordinator_runtime is not None,
-    )
+    products = declared_products(plan)
+    values = read_json(args.values.read_text(encoding="utf-8"), "Helm settings")
+    coordinator_supplied = args.coordinator_runtime is not None
+    require_supported_bundle_workloads(values, products, coordinator=coordinator_supplied)
+    if unsupported := products - PRODUCTS:
+        raise BundleError(f"The reference Helm chart has no workload for {min(unsupported)}.")
+    if coordinator_supplied and "coordinator" not in products:
+        raise BundleError("Supply --coordinator-runtime only for a declared Coordinator.")
+    if "breg" not in products or not plan.get("ui"):
+        raise BundleError("Declare a BReg project and a UI in service.yaml for this Helm bundle.")
+    values = enable_workloads(values, products)
     if "serviceRuntime" in values:
         raise BundleError("Remove serviceRuntime from settings. Use --service-runtime-image with service.yaml.")
     if args.service_runtime_image is not None:
-        values["serviceRuntime"] = runtime_selection(plan, args.service_runtime_image)
+        values["serviceRuntime"] = runtime_selection(products, declaration_digest, args.service_runtime_image)
     digest = stage_application(args, stage, plan, declaration_digest, values)
     stage_session(args, stage, values, bool(plan.get("functions")))
     coordinator = {}
-    if args.coordinator_runtime is not None:
+    if coordinator_supplied:
         coordinator["coordinatorDatabaseId"] = stage_coordinator(args.coordinator_runtime, args.yq_bin, stage, values)
     render_chart(args, stage, values)
     write_json(stage / "bundle.json", {

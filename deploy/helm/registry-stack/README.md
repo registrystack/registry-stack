@@ -392,10 +392,22 @@ handlers with different trust boundaries.
 Before switching images, retain the reviewed native values and stop
 admission. Drain work and confirm the old Pods have terminated. Check the
 replacement privately on the same endpoints and stores before reopening.
-To return to native images, regenerate the bundle without the option or
-remove the generated selection from the API-only render. Review the
-result and follow the same drain and reopen procedure. Preserve the
-current database, activation receipts and audit history.
+To return to native images, regenerate the bundle or API-only values from
+the same `service.yaml` without `--service-runtime-image`. For the API-only
+example, replace the generated values file in the render. Dropping it
+entirely can disable products that only this file enables.
+
+```bash
+python3 -B deploy/helm_runtime_values.py \
+  --service "$project/service.yaml" > "$out/native-images.json"
+helm template directory "$chart" --namespace directory \
+  --values "$out/deployment-values.yaml" --values "$out/native-images.json" \
+  --set breg.serve=true > "$out/native-workloads.yaml"
+```
+
+Review that the same products serve on the same endpoints with their
+native images and commands. Follow the same drain and reopen procedure.
+Preserve the current database, activation receipts and audit history.
 
 ## BReg input contract
 
