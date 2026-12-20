@@ -6367,6 +6367,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "registry-compact-bench"
+version = "0.61.0"
+dependencies = [
+ "registry-breg",
+ "registry-casework",
+ "registry-coordinator",
+ "registry-evidence",
+ "registry-evidence-authoring",
+ "registry-messaging",
+ "registry-platform-audit",
+ "registry-platform-config",
+ "registry-platform-httpsec",
+ "registry-platform-yaml",
+ "rustix 1.1.6",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "registry-coordinator"
 version = "0.61.0"
 dependencies = [
@@ -8310,6 +8331,24 @@ dependencies = [
  "tokio-postgres",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "registry-service-runtime"
+version = "0.61.0"
+dependencies = [
+ "registry-breg",
+ "registry-casework",
+ "registry-coordinator",
+ "registry-evidence",
+ "registry-messaging",
+ "registry-platform-audit",
+ "registry-platform-buildinfo",
+ "registry-platform-config",
+ "registry-platform-httpsec",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

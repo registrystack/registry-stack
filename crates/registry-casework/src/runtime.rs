@@ -523,7 +523,11 @@ pub async fn run(
         .get_one::<String>("runtime-config")
         .ok_or(RuntimeError::Arguments)?;
     match matches.subcommand_name() {
-        Some("serve") => serve_from_path(path, declared).await,
+        Some("serve") => {
+            let shutdown =
+                registry_platform_httpsec::shutdown_signal().map_err(RuntimeError::Signal)?;
+            serve_from_path_until(path, declared, shutdown).await
+        }
         _ => Err(RuntimeError::Arguments),
     }
 }
@@ -662,6 +666,15 @@ pub async fn serve_from_path(
     path: impl AsRef<Path>,
     declared: DeclaredPosture,
 ) -> Result<(), RuntimeError> {
+    serve_from_path_until(path, declared, std::future::pending()).await
+}
+
+/// Drain the listeners and join the background workers on a host stop.
+pub async fn serve_from_path_until(
+    path: impl AsRef<Path>,
+    declared: DeclaredPosture,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), RuntimeError> {
     let path = path.as_ref();
     let configuration_refusal = |error| match crate::config::startup_report(path, &error, declared)
     {
@@ -774,14 +787,32 @@ pub async fn serve_from_path(
         .with_completion_destinations(targets.keys().cloned());
     let completion_worker = review_completion_worker(store.clone(), targets).await?;
 
+    // Acquire both sockets before the first maintenance or delivery side effect.
+    let listener = tokio::net::TcpListener::bind(config.listener.bind.socket_addr())
+        .await
+        .map_err(RuntimeError::Listen)?;
+    let metrics_listener = match &config.metrics_listener {
+        Some(metrics) => Some(
+            tokio::net::TcpListener::bind(metrics.bind.socket_addr())
+                .await
+                .map_err(RuntimeError::MetricsListen)?,
+        ),
+        None => None,
+    };
     let (worker_stopped, worker_stops) = mpsc::channel(WORKER_STOP_CAPACITY);
+    let (finish, mut maintenance_stop) = tokio::sync::watch::channel(false);
+    let completion_stop = finish.subscribe();
     let mut workers = Vec::new();
     let worker_service = service.clone();
     workers.push(supervise("maintenance", worker_stopped.clone(), async move {
         let mut interval = tokio::time::interval(Duration::from_secs(2));
         let mut retention_ticks = 0_u8;
         loop {
-            interval.tick().await;
+            tokio::select! {
+                biased;
+                _ = maintenance_stop.changed() => return,
+                _ = interval.tick() => {}
+            }
             if let Err(error) = worker_service.process_due_review_clocks(100).await {
                 tracing::warn!(error = %error, "Casework review clock pass did not complete");
             }
@@ -812,10 +843,7 @@ pub async fn serve_from_path(
         "review completion delivery",
         worker_stopped.clone(),
         async move {
-            // The worker runs until its shutdown sender closes, so the task
-            // holds the sender for as long as it runs.
-            let (_shutdown, shutdown) = tokio::sync::watch::channel(false);
-            completion_worker.run(shutdown).await;
+            completion_worker.run(completion_stop).await;
         },
     ));
     drop(worker_stopped);
@@ -834,39 +862,36 @@ pub async fn serve_from_path(
         authenticator,
         project: Arc::new(project.clone()),
     });
-    // Both sockets bind before either serves, so a metrics address already in
-    // use refuses startup instead of leaving an API without its telemetry.
-    let metrics = match &config.metrics_listener {
-        Some(metrics_listener) => Some((
-            tokio::net::TcpListener::bind(metrics_listener.bind.socket_addr())
-                .await
-                .map_err(RuntimeError::MetricsListen)?,
+    let metrics = metrics_listener.map(|socket| {
+        (
+            socket,
             crate::metrics::metrics_router(metrics_state, declared.posture),
-        )),
-        None => None,
-    };
-    let listener = tokio::net::TcpListener::bind(config.listener.bind.socket_addr())
-        .await
-        .map_err(RuntimeError::Listen)?;
-    let served = serve_until_worker_stops(listener, app, metrics, worker_stops).await;
+        )
+    });
+    let served =
+        serve_until_worker_stops(listener, app, metrics, worker_stops, finish, shutdown).await;
+    let mut failed = false;
     for worker in workers {
-        worker.abort();
+        failed |= !matches!(worker.await, Ok(Ok(())));
+    }
+    if failed {
+        return Err(RuntimeError::WorkerStopped);
     }
     served
 }
 
-/// Serve until a supervised background loop stops. The listener never stops on
-/// its own, so a clean return means a worker stopped, and the process reports
-/// that as a failure for whatever supervises it to restart. The optional
-/// operator-private metrics listener serves beside it and stops with it.
+/// Serve until a requested stop or a worker failure. The operator-private
+/// metrics listener serves beside the API and stops with it.
 async fn serve_until_worker_stops(
     listener: tokio::net::TcpListener,
     app: axum::Router,
     metrics: Option<(tokio::net::TcpListener, axum::Router)>,
     stops: mpsc::Receiver<&'static str>,
+    finish: tokio::sync::watch::Sender<bool>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), RuntimeError> {
-    let (api_stopped, mut metrics_stop) = tokio::sync::watch::channel(());
     let metrics = metrics.map(|(metrics_listener, metrics_app)| {
+        let mut metrics_stop = finish.subscribe();
         tokio::spawn(async move {
             axum::serve(metrics_listener, metrics_app)
                 .with_graceful_shutdown(async move {
@@ -875,10 +900,19 @@ async fn serve_until_worker_stops(
                 .await
         })
     });
+    let (requested, mut was_requested) = tokio::sync::oneshot::channel();
     let served = axum::serve(listener, app)
-        .with_graceful_shutdown(worker_stop(stops))
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                biased;
+                _ = worker_stop(stops) => {}
+                _ = shutdown => { let _ = requested.send(()); }
+            }
+            // The stop receiver has dropped, so supervised workers may return
+            // normally. Stop new claims and metrics while admitted API calls drain.
+            finish.send_replace(true);
+        })
         .await;
-    drop(api_stopped);
     if let Some(metrics) = metrics {
         match metrics.await {
             Ok(Ok(())) => {}
@@ -891,23 +925,25 @@ async fn serve_until_worker_stops(
         }
     }
     served.map_err(RuntimeError::Listen)?;
-    Err(RuntimeError::WorkerStopped)
+    was_requested
+        .try_recv()
+        .map_err(|_| RuntimeError::WorkerStopped)
 }
 
 /// One slot per supervised loop, so a stopping worker never blocks on the
 /// listener reading its report.
 const WORKER_STOP_CAPACITY: usize = 16;
 
-/// Run a background loop under a task that outlives it. The loops never return
-/// on their own, so a supervised task that finishes carries a panic, and its
-/// name travels to the listener.
+/// Notify a live listener if a worker stops. Keep the failure in the join
+/// result too, since a panic can occur after the listener starts draining.
 fn supervise(
     name: &'static str,
     stopped: mpsc::Sender<&'static str>,
     worker: impl Future<Output = ()> + Send + 'static,
-) -> JoinHandle<()> {
+) -> JoinHandle<Result<(), RuntimeError>> {
     tokio::spawn(async move {
         match tokio::spawn(worker).await {
+            Ok(()) if stopped.is_closed() => return Ok(()),
             Ok(()) => tracing::error!(worker = name, "a Casework background worker returned"),
             Err(error) => {
                 tracing::error!(worker = name, error = %error, "a Casework background worker panicked");
@@ -916,6 +952,7 @@ fn supervise(
         if stopped.send(name).await.is_err() {
             tracing::debug!(worker = name, "the Casework listener had already stopped");
         }
+        Err(RuntimeError::WorkerStopped)
     })
 }
 
@@ -1650,14 +1687,127 @@ mod tests {
             panic!("the clock worker panicked")
         })
         .await
-        .expect("the supervisor outlives the worker panic");
+        .expect("the supervisor outlives the worker panic")
+        .expect_err("the panic is reported to the host");
         supervise("synchronization", stopped, async {})
             .await
-            .expect("the supervisor outlives a worker that returns");
+            .expect("the supervisor outlives a worker that returns")
+            .expect_err("the worker returned before the stop request");
         assert_eq!(stops.recv().await, Some("clock"));
         tokio::time::timeout(Duration::from_secs(5), worker_stop(stops))
             .await
             .expect("the listener stops after a background worker stops");
+    }
+
+    #[tokio::test]
+    async fn a_panic_during_drain_still_reaches_the_host() {
+        let (stopped, stops) = mpsc::channel(1);
+        drop(stops);
+        let draining = supervise("draining", stopped.clone(), async {
+            panic!("worker failed while stopping")
+        });
+        let clean = supervise("finished", stopped, async {});
+        assert!(matches!(
+            draining.await,
+            Ok(Err(RuntimeError::WorkerStopped))
+        ));
+        assert!(matches!(clean.await, Ok(Ok(()))));
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_workers_and_metrics_before_the_api_finishes_draining() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        use tokio::net::{TcpListener, TcpStream};
+        use tokio::sync::{oneshot, watch, Notify};
+
+        let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = api.local_addr().unwrap();
+        let metrics = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let metrics_address = metrics.local_addr().unwrap();
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::get({
+                let entered = entered.clone();
+                let release = release.clone();
+                move || async move {
+                    entered.notify_one();
+                    release.notified().await;
+                    "finished"
+                }
+            }),
+        );
+        let (finish, _) = watch::channel(false);
+        let (stopped, stops) = mpsc::channel(2);
+        let workers = ["maintenance", "review completion delivery"].map(|name| {
+            let mut stop = finish.subscribe();
+            supervise(name, stopped.clone(), async move {
+                stop.changed().await.unwrap();
+                assert!(*stop.borrow());
+            })
+        });
+        drop(stopped);
+        let (stop, shutdown) = oneshot::channel();
+        let served = tokio::spawn(serve_until_worker_stops(
+            api,
+            app,
+            Some((metrics, axum::Router::new())),
+            stops,
+            finish,
+            async move { shutdown.await.unwrap() },
+        ));
+        let mut client = TcpStream::connect(address).await.unwrap();
+        client
+            .write_all(b"GET / HTTP/1.1\r\nhost: api\r\nconnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .expect("the request entered its handler");
+        stop.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            for worker in workers {
+                worker.await.unwrap().unwrap();
+            }
+            while TcpListener::bind(metrics_address).await.is_err() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("workers and metrics stop before the API finishes draining");
+        assert!(!served.is_finished());
+        release.notify_one();
+        let mut response = String::new();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            client.read_to_string(&mut response).await.unwrap();
+            served.await.unwrap().unwrap();
+        })
+        .await
+        .expect("the admitted request completes before shutdown returns");
+        assert!(response.ends_with("finished"));
+    }
+
+    #[tokio::test]
+    async fn requested_shutdown_is_distinct_from_worker_failure() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (_sender, stops) = mpsc::channel(1);
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            serve_until_worker_stops(
+                listener,
+                axum::Router::new(),
+                None,
+                stops,
+                tokio::sync::watch::channel(false).0,
+                std::future::ready(()),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let _rebound = tokio::net::TcpListener::bind(address).await.unwrap();
     }
 
     #[tokio::test]
@@ -1672,7 +1822,14 @@ mod tests {
             .expect("report a stopped worker");
         let served = tokio::time::timeout(
             Duration::from_secs(5),
-            serve_until_worker_stops(listener, axum::Router::new(), None, stops),
+            serve_until_worker_stops(
+                listener,
+                axum::Router::new(),
+                None,
+                stops,
+                tokio::sync::watch::channel(false).0,
+                std::future::pending(),
+            ),
         )
         .await
         .expect("the listener stops after a background worker stops");
@@ -1697,6 +1854,8 @@ mod tests {
             axum::Router::new(),
             Some((metrics, metrics_app)),
             stops,
+            tokio::sync::watch::channel(false).0,
+            std::future::pending(),
         ));
 
         let mut stream = tokio::net::TcpStream::connect(metrics_address)
@@ -1800,6 +1959,8 @@ pub enum RuntimeError {
     ActivationPostureMismatch(Posture),
     #[error("the Casework command arguments are invalid")]
     Arguments,
+    #[error("the Casework shutdown signal handler could not be installed: {0}")]
+    Signal(#[source] std::io::Error),
     #[error(transparent)]
     Config(#[from] crate::RuntimeConfigError),
     /// The runtime file refused at startup, with every finding at its

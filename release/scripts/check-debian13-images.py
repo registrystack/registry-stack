@@ -163,6 +163,7 @@ BASE_NOSSL_DOCKERFILES = {
     Path("release/docker/Dockerfile.coordinator"),
     Path("release/docker/Dockerfile.evidence-oid4vp"),
     Path("release/docker/Dockerfile.registry-session"),
+    Path("release/docker/Dockerfile.registry-service-runtime"),
     Path("release/docker/Dockerfile.documents"),
 }
 DOCKERFILE_FRONTEND = (
@@ -189,6 +190,7 @@ DOCKERFILES = (
     Path("release/docker/Dockerfile.messaging"),
     Path("release/docker/Dockerfile.coordinator"),
     Path("release/docker/Dockerfile.registry-session"),
+    Path("release/docker/Dockerfile.registry-service-runtime"),
     Path("release/docker/Dockerfile.adapter"),
     Path("release/docker/Dockerfile.documents"),
 )
@@ -296,6 +298,11 @@ HTTP_PROBE_DOCKERFILES = {
         "binary": "registry-session",
         "entrypoint": 'ENTRYPOINT ["/usr/local/bin/registry-session"]',
         "command": 'CMD ["--runtime-config", "/etc/registry-session/runtime.yaml"]',
+    },
+    # The deployment must select exactly one product and supply its runtime.
+    Path("release/docker/Dockerfile.registry-service-runtime"): {
+        "binary": "registry-service-runtime",
+        "entrypoint": 'ENTRYPOINT ["/usr/local/bin/registry-service-runtime"]',
     },
     Path("release/docker/Dockerfile.adapter"): {
         "binary": "adapter",
@@ -491,7 +498,7 @@ def check_base_nossl_recipe(text: str, relative: Path, failures: list[str]) -> N
         f"WORKDIR {workdir}",
         *exposed_ports,
         contract["entrypoint"],
-        contract["command"],
+        *((contract["command"],) if "command" in contract else ()),
     )
     if preparation != expected_preparation:
         failures.append(f"{relative}: expected exactly the fixed runtime preparation instructions")

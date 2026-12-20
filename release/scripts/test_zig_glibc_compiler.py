@@ -300,9 +300,9 @@ class CanonicalCompilerIdentityTest(unittest.TestCase):
             "'casework', 'caseworkctl', 'scheduling', 'schedulingctl', 'messaging', "
             "'messagingctl', 'registry-render', 'coordinator', 'coordinatorctl', "
             "'adapter', 'adapterctl', "
-            "'registry-language-server', 'registry-session'):\n"
+            "'registry-language-server', 'registry-session', 'registry-service-runtime'):\n"
             "    path = target / binary\n"
-            "    if binary in ('registry-manifest', 'rstack', 'registry-language-server', 'registry-session'):\n"
+            "    if binary in ('registry-manifest', 'rstack', 'registry-language-server', 'registry-session', 'registry-service-runtime'):\n"
             "        version = (os.environ.get('FAKE_MANIFEST_VERSION') if binary == 'registry-manifest' else None) or os.environ.get('REGISTRY_NIGHTLY_TAG') or os.environ['REGISTRY_RELEASE_TAG']\n"
             "        if binary == 'registry-language-server':\n"
             "            version = version.removeprefix('v').split('-nightly.', 1)[0]\n"
@@ -372,7 +372,9 @@ class CanonicalCompilerIdentityTest(unittest.TestCase):
             "    images += ['bregctl', 'caseworkctl', 'schedulingctl', 'messagingctl']\n"
             "for name in images:\n"
             "    if name in selected:\n"
-            "        (image_dir / name).write_text(name + '\\n')\n",
+            "        (image_dir / name).write_text(name + '\\n')\n"
+            "if group == 'service-runtime':\n"
+            "    (image_dir / 'registry-service-runtime').write_bytes(b'candidate')\n",
             encoding="utf-8",
         )
         docker.chmod(0o755)
@@ -478,6 +480,65 @@ class CanonicalCompilerIdentityTest(unittest.TestCase):
         self.assertEqual(paths["RUSTFLAGS"], self.env["RELEASE_RUSTFLAGS"])
         self.assertEqual(paths["REGISTRY_ZIG_PYTHON"], "/usr/bin/python3")
         return paths
+
+    def test_service_runtime_stages_only_the_opt_in_image_binary(self) -> None:
+        name = "registry-service-runtime"
+        result, calls = self.run_payload(version="0.60.0", group="service-runtime")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(
+            [["build", "--release", "--locked", "-p", name, "--bin", name]],
+            [call["args"] for call in calls],
+        )
+        self.assertEqual([], list((self.root / "dist/bin").iterdir()))
+        self.assertEqual([name], [path.name for path in (self.root / "dist/image-bin").iterdir()])
+        result, calls = self.run_payload(
+            version="0.60.0", group="service-runtime",
+            nightly_tag=f"v0.60.0-nightly.20261020.{'1' * 40}",
+        )
+        self.assertEqual(2, result.returncode)
+        self.assertIn("service-runtime", result.stderr)
+        self.assertEqual([], calls)
+
+    def test_local_candidate_checks_the_revision_and_preserves_existing_staging(self) -> None:
+        source = "a" * 40
+        git = self.fake_bin / "git"
+        git.write_text(f"#!/bin/sh\nprintf '%s\\n' '{source}'\n")
+        git.chmod(0o755)
+        recipe = self.scripts / BINARY_RECIPE.name
+
+        def build(revision: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["bash", str(recipe), "--group", "service-runtime", "0.60.0"],
+                cwd=self.root,
+                env={**self.env, "RELEASE_SOURCE_SHA": revision},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        mismatch = build("b" * 40)
+        self.assertEqual(2, mismatch.returncode)
+        self.assertIn("RELEASE_SOURCE_SHA", mismatch.stderr)
+        occupied = build(source)
+        self.assertNotEqual(0, occupied.returncode)
+        self.assertIn("dist", occupied.stderr)
+        self.assertFalse(self.docker_log.exists())
+        (self.root / "dist").rename(self.root / "previous-dist")
+        result = build(source)
+        self.assertEqual(0, result.returncode, result.stderr)
+        run = json.loads(self.docker_log.read_text().splitlines()[-1])
+        self.assertIn("REGISTRY_RELEASE_TAG=v0.60.0", run)
+        self.assertIn(f"RELEASE_SOURCE_COMMIT={source}", run)
+        self.assertFalse((self.root / "dist/RELEASE_BINARY_SHARD").exists())
+        image = self.root / "dist/image-bin"
+        self.assertEqual(
+            {"RELEASE_BUILDER_IMAGE", "registry-service-runtime", "SHA256SUMS"},
+            {path.name for path in image.iterdir()},
+        )
+        self.assertIn(
+            f"{hashlib.sha256(b'candidate').hexdigest()}  registry-service-runtime\n",
+            (image / "SHA256SUMS").read_text(),
+        )
 
     def test_full_and_group_builds_keep_the_exact_cargo_partition(self) -> None:
         expected = [

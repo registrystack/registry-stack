@@ -221,6 +221,52 @@ class BuildReleaseImageTest(unittest.TestCase):
         self.assertIn(f"--file {ROOT}/release/docker/Dockerfile.adapter ", calls[0])
         self.assertIn("--platform linux/amd64 ", calls[0])
 
+    def test_service_runtime_only_builds_a_local_layout_from_staged_inputs(self) -> None:
+        name = "registry-service-runtime"
+        context = self.tmp / "context"
+        overrides = {"RELEASE_IMAGE_CONTEXT": str(context)}
+        for source in ("release/scripts/install-runtime-packages.sh", "LICENSE", "THIRD_PARTY_NOTICES"):
+            destination = context / source
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / source, destination)
+        binary = context / "dist/image-bin" / name
+        binary.parent.mkdir(parents=True)
+        missing = self.run_script(name, **overrides)
+        self.assertEqual(2, missing.returncode)
+        self.assertIn("dist/image-bin/registry-service-runtime", missing.stderr)
+        binary.write_bytes(b"staged")
+        binary.chmod(0o755)
+        push = self.run_script(name, **overrides, RELEASE_IMAGE_OCI_LAYOUT="")
+        self.assertEqual(2, push.returncode)
+        self.assertIn("RELEASE_IMAGE_OCI_LAYOUT", push.stderr)
+        export = self.run_script(name, **overrides, RELEASE_IMAGE_CACHE_TO="type=registry,ref=fixture")
+        self.assertEqual(2, export.returncode)
+        self.assertIn("RELEASE_IMAGE_CACHE_TO", export.stderr)
+        installer = context / "release/scripts/install-runtime-packages.sh"
+        original = ROOT / "release/scripts/install-runtime-packages.sh"
+        for invalid in ("missing", "symlink", "changed", "not executable"):
+            with self.subTest(installer=invalid):
+                installer.unlink()
+                if invalid == "symlink":
+                    installer.symlink_to(original)
+                elif invalid == "changed":
+                    installer.write_bytes(original.read_bytes() + b"\n")
+                    installer.chmod(0o755)
+                elif invalid == "not executable":
+                    shutil.copyfile(original, installer)
+                    installer.chmod(0o644)
+                refused = self.run_script(name, **overrides)
+                self.assertEqual(2, refused.returncode)
+                self.assertIn("runtime package installer", refused.stderr)
+                self.assertEqual("", self.log.read_text())
+                if installer.is_symlink():
+                    installer.unlink()
+                shutil.copy2(original, installer)
+        self.assertEqual("", self.log.read_text())
+        result = self.run_script(name, **overrides)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([self.expected_build_call(name, "linux/amd64")], self.build_calls())
+
     def test_evidence_oid4vp_is_a_recognised_image(self) -> None:
         result = self.run_script("evidence-oid4vp")
         self.assertEqual(0, result.returncode, result.stderr)
