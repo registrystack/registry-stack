@@ -1277,8 +1277,27 @@ function notStartedAnswer(module, request, callId, publicCall) {
   } catch {
     if (!publicCall) console.error('A function module could not answer a call it did not start.')
   }
+  return notStartedProblem(callId)
+}
+
+function notStartedProblem(callId) {
   return problem(503, 'not-started', 'Function not started', 'The function host did not start this call.', callId,
     { outcomeUnknown: false, headers: { 'retry-after': '1' } })
+}
+
+// Before initialization the host can name a reviewed function, but cannot call
+// its binding or release a pass. Leave anonymous probes and unknown routes opaque.
+function startingAnswer(request, declared, outcome) {
+  const name = requestedFunction(request, declared)
+  const caller = functionCaller(request.headers)
+  if (!name || caller.key === 'unknown' || forbiddenMethods.has(request.method)) {
+    return new Response(null, {
+      status: 503, headers: { connection: 'close', 'cache-control': 'no-store', 'retry-after': '1' },
+    })
+  }
+  if (caller.via === 'public') return lastOnConnection(notStartedProblem())
+  outcome(name, caller.via, 503)
+  return lastOnConnection(notStartedProblem(request.headers.get('registry-call-id')))
 }
 
 // A declined call need not wait on the functions door. The release has its own timeout.
@@ -1377,7 +1396,10 @@ async function runFunction(host, name, request, { via: caller, key }, arrivedAt)
       // The binding validates platform headers. For a valid budget, account for time already
       // spent here and let the binding time and bound the upload from its first read.
       if (/^[0-9]{1,7}$/u.test(timeout ?? '')) {
-        const left = Math.ceil(arrivedAt + Number(timeout) - performance.now())
+        // The generated binding times the call from this budget. A stale gateway
+        // must not extend a pinned deployment's reviewed first-byte deadline.
+        const budget = host.pinned ? Math.min(Number(timeout), call.limits.timeoutSeconds * 1_000) : Number(timeout)
+        const left = Math.ceil(arrivedAt + budget - performance.now())
         if (left <= 0) {
           answered = timeoutAnswer(caller, callId, false)
           void releaseDeclinedCall(module, live, call, answered.status, publicCall)
@@ -1528,67 +1550,81 @@ async function clearStaleSocket(path) {
 
 export async function startHost(directory, expectedDigest, {
   functionsPort = 8300, pagesPort = 8200, publicOrigin, productsUrl,
-  secretsDir = defaultSecretsDir, connectionsDir = defaultConnectionsDir, manifestSha256,
+  secretsDir = defaultSecretsDir, connectionsDir = defaultConnectionsDir, manifestSha256, declarationSha256,
   functionsListen, report = logOutcome, connectMigration = connectMigrationClient, connectStore = (target, pool) => pool(target),
 } = {}) {
   const origin = checkedPublicOrigin(publicOrigin)
   const bundle = await readBundle(directory)
   if (bundle.digest !== expectedDigest) throw new HostError('The preview bundle digest differs from the deployment pin.')
-  if (manifestSha256 !== undefined && bundle.manifestDigest !== manifestSha256) {
+  // The compiler's deploymentDeclarationDigest is the export's declarationDigest.
+  // Check the same retained bytes we import, before acquiring any service authority.
+  const pinned = declarationSha256 !== undefined
+  if ((pinned || manifestSha256 !== undefined) && bundle.manifestDigest !== manifestSha256) {
     throw new HostError('The preview manifest digest differs from the deployment pin.')
   }
   const functionListener = bundle.functions.length ? listenOptions(functionsListen, functionsPort) : undefined
-  const door = functionListener ? checkedProductsUrl(productsUrl) : undefined
-  const secrets = await functionSecrets(bundle.functions, secretsDir)
-  const connections = await mountedConnections(bundle.connections, connectionsDir, secretsDir)
-  // A declared store needs its mapping whether or not a function lists a collection.
-  const storeMount = bundle.storeDeclared ? await mountedStore(connectionsDir, secretsDir) : undefined
-  if (functionListener) {
-    const relays = [...Array.from(connections.values(), item => item.relay), ...storeMount ? [storeMount.relay] : []]
-    configureEgressProxy(relays, { productsDoor: door })
+  if (pinned) {
+    if (bundle.declarationDigest !== declarationSha256) {
+      throw new HostError('The service declaration digest differs from the deployment pin.')
+    }
+    if (!functionListener) throw new HostError('The pinned deployment requires at least one function.')
+    if (!functionListener.node && functionsListen !== '127.0.0.1:8300') {
+      throw new HostError('Set the private function listener to unix:<path> or 127.0.0.1:8300 behind the gateway.')
+    }
   }
-  await runConnectionMigrations(bundle.manifestConnections, bundle.migrationBytes, {
-    connect: name => connectMigration(name, connections.get(name).migration, connectMigrationClient),
+  const door = functionListener ? checkedProductsUrl(productsUrl) : undefined
+  const options = { hostname: '127.0.0.1', silent: true, gracefulShutdown: false }
+  const outcome = outcomeReporter(report)
+  const concurrency = new Map(bundle.functions.map(({ id, concurrency }) => [id, {
+    limits: concurrency, inFlight: 0, callers: new Map(),
+  }]))
+  let host
+  const listen = () => serve({
+    ...options, ...functionListener,
+    fetch: request => host ? gatewayCall(request, host) : startingAnswer(request, concurrency, outcome),
+    // Each call reports its own failure. This answers only a fault in the host itself.
+    error() {
+      console.error('The reference host could not answer a request.')
+      return new Response(null, { status: 500 })
+    },
   })
-  if (functionListener?.node) await clearStaleSocket(functionListener.node.path)
-  const store = storeMount && await openStore(storeMount, connectStore, storeWaitMs(bundle.functions))
-  const checked = checkedModules(bundle.root, bundle.modules)
-  let modules
+  // Bind once before acquiring any credentials or running reviewed code. Probing a
+  // Unix socket and unlinking it could displace another owner between the two.
+  let functions
+  if (pinned) {
+    functions = listen()
+    try {
+      await functions.ready()
+    } catch (error) {
+      if (error.code !== 'EADDRINUSE') throw error
+      throw new HostError('The private function listener is already serving or occupied. Verify the previous owner stopped before removing a stale socket.')
+    }
+  }
+  const { promise: drained, resolve: idle } = Promise.withResolvers()
+  let initialized, staticPages
   try {
-    modules = await functionModules(bundle, checked.urls)
+    initialized = await initializeFunctions(bundle, door, {
+      secretsDir, connectionsDir, connectMigration, connectStore,
+      staleSocket: pinned ? undefined : functionListener?.node?.path,
+    })
+    if (functionListener) functions ??= listen()
+    staticPages = serve({
+      ...options, port: pagesPort, fetch: request => requestPage(request, bundle.assets, bundle.pagePath),
+    })
+    await Promise.all([functions?.ready(), staticPages.ready()])
+    host = {
+      publicOrigin: origin, pinned, modules: initialized.modules, calls: initialized.calls,
+      concurrency, outcome,
+      draining: false,
+      inFlight: 0,
+      idle,
+    }
   } catch (error) {
-    checked.deregister()
-    await store?.close()
+    await Promise.allSettled([functions?.close(true), staticPages?.close(true)])
+    initialized?.checked.deregister()
+    await initialized?.store?.close()
     throw error
   }
-  let idle
-  const drained = new Promise(resolve => { idle = resolve })
-  const host = {
-    publicOrigin: origin,
-    modules,
-    calls: hostCalls(bundle, secrets, connections, door, store),
-    concurrency: new Map(bundle.functions.map(({ id, concurrency }) => [id, {
-      limits: concurrency, inFlight: 0, callers: new Map(),
-    }])),
-    outcome: outcomeReporter(report),
-    draining: false,
-    inFlight: 0,
-    idle,
-  }
-
-  const options = { hostname: '127.0.0.1', silent: true, gracefulShutdown: false }
-  // Each call reports its own failure. This answers only a fault in the host itself.
-  const error = () => {
-    console.error('The reference host could not answer a request.')
-    return new Response(null, { status: 500 })
-  }
-  const functions = functionListener
-    ? serve({ ...options, ...functionListener, error, fetch: request => gatewayCall(request, host) })
-    : undefined
-  const staticPages = serve({
-    ...options, port: pagesPort, fetch: request => requestPage(request, bundle.assets, bundle.pagePath),
-  })
-  const listeners = functions ? [functions, staticPages] : [staticPages]
   // A host that stops answers each new call with its function's notStarted answer, lets the
   // calls in flight end, then closes its listeners once their answers are sent.
   let closing
@@ -1598,26 +1634,44 @@ export async function startHost(directory, expectedDigest, {
       if (host.inFlight === 0) host.idle()
       await drained
       try {
-        await Promise.all(listeners.map(listener => listener.close()))
+        await Promise.all([functions?.close(), staticPages.close()])
       } finally {
-        checked.deregister()
-        await store?.close()
+        initialized.checked.deregister()
+        await initialized.store?.close()
       }
     })()
     return closing
-  }
-  try {
-    await Promise.all(listeners.map(listener => listener.ready()))
-  } catch (error) {
-    await Promise.allSettled(listeners.map(listener => listener.close(true)))
-    checked.deregister()
-    await store?.close()
-    throw error
   }
   return {
     functionsOrigin: functions && !functionListener.node ? new URL(functions.url).origin : undefined,
     pagesOrigin: new URL(staticPages.url).origin,
     close,
+  }
+}
+
+async function initializeFunctions(bundle, door, { secretsDir, connectionsDir, connectMigration, connectStore, staleSocket }) {
+  const secrets = await functionSecrets(bundle.functions, secretsDir)
+  const connections = await mountedConnections(bundle.connections, connectionsDir, secretsDir)
+  // A declared store needs its mapping whether or not a function lists a collection.
+  const storeMount = bundle.storeDeclared ? await mountedStore(connectionsDir, secretsDir) : undefined
+  if (door) {
+    const relays = [...Array.from(connections.values(), item => item.relay), ...storeMount ? [storeMount.relay] : []]
+    configureEgressProxy(relays, { productsDoor: door })
+  }
+  await runConnectionMigrations(bundle.manifestConnections, bundle.migrationBytes, {
+    connect: name => connectMigration(name, connections.get(name).migration, connectMigrationClient),
+  })
+  if (staleSocket) await clearStaleSocket(staleSocket)
+  const store = storeMount && await openStore(storeMount, connectStore, storeWaitMs(bundle.functions))
+  let checked
+  try {
+    checked = checkedModules(bundle.root, bundle.modules)
+    const modules = await functionModules(bundle, checked.urls)
+    return { modules, checked, store, calls: hostCalls(bundle, secrets, connections, door, store) }
+  } catch (error) {
+    checked?.deregister()
+    await store?.close()
+    throw error
   }
 }
 
@@ -1652,6 +1706,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         secretsDir: process.env.REGISTRY_FUNCTIONS_SECRETS_DIR || undefined,
         connectionsDir: process.env.REGISTRY_FUNCTIONS_CONNECTIONS_DIR || undefined,
         manifestSha256: process.env.REGISTRY_FUNCTIONS_MANIFEST_SHA256,
+        declarationSha256: process.env.REGISTRY_FUNCTIONS_DECLARATION_SHA256,
       })
       let fatal = false
       const stop = () => host.close().then(() => {

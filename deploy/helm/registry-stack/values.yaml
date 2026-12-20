@@ -768,6 +768,8 @@ session:
 # --set-file functions.manifest=... or as a string in the operator values.
 functions:
   manifest: ""
+  # Separate existing Secret for declared handler keys only. Supply no values here.
+  secretName: ""
   # One mapping per connection declared in functions.manifest. For Postgres,
   # use { provided: true } alone or map host, port, database and secretName
   # with an optional caBundleKey naming PEM roots in that Secret.

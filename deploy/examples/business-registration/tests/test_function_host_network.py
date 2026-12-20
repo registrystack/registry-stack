@@ -35,7 +35,11 @@ LOCAL = RECIPE / "compose.local.yaml"
 CASEWORK = RECIPE / "casework" / "compose.yaml"
 COORDINATOR = RECIPE / "coordinator" / "compose.yaml"
 COORDINATOR_LOCAL = RECIPE / "coordinator" / "compose.local.yaml"
+SERVICE_RUNTIME = RECIPE / "coordinator" / "compose.service-runtime.yaml"
+IMAGE_ID = "sha256:" + "d" * 64
 REVIEWED_NOTICE = RECIPE / "reviewed-notice" / "compose.yaml"
+NOTICE_RUNTIME = RECIPE / "reviewed-notice" / "compose.service-runtime.yaml"
+NOTICE_PRODUCTS = ("breg", "casework", "coordinator", "messaging")
 REVIEWED_SOURCE = RECIPE / "reviewed-source" / "compose.yaml"
 BROWSER_EDGE = RECIPE / "tests" / "browser-edge.compose.yaml"
 CLAIM_PROVIDER = RECIPE / "tests" / "claim-provider.compose.yaml"
@@ -92,10 +96,11 @@ CASEWORK_INBOUND = [*BASE_INBOUND, ["pipe:/run/relay/admin-pages.sock", "127.0.0
 DESK_INBOUND = [["pipe:/run/relay/pages.sock", "127.0.0.1:8200"],
                 ["pipe:/run/relay/admin-pages.sock", "127.0.0.1:8501"]]
 INBOUND = {"breg": BASE_INBOUND, "breg claim": BASE_INBOUND,
-           "casework": CASEWORK_INBOUND, "coordinator": BASE_INBOUND,
+           "casework": CASEWORK_INBOUND, "coordinator": BASE_INBOUND, "service runtime": BASE_INBOUND,
            "breg candidate": BASE_INBOUND, "casework candidate": CASEWORK_INBOUND,
            "coordinator candidate": BASE_INBOUND, "reviewed-notice": DESK_INBOUND,
-           "reviewed-notice candidate": DESK_INBOUND, "reviewed-source": DESK_INBOUND,
+           "reviewed-notice runtime": DESK_INBOUND, "reviewed-notice candidate": DESK_INBOUND,
+           "reviewed-source": DESK_INBOUND,
            "reviewed-source candidate": DESK_INBOUND}
 
 # The yaml package the recipe's Node scripts read. The reference-host CI job
@@ -144,6 +149,9 @@ COMPOSITIONS = {
     "coordinator": Composition(("run-reference.sh", "coordinator", False),
                                (BASE, LOCAL, COORDINATOR, COORDINATOR_LOCAL, BROWSER_EDGE),
                                BASE_RELAY, {"application": {BUNDLE, HOST_SOCKET}}, COORDINATOR_UPSTREAMS),
+    "service runtime": Composition(("run-reference.sh", "coordinator", False),
+                                   (BASE, LOCAL, COORDINATOR, COORDINATOR_LOCAL, SERVICE_RUNTIME, BROWSER_EDGE),
+                                   BASE_RELAY, {"application": {BUNDLE, HOST_SOCKET}}, COORDINATOR_UPSTREAMS),
     "breg candidate": Composition(("run-reference.sh", "breg", True), (BASE, CANDIDATE_HOST, BROWSER_EDGE),
                                   BASE_RELAY, {"application": {BUNDLE, HOST_SOCKET, HOST_CODE}}, BASE_UPSTREAMS),
     "casework candidate": Composition(("run-reference.sh", "casework", True),
@@ -156,6 +164,9 @@ COMPOSITIONS = {
     "reviewed-notice": Composition(("run-reviewed-notice.sh", None, False),
                                    (BASE, LOCAL, CASEWORK, REVIEWED_NOTICE),
                                    GENERATED_RELAY, {"desk": {DESK}}, GENERATED_UPSTREAMS, INTAKE_CLIENT),
+    "reviewed-notice runtime": Composition(("run-reviewed-notice.sh", None, False),
+                                           (BASE, LOCAL, CASEWORK, REVIEWED_NOTICE, NOTICE_RUNTIME),
+                                           GENERATED_RELAY, {"desk": {DESK}}, GENERATED_UPSTREAMS, INTAKE_CLIENT),
     "reviewed-notice candidate": Composition(("run-reviewed-notice.sh", None, True),
                                              (BASE, CANDIDATE_HOST, CASEWORK, CANDIDATE_CASEWORK, REVIEWED_NOTICE,
                                               CANDIDATE_WORKFLOW),
@@ -169,7 +180,7 @@ COMPOSITIONS = {
 }
 
 
-def runner_files(script, profile, candidate, claim, *, scratch="/scratch", config="/reference/config"):
+def runner_files(script, profile, candidate, claim, *, scratch="/scratch", config="/reference/config", runtime=False):
     """The files a runner's own compose_files block lists, in its order.
 
     The block runs from the top-level statement that first sets compose_files
@@ -188,6 +199,8 @@ def runner_files(script, profile, candidate, claim, *, scratch="/scratch", confi
     env = {"PATH": "/nonexistent", "recipe": str(RECIPE), "repo": str(REPO), "profile": profile or "",
            "candidate": "true" if candidate else "false", "claim": "true" if claim else "false",
            "scratch": str(scratch), "REFERENCE_CONFIG": str(config)}
+    if runtime:
+        env["REFERENCE_SERVICE_RUNTIME_IMAGE"] = IMAGE_ID
     listed = subprocess.run([BASH, "-euo", "pipefail", "-c", program], env=env, capture_output=True,
                             text=True)
     if listed.returncode:
@@ -274,6 +287,261 @@ def relay_routes(jobs):
                        for name, (config, socket) in jobs.items()})
 
 
+class ServiceRuntimeImage(unittest.TestCase):
+    @unittest.skipUnless(REQUIRED or (NODE and YAML_MODULE.is_file()), "Node and yaml are needed to read Compose")
+    def test_operator_uid_can_enter_the_runtime_working_directory(self):
+        # The image's default working directory is private to UID 65532.
+        # The recipe uses the disposable input owner's UID instead.
+        for path, names in ((SERVICE_RUNTIME, ("breg", "coordinator")), (NOTICE_RUNTIME, NOTICE_PRODUCTS)):
+            [overlay] = parse_yaml([path])
+            for name in names:
+                service = overlay["services"][name]
+                self.assertEqual(service.get("working_dir"), f"/run/{name}")
+                self.assertIn("${REFERENCE_CONFIG}/" + name + f"/runtime:/run/{name}:ro", service["volumes"])
+
+    @unittest.skipUnless(REQUIRED or (NODE and YAML_MODULE.is_file()), "Node and yaml are needed to read CI")
+    def test_ci_loads_only_the_shared_binary_and_keeps_both_receipts_for_each_profile(self):
+        [workflow] = parse_yaml([REPO / ".github/workflows/ci.yml"])
+        steps = workflow["jobs"]["reference-host-smoke"]["steps"]
+        [proof] = [step for step in steps if "REFERENCE_SERVICE_RUNTIME_IMAGE" in step.get("run", "")]
+        self.assertEqual(proof["if"], "matrix.profile == 'coordinator' || matrix.profile == 'workflow'")
+        self.assertEqual(proof["env"]["REFERENCE_PROFILE"], "${{ matrix.profile }}")
+        [upload] = [step for step in steps if "service-runtime-receipt" in step.get("with", {}).get("name", "")]
+        self.assertEqual(upload["if"], proof["if"])
+        self.assertIn("${{ matrix.profile }}", upload["with"]["name"])
+        uploads = [step["with"]["path"] for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")]
+        self.assertIn("${{ runner.temp }}/reference-host-receipt.json", uploads)
+        self.assertIn("${{ runner.temp }}/reference-host-service-runtime-receipt.json", uploads)
+
+        # Exercise the actual staging commands without a Docker daemon or a live deployment.
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            binary = root / "ci-binaries/registry-service-runtime"
+            binary.parent.mkdir()
+            binary.write_bytes(b"shared executable")
+            (binary.parent / "breg").write_bytes(b"unrelated executable")
+            prelude = r'''#!/usr/bin/env bash
+set -euo pipefail
+docker() {
+  if [[ "$1 $2" == "buildx build" ]]; then
+    printf '%s\n' "$@" >"$RUNNER_TEMP/build"
+    while [[ "$#" -gt 0 && "$1" != --tag ]]; do shift; done
+    [[ "${2:-}" == localhost/* ]] || return 1
+    printf '%s\n' "$2" >"$RUNNER_TEMP/tag"
+  elif [[ "$1 $2 $3" == "image inspect $(<"$RUNNER_TEMP/tag")" ]]; then
+    printf '[{"Id":"%s","Config":{"User":"65532","Entrypoint":["/usr/local/bin/registry-service-runtime"]}}]\n' "$TEST_IMAGE"
+  else
+    return 1
+  fi
+}
+bash() { printf '%s\n' "$REFERENCE_SERVICE_RUNTIME_IMAGE" "$@" >"$RUNNER_TEMP/proof"; }
+'''
+            result = subprocess.run([BASH, "-c", prelude + proof["run"]], cwd=REPO, capture_output=True, text=True,
+                                    env=dict(os.environ, RUNNER_TEMP=scratch, GITHUB_WORKSPACE=str(REPO),
+                                             TEST_IMAGE=IMAGE_ID, GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2",
+                                             REFERENCE_PROFILE="coordinator"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            args = (root / "build").read_text().splitlines()
+            self.assertIn("--load", args)
+            self.assertNotIn("--push", args)
+            self.assertNotIn("--iidfile", args)
+            self.assertIn("123-2", (root / "tag").read_text())
+            self.assertEqual(Path(args[args.index("--file") + 1]).name, "Dockerfile.registry-service-runtime")
+            context = Path(args[-1])
+            self.assertEqual({str(p.relative_to(context)) for p in context.rglob("*") if p.is_file()},
+                             {"LICENSE", "THIRD_PARTY_NOTICES", "release/scripts/install-runtime-packages.sh",
+                              "dist/image-bin/registry-service-runtime"})
+            self.assertEqual((context / "dist/image-bin/registry-service-runtime").read_bytes(), binary.read_bytes())
+            invocation = (root / "proof").read_text().splitlines()
+            self.assertEqual(invocation[:4], [IMAGE_ID, str(RECIPE / "tests/run-reference.sh"), "coordinator",
+                                              str(binary.parent)])
+            self.assertEqual(invocation[-1], str(root / "reference-host-service-runtime-receipt.json"))
+            result = subprocess.run([BASH, "-c", prelude + proof["run"]], cwd=REPO, capture_output=True, text=True,
+                                    env=dict(os.environ, RUNNER_TEMP=scratch, GITHUB_WORKSPACE=str(REPO),
+                                             TEST_IMAGE=IMAGE_ID, GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2",
+                                             REFERENCE_PROFILE="workflow"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((root / "proof").read_text().splitlines(), [
+                IMAGE_ID, str(RECIPE / "tests/run-reviewed-notice.sh"), str(binary.parent),
+                str(REPO / "clients/typescript/node_modules/yaml/dist/index.js"), invocation[-1],
+            ])
+
+    def test_workflow_rejects_mutable_or_unverified_images_and_candidate_overrides(self):
+        runner = RECIPE / "tests/run-reviewed-notice.sh"
+        self.assertEqual(runner_files(runner.read_text(), None, False, False, runtime=True),
+                         COMPOSITIONS["reviewed-notice runtime"].files)
+        with tempfile.TemporaryDirectory() as stage:
+            for pin, reason in (("local:latest", "service runtime image"), ("", "service runtime image"),
+                                ("sha256:" + "f" * 64, "service runtime image"), (IMAGE_ID, "Missing executable"),
+                                ("registry.invalid/runtime@" + IMAGE_ID, "Missing executable"),
+                                ("--candidate", "local")):
+                args = ["--candidate", stage] if pin == "--candidate" else [stage, "/yaml"]
+                result = subprocess.run([
+                    BASH, "-c", 'docker() { printf "%s\\n" "$INSPECT"; }; source "$@"', "test",
+                    str(runner), *args, stage + "/receipt",
+                ], env=dict(os.environ, REFERENCE_SERVICE_RUNTIME_IMAGE=pin, INSPECT=json.dumps([{
+                    "Id": IMAGE_ID, "RepoDigests": ["registry.invalid/runtime@" + IMAGE_ID], "Os": "linux",
+                }])), capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, result.stderr)
+
+    def test_workflow_rollback_requires_the_local_image_and_every_native_server(self):
+        runner = (RECIPE / "tests/run-reviewed-notice.sh").read_text().split("recipe=$(", 1)[0]
+        with tempfile.TemporaryDirectory() as stage:
+            for name in ("rstack", "registry-session", *(name + "ctl" for name in NOTICE_PRODUCTS)):
+                (Path(stage) / name).touch(mode=0o700)
+            def select(option, image=None, candidate=False):
+                env = dict(os.environ, REFERENCE_SERVICE_RUNTIME_ROLLBACK=option,
+                           INSPECT=json.dumps([{"Id": IMAGE_ID, "Os": "linux"}]))
+                env.pop("REFERENCE_SERVICE_RUNTIME_IMAGE", None)
+                if image:
+                    env["REFERENCE_SERVICE_RUNTIME_IMAGE"] = image
+                args = ["--candidate", stage] if candidate else [stage, "/yaml"]
+                return subprocess.run([BASH, "-c", 'docker() { echo "$INSPECT"; }\n' + runner, "test",
+                                       *args, stage + "/receipt"], env=env, capture_output=True, text=True)
+
+            for result in (select("1"), select("1", IMAGE_ID, candidate=True), select("other", IMAGE_ID)):
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("rollback", result.stderr)
+            for name in NOTICE_PRODUCTS:
+                result = select("1", IMAGE_ID)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Missing executable " + name, result.stderr)
+                (Path(stage) / name).touch(mode=0o700)
+            result = select("1", IMAGE_ID)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_workflow_checks_all_four_runtime_images_before_the_journey_and_after_restore(self):
+        runner = (RECIPE / "tests/run-reviewed-notice.sh").read_text()
+        start = runner.index("check_runtime_images() {")
+        restored = runner.index("check_runtime_images\n", runner.index("backup-restore.sh"))
+        tail = runner[start:runner.index("phase 'drive the journey'")] + runner[restored:]
+        prelude = r'''set -euo pipefail
+started=0
+proof="$scratch/proof"
+breg_digest=b coordinator_digest=c journey_seconds=3
+compose=(fake_compose)
+fake_compose() { printf '%s\n' "${!#}"; }
+docker() {
+  printf '%s\n' "${!#}" >>"$scratch/inspected"
+  if [[ "${!#}" == "$wrong" ]]; then printf 'mismatch\n'; else printf '%s\n' "$runtime_id"; fi
+}
+refuse() { printf '%s\n' "$1" >&2; exit 1; }
+'''
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            (root / "journey.json").write_text('{"runId":"one"}')
+            for wrong in (*NOTICE_PRODUCTS, ""):
+                (root / "inspected").write_text("")
+                result = subprocess.run([BASH, "-c", prelude + tail], capture_output=True, text=True,
+                                        env=dict(os.environ, scratch=scratch, wrong=wrong, runtime_id=IMAGE_ID,
+                                                 REFERENCE_SERVICE_RUNTIME_IMAGE=IMAGE_ID))
+                if wrong:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(wrong, result.stderr)
+                    self.assertFalse((root / "proof").exists())
+                    continue
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((root / "inspected").read_text().splitlines(), list(NOTICE_PRODUCTS) * 2)
+                receipt = json.loads((root / "proof").read_text())
+                self.assertEqual(receipt["service_runtime"], {"image_id": IMAGE_ID, "products": list(NOTICE_PRODUCTS)})
+                self.assertEqual(receipt["journey"], {"runId": "one"})
+            # The native runner still produces the original receipt without inspecting runtime images.
+            (root / "inspected").write_text("")
+            native = subprocess.run([BASH, "-c", prelude + tail], capture_output=True, text=True,
+                                    env=dict(os.environ, scratch=scratch, runtime_id="", wrong=""))
+            self.assertEqual(native.returncode, 0, native.stderr)
+            self.assertEqual((root / "inspected").read_text(), "")
+            self.assertEqual(set(json.loads((root / "proof").read_text())),
+                             {"profile", "version", "posture", "packages", "seconds", "journey"})
+
+    def test_workflow_restore_keeps_operator_supplied_images(self):
+        script = (RECIPE / "tests/backup-restore.sh").read_text()
+        fragment = script[script.index("if [[ ${REFERENCE_SERVICE_RUNTIME_IMAGE+x}"):script.index('[[ -z "$(docker volume ls')]
+        result = subprocess.run([BASH, "-euc", 'compose=(echo)\n' + fragment], capture_output=True, text=True,
+                                env=dict(os.environ, REFERENCE_SERVICE_RUNTIME_IMAGE=IMAGE_ID))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "--profile setup down --volumes --remove-orphans")
+
+    def test_receipt_requires_a_measured_functions_restart_and_unchanged_peers(self):
+        script = (RECIPE / "tests/run-reference.sh").read_text()
+        begin = script.index("  if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then", script.index("--no-deps machine-door-proof"))
+        end = script.index("  if ! timeout", begin)
+        fragment = script[begin:end] + script[script.index("coordinator_receipt=()"):]
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            (root / "coordinator-receipt.json").write_text('{"state":"finished"}')
+            (root / "browser-receipt.json").write_text('{}')
+            prelude = r'''#!/usr/bin/env bash
+set -euo pipefail
+profile=coordinator
+candidate=false
+phase() { :; }
+refuse() { printf '%s\n' "$1" >&2; exit 1; }
+wait_for_serving() { :; }
+compose=(fake_compose)
+fake_compose() {
+  case "$1" in
+    ps) printf '%s\n' "${!#}" ;;
+    restart) [[ "$*" == "restart --no-deps application" ]] && restarted=true ;;
+    *) return 1 ;;
+  esac
+}
+docker() {
+  [[ "$1" == inspect ]] || return 1
+  local name=${!#}
+  if "$restarted" && [[ "$change" == "$name" || "$change" == all ]]; then
+    printf '%s second\n' "$name"
+  else
+    printf '%s first\n' "$name"
+  fi
+}
+restarted=false
+'''
+            for change in ("none", "all", "application"):
+                result = subprocess.run([BASH, "-c", prelude + fragment], capture_output=True, text=True,
+                                        env=dict(os.environ, change=change, scratch=scratch, runtime_id=IMAGE_ID,
+                                                 REFERENCE_SERVICE_RUNTIME_IMAGE=IMAGE_ID,
+                                                 REGISTRY_FUNCTIONS_BUNDLE_SHA256="a" * 64,
+                                                 REGISTRY_FUNCTIONS_MANIFEST_SHA256="b" * 64,
+                                                 REGISTRY_FUNCTIONS_DECLARATION_SHA256="c" * 64))
+                if change != "application":
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("restart", result.stderr)
+                    self.assertFalse((root / "proof.json").exists())
+                    continue
+                self.assertEqual(result.returncode, 0, result.stderr)
+                proof = json.loads((root / "proof.json").read_text())
+                self.assertEqual(proof["service_runtime"], {
+                    "image_id": IMAGE_ID, "bundle_sha256": "a" * 64, "manifest_sha256": "b" * 64,
+                    "declaration_sha256": "c" * 64, "functions_restarted": True, "peers_unchanged": True,
+                })
+
+    def test_only_the_local_coordinator_proof_accepts_an_inspected_immutable_image(self):
+        # A missing binary stops an accepted pin before any setup or live Docker calls.
+        with tempfile.TemporaryDirectory() as stage:
+            def run(pin, expected, profile="coordinator"):
+                args = [profile, stage, "/playwright", "/yaml", stage + "/receipt"]
+                if profile == "--candidate":
+                    args = [profile, stage, stage + "/receipt"]
+                result = subprocess.run([
+                    BASH, "-c", 'docker() { printf "%s\\n" "$INSPECT"; }; source "$@"', "test",
+                    str(RECIPE / "tests/run-reference.sh"), *args,
+                ], env=dict(os.environ, REFERENCE_SERVICE_RUNTIME_IMAGE=pin, INSPECT=json.dumps([{
+                    "Id": IMAGE_ID, "RepoDigests": ["registry.invalid/runtime@" + IMAGE_ID], "Os": "linux",
+                }])), capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+                self.assertNotIn("sensitive-canary", result.stderr + result.stdout)
+
+            for pin in (IMAGE_ID, "registry.invalid/runtime@" + IMAGE_ID):
+                run(pin, "Missing executable rstack")
+            for pin in ("", "sensitive-canary:latest", "sha256:" + "c" * 64, "registry.invalid/other@" + IMAGE_ID):
+                run(pin, "service runtime image")
+            for profile in ("breg", "casework", "--candidate"):
+                run(IMAGE_ID, "local coordinator", profile)
+
+
 class FunctionHostNetwork(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -300,6 +568,9 @@ class FunctionHostNetwork(unittest.TestCase):
             env[f"CANDIDATE_{name}_IMAGE"] = f"registry.invalid/{name.lower()}@sha256:" + "c" * 64
         for name in ("COMPOSE_PROFILES", "COMPOSE_FILE", "COMPOSE_PROJECT_NAME"):
             env.pop(name, None)
+        if SERVICE_RUNTIME in files or NOTICE_RUNTIME in files:
+            env.update(REFERENCE_SERVICE_RUNTIME_IMAGE=IMAGE_ID, REGISTRY_FUNCTIONS_DECLARATION_SHA256="e" * 64,
+                       REGISTRY_FUNCTIONS_MANIFEST_SHA256="f" * 64)
         env.update(settings or {})
         args = [arg for path in files for arg in ("-f", str(path))]
         rendered = subprocess.run(
@@ -473,7 +744,30 @@ class FunctionHostNetwork(unittest.TestCase):
             expected += (Path("/scratch/timed-session.compose.yaml"),)
             if not composition.claim:
                 expected += (Path("/reference/config/connections.compose.json"),)
-        self.assertEqual(runner_files(script, profile, candidate, composition.claim), expected)
+        runtime = SERVICE_RUNTIME in expected or NOTICE_RUNTIME in expected
+        self.assertEqual(runner_files(script, profile, candidate, composition.claim, runtime=runtime), expected)
+
+    def test_service_runtime_changes_only_the_two_servers_and_pins_the_independent_host(self):
+        expected = copy.deepcopy(self.rendered["coordinator"])
+        served = copy.deepcopy(self.rendered["service runtime"])
+        expected["application"]["environment"].update(REGISTRY_FUNCTIONS_DECLARATION_SHA256="e" * 64,
+                                                       REGISTRY_FUNCTIONS_MANIFEST_SHA256="f" * 64)
+        self.assert_runtime_overlay(expected, served, ("breg", "coordinator"))
+
+    def test_reviewed_notice_runtime_changes_only_the_four_servers(self):
+        self.assert_runtime_overlay(copy.deepcopy(self.rendered["reviewed-notice"]),
+                                    copy.deepcopy(self.rendered["reviewed-notice runtime"]), NOTICE_PRODUCTS)
+
+    def assert_runtime_overlay(self, expected, served, names):
+        for name in names:
+            service = expected[name]
+            # Compose may render a reset entrypoint as absent or explicitly null.
+            self.assertIsNone(served[name].pop("entrypoint", None))
+            del service["entrypoint"]
+            service.update(image=IMAGE_ID, pull_policy="never", working_dir=f"/run/{name}",
+                           command=[name, "--runtime-config", f"/run/{name}/runtime.yaml"])
+            service["volumes"] = [v for v in service["volumes"] if not v["target"].startswith("/opt/native/")]
+        self.assertEqual(served, expected)
 
     def assert_namespace(self, services, composition):
         # The host, or its stand-in, is present exactly where the table says.

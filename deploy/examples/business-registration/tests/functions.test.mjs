@@ -3,7 +3,9 @@
 // Session: each page call gets a pass and the platform headers Session's check sets, and the
 // functions door admits the pass for the function's declared products only.
 import assert from 'node:assert/strict'
-import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { request } from 'node:http'
 import { createRequire } from 'node:module'
 import { SocketAddress } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -463,6 +465,58 @@ test('a page calls assess-permit through Session\'s check', { skip }, async () =
   assert.equal(response.status, 200)
   assert.match(response.headers.get('registry-call-id'), callIdShape)
   assert.deepEqual(await response.json(), { assessment: 'conditions' })
+})
+
+test('a pinned deployment retains one private listener, respects its budget and restarts', { skip }, async t => {
+  const socketPath = join(scratch, 'host.sock')
+  const digest = await bundleDigest(service.bundle)
+  const manifestDigest = createHash('sha256').update(await readFile(join(service.bundle, 'manifest.json'))).digest('hex')
+  const seen = []
+  const open = () => startHost(service.bundle, digest, {
+    pagesPort: 0, publicOrigin, productsUrl: session.productsUrl, functionsListen: 'unix:' + socketPath,
+    declarationSha256: service.manifest.declarationDigest,
+    manifestSha256: manifestDigest, report: outcome => seen.push(outcome),
+  })
+  const send = (name, timeout) => new Promise((resolve, reject) => {
+    const headers = session.prepareCall(name, { 'content-type': 'application/json' }, coordinatorCaller)
+    if (timeout) headers.set('registry-call-timeout', timeout)
+    const call = request({
+      socketPath, path: path(name), method: 'POST', headers: Object.fromEntries(headers),
+      signal: AbortSignal.timeout(4_000),
+    }, async response => {
+      try {
+        const chunks = []
+        for await (const chunk of response) chunks.push(chunk)
+        resolve({ status: response.statusCode, body: Buffer.concat(chunks).toString() })
+      } catch (error) {
+        reject(error)
+      }
+    })
+    call.once('error', reject)
+    call.end(JSON.stringify(application))
+  })
+  const first = await open()
+  t.after(first.close)
+  await assert.rejects(open(), /already serving/u)
+  const logged = t.mock.method(console, 'error', () => {})
+  // Even a gateway with a longer deadline cannot extend the manifest's one-second limit.
+  const late = await send('slow-answer', '30000')
+  assert.equal(late.status, 503)
+  assert.equal(JSON.parse(late.body).code, 'function.timeout')
+  assert.deepEqual(logged.mock.calls.map(call => JSON.parse(call.arguments[0]).message),
+    ["The function did not answer by the call's deadline."])
+  const accepted = await send('digest-application')
+  assert.equal(accepted.status, 200)
+  assert.match(JSON.parse(accepted.body).digest, /^sha256:[0-9a-f]{64}$/u)
+  await first.close()
+  const restarted = await open()
+  t.after(restarted.close)
+  assert.deepEqual(await send('digest-application'), accepted)
+  assert.deepEqual(seen, [
+    { function: 'slow-answer', caller: 'coordinator', status: 503 },
+    { function: 'digest-application', caller: 'coordinator', status: 200 },
+    { function: 'digest-application', caller: 'coordinator', status: 200 },
+  ])
 })
 
 test('the Coordinator calls digest-application through Session’s check', { skip }, async () => {

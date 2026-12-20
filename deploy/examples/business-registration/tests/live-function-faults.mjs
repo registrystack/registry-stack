@@ -74,6 +74,60 @@ export async function proveFunctionTimeouts({ appPort, config, browser, route, t
   return { budgetMs: budget, answeredAfterMs: near.elapsed, timedOutAfterMs: late.elapsed }
 }
 
+// The caller cannot assume a timeout means no write. Confirm the original
+// effect and the audit trail before resubmitting the same registration.
+export async function proveCommittedTimeout({ register, read, correlate, interrupt, recover }) {
+  const before = await read()
+  const calls = new Set()
+  const joinCall = async response => {
+    const id = response.headers['registry-call-id']
+    assert.match(id, /^[0-9a-f]{32}$/u)
+    assert.ok(!calls.has(id), 'Each submission must have a distinct call ID.')
+    calls.add(id)
+    await correlate(id)
+  }
+  const newRecord = ids => {
+    const added = ids.filter(id => !before.includes(id))
+    assert.equal(added.length, 1, 'The interrupted registration must leave one new Record.')
+    assert.deepEqual(ids, [...before, added[0]].sort())
+    return added[0]
+  }
+  // The disposable handler holds its first successful reply after each
+  // process start. Observe the write independently before interrupting it.
+  let original
+  if (interrupt) {
+    const pending = register().catch(error => error)
+    const visible = await eventually(async () => {
+      const ids = await read()
+      return ids.length > before.length && ids
+    }, 'The registration did not commit before the interruption.')
+    original = newRecord(visible)
+    interrupt()
+    const interrupted = await pending
+    if (interrupted instanceof Error) throw interrupted
+    assertProblem(interrupted, 502, 'function.upstream-failed', true)
+    await joinCall(interrupted)
+    assert.deepEqual(await read(), visible, 'The same Record must survive the crash.')
+    await recover()
+    assert.deepEqual(await read(), visible, 'The same Record must survive the restart.')
+  }
+  const lost = await register()
+  assertProblem(lost, 504, 'function.timeout', true)
+  assert.equal(json(lost).traceId, lost.headers['registry-call-id'])
+  await joinCall(lost)
+  const committed = await read()
+  const id = newRecord(committed)
+  if (interrupt) assert.equal(id, original, 'The same Record must survive the timeout.')
+  const replay = await register()
+  assert.equal(replay.status, 200)
+  assert.equal(json(replay).recordId, id, 'Retrying the attempt must return the same Record.')
+  await joinCall(replay)
+  assert.deepEqual(await read(), committed, 'A retry must not create a duplicate Record.')
+  const proof = { status: lost.status, outcomeUnknown: true, committed: 1, replayed: true }
+  if (interrupt) proof.interruption = { status: 502, outcomeUnknown: true, calls: calls.size }
+  return proof
+}
+
 export async function proveHostFailure({ browser, route, compose, journal }) {
   const registration = () => browser.app(route, {
     method: 'POST', headers: { 'Idempotency-Key': randomUUID() },

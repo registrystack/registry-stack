@@ -337,6 +337,216 @@ class LintTest(ChartTest):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
+class ServiceRuntimeTest(ChartTest):
+    PRODUCTS = ("breg", "casework", "coordinator", "messaging", "evidence")
+    IMAGE = "registry.example/service-runtime"
+    DECLARATION = "c" * 64
+
+    def args(self, products=PRODUCTS):
+        return ["--set-string", f"serviceRuntime.repository={self.IMAGE}",
+                "--set-string", "serviceRuntime.digest=sha256:" + "b" * 64,
+                "--set-string", "serviceRuntime.declarationDigest=" + self.DECLARATION,
+                "--set-json", "serviceRuntime.products=" + json.dumps(products)]
+
+    def test_breg_example_stages_then_previews_one_private_workload(self):
+        values = (CHART / "examples" / "breg-service-values.yaml",)
+        selection = self.args(["breg"])
+        self.assertEqual(render(values=values), [])
+        self.assertEqual(render(selection, values=values), [])
+        preview = ["--set", "breg.serve=true"]
+        docs = render(selection + preview, values=values)
+        self.assertCountEqual([doc["kind"] for doc in docs], ["Deployment", "Service", "NetworkPolicy"])
+        self.assert_invariants(docs, "BReg example")
+        name = "pilot-registry-stack-breg"
+        selected = container(named(docs, "Deployment", name), "breg")
+        self.assertEqual(selected["args"], ["breg", "--runtime-config", "/etc/breg-runtime/runtime.yaml"])
+        self.assertEqual(selected["image"], self.IMAGE + "@sha256:" + "b" * 64)
+        native = container(named(render(preview, values=values), "Deployment", name), "breg")
+        self.assertEqual(native["args"], selected["args"][1:])
+        self.assertNotEqual(native["image"], selected["image"])
+
+    def test_transit_examples_limit_both_ends_to_the_reviewed_pods(self):
+        ingress = CHART / "examples" / "transit-ingress.yaml"
+        source = CHART / "examples" / "transit-egress-values.yaml"
+        result = run([YQ, "-o=json", ".", str(ingress)])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        policy = json.loads(result.stdout)
+        self.assertEqual((policy["apiVersion"], policy["kind"]), ("networking.k8s.io/v1", "NetworkPolicy"))
+        self.assertEqual(policy["metadata"]["namespace"], "signing")
+        target = {"matchLabels": {"app.kubernetes.io/name": "transit"}}
+        port = [{"protocol": "TCP", "port": 8200}]
+        for selection in ([], self.args()):
+            docs = render(selection, values=(FIXTURE, WORKFLOW, source))
+            evidence = named(docs, "Deployment", "pilot-registry-stack-evidence")
+            peer = {
+                "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": NAMESPACE}},
+                "podSelector": evidence["spec"]["selector"],
+            }
+            self.assertEqual(policy["spec"], {
+                "podSelector": target, "policyTypes": ["Ingress"],
+                "ingress": [{"from": [peer], "ports": port}],
+            })
+            egress = {"to": [{
+                "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "signing"}},
+                "podSelector": target,
+            }], "ports": port}
+            for product in self.PRODUCTS:
+                network = named(docs, "NetworkPolicy", "pilot-registry-stack-" + product)
+                self.assertEqual(egress in network["spec"]["egress"], product == "evidence")
+
+    def test_removed_product_requires_stopping_and_disabling_it(self):
+        selection = self.args(["breg", "evidence"])
+        self.assert_refused(selection, "serviceRuntime.products", "casework.serve=false", "casework.enabled=false")
+        self.assert_refused(selection + ["--set", "casework.enabled=false"], "casework")
+        docs = render(selection + ["--set", "casework.serve=false,casework.enabled=false"])
+        self.assertFalse(any(doc["metadata"]["name"].endswith("-casework") for doc in docs))
+
+    def test_common_runtime_changes_only_product_image_and_arguments(self):
+        baseline = render(values=(FIXTURE, WORKFLOW))
+        docs = render(self.args(), values=(FIXTURE, WORKFLOW))
+        self.assert_invariants(docs, "common runtime")
+        for product in self.PRODUCTS:
+            name = f"pilot-registry-stack-{product}"
+            original = container(named(baseline, "Deployment", name), product)
+            selected = container(named(docs, "Deployment", name), product)
+            self.assertEqual(selected["image"], self.IMAGE + "@sha256:" + "b" * 64)
+            original["image"] = selected["image"]
+            runtime = original["args"][original["args"].index("--runtime-config") + 1]
+            original["args"] = [product, "--runtime-config", runtime]
+        # The signing proxy, volumes, role boundaries, probes and networks are unchanged.
+        self.assertEqual(docs, baseline)
+
+    def test_rejects_stale_assignments_and_bad_pins(self):
+        for change, problem in (
+            (["--set-string", "serviceRuntime.digest=sha256:" + "0" * 64], "serviceRuntime"),
+            (["--set-string", "serviceRuntime.digest=sha256:" + "a" * 63], "digest"),
+            (["--set-string", "serviceRuntime.declarationDigest=" + "A" * 64], "declarationDigest"),
+            (["--set-string", "serviceRuntime.declarationDigest=" + "0" * 64], "serviceRuntime"),
+            (["--set-string", "serviceRuntime.repository=registry.example/runtime:latest"], "serviceRuntime"),
+            (["--set", "serviceRuntime.compact=true"], "serviceRuntime"),
+            (["--set-json", 'serviceRuntime.products=["breg"]'], "serviceRuntime.products"),
+            (["--set", "casework.runtimeSecrets.secretName=breg-runtime-inputs"], "secret"),
+            (["--set", "evidence.transitProxy.secrets.secretName=breg-runtime-inputs"], "secret"),
+            (["--set", "appKit.secrets.secretName=breg-runtime-inputs"], "secret"),
+            (["--set", "evidence.credentialStatus.reconcile.privateJwkSecretName=breg-runtime-inputs"], "secret"),
+        ):
+            with self.subTest(change=change):
+                self.assert_refused(self.args() + change, problem, values=(FIXTURE, WORKFLOW))
+
+    def test_serving_application_requires_the_export_even_without_a_functions_upstream(self):
+        pages = [{"cluster": "pages", "target": "pages", "listenPort": 8200}]
+        self.assert_refused(self.args(["breg"]) + [
+            "--set-string", "functions.manifest=", "--set-json", "session.upstreams=" + json.dumps(pages),
+        ], "functions.manifest", values=(ONE_HOST,))
+
+    def test_stopped_transit_and_disabled_ingress_need_no_tls_or_signing_secret(self):
+        args = self.args(["breg", "casework", "evidence"])
+        empty = ["--set-string", "evidence.transitProxy.secrets.secretName="]
+        self.assert_refused(args + empty, "transitProxy")
+        render(args + empty + ["--set", "evidence.serve=false,evidence.ingress.enabled=false",
+                               "--set-string", "evidence.ingress.tls.secretName="])
+        render(args + ["--set", "evidence.serve=false,evidence.transitProxy.secrets=null"])
+        render(args + ["--set", "breg.ingress.enabled=false,breg.ingress.tls.secretName=breg-runtime-inputs"])
+
+    def test_database_secrets_stay_separate_with_or_without_a_common_image(self):
+        functions = provision_values()
+        manifest = json.loads(functions["manifest"])
+        manifest["declarationDigest"] = self.DECLARATION
+        functions["manifest"] = json.dumps(manifest)
+        for selection in ([], self.args(["breg", "casework", "evidence"])):
+            args = selection + ["--set-json", "functions=" + json.dumps(functions)] + PROVISION_KEYS
+            render(args)
+            for change in (
+                "breg.runtimeSecrets.secretName=functions-provided",
+                "casework.migrationSecrets.secretName=functions-admin",
+                "evidence.transitProxy.secrets.secretName=ledger-credentials",
+                "breg.ingress.tls.secretName=ledger-credentials",
+                "global.imagePullSecrets[0].name=functions-admin",
+            ):
+                with self.subTest(common=bool(selection), change=change):
+                    self.assert_refused(args + ["--set-string", change], "separate secret")
+
+    def test_native_connection_alone_cannot_alias_pull_or_extension_secrets(self):
+        for name in ("intake-client", "service-tls", "pull-token"):
+            with self.subTest(name=name):
+                functions = provision_values(report_only=True)
+                functions["connections"]["ledger"] = dict(functions["connections"]["ledger"], secretName=name)
+                self.assert_refused(["--set-json", "functions=" + json.dumps(functions),
+                                     "--set-string", "global.imagePullSecrets[0].name=pull-token"],
+                                    "separate secret", values=(EXTENSIONS,), namespace="pilot-extensions")
+
+    def test_native_store_or_provisioning_alone_cannot_alias_a_product_secret(self):
+        args = ["--set-string", "functions.provided.host=database.example.test"]
+        render(args + PROVISION_KEYS, values=(ONE_HOST,))
+        self.assert_refused(args + PROVISION_KEYS + ["--set", "breg.runtimeSecrets.secretName=functions-admin"],
+                            "separate secret", values=(ONE_HOST,))
+        store = with_store({"manifest": '{"serviceId":"store-only","functions":[{"id":"register-business"}]}'})
+        args += ["--set-json", "functions.manifest=" + json.dumps(store["manifest"])]
+        render(args + ["--set", "functions.provided.secretName=store-credentials"], values=(ONE_HOST,))
+        self.assert_refused(args + ["--set", "functions.provided.secretName=session-runtime-inputs"],
+                            "separate secret", values=(ONE_HOST,))
+
+    def test_same_role_can_share_ingress_tls_or_a_mapped_connection_secret(self):
+        functions = provision_values()
+        manifest = json.loads(functions["manifest"])
+        manifest["declarationDigest"] = self.DECLARATION
+        functions["manifest"] = json.dumps(manifest)
+        functions["connections"]["accounts"] = dict(functions["connections"]["ledger"], database="accounts")
+        render(self.args(["breg", "casework", "evidence"]) + [
+            "--set-json", "functions=" + json.dumps(functions),
+            "--set", "casework.ingress.tls.secretName=breg-api-tls",
+        ])
+
+    def test_function_deployment_is_separate_and_checks_the_same_declaration(self):
+        args = self.args(["breg"])
+        self.assert_refused(args, "declarationDigest", values=(ONE_HOST,))
+        manifest = {"connections": {}, "declarationDigest": self.DECLARATION,
+                    "functions": [{"id": "register-business", "entry": "functions/register-business.mjs"}]}
+        deployed = ["--set-json", "functions.manifest=" + json.dumps(json.dumps(manifest))]
+        docs = render(args + deployed, values=(ONE_HOST,))
+        self.assert_invariants(docs, "common runtime with Functions")
+        app = named(docs, "Deployment", "pilot-registry-stack-application")
+        host = container(app, "application")
+        self.assertNotIn(self.IMAGE, host["image"])
+        self.assertEqual(env(host)["REGISTRY_FUNCTIONS_DECLARATION_SHA256"], self.DECLARATION)
+        self.assertEqual(env(host)["REGISTRY_FUNCTIONS_LISTEN"], "127.0.0.1:8300")
+        self.assertEqual(set(mounts(host)), {"bundle"})
+        # Rolling product images back to native leaves the entire Functions pod unchanged.
+        native = render(deployed, values=(ONE_HOST,))
+        self.assertEqual(named(native, "Deployment", "pilot-registry-stack-application"), app)
+
+    def test_native_functions_refuse_an_invalid_present_declaration_digest(self):
+        for digest in (None, False, [], "", "a" * 63, "B" * 64, "0" * 64, "sha256:" + self.DECLARATION):
+            with self.subTest(digest=digest):
+                manifest = {"functions": [{"id": "register-business"}], "declarationDigest": digest}
+                self.assert_refused(["--set-json", "functions.manifest=" + json.dumps(json.dumps(manifest))],
+                                    "declarationDigest", values=(ONE_HOST,))
+
+    def test_protects_session_and_functions_while_stopped(self):
+        functions = provision_values()
+        args = self.args(["breg"]) + ["--set", "application.serve=false", "--set", "session.serve=false"]
+        self.assert_refused(args + provision_args(), "declarationDigest", values=(ONE_HOST,))
+        manifest = json.loads(functions["manifest"])
+        manifest["declarationDigest"] = self.DECLARATION
+        functions["manifest"] = json.dumps(manifest)
+        args += ["--set-json", "functions=" + json.dumps(functions)] + PROVISION_KEYS
+        render(args, values=(ONE_HOST,))
+        for change, problem in (
+            ("breg.runtimeSecrets.secretName=functions-admin", "secret"),
+            ("breg.runtimeSecrets.secretName=functions-provided", "secret"),
+            ("breg.runtimeSecrets.secretName=session-gateway-tls", "secret"),
+            ("breg.audit.existingClaim=session-audit", "storage claim"),
+        ):
+            with self.subTest(change=change):
+                self.assert_refused(args + ["--set", change], problem, values=(ONE_HOST,))
+
+    def test_operations_use_native_images(self):
+        args = self.args(["breg", "casework", "evidence"]) + NO_SERVE
+        docs = render(args + ["--set", "appKit.enabled=false"] + operation("breg", "review", "verify"))
+        job, = of_kind(docs, "Job")
+        self.assertTrue(containers(job)[0]["image"].startswith("ghcr.io/registrystack/breg@"))
+
+
 class ServingTest(ChartTest):
     @classmethod
     def setUpClass(cls):
@@ -1132,8 +1342,15 @@ PROVISION_KEYS = [
 ]
 
 
-def provision_values(report_only=False):
+def connection_manifest():
+    # Replace the connection fixture's all-zero placeholder for deployment.
     manifest = json.loads(FunctionsConnectionsTest.MANIFEST.read_text())
+    manifest["declarationDigest"] = "d" * 64
+    return manifest
+
+
+def provision_values(report_only=False):
+    manifest = connection_manifest()
     mappings = dict(FunctionsConnectionsTest.MAPPINGS)
     server = {"host": "database.example.test", "port": 5544}
     if not report_only:
@@ -1162,7 +1379,9 @@ def run_staging(script, sources):
         root = Path(tmp)
         (root / "staging").mkdir()
         for name in sources:
-            (root / "staging" / name).write_text("synthetic")
+            path = root / "staging" / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("synthetic")
         local = re.sub(r"/(staging|work)\b", lambda match: str(root / match.group(1)), script)
         result = run(["sh", "-ec", local])
         if result.returncode != 0:
@@ -1180,8 +1399,76 @@ class FunctionsConnectionsTest(ChartTest):
     }
 
     def arguments(self, mappings):
-        return ["--set-file", f"functions.manifest={self.MANIFEST}",
+        return ["--set-json", "functions.manifest=" + json.dumps(json.dumps(connection_manifest())),
                 "--set-json", f"functions.connections={json.dumps(mappings)}"]
+
+    def handler_inputs(self, keys, secret="handler-inputs", *, databases=False):
+        functions = with_store(provision_values()) if databases else {"manifest": '{"functions":[]}'}
+        manifest = json.loads(functions["manifest"])
+        manifest["declarationDigest"] = ServiceRuntimeTest.DECLARATION
+        if not manifest["functions"]:
+            manifest["functions"].append({"id": "register-business"})
+        manifest["functions"][0]["secrets"] = keys
+        manifest["functions"].append({"id": "notify", "secrets": ["sms-key"] if keys else []})
+        functions.update(manifest=json.dumps(manifest), secretName=secret)
+        return ["--set-json", f"functions={json.dumps(functions)}"]
+
+    def test_handler_secret_projects_only_the_union_and_stages_private_files(self):
+        for databases in (False, True):
+            with self.subTest(databases=databases):
+                args = self.handler_inputs(["sms-key", "mail-key"], databases=databases)
+                if databases:
+                    args += ServiceRuntimeTest().args(["breg"])
+                docs = render_one_host(args)
+                app = named(docs, "Deployment", "pilot-registry-stack-application")
+                self.assert_credential_staging(app, connections=databases)
+                sources = volumes(app)["connection-credential-source"]["projected"]["sources"]
+                handlers = [s["secret"] for s in sources if s["secret"]["name"] == "handler-inputs"]
+                self.assertEqual(handlers, [{"name": "handler-inputs", "items": [
+                    {"key": "mail-key", "path": "handlers/mail-key"},
+                    {"key": "sms-key", "path": "handlers/sms-key"},
+                ]}])
+                paths = [item["path"] for s in sources for item in s["secret"]["items"]]
+                self.assertEqual("connection-ledger" in paths, databases)
+                self.assertEqual("service-store" in paths, databases)
+                stage, = init_containers(app)
+                self.assertNotIn("sms-key", stage["args"][0])
+                self.assertEqual(run_staging(stage["args"][0], paths + ["unlisted"]),
+                                 sorted("private/" + Path(p).name for p in paths))
+                self.assertEqual(json.dumps(docs).count("handler-inputs"), 1)
+                self.assertNotIn("secretKeyRef", json.dumps(app))
+                self.assertNotIn("envFrom", json.dumps(app))
+
+    def test_handler_secret_requires_declared_non_reserved_keys_and_a_separate_source(self):
+        for keys, secret in (([], "handler-inputs"), (["mail-key"], "")):
+            self.assert_refused(self.handler_inputs(keys, secret), "functions.secretName", values=(ONE_HOST,))
+        for keys in (None, "mail-key", [1], ["a" * 64], ["key", "key"], ["../key"], ["foo;bar"],
+                     ["connection-ledger"], ["service-store"], ["service-store-ca"]):
+            with self.subTest(keys=keys):
+                self.assert_refused(self.handler_inputs(keys), "functions.manifest", "secrets", values=(ONE_HOST,))
+
+    def test_handler_secret_refuses_a_workload_alias_without_the_common_image(self):
+        for secret in ("breg-runtime-inputs", "session-runtime-inputs", "functions-provided", "ledger-credentials"):
+            with self.subTest(secret=secret):
+                self.assert_refused(self.handler_inputs(["mail-key"], secret, databases=True), "separate secret",
+                                    values=(ONE_HOST,))
+        self.assert_refused(self.handler_inputs(["mail-key"], "functions-admin", databases=True) + PROVISION_KEYS,
+                            "separate secret", values=(ONE_HOST,))
+        self.assert_refused(self.handler_inputs(["mail-key"]) + [
+            "--set-string", "global.imagePullSecrets[0].name=handler-inputs",
+        ], "separate secret", values=(ONE_HOST,))
+
+    def test_handler_secret_cannot_alias_extension_credentials_or_tls_in_the_same_namespace(self):
+        for name in ("intake-client", "service-tls"):
+            with self.subTest(name=name):
+                self.assert_refused(self.handler_inputs(["mail-key"], name), "separate secret",
+                                    values=(EXTENSIONS,), namespace="pilot-extensions")
+
+    def test_handler_secret_stays_out_of_the_provisioning_job(self):
+        args = self.handler_inputs(["mail-key"], databases=True) + PROVISION_KEYS
+        job = named(self.operation_docs(args), "Job", self.PROVISION_NAME)
+        self.assert_inputs(job, [("functions-provided", key) for key in
+                                 ("connection-accounts", "connection-sales", "service-store", "roots.pem")])
 
     def test_connection_mapping_refusals(self):
         cases = [
@@ -1288,9 +1575,12 @@ class FunctionsConnectionsTest(ChartTest):
         self.assertEqual(cluster["type"], "STRICT_DNS")
         self.assertEqual(relay_routes(config), {("0.0.0.0", 15432): ("mainframe.example.test", 3270)})
 
-    def assert_credential_staging(self, app):
-        self.assertEqual(mounts(container(app, "application"))["connections"]["mountPath"],
-                         "/run/connections/functions")
+    def assert_credential_staging(self, app, *, connections=True):
+        if connections:
+            self.assertEqual(mounts(container(app, "application"))["connections"]["mountPath"],
+                             "/run/connections/functions")
+        else:
+            self.assertNotIn("connections", mounts(container(app, "application")))
         credentials = mounts(container(app, "application"))["connection-credentials"]
         self.assertEqual(credentials, {"name": "connection-credentials", "mountPath": "/run/secrets/functions",
                                        "subPath": "private", "readOnly": True})
@@ -1347,7 +1637,7 @@ class FunctionsConnectionsTest(ChartTest):
         return json.loads(self.MANIFEST.with_name("connection-migrations.json").read_text())
 
     def manifest_with(self, connections, *, keep_function_refs=False):
-        manifest = json.loads(self.MANIFEST.read_text())
+        manifest = connection_manifest()
         if not keep_function_refs:
             for function in manifest["functions"]:
                 function["connections"] = []
@@ -2774,7 +3064,7 @@ class OneHostTest(ChartTest):
         self.assertEqual(routes[("127.0.0.1", 8201)], target)
 
     def test_page_only_application_does_not_require_a_functions_door(self):
-        manifest = json.dumps({"functions": []})
+        manifest = json.dumps({"functions": [], "declarationDigest": ServiceRuntimeTest.DECLARATION})
         upstreams = [
             {"cluster": "registry", "listenPort": 8100, "target": "breg"},
             {"cluster": "pages", "listenPort": 8200, "target": "pages"},
@@ -2790,6 +3080,7 @@ class OneHostTest(ChartTest):
         self.assertNotIn("/gateway/internalDoors/functions", init["stage-runtime-inputs"]["args"][0])
         self.assertEqual([port["name"] for port in named(docs, "Service", self.SESSION)["spec"]["ports"]], ["http"])
         application = named(docs, "Deployment", self.APPLICATION)
+        self.assertNotIn("REGISTRY_FUNCTIONS_DECLARATION_SHA256", env(container(application, "application")))
         self.assertEqual(relay_routes(relay_config(container(application, "relay"))),
                          {("0.0.0.0", 9200): ("127.0.0.1", 8200)})
         service = named(docs, "Service", self.APPLICATION)

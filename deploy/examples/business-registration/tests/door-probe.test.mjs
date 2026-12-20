@@ -7,6 +7,78 @@ import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { addressOptions, answer, cookieLines, doorChecks, reach, reviewChecks } from './door-probe.mjs'
 import { callSwaps, traceJoin } from './trace-join.mjs'
+import { proveCommittedTimeout } from './live-function-faults.mjs'
+
+test('reconcile a committed registration before retrying a lost reply', async () => {
+  const first = 'a'.repeat(32)
+  const second = 'b'.repeat(32)
+  const fixture = (change = {}) => {
+    const entries = [['old'], ['new', 'old'], ['new', 'old']]
+    const responses = [
+      { status: 504, headers: { 'content-type': 'application/problem+json', 'registry-call-id': first },
+        body: Buffer.from(JSON.stringify({ code: 'function.timeout', traceId: first, outcomeUnknown: true })) },
+      { status: 200, headers: { 'registry-call-id': second }, body: Buffer.from('{"recordId":"new"}') },
+    ]
+    if (change.doubled) entries[2].push('duplicate')
+    if (change.missing) entries[1] = ['old']
+    if (change.wrong) responses[1].body = Buffer.from('{"recordId":"other"}')
+    if (change.known) responses[0].body = Buffer.from('{"code":"function.timeout","outcomeUnknown":false}')
+    const steps = []
+    const proof = proveCommittedTimeout({
+      register: async () => { steps.push('submit'); return responses.shift() },
+      read: async () => { steps.push('read'); return entries.shift() },
+      correlate: async id => { steps.push(id) },
+    })
+    return { steps, proof }
+  }
+  const { proof, steps } = fixture()
+  assert.deepEqual(await proof, { status: 504, outcomeUnknown: true, committed: 1, replayed: true })
+  assert.deepEqual(steps, ['read', 'submit', first, 'read', 'submit', second, 'read'])
+  const missing = fixture({ missing: true })
+  await assert.rejects(missing.proof, /one new Record/)
+  assert.equal(missing.steps.filter(step => step === 'submit').length, 1)
+  await assert.rejects(fixture({ doubled: true }).proof, /duplicate/)
+  await assert.rejects(fixture({ wrong: true }).proof, /same Record/)
+  await assert.rejects(fixture({ known: true }).proof, /function.timeout/)
+})
+
+test('after a Functions crash reconcile the same registration before each retry', async () => {
+  async function exercise({ changed, reused, extra } = {}) {
+    const ids = ['a', 'b', 'c'].map(letter => letter.repeat(32))
+    if (reused) ids[2] = ids[0]
+    const events = []
+    let committed = false
+    let attempt = 0
+    const proof = await proveCommittedTimeout({
+      register: async () => {
+        const i = attempt++
+        events.push('submit')
+        committed = true
+        const status = [502, 504, 200][i]
+        const code = i === 0 ? 'function.upstream-failed' : 'function.timeout'
+        const body = i === 2 ? { recordId: 'one' } : { code, outcomeUnknown: true, traceId: ids[i] }
+        return { status, headers: { 'content-type': 'application/problem+json', 'registry-call-id': ids[i] },
+          body: Buffer.from(JSON.stringify(body)) }
+      },
+      interrupt: () => { events.push('kill') },
+      recover: async () => { events.push('restart') },
+      read: async () => {
+        events.push('read')
+        if (extra && committed) return ['one', 'two']
+        if (changed && events.includes('restart')) return ['other']
+        return committed ? ['one'] : []
+      },
+      correlate: async id => { events.push(id) },
+    })
+    assert.deepEqual(events, ['read', 'submit', 'read', 'kill', ids[0], 'read', 'restart',
+      'read', 'submit', ids[1], 'read', 'submit', ids[2], 'read'])
+    assert.deepEqual(proof.interruption, { status: 502, outcomeUnknown: true, calls: 3 })
+  }
+  await exercise()
+  await assert.rejects(exercise({ changed: true }), /same Record/)
+  await assert.rejects(exercise({ reused: true }), /distinct call/)
+  await assert.rejects(exercise({ extra: true }), /one new Record/)
+})
 
 const pass = 'rsp1_abcdefgh_' + 'A'.repeat(43)
 const digests = { declarationDigest: 'd'.repeat(64), bundleDigest: 'b'.repeat(64) }

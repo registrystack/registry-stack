@@ -21,6 +21,8 @@ from stack_operator import (
 from state_bundle import DNS_LABEL, BundleError, file_hashes
 
 PRODUCTS = {"breg", "casework", "coordinator", "evidence"}
+RUNTIME_PRODUCTS = PRODUCTS | {"messaging"}
+RUNTIME_IMAGE = re.compile(r"([a-z0-9][a-z0-9.-]*(?::[0-9]+)?(?:/[a-z0-9][a-z0-9._-]*)+)@(sha256:[a-f0-9]{64})")
 DEPLOY = Path(__file__).resolve().parent
 
 
@@ -52,6 +54,126 @@ def read_json(text, label):
 
 def write_json(path, data):
     path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def service_report(args, verb):
+    command = [args.rstack_bin, "--format", "json", "service", verb, str(args.service)]
+    if getattr(args, "workspace_root", None) is not None:
+        command.extend(["--workspace-root", str(args.workspace_root)])
+    return read_json(checked_command(command, f"rstack service {verb}"), f"Service {verb}")
+
+
+def service_plan(args):
+    plan = service_report(args, "plan")
+    digest = plan.get("deploymentDeclarationDigest")
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest) or digest == "0" * 64:
+        raise BundleError("The service plan has no valid deploymentDeclarationDigest. "
+                          "Use rstack from the same verified source as this generator.")
+    return plan
+
+
+def runtime_selection(plan, image):
+    match = RUNTIME_IMAGE.fullmatch(image)
+    if not match or match[2] == "sha256:" + "0" * 64:
+        raise BundleError("Supply a digest-pinned service runtime image (registry/repository@sha256:...).")
+    products = [item["product"] for item in plan["products"]]
+    if not products:
+        raise BundleError("Declare at least one product in service.yaml.")
+    for product in products:
+        if product not in RUNTIME_PRODUCTS:
+            raise BundleError(f"The service runtime cannot serve {product}.")
+        if products.count(product) != 1:
+            raise BundleError(f"The reference Helm chart serves one {product} project per release.")
+    return {"repository": match[1], "digest": match[2], "declarationDigest": plan["deploymentDeclarationDigest"],
+            "products": sorted(products)}
+
+
+def supported_function_limits(item):
+    """Keep the reference host's functionItems bounds at the pre-deployment check."""
+    def count(value, maximum):
+        return type(value) is int and 0 < value <= maximum
+
+    timeout = item.get("timeoutSeconds")
+    concurrency = item.get("concurrency")
+    if (not count(timeout, 900) or not count(item.get("bodyBytes"), 8 * 1024 * 1024)
+            or not isinstance(concurrency, dict) or not count(concurrency.get("perCaller"), 64)
+            or not count(concurrency.get("total"), 256) or concurrency["perCaller"] > concurrency["total"]):
+        return False
+    if "stream" not in item:
+        return True
+    stream = item["stream"]
+    return (isinstance(stream, dict) and set(stream) == {"idleSeconds", "maximumSeconds", "productCalls"}
+            and count(stream["idleSeconds"], 900) and count(stream["maximumSeconds"], 900)
+            and stream["maximumSeconds"] >= timeout and isinstance(stream["productCalls"], bool))
+
+
+def check_exported_functions(plan, manifest, hashes):
+    """A freshly hashed export must still match the compiler's grants for each handler."""
+    declared = set(plan.get("functions", {}))
+    grants = plan.get("functionAccess", {})
+    handlers = manifest.get("functions", [])
+    error = BundleError("Re-export the Functions and grants from the checked service.yaml.")
+    store = {"collections": plan["store"]} if plan.get("store") else None
+    if manifest.get("store") != store:
+        raise error
+    connections = {}
+    migration_hashes = {}
+    for name, settings in plan.get("connections", {}).items():
+        entry = {"kind": settings["kind"]}
+        if migrations := settings.get("migrations"):
+            # The exporter replaces the source directory with a portable path.
+            directory = f"migrations/{name}"
+            entry["migrations"] = {"directory": directory, "files": migrations["files"]}
+            source = file_hashes(Path(migrations["directory"]))
+            if sorted(source) != migrations["files"]:
+                raise error
+            migration_hashes.update({f"{directory}/{file}": digest for file, digest in source.items()})
+        connections[name] = entry
+    packaged = {path: digest for path, digest in hashes.items() if path.startswith("migrations/")}
+    if manifest.get("connections", {}) != connections or packaged != migration_hashes:
+        raise error
+    if (not isinstance(handlers, list) or not isinstance(grants, dict)
+            or any(not isinstance(item, dict) or not isinstance(item.get("id"), str) for item in handlers)
+            or len(handlers) != len(declared) or {item["id"] for item in handlers} != declared
+            or set(grants) != declared):
+        raise error
+    if (manifest.get("functionProducts", {}) != {name: access["asCaller"] for name, access in grants.items()}
+            or manifest.get("functionServiceProducts", {}) != {
+                name: access["asService"] for name, access in grants.items() if "asService" in access
+            }):
+        raise error
+    for item in handlers:
+        name = item["id"]
+        access = grants[name]
+        references = [{"name": key, "kind": connections[key]["kind"]} for key in access["connections"]]
+        if (not supported_function_limits(item) or item.get("entry") != f"functions/{name}.mjs"
+                or item.get("secrets") != access["secrets"]
+                or item.get("store", []) != access.get("store", [])
+                or item.get("connections", []) != references):
+            raise error
+
+
+def check_function_access_report(args, application, declaration_digest, handlers):
+    """Bind the exported report and the Node limits to the compiler's effective defaults and overrides."""
+    compiled = service_report(args, "access-report")
+    error = BundleError("Re-export the Functions access report and limits from the checked service.yaml.")
+    path = application / "access-report.json"
+    if not path.is_file():
+        raise error
+    exported = read_json(path.read_text(encoding="utf-8"), "Functions access report")
+    if (compiled.get("declarationDigest") != "sha256:" + declaration_digest
+            or json.dumps(compiled, sort_keys=True) != json.dumps(exported, sort_keys=True)):
+        raise error
+    expected = {row["id"]: row["limits"] for row in compiled["functions"]}
+    if len(expected) != len(handlers) or len(expected) != len(compiled["functions"]):
+        raise error
+    for item in handlers:
+        limits = {"timeoutSeconds": item["timeoutSeconds"], "bodyBytes": item["bodyBytes"],
+                  "perCaller": item["concurrency"]["perCaller"], "total": item["concurrency"]["total"]}
+        if "stream" in item:
+            limits["stream"] = item["stream"]
+        if expected.get(item["id"]) != limits:
+            raise error
 
 
 def enable_workloads(values, plan, *, coordinator=False):
@@ -107,6 +229,10 @@ def stage_application(args, stage, plan, declaration_digest, values):
     if (metadata.get("declarationDigest") != declaration_digest
             or metadata.get("serviceId") != service.get("publicService")):
         raise BundleError("The preview manifest does not identify this service.yaml.")
+    # Switching back to native servers must not change the authority of the Node host.
+    check_exported_functions(plan, metadata, hashes)
+    if plan.get("functions"):
+        check_function_access_report(args, application, declaration_digest, metadata["functions"])
     bundle = json_object(values["application"].get("bundle"), "application.bundle")
     functions = json_object(values.setdefault("functions", {}), "functions")
     for owner, key, expected in ((bundle, "expectedDigest", digest), (functions, "manifest", manifest)):
@@ -269,17 +395,16 @@ def render_chart(args, stage, values):
 
 
 def generate(args, stage):
-    plan = read_json(checked_command(
-        [args.rstack_bin, "--format", "json", "service", "plan", str(args.service)], "rstack service plan",
-    ), "Service plan")
-    declaration_digest = plan.get("deploymentDeclarationDigest")
-    if not isinstance(declaration_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", declaration_digest):
-        raise BundleError("The service plan has no valid deploymentDeclarationDigest. "
-                          "Use rstack from the same verified source as this generator.")
+    plan = service_plan(args)
+    declaration_digest = plan["deploymentDeclarationDigest"]
     values = enable_workloads(
         read_json(args.values.read_text(encoding="utf-8"), "Helm settings"),
         plan, coordinator=args.coordinator_runtime is not None,
     )
+    if "serviceRuntime" in values:
+        raise BundleError("Remove serviceRuntime from settings. Use --service-runtime-image with service.yaml.")
+    if args.service_runtime_image is not None:
+        values["serviceRuntime"] = runtime_selection(plan, args.service_runtime_image)
     digest = stage_application(args, stage, plan, declaration_digest, values)
     stage_session(args, stage, values, bool(plan.get("functions")))
     coordinator = {}
@@ -298,6 +423,7 @@ def main():
     for option in ("service", "values", "session-runtime", "identity-receipt", "preview-bundle", "preview-report", "output"):
         parser.add_argument(f"--{option}", type=Path, required=True)
     parser.add_argument("--coordinator-runtime", type=Path, help="Reviewed Coordinator runtime file for a declared workload.")
+    parser.add_argument("--service-runtime-image", help="Verified registry/repository@sha256:... for serving only.")
     parser.add_argument("--namespace", required=True)
     parser.add_argument("--release", required=True)
     parser.add_argument("--database-id", required=True)

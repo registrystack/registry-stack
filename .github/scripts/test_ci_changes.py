@@ -2099,7 +2099,28 @@ class CiChangesTest(unittest.TestCase):
         self.assertTrue(outputs["documents_postgres"])
         self.assertFalse(outputs["documents_contracts"])
 
+    def test_service_runtime_is_checked_as_a_serving_binary(self) -> None:
+        outputs = classify(self.workspace, ("crates/registry-service-runtime/src/main.rs",))
+        for path in (
+            "crates/registry-service-runtime/src/main.rs",
+            "release/docker/Dockerfile.registry-service-runtime",
+            "release/scripts/install-runtime-packages.sh",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(classify(self.workspace, (path,))["reference_host_smoke"])
+        self.assertIn("registry-service-runtime", outputs["rust_packages"])
+        self.assertTrue(any(
+            "registry-service-runtime" in item["packages"] for item in outputs["rust_matrix"]["include"]
+        ))
+
     def test_coordinator_selects_its_runtime_cli_reference_and_postgres_proof(self) -> None:
+        consumers = [
+            "registry-cli-docs",
+            "registry-compact-bench",
+            "registry-coordinator",
+            "registry-rstack",
+            "registry-service-runtime",
+        ]
         for path in (
             "crates/registry-coordinator/src/worker.rs",
             "products/coordinator/examples/delayed-follow-up/workflow.yaml",
@@ -2107,12 +2128,12 @@ class CiChangesTest(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 outputs = classify(self.workspace, (path,))
-                self.assertEqual(outputs["rust_packages"], ["registry-cli-docs", "registry-coordinator", "registry-rstack"])
+                self.assertEqual(outputs["rust_packages"], consumers)
                 self.assertTrue(outputs["coordinator"])
                 self.assertFalse(outputs["messaging_postgres"])
                 self.assertEqual(
                     outputs["rust_matrix"]["include"],
-                    [{"name": "developer-tools", "packages": ["registry-cli-docs", "registry-coordinator", "registry-rstack"], "all_features": False}],
+                    [{"name": "developer-tools", "packages": consumers, "all_features": False}],
                 )
 
         for dependency in (
@@ -7315,6 +7336,18 @@ class SharedBinariesTest(unittest.TestCase):
         self.assertEqual(
             set(CI_BINARY_PACKAGES), {binaries[binary] for binary in CI_BINARIES}
         )
+
+    def test_service_runtime_build_is_isolated_from_native_cargo_features(self) -> None:
+        steps = self.jobs["ci-binaries"]["steps"]
+        builds = [step for step in steps if "-p registry-service-runtime" in step.get("run", "")]
+        self.assertEqual(len(builds), 1)
+        runtime = builds[0]
+        self.assertEqual(runtime.get("if"), "needs.changes.outputs.reference_host_smoke == 'true'")
+        self.assertEqual(re.findall(r"-p (registry-[a-z-]+)", runtime["run"]), ["registry-service-runtime"])
+        self.assertIn("cargo build --locked --profile ci --bin registry-service-runtime", runtime["run"])
+        self.assertIn('"${RUNNER_TEMP}/ci-binaries/registry-service-runtime"', runtime["run"])
+        archive = next(step for step in steps if "tar -C" in step.get("run", ""))
+        self.assertLess(steps.index(runtime), steps.index(archive))
 
     def test_the_builder_builds_and_publishes_the_listed_binaries(self) -> None:
         job = self.jobs["ci-binaries"]

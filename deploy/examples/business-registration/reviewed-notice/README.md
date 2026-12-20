@@ -60,6 +60,33 @@ the defaults. `REFERENCE_EXTRA_COMPOSE_FILE` adds one host-only Compose file,
 for example explicit network subnets on a host whose Docker address pools are
 exhausted.
 
+To repeat the journey using the [common service image](compose.service-runtime.yaml),
+set `image` to the verified local Linux image ID (`sha256:…`) or repository
+digest (`repository@sha256:…`) from the same build. Keep `rstack`,
+`registry-session` and all four administration tools in the artifact directory.
+
+```bash
+REFERENCE_SERVICE_RUNTIME_IMAGE="$image" \
+  bash "$recipe/tests/run-reviewed-notice.sh" /path/to/linux/binaries \
+    "$client/node_modules/yaml/dist/index.js" "$PWD/reviewed-notice-service-runtime-receipt.json"
+```
+
+BReg, Casework, Coordinator and Messaging run in separate containers from
+that image. The runner rejects tags and candidate mode. It checks all four
+containers against the local image before the journey and again after restore,
+then records the Docker image ID and the four products in `service_runtime`.
+Keep the image available throughout the run. The backup excludes the image.
+
+For a rollback rehearsal on the disposable host, add
+`REFERENCE_SERVICE_RUNTIME_ROLLBACK=1` alongside `REFERENCE_SERVICE_RUNTIME_IMAGE`
+and supply all ten native executables. Use a fresh receipt path. The runner
+closes the gateway, drains the four products and switches to native servers
+while the same application awaits review. It switches back after approval
+and delivery. Each switch waits for private readiness before reopening the
+gateway and checking Session's refusal of an anonymous request. The receipt
+records `retained-review-on-native` and `confirmed-same-result-on-common`
+after verifying the same run, its result and a single notice.
+
 The journey checks, in order:
 
 1. Plain HTTP on the app port gets no HTTP answer, and an anonymous module call

@@ -1,0 +1,25 @@
+# Example for the operator of a dedicated in-cluster Transit endpoint.
+# Replace namespaces, Pod labels and release name before applying separately.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  namespace: signing
+  name: admit-pilot-evidence
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: transit
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: registry-pilot
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: registry-stack
+              app.kubernetes.io/instance: pilot
+              app.kubernetes.io/component: evidence
+      ports:
+        - protocol: TCP
+          port: 8200

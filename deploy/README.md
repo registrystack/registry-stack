@@ -723,9 +723,11 @@ Use this command for a service that declares a BReg project and a UI in `service
 Use the chart, product images, `rstack` and `registry-session` from the same verified source.
 Install Helm and mikefarah yq v4 on the build workstation. The reference chart serves one project per product.
 
-Reviewed bundles can include BReg, Casework and Evidence. Use the ordinary
-chart procedure for services that declare Coordinator, Messaging or the
-Document Store, including the shutdown order for in-flight work. [Chart inputs](helm/registry-stack/README.md#coordinator-and-messaging-input-contract) · [Document Store chart inputs](helm/registry-stack/README.md#document-store-input-contract) · [Coordinated shutdown](OPERATIONS.md#back-up-a-consistent-installation)
+Reviewed bundles can include BReg, Casework and Evidence. For a declared
+Coordinator, include `--coordinator-runtime` with its reviewed runtime file.
+Use the ordinary chart procedure for Messaging, Document Store and the
+Evidence OpenID4VP verifier. Follow the shutdown order for in-flight work.
+[Chart inputs](helm/registry-stack/README.md#coordinator-and-messaging-input-contract) · [Document Store chart inputs](helm/registry-stack/README.md#document-store-input-contract) · [Coordinated shutdown](OPERATIONS.md#back-up-a-consistent-installation)
 
 Prepare the deployment inputs on your build workstation.
 
@@ -754,6 +756,26 @@ python3 -B deploy/helm_service_bundle.py \
   --namespace directory --release directory --database-id directory-db \
   --output ./helm-bundle
 ```
+
+The default uses each product's own image. To evaluate the
+[common serving image](helm/registry-stack/README.md#one-serving-image-with-separate-processes),
+add `--service-runtime-image "$runtime_image"` to this command. Use a verified
+repository and digest from the same source build. Leave `serviceRuntime` out
+of the settings. The compiler selects the products from `service.yaml`.
+With either image choice, the bundle generator compares exported Function
+grants and effective limits with the service plan and access report. The
+application host keeps its deployment declaration pin across an image change.
+Keep one-time `functions.provided.operation` settings out of every reviewed
+bundle so stopping or reopening the service cannot provision a database.
+
+For an older bundle with a Functions provisioning Job or an enabled
+`evidenceOid4vp` workload, use `status` to check the reviewed product state.
+The bundle operator refuses `install` and `stop` for those values. Replaying
+the old stages could rerun provisioning or leave the presentation verifier
+serving. Before switching, use the ordinary chart procedure to review a
+shutdown with provisioning omitted and the verifier stopped. Drain ingress
+first and confirm that no old workers remain. Keep the original bundle
+intact and review a fresh one for the supported workloads.
 
 Use the BReg runtime file's `identity.databaseId` for `--database-id`. Review
 `bundle.json` for the namespace, release, database ID, service digest and file
