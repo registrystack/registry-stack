@@ -39,7 +39,7 @@ test('the inventory names every file of the maintained example projects', async 
   const examples = join(site, '../../products/evidence/examples');
   const { readdir } = await import('node:fs/promises');
   const found = [];
-  for (const project of ['age-check-client', 'fhir', 'standalone']) {
+  for (const project of ['age-check-client', 'fhir', 'standalone', 'linked-lookups']) {
     for (const entry of await readdir(join(examples, project), { recursive: true, withFileTypes: true })) {
       if (!entry.isFile()) continue;
       const relative = join(entry.parentPath, entry.name).slice(examples.length + 1);
@@ -89,8 +89,8 @@ test('downloaded recipes select rstack evidence only when the standalone tool is
   const run = spawnSync('bash', ['run-fixtures.sh'], { cwd: root, env, encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
   const calls = await readFile(join(root, 'calls'), 'utf8');
-  assert.deepEqual(calls.trim().split('\n'), ['evidence source', 'evidence check', 'evidence test',
-    'evidence source', 'evidence check', 'evidence test']);
+  assert.deepEqual(calls.trim().split('\n'), Array.from({ length: 4 },
+    () => ['evidence source', 'evidence check', 'evidence test']).flat());
 
   const pinned = spawnSync('bash', ['run-fixtures.sh'], {
     cwd: root, env: { ...env, EVIDENCECTL_BIN: join(root, 'missing-tool') }, encoding: 'utf8',
@@ -98,6 +98,18 @@ test('downloaded recipes select rstack evidence only when the standalone tool is
   assert.notEqual(pinned.status, 0);
   assert.match(pinned.stderr, /EVIDENCECTL_BIN/u);
   assert.equal(await readFile(join(root, 'calls'), 'utf8'), calls);
+
+  const prepare = (...args) => spawnSync('bash', ['run-fixtures.sh', '--prepare', ...args],
+    { cwd: root, env, encoding: 'utf8' });
+  const project = join(root, 'editable example');
+  const ready = prepare('dhis2-tracker-linked', project);
+  assert.equal(ready.status, 0, ready.stderr);
+  const document = join(project, 'evidence.yaml');
+  assert.match(await readFile(document, 'utf8'), /linked-active-status:/u);
+  await writeFile(document, 'local edit');
+  assert.notEqual(prepare('dhis2-tracker-linked', project).status, 0);
+  assert.equal(await readFile(document, 'utf8'), 'local edit');
+  assert.notEqual(prepare('../outside', join(root, 'unknown')).status, 0);
 });
 
 test('the source recipe inventory names every maintained recipe file', async () => {
@@ -133,10 +145,21 @@ test('downloaded projects expose pack acquisition without retired source scripts
   assert.ok(exampleFiles.includes('standalone/adapter-packs/synthetic-register/scripts/lookup.rhai'));
   assert.ok(exampleFiles.includes('standalone/projections/person-facts.rhai'));
   assert.ok(exampleFiles.includes('standalone/schemas/person-facts.json'));
-  for (const recipe of ['dhis2-tracker', 'opencrvs-event-search']) {
+  assert.ok(exampleFiles.includes('linked-lookups/.gitignore'));
+  for (const recipe of ['dhis2-tracker', 'opencrvs-event-search', 'dhis2-tracker-linked', 'opencrvs-event-repeat']) {
     assert.ok(sourceRecipeFiles.includes(`${recipe}/adapter-packs/${recipe}/scripts/source-recipe.rhai`));
     assert.ok(sourceRecipeFiles.includes(`${recipe}/fixture-validation/adapter-packs/validation-seed/scripts/lookup.rhai`));
   }
+});
+
+test('all four linked packs ship the same checked handoff helper', async () => {
+  const root = join(dirname(new URL(import.meta.url).pathname), '../../../products/evidence');
+  const packs = [
+    ...['dhis2-tracker-linked', 'opencrvs-event-repeat'].map(id => `source-recipes/${id}/adapter-packs/${id}`),
+    ...['households', 'districts'].map(id => `examples/linked-lookups/adapter-packs/${id}`),
+  ];
+  const helpers = await Promise.all(packs.map(pack => readFile(join(root, pack, 'scripts/follow.rhai'))));
+  for (const helper of helpers.slice(1)) assert.deepEqual(helper, helpers[0]);
 });
 
 test('tutorial fact snapshots follow the standalone projection schema', async () => {

@@ -63,6 +63,24 @@ Run one posture stack-wide. Production signing uses Vault/OpenBao Transit (local
     crates/registry-breg/src/problem.rs, ActionEvidenceFailed;
     products/evidence/contracts/security-invariant-matrix.yaml, trace_context, V1-I06, V1-I07, V1-I10, V1-I16, V1-I17. */}
 
+## Approve both reads of a linked source
+
+A [checked handoff](../../configure/adapter-routes/#follow-a-verified-reference) binds a single reference to a fixed follow-up request.
+The first match grants no new authority. Approve the purpose, both subjects,
+the identifier namespace, each recipient and the fields each may receive.
+Verify the provider's link and completeness checks for the pinned code.
+Recheck the target separately when a connection changes.
+
+Two reads can observe different times. The delay or failure code can reveal
+whether the first record exists. A direct membership query could reveal a
+candidate identifier that a roster lookup keeps local.
+If these disclosures are unacceptable, the name can be reassigned, or permission
+must be checked again between reads, leave the route disabled.
+
+{/* Evidence: crates/registry-adapter-engine/src/processor/handoff.rs, handoff_isolates_even_unexpected_first_stage_state_and_checks_helper_output;
+    crates/registry-evidence/src/linked_lookups_tests.rs, caller_controls_and_name_only_selectors_never_reach_a_provider;
+    products/evidence/examples/linked-lookups/README.md. */}
+
 ## The public certificate check
 
 Experimental `POST /v1/public-check` is unauthenticated and exists only when declared in `publicCheck` and activated by target authority.
