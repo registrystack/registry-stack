@@ -238,10 +238,10 @@ formats:
         from: products/adapter/examples/kobotoolbox-job/job-runtime.example.yaml
         set:
           /endpoints/0/credential/tokenRef: secret:env/REGISTRY_CONFORMANCE_VALUE
-  # The expectations are read beside the samples they judge, so the example
-  # stages the whole job directory, whose mapping the check previews.
+  # Keep the expectations beside the samples they judge. Preview also reads
+  # the project's mapping, pack, schema and expected output.
   adapter/preview-expectations:
-    project: products/adapter/examples/kobotoolbox-job
+    project: products/adapter/examples/pupil-consultation
   adapter/fixture:
     project: products/adapter/examples/dhis2-tracker
     copies:

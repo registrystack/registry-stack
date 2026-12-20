@@ -21,6 +21,7 @@ import io
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -2289,6 +2290,18 @@ class CommittedCorpusTest(unittest.TestCase):
         self.corpus = ROOT / runner.CORPUS
         self.cases = runner.load_cases(self.corpus / "cases")
         self.registry = runner.load_registry(ROOT / runner.REGISTRY)
+
+    def test_adapter_preview_stages_the_mutated_expectations_beside_the_inputs(self) -> None:
+        fmt = next(fmt for fmt in self.registry if fmt.id == "adapter/preview-expectations")
+        harness = runner.load_harness(self.corpus / "formats.yaml")
+        with tempfile.TemporaryDirectory() as work, unittest.mock.patch.object(tempfile, "mkdtemp", return_value=work):
+            staged = runner.stage(ROOT, fmt.with_harness(harness[fmt.id]))
+            args = [runner.expand(part, staged.values) for part in shlex.split(fmt.check)]
+            inputs = [Path(value) for flag, value in zip(args, args[1:]) if flag == "--input"]
+            self.assertTrue(inputs)
+            for sample in inputs:
+                self.assertTrue(sample.is_file(), sample)
+                self.assertEqual(sample.with_name("expected.yaml"), staged.target)
 
     def test_documents_checks_take_the_project_positionally(self) -> None:
         checks = {fmt.id: fmt.check for fmt in self.registry}
