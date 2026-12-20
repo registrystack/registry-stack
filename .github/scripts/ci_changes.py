@@ -499,6 +499,17 @@ RSTACK_RELEASE_MANIFEST_INPUTS = frozenset({
     "release/scripts/rstack_release_manifest.py",
 })
 
+# Release tooling reads these product notes. Keep the broad fallback for
+# unknown product paths and keep the docs and platform selectors independent.
+PRODUCT_CHANGELOGS = frozenset(
+    f"products/{name}/CHANGELOG.md"
+    for name in (
+        "adapter", "breg", "casework", "coordinator", "discovery", "documents",
+        "evidence", "manifest", "messaging", "platform", "render", "scheduling",
+    )
+)
+UNIFIED_CLIENT_DIRS = ("crates/registry-stack-client-node/", "crates/registry-stack-client-py/")
+
 # The release tooling suite pins these rosters, which live outside release/:
 # the web client preview helpers the package ships and the rstack
 # distribution-only binaries.
@@ -512,6 +523,7 @@ RELEASE_TOOL_ROSTER_INPUTS = (
 # shared Standard Webhooks vectors, and check the documents against what the
 # clients assume.
 TYPESCRIPT_CLIENT_INPUTS = (
+    "crates/registry-stack-client-node/package.json",
     "crates/registry-discovery/openapi.json",
     "products/evidence/generated/registry-evidence-oid4vp.openapi.json",
     "products/render/generated/registry-render.openapi.json",
@@ -870,7 +882,7 @@ PROVISION_JOURNEY_INPUTS = (
     ),
 )
 
-BREG_REVIEW_LANES = ("contracts", "contracts-journeys", "provisioning")
+BREG_REVIEW_LANES = ("contracts", "schema-clients", "contracts-journeys", "provisioning")
 BREG_CONTRACTS_LANES = (
     *BREG_REVIEW_LANES,
     *(f"postgres:{index}/{BREG_POSTGRES_SHARDS}" for index in range(1, BREG_POSTGRES_SHARDS)),
@@ -895,8 +907,7 @@ EVIDENCE_TUTORIAL_PACKAGES = (
 # The application tutorial imports the assembled `registry-stack-client`
 # wheel, which the gate builds from every product's Python binding, so a
 # change to any of them changes what the replay imports, whichever product it
-# belongs to. The pure-Python facade the wheel also carries owns no Cargo
-# package, so a change under it already selects the complete matrix.
+# belongs to. The assembled package sources have a separate path selector.
 ASSEMBLED_PYTHON_CLIENT_PACKAGES = frozenset(
     package for package in NATIVE_BINDING_PACKAGES if package.endswith("-client-py")
 )
@@ -1605,12 +1616,23 @@ def classify(
         for path in paths
     )
 
+    unified_client_changed = any(path.startswith(UNIFIED_CLIENT_DIRS) for path in paths)
     seeds: set[str] = set(lock_members or ())
     if not force_all:
         for path in paths:
             package = workspace.package_for_path(path)
             if package is not None:
                 seeds.add(package)
+                continue
+            if path in PRODUCT_CHANGELOGS:
+                continue
+            if path.startswith(UNIFIED_CLIENT_DIRS) and (
+                path.endswith((".js", ".ts", ".json", ".py", ".pyi", ".md", "/py.typed", "/pyproject.toml"))
+            ):
+                # These packages assemble native bindings outside Cargo.
+                # Casework embeds the published declarations in a Rust test.
+                if path == "crates/registry-stack-client-node/casework/client.d.ts":
+                    seeds.add("registry-casework")
                 continue
             if path.startswith("products/evidence/"):
                 seeds.update(EVIDENCE_PACKAGES)
@@ -1746,6 +1768,8 @@ def classify(
     )
     release_tool = (
         complete
+        or unified_client_changed
+        or any(path in PRODUCT_CHANGELOGS for path in paths)
         or "release_tool" in security_workflow_gates
         or any(is_root_workflow(path) for path in paths)
         or any(
@@ -1764,6 +1788,7 @@ def classify(
     )
     release_source_proof = (
         complete
+        or unified_client_changed
         or "release_source_proof" in security_workflow_gates
         or any(
             path
@@ -1790,7 +1815,7 @@ def classify(
     identity_sources = frozenset(
         json.loads(identity_lookup.read_text(encoding="utf-8"))["sources"]
     )
-    docs = complete or "docs" in security_workflow_gates or any(
+    docs = complete or unified_client_changed or "docs" in security_workflow_gates or any(
         matches(
             path,
             "docs/site/*",
@@ -1915,11 +1940,6 @@ def classify(
     # Reverse dependents, not changed paths: bindings are Cargo path dependents
     # of each SDK, so an SDK or shared HTTP-contract change can move a native
     # surface without touching a binding crate.
-    unified_client_changed = any(
-        path.startswith("crates/registry-stack-client-node/")
-        or path.startswith("crates/registry-stack-client-py/")
-        for path in changed_paths
-    )
     client_bindings = (
         complete
         or bool(affected & NATIVE_BINDING_PACKAGES)
@@ -1933,6 +1953,7 @@ def classify(
 
     evidence_tutorial = integration and (
         complete
+        or unified_client_changed
         or any(matches(path, *EVIDENCE_TUTORIAL_INPUTS) for path in paths)
         or bool(
             affected & (EVIDENCE_TUTORIAL_PACKAGES | ASSEMBLED_PYTHON_CLIENT_PACKAGES)
@@ -1941,12 +1962,14 @@ def classify(
 
     breg_tutorial = integration and (
         complete
+        or unified_client_changed
         or any(matches(path, *BREG_TUTORIAL_INPUTS) for path in paths)
         or bool(affected & BREG_TUTORIAL_PACKAGES)
     )
 
     casework_tutorial = integration and (
         complete
+        or unified_client_changed
         or any(matches(path, *CASEWORK_TUTORIAL_INPUTS) for path in paths)
         or bool(affected & CASEWORK_TUTORIAL_PACKAGES)
     )
