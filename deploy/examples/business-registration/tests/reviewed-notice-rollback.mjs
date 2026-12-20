@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { setTimeout as pause } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { referenceHost } from './reference-browser.mjs'
+import { holdsToken } from './tokens.mjs'
 
 const products = ['breg', 'casework', 'coordinator', 'messaging']
 const overlay = fileURLToPath(new URL('../reviewed-notice/compose.service-runtime.yaml', import.meta.url))
@@ -12,6 +13,21 @@ function inspect(id, field) {
   const result = spawnSync('docker', ['inspect', '--format', field, id], { encoding: 'utf8' })
   assert.equal(result.status, 0, 'Could not inspect a reference container.')
   return result.stdout.trim()
+}
+
+// Compose drops the old logs when it replaces a container. Check both streams
+// after shutdown, including the final drain, while the exact ID still exists.
+function checkStoppedLogs(container, product) {
+  const failure = 'Could not collect the stopped ' + product + ' logs.'
+  let result
+  try {
+    result = spawnSync('docker', ['logs', container], { encoding: 'utf8', maxBuffer: 16 << 20, timeout: 10_000 })
+  } catch {
+    throw new Error(failure)
+  }
+  const { status, error, stdout, stderr } = result
+  if (error || status !== 0 || typeof stdout !== 'string' || typeof stderr !== 'string') throw new Error(failure)
+  if (holdsToken(stdout) || holdsToken(stderr)) throw new Error('A token value appears in the stopped ' + product + ' logs.')
 }
 
 export function retainedReview({ config, appPort, issuerPort, composeArgs, compose, inProducts, checkGateway }) {
@@ -38,6 +54,7 @@ export function retainedReview({ config, appPort, issuerPort, composeArgs, compo
     for (const [index, container] of previous.entries()) {
       assert.equal(inspect(container, '{{.State.Status}} {{.State.ExitCode}}'), 'exited 0',
         products[index] + ' did not drain cleanly.')
+      checkStoppedLogs(container, products[index])
     }
     const target = direction === 'native' ? native : compose
     target('up', '--detach', '--no-deps', '--pull', 'never', '--wait', '--wait-timeout', '90', ...products)

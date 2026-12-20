@@ -2,8 +2,9 @@
 // boundaries the runner relies on. REFERENCE_YAML_MODULE names the yaml
 // package entry point, as for the other recipe tests.
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import childProcess, { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -13,10 +14,68 @@ import {
   socketRoutes,
 } from './function-host-routes.mjs'
 import { sessionStoreBlockFindings, sessionStoreFindings } from './session-store-inputs.mjs'
+import { retainedReview } from './reviewed-notice-rollback.mjs'
 
 const recipe = fileURLToPath(new URL('../', import.meta.url))
 const service = fileURLToPath(new URL('../../../../products/coordinator/examples/reviewed-notice-service', import.meta.url))
 const yamlModule = process.env.REFERENCE_YAML_MODULE
+
+test('rollback checks both log streams for every drained product before replacing it', async t => {
+  const config = mkdtempSync(join(tmpdir(), 'reviewed-notice-rollback-'))
+  t.after(() => rmSync(config, { recursive: true, force: true }))
+  mkdirSync(join(config, 'trust'))
+  writeFileSync(join(config, 'trust/https-ca.pem'), 'synthetic CA')
+  const image = 'sha256:' + 'a'.repeat(64)
+  const original = process.env.REFERENCE_SERVICE_RUNTIME_IMAGE
+  process.env.REFERENCE_SERVICE_RUNTIME_IMAGE = image
+  t.after(() => {
+    if (original === undefined) delete process.env.REFERENCE_SERVICE_RUNTIME_IMAGE
+    else process.env.REFERENCE_SERVICE_RUNTIME_IMAGE = original
+  })
+  const products = ['breg', 'casework', 'coordinator', 'messaging']
+  const ids = products.map((_, index) => String(index + 1).repeat(12))
+  const composeArgs = ['compose', '--file', join(recipe, 'reviewed-notice/compose.service-runtime.yaml')]
+  const events = []
+  let logs
+  const mock = t.mock.method(childProcess, 'spawnSync', (_, args) => {
+    if (args[0] === 'inspect') {
+      if (args[2].includes('ExitCode')) events.push('drained ' + args[3])
+      return { status: 0, stdout: args[2] === '{{.Image}}' ? image : 'exited 0' }
+    }
+    if (args[0] === 'logs') {
+      events.push('logs ' + args[1])
+      return logs
+    }
+    throw new Error('Unexpected Docker command.')
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+  })
+  const compose = (command, ...args) => {
+    if (command === 'ps') return ids[products.indexOf(args.at(-1))] ?? 'e'.repeat(12)
+    if (command === 'up') {
+      events.push('replace')
+      throw new Error('Reached replacement.')
+    }
+    assert.equal(command, 'stop')
+  }
+  const replace = retainedReview({ config, composeArgs, compose })
+  const clean = { status: 0, stdout: 'started', stderr: 'drained' }
+  const marker = 'Bearer synthetic-disposable-marker'
+  for (const failure of [{ stdout: marker }, { stderr: marker }, { status: 1 }, { error: new Error(marker) }]) {
+    logs = { ...clean, ...failure }
+    for (const target of ['native', 'common']) {
+      await assert.rejects(replace(target), error => /log/i.test(error.message) && !error.message.includes(marker))
+    }
+    assert.ok(!events.includes('replace'))
+  }
+  events.length = 0
+  logs = clean
+  await assert.rejects(replace('common'), /Reached replacement/)
+  assert.deepEqual(events, [...ids.flatMap(id => ['drained ' + id, 'logs ' + id]), 'replace'])
+})
 
 test('the mailbox probe waits for delivery after Messaging accepts a notice', () => {
   const probe = readFileSync(new URL('./reviewed-notice-mailbox.mjs', import.meta.url), 'utf8')
