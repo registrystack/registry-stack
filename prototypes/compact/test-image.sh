@@ -2,7 +2,7 @@
 set -euo pipefail
 
 here="$(dirname "$(realpath "$0")")"
-preview="$(realpath "$here/../../../products/platform/examples/service-previews/permit-review")"
+preview="$(realpath "$here/../../products/platform/examples/service-previews/permit-review")"
 status=0
 message="$(bash "$here/build.sh" "$preview" 2>&1)" || status=$?
 if [[ "$status" != 2 || "$message" != 'Expected a regular Linux executable' ]]; then

@@ -9,7 +9,7 @@ import tarfile
 
 from bench import PRODUCTS
 
-BUILD = Path(__file__).resolve().parents[2] / "deploy/examples/service-runtime/build.sh"
+BUILD = Path(__file__).resolve().with_name("build.sh")
 
 
 def layers(stream):

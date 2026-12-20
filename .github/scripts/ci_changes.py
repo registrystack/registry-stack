@@ -1748,7 +1748,7 @@ def classify(
         or "release_tool" in security_workflow_gates
         or any(is_root_workflow(path) for path in paths)
         or any(
-            path.startswith(("release/", *RELEASE_TOOL_ROSTER_INPUTS))
+            path.startswith(("release/", "prototypes/compact/", *RELEASE_TOOL_ROSTER_INPUTS))
             or path
             in {
                 # The release helper validates the workspace versions it locks.

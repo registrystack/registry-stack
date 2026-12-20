@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 
 
-SCRIPT = Path(__file__).resolve().parents[3] / "prototypes/compact/functions.mjs"
+SCRIPT = Path(__file__).resolve().with_name("functions.mjs")
 REPO = SCRIPT.parents[2]
 
 

@@ -2,6 +2,7 @@
 """A production image check must use its entrypoint without private signing material."""
 
 from pathlib import Path
+import runpy
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -9,6 +10,10 @@ import production_image as trial
 
 
 class ProductionImageTest(TestCase):
+    def test_the_production_probe_loads_without_the_development_benchmark(self):
+        with patch.dict("sys.modules", {"bench": None, "image_trial": None}):
+            runpy.run_path(trial.__file__)
+
     def test_only_audit_is_writable_and_only_the_fixture_gets_tools(self):
         command = trial.serving_command("probe", "volume", "image", "tmpabcd")
         self.assertIn("--read-only", command)

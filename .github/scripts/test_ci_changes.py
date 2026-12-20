@@ -2113,6 +2113,11 @@ class CiChangesTest(unittest.TestCase):
             "registry-service-runtime" in item["packages"] for item in outputs["rust_matrix"]["include"]
         ))
 
+    def test_serving_image_probes_select_their_tests(self) -> None:
+        for path in ("prototypes/compact/production_image.py", "prototypes/compact/uv.lock"):
+            with self.subTest(path=path):
+                self.assertTrue(classify(self.workspace, (path,))["release_tool"])
+
     def test_coordinator_selects_its_runtime_cli_reference_and_postgres_proof(self) -> None:
         consumers = [
             "registry-cli-docs",

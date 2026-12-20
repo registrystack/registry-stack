@@ -18,7 +18,7 @@ from unittest.mock import patch
 import functions_host
 
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[2]
 PERMIT = ROOT / "products/platform/examples/service-previews/permit-review"
 NAME = "digest-application"
 
