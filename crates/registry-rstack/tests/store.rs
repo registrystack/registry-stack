@@ -192,7 +192,8 @@ fn current_and_invocation_refuse_modified_active_generation() {
     let temporary = tempfile::tempdir().unwrap();
     let store = new_store(temporary.path());
     let mutation = store.lock_mutation().unwrap();
-    let modified = publish(&mutation, "v1.2.3-0001", "old");
+    // Keep the file length and mode unchanged so verification needs the digest.
+    let modified = publish(&mutation, "v1.2.3-0001", "initial");
     mutation.activate(&modified).unwrap();
     fs::write(modified.path().join("components/tool"), "changed").unwrap();
 
