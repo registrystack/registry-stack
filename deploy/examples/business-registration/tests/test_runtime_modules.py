@@ -128,6 +128,10 @@ LISTS = {
 
 
 class RuntimeModuleListsTest(unittest.TestCase):
+    def test_nonroot_host_can_read_modules_from_a_private_checkout(self) -> None:
+        # Docker preserves a checkout's 0600 permissions on root-owned copies.
+        self.assertIn("--chmod=0444", dockerfile_list())
+
     def test_the_import_walk_finds_the_host_and_every_module_it_loads(self) -> None:
         modules = shipped_modules()
         # The walk reaches past host.mjs: these are its direct imports today.
