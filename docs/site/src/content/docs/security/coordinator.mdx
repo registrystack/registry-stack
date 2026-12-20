@@ -407,6 +407,9 @@ A hold does not withdraw a submitted Proposal. Authorised reviewers can still de
 
 ## Operator obligations
 
+If you run Coordinator from the [shared serving image](../#using-one-image-for-several-products), keep its workflow state and caller credentials private to its workload.
+Run Registry Functions in the separate Node host with its own identity and grants.
+
 Residuals reference these obligations by number. Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `mountPolicy: compose-native` only in dedicated single-identity containers).
 
 1. **Ensure external-command idempotency**: providers must deduplicate on `Idempotency-Key` and never return `429` after applying a command (do not use `retry-same` otherwise, see [External provider connections](../../reference/coordinator-configuration/#external-provider-connections)).

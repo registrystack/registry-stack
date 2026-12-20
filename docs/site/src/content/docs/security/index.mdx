@@ -102,6 +102,28 @@ Static and read-only surfaces grant no runtime authority: Registry Manifest publ
 
 ## Shared controls across products
 
+### Using one image for several products
+
+The reference Helm chart uses separate product images by default.
+You can build the optional `registry-service-runtime` image locally and pin it by digest.
+It contains the servers for BReg, Casework, Coordinator, Evidence and Messaging.
+Each container runs one selected server in its own process.
+
+The product name selects the server, but the container can still read any credentials you mount in it.
+Give each workload its own identity, runtime file, credentials, storage, network policy and resource limits.
+Check these assignments in the rendered deployment before you start it.
+
+A change to a shared dependency can affect all five servers.
+When you rebuild the image, check every workload that uses it before rolling out the new digest.
+Keep the previous image and matching configuration available for rollback.
+
+{/* Evidence: crates/registry-service-runtime/Cargo.toml, crates/registry-service-runtime/src/main.rs, Product and serve,
+    crates/registry-service-runtime/tests/cli.rs, only_one_explicit_product_and_one_absolute_runtime_file,
+    deploy/helm/registry-stack/tests/test_chart_contract.py, test_common_runtime_changes_only_product_image_and_arguments,
+    test_database_secrets_stay_separate_with_or_without_a_common_image, test_operations_use_native_images,
+    test_function_deployment_is_separate_and_checks_the_same_declaration, test_evidence_runs_the_transit_proxy_with_scoped_inputs,
+    release/SERVICE-RUNTIME.md. */}
+
 ### Token issuer and key endpoints
 
 Every product validating OIDC access tokens shares one issuer network policy (see [Bring your own issuer](../operate/advanced/connect-an-oidc-issuer/) for token claims and status codes):

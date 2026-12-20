@@ -436,6 +436,9 @@ The [mandate check](../../reference/mandate-checks/) lets a service ask whether 
 
 ## Operator obligations
 
+When you deploy BReg from the [shared serving image](../#using-one-image-for-several-products), give its container only the BReg runtime database role.
+Keep migration credentials with the administration tools.
+
 Residuals reference these obligations by number. Runtime files for BReg, `breg-mcp`, and `breg-review` follow [How a runtime reads its file](../../reference/configuration-files/#how-a-runtime-reads-its-file), and secret files follow [Secret files](../hardening-checklist/#secret-files) (use `mountPolicy: compose-native` only in dedicated single-identity containers).
 
 1. **Run split database roles in production.** Startup refuses runtime roles with superuser, `BYPASSRLS`, `CREATEDB`, `CREATEROLE`, database/schema `CREATE`, `TRIGGER`, object ownership, migration-role membership, or write access to the ledger/state (`BREG-RES-02`).
