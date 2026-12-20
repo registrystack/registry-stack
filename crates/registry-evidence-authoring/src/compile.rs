@@ -222,6 +222,8 @@ pub fn compile_with_pack_routes(
                 }
             }
         }
+        let mut facts_path = format!("schemas/source-facts/{id}.schema.json");
+        let mut reviewed_schema = None;
         let (facts_schema, projection) = if let Some(projection) = &source.projection {
             let at = source_at.clone().key("projection");
             let (Some(script), Some(schema)) = (
@@ -245,10 +247,16 @@ pub fn compile_with_pack_routes(
                 ));
                 continue;
             }
-            if let Err(error) =
-                crate::derivation::validate_projection_function(script, &projection.entrypoint)
-            {
+            if let Err(error) = crate::derivation::validate_projection_function(
+                script,
+                &projection.entrypoint,
+                projection.mapping.is_some(),
+            ) {
                 let (code, message) = match error {
+                    crate::derivation::ProjectionFunctionError::MissingMapping => (
+                        "source-projection-mapping",
+                        "a generated bound projection requires its reviewed mapping file and digest",
+                    ),
                     crate::derivation::ProjectionFunctionError::Compile => (
                         "source-projection-compile",
                         "the source projection script must compile as Rhai",
@@ -261,6 +269,7 @@ pub fn compile_with_pack_routes(
                 findings.push(Finding::new(at.clone().key("source"), code, message));
                 continue;
             }
+            let schema_bytes = schema.as_bytes();
             let Ok(schema) = serde_json::from_str::<Value>(schema) else {
                 findings.push(Finding::new(
                     at.key("schema"),
@@ -279,28 +288,79 @@ pub fn compile_with_pack_routes(
                 ));
                 continue;
             }
-            let path = format!("derivations/source-projections/{id}.rhai");
+            let mut path = format!("derivations/source-projections/{id}.rhai");
+            let mut compiled = json!({"entrypoint": projection.entrypoint,
+                                      "digest": sha256_uri(script.as_bytes())});
+            if let Some(pin) = &projection.mapping {
+                // Mapped assets retain their authored names. They must fit
+                // both Evidence's package alphabet and the Adapter loader's
+                // relative path bound after the source prefix is added.
+                let prefix = format!("source-projections/{id}");
+                if projection.assets().any(|(asset, _, _)| {
+                    prefix.len() + 1 + asset.len() > 256
+                        || !asset.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric()
+                                || matches!(byte, b'.' | b'_' | b'/' | b'-')
+                        })
+                }) {
+                    findings.push(Finding::new(
+                        at.key("mapping"),
+                        "source-projection-asset",
+                        format!("use only ASCII letters, digits, dots, underscores, slashes and hyphens in mapped asset paths, up to 256 bytes including {prefix}/"),
+                    ));
+                    continue;
+                }
+                let Some(model) = scripts.get(&pin.file).filter(|model| {
+                    model.len() <= crate::layout::MAX_DERIVATION_BYTES as usize
+                        && sha256_uri(model.as_bytes()) == pin.digest.as_str()
+                }) else {
+                    findings.push(Finding::new(
+                        at.key("mapping"),
+                        "source-projection-mapping",
+                        "supply the reviewed mapping within the script size limit and verify its SHA-256 digest",
+                    ));
+                    continue;
+                };
+                // Keep the authored relative layout under each package inventory.
+                // Regeneration compares the model's paths and the exact bytes.
+                path = format!("derivations/{prefix}/{}", projection.source);
+                facts_path = format!("schemas/{prefix}/{}", projection.schema);
+                reviewed_schema = Some(schema_bytes);
+                let file = format!("derivations/{prefix}/{}", pin.file);
+                insert_artifact(
+                    &mut artifacts,
+                    &file,
+                    model.as_bytes().to_vec(),
+                    at.clone().key("mapping"),
+                )?;
+                compiled["mapping"] = json!({"file":file, "digest":pin.digest});
+            }
+            compiled["script"] = json!(path);
             insert_artifact(
                 &mut artifacts,
                 &path,
                 script.as_bytes().to_vec(),
                 at.clone(),
             )?;
-            (
-                schema,
-                Some(json!({"script": path, "entrypoint": projection.entrypoint,
-                "digest": sha256_uri(script.as_bytes())})),
-            )
+            (schema, Some(compiled))
         } else {
             (route.facts_schema.clone(), None)
         };
-        let facts_path = format!("schemas/source-facts/{id}.schema.json");
-        insert_json_artifact(
-            &mut artifacts,
-            &facts_path,
-            &facts_schema,
-            source_at.clone().key("route"),
-        )?;
+        if let Some(bytes) = reviewed_schema {
+            insert_artifact(
+                &mut artifacts,
+                &facts_path,
+                bytes.to_vec(),
+                source_at.clone().key("projection").key("schema"),
+            )?;
+        } else {
+            insert_json_artifact(
+                &mut artifacts,
+                &facts_path,
+                &facts_schema,
+                source_at.clone().key("route"),
+            )?;
+        }
         let digest_path = route
             .digest
             .strip_prefix("sha256:")

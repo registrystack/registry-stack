@@ -1,0 +1,90 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/adapter/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/adapter/fixture/v1alpha1
+kind: AdapterFixture
+id: pupil-consultation-retrieve
+pack: pupil-source
+upstreamVersion: "1"
+provenance:
+  type: documented
+  reference: Synthetic item pages following products/adapter/examples/pupil-consultation/preview/good.json and bad-role.json
+intercepts:
+  - type: endpoint
+    endpoint: school
+entries:
+  - facadeRequest:
+      operation: retrieve
+      path: /v1/collections/pupils/records/U1
+    upstream:
+      - request:
+          endpoint: school
+          method: GET
+          path: /pupils/U1
+        response:
+          status: 200
+          body:
+            items:
+              - key: U1
+                value:
+                  userIds:
+                    - { type: personLIN, identifier: L-02 }
+                    - { type: studentID, identifier: "0007" }
+                  role: student
+                  comment: omit
+    expected:
+      type: response
+      status: 200
+      headers:
+        cache-control: no-store
+        content-type: application/json
+      body:
+        recordId: U1
+        data:
+          localId: L-02
+          number: "0007"
+          role: P
+  - facadeRequest:
+      operation: retrieve
+      path: /v1/collections/pupils/records/U1
+    upstream:
+      - request:
+          endpoint: school
+          method: GET
+          path: /pupils/U1
+        response:
+          status: 200
+          body:
+            items:
+              - key: U1
+                value:
+                  userIds:
+                    - { type: personLIN, identifier: L-02 }
+                    - { type: studentID, identifier: "0007" }
+                  role: Student
+                  comment: omit
+    expected:
+      type: problem
+      class: script
+      code: https://govstack.global/problems/digital-registries/internal-error
+  - facadeRequest:
+      operation: retrieve
+      path: /v1/collections/pupils/records/U1
+    upstream:
+      - request:
+          endpoint: school
+          method: GET
+          path: /pupils/U1
+        response:
+          status: 200
+          body:
+            items:
+              - key: U2
+                value:
+                  userIds:
+                    - { type: personLIN, identifier: L-02 }
+                    - { type: studentID, identifier: "0007" }
+                  role: student
+                  comment: omit
+    expected:
+      type: problem
+      class: upstream.malformed
+      code: https://govstack.global/problems/digital-registries/bad-gateway

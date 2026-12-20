@@ -20,7 +20,9 @@ project, and perform a separate read-only compatibility check against the exact
 provider deployment before relying on it.
 
 From the unpacked catalogue, run all four recipes against their offline examples.
+Use matching builds of the catalogue and Evidence tools with support for `handoff`.
 The script uses `evidencectl` if available, or the Evidence component of `rstack`.
+With a matching managed installation, use `rstack evidence` wherever the examples below use `evidencectl`.
 It works in a temporary directory without contacting a provider or reading configured credentials.
 
 ```sh

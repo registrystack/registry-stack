@@ -508,6 +508,38 @@ fn generate_writes_the_script_and_reports_the_next_step() {
 }
 
 #[test]
+fn generate_for_evidence_reports_the_raw_file_pin_separately_from_the_script_header() {
+    let (root, _) = bound_workspace();
+    let pack = path(&root, "pack.yaml");
+    let path = path(&root, "person.mapping.yaml");
+    let model = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("target: consultation", "target: evidence");
+    let generate = |text: &str| {
+        std::fs::write(&path, text).unwrap();
+        let (exit, report, _) = run_json(&["mapping", "generate", &path, "--pack", &pack]);
+        assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+        assert_eq!(
+            report["modelFileDigest"],
+            registry_platform_config::sha256_uri(text.as_bytes())
+        );
+        let next = report["nextStep"].as_str().unwrap();
+        assert!(
+            next.contains("evidencectl check") && next.contains("projection.mapping.digest"),
+            "{next}"
+        );
+        assert!(!next.contains("project lock"), "{next}");
+        report
+    };
+    let before = generate(&model);
+    let after = generate(&format!("# reviewed\n{model}"));
+    assert_ne!(before["modelFileDigest"], after["modelFileDigest"]);
+    assert_eq!(before["modelDigest"], after["modelDigest"]);
+    assert_eq!(before["scriptDigest"], after["scriptDigest"]);
+    assert_eq!(after["changed"], false);
+}
+
+#[test]
 fn generate_for_ingestion_points_at_the_job_digest() {
     let root = workspace();
     let (exit, report, _) = run_json(&["mapping", "generate", &path(&root, "ingest.mapping.yaml")]);
@@ -832,6 +864,674 @@ fn preview_with(root: &tempfile::TempDir, inputs: &[String]) -> (ExitCode, Value
     }
     let (exit, report, _) = run_json(&arguments);
     (exit, report)
+}
+
+#[test]
+fn pack_code_maps_bind_before_generation_and_identify_preview_semantics() {
+    let (root, inputs) = bound_workspace();
+    let model = path(&root, "person.mapping.yaml");
+    let pack = path(&root, "pack.yaml");
+    let script = root.path().join("scripts/person.rhai");
+    let check = ["mapping", "check", &model, "--pack", &pack];
+    let (exit, text) = run_human(&check);
+    assert_eq!(exit, ExitCode::SUCCESS, "{text}");
+    assert!(!script.exists());
+    let (exit, report, _) = run_json(&check);
+    assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+    assert_eq!(report["experimentalCapabilities"], json!(["codeMap"]));
+    let identity = &report["transformIdentity"];
+    assert!(identity
+        .as_str()
+        .is_some_and(|id| id.starts_with("sha256:")));
+    let preview = [
+        "mapping", "preview", &model, "--pack", &pack, "--input", &inputs[0], "--input", &inputs[2],
+    ];
+    let (exit, report, _) = run_json(&preview);
+    assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+    assert_eq!(report["results"][0]["output"]["source"]["kind"], "person");
+    assert_eq!(report["results"][1]["failure"], "mapping.unmapped");
+    assert_eq!(report["results"][1]["field"], "source.kind");
+    assert_eq!(report["mismatched"], 0);
+    assert!(!report.to_string().contains("CANARY"));
+    assert!(!script.exists());
+    let generate = ["mapping", "generate", &model, "--pack", &pack];
+    let (exit, report, _) = run_json(&generate);
+    assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+    assert!(script.is_file());
+    assert_eq!(run_json(&generate).1["changed"], false);
+    write_input(&root, "pack.yaml", &PACK.replace("person", "other"));
+    let (exit, report, _) = run_json(&check);
+    assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+    assert_ne!(&report["transformIdentity"], identity);
+    let (exit, report, _) = run_json(&preview);
+    assert_refused(exit, &report, "adapterctl.mapping-preview-mismatch");
+    assert_eq!(report["results"][0]["field"], "source.kind");
+}
+
+const PACK: &str = r#"apiVersion: id.registrystack.org/formats/adapter/pack/v1alpha1
+kind: AdapterPack
+id: cases
+version: "1"
+testedVersions: ["1.0"]
+endpoints: []
+routeTemplates:
+  - id: find-cases
+    parameters: []
+    steps:
+      - setBody:
+          constant: {}
+codeMaps:
+  - id: kinds
+    entries:
+      resident: person
+capabilities: {}
+"#;
+
+fn bound_workspace() -> (tempfile::TempDir, Vec<String>) {
+    let (root, inputs) = exact_workspace();
+    let model = model_text(
+        "consultation",
+        None,
+        "scripts/person.rhai",
+        "project_person",
+    )
+    .replace("constant: person", "from: kind\n    codeMap: kinds");
+    write_input(&root, "person.mapping.yaml", &model);
+    write_input(&root, "pack.yaml", PACK);
+    write_input(
+        &root,
+        "preview/good.json",
+        r#"{"id":"501","size":"5","kind":"resident"}"#,
+    );
+    write_input(
+        &root,
+        "preview/bad.json",
+        r#"{"id":"CANARY_id","size":"5","kind":"CANARY_unknown"}"#,
+    );
+    write_input(
+        &root,
+        "preview/expected.yaml",
+        &format!(
+            "{EXPECTATIONS_HEAD}{}",
+            EXACT_SAMPLE.replace("target: source.id", "target: source.kind")
+        ),
+    );
+    (root, inputs)
+}
+
+#[test]
+fn bound_commands_refuse_missing_or_invalid_pack_before_writing() {
+    let (root, inputs) = bound_workspace();
+    let model = path(&root, "person.mapping.yaml");
+    let pack = path(&root, "pack.yaml");
+    for command in ["check", "generate", "preview"] {
+        let mut args = vec!["mapping", command, &model];
+        if command == "preview" {
+            args.extend(["--input", &inputs[0]]);
+        }
+        let (exit, report, _) = run_json(&args);
+        assert_refused(exit, &report, "adapterctl.mapping-pack-required");
+        args.extend(["--pack", &pack]);
+        for invalid in [
+            PACK.replace("resident: person", "resident: [CANARY]"),
+            PACK.replace("resident: person", "resident: false"),
+            PACK.replace("id: kinds", "id: other"),
+            PACK.replace("kind: AdapterPack", "kind: AdapterProject"),
+        ] {
+            write_input(&root, "pack.yaml", &invalid);
+            let (exit, report, _) = run_json(&args);
+            assert_eq!(exit, ExitCode::from(1), "{report}");
+            assert!(!codes(&report).is_empty());
+            assert!(!report.to_string().contains("CANARY"));
+        }
+    }
+    assert!(!root.path().join("scripts/person.rhai").exists());
+}
+
+#[test]
+fn an_unsigned_schema_limit_survives_authoring_without_relaxing_sample_numbers() {
+    let root = workspace();
+    let model = path(&root, "person.mapping.yaml");
+    let schema = SCHEMA.replace(
+        r#""type": "integer""#,
+        r#""type": "integer", "maximum": 18446744073709551615"#,
+    );
+    write_input(&root, "schemas/person.schema.json", &schema);
+    for command in ["check", "generate"] {
+        let (exit, report, _) = run_json(&["mapping", command, &model]);
+        assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+    }
+    // An integer outside serde_json's unsigned range would become a float.
+    write_input(
+        &root,
+        "schemas/person.schema.json",
+        &schema.replace("18446744073709551615", "18446744073709551616"),
+    );
+    let (exit, report, _) = run_json(&["mapping", "check", &model]);
+    assert_refused(exit, &report, "adapterctl.mapping-schema-unreadable");
+}
+
+#[test]
+fn scalar_commands_reject_an_ambiguous_schema_before_it_is_pinned() {
+    let root = workspace();
+    let model = path(&root, "person.mapping.yaml");
+    let invalid = SCHEMA.replacen(
+        r#""type": "string""#,
+        r#""type": "CANARY", "type": "string""#,
+        1,
+    );
+    write_input(&root, "schemas/person.schema.json", &invalid);
+    for command in ["check", "generate"] {
+        let (exit, report, _) = run_json(&["mapping", command, &model]);
+        assert_refused(exit, &report, "adapterctl.mapping-schema-unreadable");
+        assert!(!report.to_string().contains("CANARY"));
+    }
+    assert!(!root.path().join("scripts/person.rhai").exists());
+}
+
+#[test]
+fn bound_commands_read_the_schema_as_strictly_as_the_runtime() {
+    let (root, _) = bound_workspace();
+    let model = path(&root, "person.mapping.yaml");
+    let pack = path(&root, "pack.yaml");
+    let invalid = SCHEMA.replacen(
+        r#""type": "object""#,
+        r#""type": "CANARY", "type": "object""#,
+        1,
+    );
+    write_input(&root, "schemas/person.schema.json", &invalid);
+    let (exit, report, _) = run_json(&["mapping", "check", &model, "--pack", &pack]);
+    assert_refused(exit, &report, "adapterctl.mapping-schema-unreadable");
+    assert!(!report.to_string().contains("CANARY"));
+}
+
+#[test]
+fn bound_preview_bad_input_never_matches_an_expected_refusal() {
+    let (root, inputs) = bound_workspace();
+    let model = path(&root, "person.mapping.yaml");
+    let pack = path(&root, "pack.yaml");
+    write_input(
+        &root,
+        "preview/expected.yaml",
+        &format!("{EXPECTATIONS_HEAD}  bad:\n    type: refused\n"),
+    );
+    let args = [
+        "mapping", "preview", &model, "--pack", &pack, "--input", &inputs[2],
+    ];
+    for malformed in [
+        r#"{"id":"CANARY","id":"a"}"#,
+        r#"{"size":1e-500}"#,
+        "invalid CANARY",
+    ] {
+        write_input(&root, "preview/bad.json", malformed);
+        let (exit, report, _) = run_json(&args);
+        assert_eq!(exit, ExitCode::from(1), "{report}");
+        assert_eq!(report["results"][0]["matched"], false);
+        assert!(!report.to_string().contains("CANARY"));
+    }
+}
+
+#[test]
+fn bound_preview_redacts_earlier_outputs_when_a_late_unlisted_input_is_invalid() {
+    let (root, inputs) = bound_workspace();
+    let model = path(&root, "person.mapping.yaml");
+    let pack = path(&root, "pack.yaml");
+    write_input(
+        &root,
+        "preview/also-good.json",
+        r#"{"id":"CANARY","id":"duplicate"}"#,
+    );
+    let args = [
+        "mapping", "preview", &model, "--pack", &pack, "--input", &inputs[0], "--input", &inputs[1],
+    ];
+    let (exit, report, stderr) = run_json(&args);
+    assert_refused(exit, &report, "adapterctl.mapping-preview-input");
+    assert_eq!(report["results"][0]["matched"], true);
+    assert!(report["results"][0].get("output").is_none());
+    assert!(report["results"][1].get("matched").is_none());
+    assert!(stderr.is_empty());
+    assert!(!report.to_string().contains("CANARY"));
+    let (exit, text) = run_human(&args);
+    assert_eq!(exit, ExitCode::from(1));
+    assert!(!text.contains("CANARY"));
+}
+
+#[test]
+fn exact_output_still_accepts_yaml_samples_and_compares_the_proposal_wrapper() {
+    let (root, _) = expectation_workspace(
+        "  yaml-input:\n    type: accepted\n    outputFile: outputs/yaml-input.json\n",
+    );
+    let model = path(&root, "ingest.mapping.yaml");
+    let sample = write_input(&root, "preview/yaml-input.yaml", "id: '501'\nsize: '5'\n");
+    std::fs::create_dir(root.path().join("preview/outputs")).unwrap();
+    let expected = "preview/outputs/yaml-input.json";
+    write_input(
+        &root,
+        expected,
+        &format!(r#"{{"startInput":{{"input":{EXACT_PERSON}}},"submitBody":{{}}}}"#),
+    );
+    let args = ["mapping", "preview", &model, "--input", &sample];
+    let (exit, report, _) = run_json(&args);
+    assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+    assert_eq!(report["results"][0]["matched"], true);
+    write_input(&root, expected, EXACT_PERSON);
+    let (exit, report, _) = run_json(&args);
+    assert_refused(exit, &report, "adapterctl.mapping-preview-mismatch");
+    assert_eq!(report["results"][0]["field"], "root");
+}
+
+#[test]
+fn exhausting_the_scalar_selector_is_never_a_successful_refusal() {
+    let (root, inputs) = expectation_workspace("  bad:\n    type: refused\n");
+    let model = path(&root, "person.mapping.yaml");
+    let keyed = std::fs::read_to_string(&model)
+        .unwrap()
+        .replace("from: size", "from: 'items[k = \"size\"].v'");
+    std::fs::write(model, keyed).unwrap();
+    let data = json!({"id":"hidden","items":vec![json!({"k":"other"});16_000]});
+    std::fs::write(&inputs[2], serde_json::to_vec(&data).unwrap()).unwrap();
+    let (exit, report) = preview_with(&root, &inputs[2..]);
+    assert_refused(exit, &report, "adapterctl.mapping-preview-failed");
+    assert_eq!(report["results"][0]["failure"], "budget");
+    assert_eq!(report["results"][0]["matched"], false);
+    assert!(!report.to_string().contains("hidden"));
+}
+
+#[test]
+fn preview_matches_legacy_quoted_targets_by_their_declared_spelling() {
+    let (root, inputs) =
+        expectation_workspace("  bad:\n    type: refused\n    target: source.id\n");
+    let model = path(&root, "person.mapping.yaml");
+    let quoted = std::fs::read_to_string(&model)
+        .unwrap()
+        .replace("target: source.id", "target: '\"source\".id'");
+    std::fs::write(model, quoted).unwrap();
+    let (exit, report) = preview_with(&root, &inputs[2..]);
+    assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+    assert_eq!(report["results"][0]["field"], r#""source".id"#);
+    assert_eq!(report["results"][0]["matched"], true);
+}
+
+#[test]
+fn document_mappings_route_to_the_offline_tool_before_generation() {
+    let root = workspace();
+    let model = write_input(
+        &root,
+        "offline.mapping.yaml",
+        &model_text("document", None, "scripts/offline.rhai", "person"),
+    );
+    let input = write_input(&root, "sample.json", "{}");
+    for command in ["check", "generate", "preview"] {
+        let mut args = vec!["mapping", command, &model];
+        if command == "preview" {
+            args.extend(["--input", &input]);
+        }
+        let (exit, report, _) = run_json(&args);
+        assert_refused(exit, &report, "adapterctl.mapping-document-unsupported");
+        assert!(report["diagnostics"][0]["suggestedAction"]
+            .as_str()
+            .unwrap()
+            .contains("registry-transform"));
+    }
+    assert!(!root.path().join("scripts/offline.rhai").exists());
+}
+
+#[test]
+fn exact_output_compares_arrays_in_order_and_names_only_declared_item_paths() {
+    let (root, inputs) = exact_workspace();
+    let model = write_input(
+        &root,
+        "people.mapping.yaml",
+        r#"apiVersion: id.registrystack.org/formats/adapter/mapping/v1alpha1
+kind: AdapterMapping
+mapping:
+  id: people
+  target: consultation
+  targetSchema: people.schema.json
+  script: scripts/people.rhai
+  entrypoint: project_people
+assignments:
+  - target: people
+    each:
+      from: rows
+      assignments:
+        - { target: id, from: id }
+"#,
+    );
+    write_input(
+        &root,
+        "people.schema.json",
+        r#"{
+        "$id":"https://registry.example/schemas/people/1/schema.json",
+        "type":"object","additionalProperties":false,"required":["people"],
+        "properties":{"people":{"type":"array","maxItems":4,"items":{
+            "type":"object","additionalProperties":false,"required":["id"],
+            "properties":{"id":{"type":"string"}}
+        }}}
+    }"#,
+    );
+    write_input(
+        &root,
+        "preview/expected.yaml",
+        &format!(
+            "{EXPECTATIONS_HEAD}{}",
+            EXACT_SAMPLE.replace("source.id", "people[].id")
+        ),
+    );
+    write_input(
+        &root,
+        "preview/good.json",
+        r#"{"rows":[{"id":"CANARY_A"},{"id":"CANARY_B"}]}"#,
+    );
+    write_input(
+        &root,
+        "preview/bad.json",
+        r#"{"rows":[{"id":"CANARY_A"},{}]}"#,
+    );
+    for (expected, field) in [
+        (r#"{"people":[{"id":"CANARY_A"},{"id":"CANARY_B"}]}"#, None),
+        (
+            r#"{"people":[{"id":"CANARY_B"},{"id":"CANARY_A"}]}"#,
+            Some("people[].id"),
+        ),
+        (
+            r#"{"people":[{"id":"CANARY_A","CANARY_key":null},{"id":"CANARY_B"}]}"#,
+            Some("people[]"),
+        ),
+        (r#"{"people":[{"id":"CANARY_A"}]}"#, Some("people[]")),
+    ] {
+        write_input(&root, "preview/outputs/good.json", expected);
+        let run = std::process::Command::new(env!("CARGO_BIN_EXE_adapterctl"))
+            .args([
+                "--format=json",
+                "mapping",
+                "preview",
+                &model,
+                "--input",
+                &inputs[0],
+                "--input",
+                &inputs[2],
+            ])
+            .output()
+            .unwrap();
+        assert!(run.stderr.is_empty());
+        let report: Value = serde_json::from_slice(&run.stdout).unwrap();
+        assert_eq!(report["results"][1]["field"], "people[].id", "{report}");
+        assert_eq!(report["results"][1]["matched"], true);
+        if let Some(path) = field {
+            assert_eq!(run.status.code(), Some(1));
+            assert_eq!(report["results"][0]["field"], path, "{report}");
+            assert!(!report.to_string().contains("CANARY"));
+        } else {
+            assert!(run.status.success(), "{report}");
+            assert_eq!(report["results"][0]["matched"], true);
+        }
+    }
+}
+
+#[test]
+fn exact_output_checks_the_whole_typed_result_including_large_integers() {
+    let (root, inputs) = exact_workspace();
+    let output = "preview/outputs/good.json";
+    write_input(
+        &root,
+        "preview/good.json",
+        r#"{"id":"501","size":"9007199254740993"}"#,
+    );
+    for (size, matched) in [
+        ("9007199254740993", true),
+        ("9007199254740992", false),
+        ("9007199254740992.0", false),
+        ("null", false),
+        (r#""9007199254740993""#, false),
+    ] {
+        write_input(
+            &root,
+            output,
+            &format!(
+                r#"{{"source":{{"kind":"person","id":"501"}},"household":{{"size":{size}}}}}"#
+            ),
+        );
+        let (exit, report) = preview_with(&root, &inputs);
+        assert_eq!(exit == ExitCode::SUCCESS, matched, "{report}");
+        assert_eq!(report["results"][0]["matched"], matched, "{report}");
+        if !matched {
+            assert_refused(exit, &report, "adapterctl.mapping-preview-mismatch");
+            assert_eq!(report["results"][0]["field"], "household.size");
+        }
+        assert_eq!(report["results"][2]["matched"], true);
+        assert!(report["results"][1].get("matched").is_none());
+    }
+}
+
+const EXACT_SAMPLE: &str =
+    "  good:\n    type: accepted\n    outputFile: outputs/good.json\n  bad:\n    type: refused\n    target: source.id\n";
+const EXACT_PERSON: &str = r#"{"source":{"kind":"person","id":"501"},"household":{"size":5}}"#;
+
+fn exact_workspace() -> (tempfile::TempDir, Vec<String>) {
+    let (root, inputs) = expectation_workspace(EXACT_SAMPLE);
+    std::fs::create_dir(root.path().join("preview/outputs")).unwrap();
+    write_input(&root, "preview/outputs/good.json", EXACT_PERSON);
+    (root, inputs)
+}
+
+#[test]
+fn exact_output_diagnostics_use_only_declared_paths_and_hide_every_payload() {
+    let (root, inputs) = exact_workspace();
+    let model = path(&root, "person.mapping.yaml");
+    let args = [
+        "mapping", "preview", &model, "--input", &inputs[0], "--input", &inputs[1],
+    ];
+    write_input(
+        &root,
+        "preview/good.json",
+        r#"{"id":"CANARY_actual","size":"5"}"#,
+    );
+    write_input(
+        &root,
+        "preview/also-good.json",
+        r#"{"id":"CANARY_other","size":"5"}"#,
+    );
+    for (expected, field) in [
+        (
+            r#"{"source":{"id":"CANARY_expected","kind":"person"},"household":{"size":5}}"#,
+            "source.id",
+        ),
+        (
+            r#"{"source":{"id":"CANARY_expected","kind":"person"},"household":{"size":4}}"#,
+            "household.size",
+        ),
+        (
+            r#"{"source":{"id":"CANARY_actual","kind":"person","CANARY_unknown":null},"household":{"size":5}}"#,
+            "source",
+        ),
+        (
+            r#"{"source":{"id":"CANARY_actual","kind":"person"},"household":{"size":5},"CANARY_unknown":null}"#,
+            "root",
+        ),
+        (
+            r#"{"source":{"id":"CANARY_actual","kind":"person"},"household":{"size":5.0}}"#,
+            "household.size",
+        ),
+        (
+            r#"{"source":{"id":"CANARY_actual"},"household":{"size":5}}"#,
+            "source.kind",
+        ),
+    ] {
+        write_input(&root, "preview/outputs/good.json", expected);
+        let (exit, report, stderr) = run_json(&args);
+        assert_refused(exit, &report, "adapterctl.mapping-preview-mismatch");
+        assert_eq!(report["results"][0]["field"], field);
+        assert_eq!(report["diagnostics"][0]["path"], "/samples/good/outputFile");
+        assert!(report["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains(field));
+        assert!(stderr.is_empty());
+        assert!(!report.to_string().contains("CANARY"));
+        let (exit, text) = run_human(&args);
+        assert_eq!(exit, ExitCode::from(1));
+        for word in [
+            field,
+            "/samples/good/outputFile",
+            "adapterctl.mapping-preview-mismatch",
+        ] {
+            assert!(text.contains(word), "{text}");
+        }
+        assert!(!text.contains("CANARY"));
+    }
+}
+
+#[test]
+fn a_negative_sample_with_duplicate_keys_cannot_pass_beside_an_exact_test() {
+    let (root, inputs) = exact_workspace();
+    write_input(
+        &root,
+        "preview/bad.json",
+        r#"{"id":"CANARY","id":null,"size":"5"}"#,
+    );
+    let (exit, report) = preview_with(&root, &inputs);
+    assert_refused(exit, &report, "adapterctl.mapping-preview-mismatch");
+    assert_eq!(report["results"][2]["failure"], "input-unreadable");
+    assert!(!report.to_string().contains("CANARY"));
+}
+
+#[test]
+fn exact_yaml_checks_the_original_decimal_before_binary64_rounding() {
+    let (root, mut inputs) = exact_workspace();
+    std::fs::rename(&inputs[0], root.path().join("preview/good.yaml")).unwrap();
+    inputs[0] = path(&root, "preview/good.yaml");
+    for (number, valid) in [
+        ("1.0", true),
+        ("0.125", true),
+        ("9007199254740993.0", false),
+        ("1e-500", false),
+    ] {
+        write_input(
+            &root,
+            "preview/good.yaml",
+            &format!("id: '501'\nsize: '5'\nignored: [3.5, {number}]\n"),
+        );
+        let (exit, report) = preview_with(&root, &inputs);
+        assert_eq!(exit == ExitCode::SUCCESS, valid, "{report}");
+        if !valid {
+            assert_eq!(report["results"][0]["failure"], "input-unreadable");
+        }
+    }
+}
+
+#[test]
+fn exact_output_refuses_duplicate_and_lossy_json_on_both_sides() {
+    let (root, inputs) = exact_workspace();
+    for invalid in [
+        r#"{"id":"CANARY","id":"501","size":"5"}"#,
+        r#"{"id":"501","size":"5","unused":9007199254740993.0}"#,
+        r#"{"id":"501","size":"5","unused":18446744073709551615}"#,
+        r#"{"id":"501","size":"5","unused":18446744073709551616}"#,
+        r#"{"id":"501","size":"5","unused":1e-500}"#,
+        "id: '501'\nsize: '5'\n",
+    ] {
+        write_input(&root, "preview/good.json", invalid);
+        let (exit, report) = preview_with(&root, &inputs);
+        assert_refused(exit, &report, "adapterctl.mapping-preview-mismatch");
+        assert_eq!(report["results"][0]["failure"], "input-unreadable");
+        assert!(!report.to_string().contains("CANARY"));
+    }
+    write_input(&root, "preview/good.json", r#"{"id":"501","size":"5"}"#);
+    for invalid in [
+        r#"{"source":{"id":"CANARY","id":"501","kind":"person"},"household":{"size":5}}"#,
+        r#"{"household":{"size":9007199254740993.0}}"#,
+        r#"{"household":{"size":18446744073709551615}}"#,
+        r#"{"household":{"size":18446744073709551616}}"#,
+        "CANARY: x",
+        &" ".repeat(1024 * 1024 + 1),
+    ] {
+        write_input(&root, "preview/outputs/good.json", invalid);
+        let (exit, report) = preview_with(&root, &inputs);
+        assert_refused(exit, &report, "adapter.mapping.expectation-output-invalid");
+        assert_eq!(report["diagnostics"][0]["path"], "/samples/good/outputFile");
+        assert!(!report.to_string().contains("CANARY"));
+    }
+}
+
+#[test]
+fn exact_output_accepts_one_mib_and_skips_outputs_in_a_directory_glob() {
+    let (root, mut inputs) = exact_workspace();
+    let output = "preview/outputs/good.json";
+    let json = format!(
+        "{EXACT_PERSON}{}",
+        " ".repeat(1024 * 1024 - EXACT_PERSON.len())
+    );
+    write_input(&root, output, &json);
+    inputs.extend([
+        path(&root, "preview/expected.yaml"),
+        path(&root, "preview/outputs"),
+    ]);
+    let (exit, report) = preview_with(&root, &inputs);
+    assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+    assert_eq!(report["results"].as_array().unwrap().len(), 3);
+    write_input(&root, output, &format!("{json} "));
+    let (exit, report) = preview_with(&root, &inputs);
+    assert_refused(exit, &report, "adapter.mapping.expectation-output-invalid");
+}
+
+#[test]
+fn exact_output_checks_paths_and_disallows_ambiguous_stems() {
+    let (root, inputs) = exact_workspace();
+    write_input(&root, "preview/CANARY.json", EXACT_PERSON);
+    for bad in [
+        "CANARY.json",
+        "outputs/../CANARY.json",
+        "/outputs/good.json",
+        "outputs/missing.json",
+        "outputs/sub/good.json",
+        "outputs/good.yaml",
+        "outputs//good.json",
+        r"outputs\good.json",
+    ] {
+        let sample = EXACT_SAMPLE.replace("outputs/good.json", bad);
+        write_input(
+            &root,
+            "preview/expected.yaml",
+            &format!("{EXPECTATIONS_HEAD}{sample}"),
+        );
+        let (exit, report) = preview_with(&root, &inputs);
+        assert_refused(exit, &report, "adapter.mapping.expectation-output-invalid");
+        assert!(!report.to_string().contains("CANARY"));
+    }
+    write_input(
+        &root,
+        "preview/expected.yaml",
+        &format!("{EXPECTATIONS_HEAD}{EXACT_SAMPLE}"),
+    );
+    write_input(&root, "preview/good.YML", "id: '501'\nsize: '5'\n");
+    let (exit, report) = preview_with(&root, &inputs);
+    assert_refused(
+        exit,
+        &report,
+        "adapter.mapping.expectation-sample-ambiguous",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn exact_output_refuses_links_for_the_directory_and_file() {
+    use std::os::unix::fs::symlink;
+    for link_dir in [true, false] {
+        let (root, inputs) = expectation_workspace(EXACT_SAMPLE);
+        let outputs = root.path().join("preview/outputs");
+        let elsewhere = root.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("good.json"), EXACT_PERSON).unwrap();
+        if link_dir {
+            symlink(&elsewhere, outputs).unwrap();
+        } else {
+            std::fs::create_dir(&outputs).unwrap();
+            symlink(elsewhere.join("good.json"), outputs.join("good.json")).unwrap();
+        }
+        let (exit, report) = preview_with(&root, &inputs);
+        assert_refused(exit, &report, "adapter.mapping.expectation-output-invalid");
+    }
 }
 
 #[test]
@@ -1176,6 +1876,8 @@ fn preview_help_says_the_script_is_generated_in_memory() {
     let (exit, text) = run_human(&["mapping", "preview", "--help"]);
     assert_eq!(exit, ExitCode::SUCCESS, "{text}");
     assert!(text.contains("in memory"), "{text}");
+    assert!(text.contains("--pack"), "{text}");
+    assert!(text.contains("outputFile"), "{text}");
 }
 
 #[test]
@@ -2485,6 +3187,58 @@ fn assert_generation_reproduces_the_shipped_script(directory: &Path, model: &str
         shipped,
         "{script} must be exactly what {model} generates"
     );
+}
+
+#[test]
+fn pupil_consultation_replays_the_projection_and_both_refusals() {
+    let directory = example("pupil-consultation");
+    let project = directory.to_str().unwrap();
+    let (exit, report, stderr) = run_json(&["fixtures", "replay", project]);
+    assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+    assert_eq!(report["drive"], "completed");
+    assert_eq!(report["entries"], 3);
+    assert_eq!(report["upstreamExchanges"], 3);
+    assert!(stderr.is_empty());
+    assert!(!report.to_string().contains("0007"));
+}
+
+#[test]
+fn pupil_preview_detects_a_valid_but_wrong_identifier_selector() {
+    let copy = tempfile::tempdir().unwrap();
+    copy_tree(&example("pupil-consultation"), copy.path());
+    let model = path(&copy, "pupil.mapping.yaml");
+    let pack = path(&copy, "pack.yaml");
+    let good = path(&copy, "preview/good.json");
+    let bad = path(&copy, "preview/bad-role.json");
+    let args = [
+        "mapping", "preview", &model, "--pack", &pack, "--input", &good, "--input", &bad,
+    ];
+    let (exit, report, _) = run_json(&args);
+    assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+    assert_eq!(
+        report["results"][0]["output"],
+        json!({"localId":"L-02","number":"0007","role":"P"})
+    );
+    assert_eq!(report["results"][1]["failure"], "mapping.unmapped");
+    assert_eq!(report["results"][1]["field"], "role");
+    assert_eq!(report["mismatched"], 0);
+    let wrong = std::fs::read_to_string(&model)
+        .unwrap()
+        .replace("studentID", "personLIN");
+    std::fs::write(&model, wrong).unwrap();
+    let (exit, report, stderr) = run_json(&args);
+    assert_refused(exit, &report, "adapterctl.mapping-preview-mismatch");
+    assert_eq!(report["accepted"], 1);
+    assert_eq!(report["mismatched"], 1);
+    assert_eq!(report["results"][0]["field"], "number");
+    assert!(stderr.is_empty());
+    let (exit, human) = run_human(&args);
+    assert_eq!(exit, ExitCode::from(1));
+    assert!(human.contains("number"));
+    for value in ["L-02", "0007", "Student", "omit"] {
+        assert!(!report.to_string().contains(value));
+        assert!(!human.contains(value));
+    }
 }
 
 #[test]

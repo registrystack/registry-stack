@@ -1,0 +1,34 @@
+[package]
+name = "registry-adapter-transform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Checked, bounded transformations of local JSON snapshots for Registry Adapter and offline tools."
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+default = ["runtime"]
+schema = ["dep:schemars", "registry-platform-yaml/schema"]
+runtime = ["dep:jsonschema", "dep:registry-platform-script", "dep:rhai", "dep:url"]
+
+[dependencies]
+jsonschema = { workspace = true, optional = true }
+registry-platform-canonical-json.workspace = true
+registry-platform-config.workspace = true
+registry-platform-script = { workspace = true, optional = true }
+registry-platform-yaml.workspace = true
+rhai = { workspace = true, optional = true }
+schemars = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url = { workspace = true, optional = true }
+
+[[example]]
+name = "approved_snapshot"
+required-features = ["runtime"]

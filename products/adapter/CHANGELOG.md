@@ -28,6 +28,18 @@
   migration from returning a pooled runtime connection with a dangling
   session-level advisory lock.
 
+- Experimental mappings can look up an exact pack code, select fields
+  from each child and join arrays in one supplied snapshot. Accepted
+  preview samples can pin the complete result with `outputFile`.
+  Upgrade the tools and host together before using these additions.
+  Existing scalar models and handwritten scripts keep their current workflow.
+- Project and direct ingestion bindings can pin a generated script to its
+  mapping and schema. Review table changes even when script bytes stay the
+  same. If a pending hand-off no longer matches, restore the original
+  approved set or reconcile it with the receiver.
+- The source-built `registry-transform` CLI runs the same mapping on local
+  JSON files. See [the district example](examples/transform/README.md).
+
 - BREAKING: The facade writes its audit journal through the platform audit
   writer, as the Base Registry Engine does, and no longer keeps it in
   PostgreSQL. The runtime `audit` block takes the shared members:

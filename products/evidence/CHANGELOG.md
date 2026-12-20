@@ -6,6 +6,11 @@
   existing single-read recipe. Synthetic examples also cover a repeated
   event search, household membership and residence across two registers.
   The public request and verification protocol are unchanged.
+- An Adapter source projection can bind a generated script to an experimental
+  `evidence` mapping with `projection.mapping`. The approved package covers
+  the model, schema, script and source pack. An invalid child or reference
+  stops projection before signing. Upgrade the authoring and runtime tools
+  together before opting in. Existing handwritten projections need no change.
 
 - The wallet delivery guide records how walt.id 1.3.1 and Inji Mobile
   v1.0.0-rc.1 handle suspended and revoked SD-JWT VC credentials.

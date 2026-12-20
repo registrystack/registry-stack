@@ -12,8 +12,8 @@
 //!
 //! The runtime crate `registry-adapter` builds its facade, route
 //! interpreter, security surface, and journal on top of this model, and
-//! `registry-adapterctl` drives its checks. The dependency runs one way:
-//! this crate depends on no other Adapter crate.
+//! `registry-adapterctl` drives its checks. This crate re-exports the
+//! transformation library's authoring types without its execution feature.
 //!
 //! The header predicates the runtime's request-header filter applies are
 //! the crate's own, exported so the runtime consumes the one shared
@@ -37,7 +37,7 @@ mod envelope;
 mod fixture;
 mod handoff;
 mod job;
-mod mapping;
+use registry_adapter_transform::mapping;
 mod model;
 mod naming;
 mod pack;
@@ -70,6 +70,9 @@ pub use problem::*;
 pub use profile::*;
 pub use project::*;
 pub use projection::*;
+pub use registry_adapter_transform::{
+    parse_exact_json, parse_exact_schema_json, verify_mapping_source, ExactJsonError,
+};
 pub use result_schema::*;
 pub use route::*;
 pub use runtime::*;

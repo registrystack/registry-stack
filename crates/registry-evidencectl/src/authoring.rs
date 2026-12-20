@@ -648,7 +648,10 @@ fn validate_source_authentication(
     Ok(())
 }
 
-fn checked_adapter_pack(path: &str, bytes: &[u8]) -> Result<registry_adapter_core::AdapterPack> {
+pub(crate) fn checked_adapter_pack(
+    path: &str,
+    bytes: &[u8],
+) -> Result<registry_adapter_core::AdapterPack> {
     let format = registry_platform_yaml::FormatSpec {
         kind: registry_adapter_core::ADAPTER_PACK_KIND,
         envelope: registry_platform_yaml::EnvelopeRule::ApiVersionKind {
@@ -903,12 +906,11 @@ fn compile_plan_with_connections(
     profile: CompileProfile,
     source_connections: Value,
 ) -> Result<CompilePlan> {
-    let compiled = registry_evidence_authoring::compile::compile_with_pack_routes(
-        &inputs.project,
-        &inputs.scripts,
-        &inputs.pack_routes,
-    )
-    .map_err(|findings| authored::file_findings_report("evidence.yaml", "project", findings))?;
+    let compiled =
+        crate::normalized::compile_reviewed(&inputs.project, &inputs.scripts, &inputs.pack_routes)
+            .map_err(|findings| {
+                authored::file_findings_report("evidence.yaml", "project", findings)
+            })?;
     let CompileProfile::Production(mut bundle) = profile;
     let object = bundle
         .as_object_mut()

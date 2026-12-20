@@ -78,16 +78,11 @@ fn read_decoded(
     }
     for source in decoded.value.sources.values() {
         if let Some(projection) = &source.projection {
-            for asset in [&projection.source, &projection.schema] {
+            for (asset, _, limit) in projection.assets() {
                 let path = safe_asset(directory, asset)?;
                 let bytes =
                     authored::read_authored_file(&path, "reviewed source projection asset")?;
-                let limit = if asset == &projection.source {
-                    64 * 1024
-                } else {
-                    256 * 1024
-                };
-                if bytes.len() > limit {
+                if bytes.len() > limit as usize {
                     bail!("source projection asset exceeds its byte bound");
                 }
                 scripts.insert(
@@ -450,8 +445,8 @@ fn compile_decoded_with_pack_root(
 )> {
     let (decoded, scripts) = read_decoded(root, snapshot)?;
     let pack_routes = read_pack_routes(pack_root, &decoded.value)?;
-    let compiled = compile::compile_with_pack_routes(&decoded.value, &scripts, &pack_routes)
-        .map_err(|findings| {
+    let compiled =
+        compile_reviewed(&decoded.value, &scripts, &pack_routes).map_err(|findings| {
             decoded.document.report_with(
                 findings
                     .iter()
@@ -459,6 +454,84 @@ fn compile_decoded_with_pack_root(
             )
         })?;
     Ok((decoded, compiled, pack_routes))
+}
+
+/// Check the selected model against the compiler's verified pack bytes.
+/// Neither the model nor the script header can nominate another file to read.
+pub(crate) fn compile_reviewed(
+    project: &EvidenceProject,
+    assets: &BTreeMap<String, String>,
+    routes: &[CheckedPackRoute],
+) -> Result<CompiledProject, Vec<registry_evidence_authoring::Finding>> {
+    use registry_evidence_authoring::{FieldPath, Finding};
+    let compiled = compile::compile_with_pack_routes(project, assets, routes)?;
+    let mut findings = Vec::new();
+    for (id, source) in &project.sources {
+        let Some(projection) = &source.projection else {
+            continue;
+        };
+        let Some(pin) = &projection.mapping else {
+            continue;
+        };
+        let prefix = compiled.model["sources"][id.as_str()]["pack"]["artifactPrefix"]
+            .as_str()
+            .expect("compiled source pack prefix");
+        let path = format!("{prefix}/pack.yaml");
+        let result = crate::authoring::checked_adapter_pack(&path, &compiled.artifacts[&path])
+            .and_then(|pack| check_mapping(projection, pin, assets, &pack));
+        if result.is_err() {
+            findings.push(Finding::new(
+                FieldPath::root().key("sources").map_key(id.to_string()).key("projection").key("mapping"),
+                "source-projection-mapping",
+                "the reviewed mapping must match the Evidence target, script, entrypoint, schema and selected pack's code maps",
+            ));
+        }
+    }
+    if findings.is_empty() {
+        Ok(compiled)
+    } else {
+        Err(findings)
+    }
+}
+
+fn check_mapping(
+    projection: &project::SourceProjection,
+    pin: &project::ProjectionMapping,
+    assets: &BTreeMap<String, String>,
+    pack: &registry_adapter_core::AdapterPack,
+) -> Result<()> {
+    use registry_adapter_core::{AdapterMapping, MappingTarget, ADAPTER_MAPPING_FORMAT};
+    use registry_platform_yaml::{Expect, Reader};
+    let model = Reader::new(pin.file.as_str())
+        .with_hook(&mut registry_platform_config::AuthoredExpressions)
+        .decode::<AdapterMapping>(
+            assets[&pin.file].as_bytes(),
+            &Expect::one(&ADAPTER_MAPPING_FORMAT),
+        )?
+        .value;
+    let file = Path::new(&pin.file);
+    let parent = file.parent().context("mapping directory")?;
+    if model.mapping.target != MappingTarget::Evidence
+        || model.mapping.entrypoint != projection.entrypoint
+        || parent.join(&model.mapping.script) != Path::new(&projection.source)
+        || parent.join(&model.mapping.target_schema) != Path::new(&projection.schema)
+    {
+        bail!("mapping and source projection do not agree");
+    }
+    let schema =
+        registry_adapter_core::parse_exact_schema_json(assets[&projection.schema].as_bytes())?;
+    let name = file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("mapping filename")?;
+    registry_adapter_core::verify_mapping_source(
+        &model,
+        &schema,
+        name,
+        assets[&projection.source].as_bytes(),
+        &pack.code_maps,
+    )
+    .map_err(|_| anyhow::anyhow!("mapping verification failed"))
 }
 
 pub(crate) fn inspect(root: &Path, target: Option<&Path>, command: &str) -> Result<Checked> {
@@ -527,6 +600,24 @@ pub(crate) fn inspect(root: &Path, target: Option<&Path>, command: &str) -> Resu
         selected = Some((target, decoded.value));
     }
     let definitions = project.assertion_definitions.iter().map(|(id, definition)| json!({"id":id,"label":definition.label,"description":definition.description,"question":definition.question,"requirement":definition.semantics.requirement,"acquisition":definition.acquisition,"derive":definition.derive,"outputs":definition.outputs,"grantCeiling":definition.grant_ceiling,"representations":definition.representations,"subjectBinding":definition.subject_binding,"validitySeconds":definition.validity_seconds})).collect::<Vec<_>>();
+    let sources = project
+        .sources
+        .iter()
+        .map(|(id, source)| {
+            let projection = source.projection.as_ref().map(|projection| {
+                let mut report = json!(projection);
+                report["digest"] =
+                    compiled.model["sources"][id.as_str()]["projection"]["digest"].clone();
+                report
+            });
+            json!({
+                "id":id,"label":source.label,"description":source.description,
+                "pack":source.pack,"route":source.route,"connection":source.connection,
+                "inputs":source.inputs,"acquisitionPosture":source.acquisition_posture,
+                "projection":projection,"facts":compiled.source_facts.get(id.as_str())
+            })
+        })
+        .collect::<Vec<_>>();
     let validation = target
         .as_deref()
         .filter(|_| command == "check")
@@ -536,7 +627,7 @@ pub(crate) fn inspect(root: &Path, target: Option<&Path>, command: &str) -> Resu
         report: crate::report::success(
             command,
             "complete",
-            json!({"project":root,"target":target.as_deref(),"proof":"authoring","diagnostics":diagnostics.to_json_value(),"projectPresentation":{"id":project.project.id,"version":project.project.version,"label":project.project.label,"description":project.project.description},"lookups":project.selector_profiles,"capabilityCeilings":{"maximumHolderBoundBatchSize":project.maximum_holder_bound_batch_size},"assertionDefinitions":definitions,"sources":project.sources.iter().map(|(id,source)| json!({"id":id,"label":source.label,"description":source.description,"pack":source.pack,"route":source.route,"connection":source.connection,"inputs":source.inputs,"acquisitionPosture":source.acquisition_posture,"projection":source.projection.as_ref().map(|projection| json!({"source":projection.source,"entrypoint":projection.entrypoint,"schema":projection.schema,"digest":compiled.model["sources"][id.as_str()]["projection"]["digest"]})),"facts":compiled.source_facts.get(id.as_str())})).collect::<Vec<_>>(),"derivations":compiled.functions,"authority":authority,"offline":true,"networkAccess":false,"secretResolution":false,"fixtureExecution":false}),
+            json!({"project":root,"target":target.as_deref(),"proof":"authoring","diagnostics":diagnostics.to_json_value(),"projectPresentation":{"id":project.project.id,"version":project.project.version,"label":project.project.label,"description":project.project.description},"lookups":project.selector_profiles,"capabilityCeilings":{"maximumHolderBoundBatchSize":project.maximum_holder_bound_batch_size},"assertionDefinitions":definitions,"sources":sources,"derivations":compiled.functions,"authority":authority,"offline":true,"networkAccess":false,"secretResolution":false,"fixtureExecution":false}),
         ),
         diagnostics,
     };
@@ -1192,6 +1283,7 @@ fn inspection_reports_the_governed_source_projection() {
     );
     assert_eq!(source["projection"]["schema"], "schemas/person-facts.json");
     assert_eq!(source["projection"]["entrypoint"], "project_facts");
+    assert!(source["projection"].get("mapping").is_none());
     assert!(source["projection"]["digest"]
         .as_str()
         .unwrap()

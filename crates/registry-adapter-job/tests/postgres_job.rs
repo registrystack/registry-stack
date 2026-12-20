@@ -36,6 +36,8 @@ use tokio_postgres::{Config as PgConfig, NoTls};
 mod fixture_receiver;
 #[path = "support/job_fixture.rs"]
 mod job_fixture;
+#[path = "support/reviewed.rs"]
+mod reviewed;
 
 use fixture_receiver::{FixtureReceiver, Scripted};
 use job_fixture::{reply_page, reply_page_end, JobFixture};
@@ -351,6 +353,7 @@ impl JobDestination for ScriptedDestination {
 struct IdentifiedDestination {
     family: DeliveryFamily,
     identity: [u8; 32],
+    canonical_body: Result<[u8; 32], ()>,
     scripted: ScriptedDestination,
 }
 
@@ -367,6 +370,7 @@ impl IdentifiedDestination {
         Self {
             family,
             identity,
+            canonical_body: Ok([0x33; 32]),
             scripted: ScriptedDestination::script(outcomes),
         }
     }
@@ -385,7 +389,7 @@ impl JobDestination for IdentifiedDestination {
         Some(DeliveryIdentity {
             family: self.family,
             receiver: self.identity,
-            canonical_body: Ok([0x33; 32]),
+            canonical_body: self.canonical_body,
         })
     }
 
@@ -904,6 +908,783 @@ async fn a_crash_before_the_answer_replays_identical_bytes() {
     let row = item(&pool, &first.key).await.expect("the settled row");
     assert_eq!(row.status, ItemStatus::Acknowledged);
     assert_eq!(row.run_id.as_deref(), Some("run-recovered"));
+}
+
+#[tokio::test]
+async fn a_flat_dotted_child_in_the_second_item_refuses_the_page_before_staging() {
+    let mut first = reviewed::row();
+    first["contacts"][0]["office"] = json!({"name":"nested"});
+    let mut last = reviewed::row();
+    last["id"] = json!("two");
+    last["contacts"][1]["office.name"] = json!("flat");
+    let fixture = reviewed::fixture_with_rows("immediate", vec![first, last]).await;
+    let mut job: Value = serde_json::from_slice(&std::fs::read(&fixture.job).unwrap()).unwrap();
+    job["projection"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("contacts[].office.name"));
+    std::fs::write(&fixture.job, serde_json::to_vec(&job).unwrap()).unwrap();
+    let program = compile(&fixture).await;
+    let pool = isolated().await.pool;
+    let destination =
+        ScriptedDestination::script(vec![acknowledged("first"), acknowledged("second")]);
+    let report = run_pass(&pool, &program, &destination, options(20)).await;
+    assert_eq!(report.items_read, 2);
+    assert!(destination.delivered().is_empty());
+    assert_eq!(report.items_new, 0);
+    assert_eq!(
+        report.stopped,
+        Some(StopReason::PageFault {
+            code: registry_adapter_job::pass::PROJECTION_FLAT_DOTTED_NAME.to_owned(),
+            record: None
+        })
+    );
+    for key in ["submissions/one", "submissions/two"] {
+        assert!(item(&pool, key).await.is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_malformed_reviewed_child_in_the_last_item_stops_before_staging_the_page() {
+    let pool = isolated().await.pool;
+    let client = pool.get().await.unwrap();
+    let token = leased(&client).await;
+    let cursor = json!("page-2");
+    store::complete_pass(
+        &client,
+        "case-daily",
+        token,
+        Some(&cursor),
+        false,
+        store::RescanProgress::None,
+        store::PassFinished {
+            at: SystemTime::now(),
+            posture: Production,
+        },
+    )
+    .await
+    .unwrap();
+    drop(client);
+    let destination = IdentifiedDestination::script_for(
+        DeliveryFamily::Breg,
+        [0x11; 32],
+        vec![acknowledged("first"), acknowledged("second")],
+    );
+    for contacts in [
+        None,
+        Some(Value::Null),
+        Some(json!({})),
+        Some(json!([{}, 1])),
+        Some(json!(vec![json!({}); 101])),
+        Some(json!([{"id": []}])),
+    ] {
+        let mut last = json!({"id":"two","zones":[]});
+        if let Some(contacts) = contacts {
+            last["contacts"] = contacts;
+        }
+        let fixture = reviewed::fixture_with_rows("immediate", vec![reviewed::row(), last]).await;
+        let program = compile(&fixture).await;
+        let report = run_pass(&pool, &program, &destination, options(20)).await;
+        assert_eq!(report.items_read, 2);
+        assert_eq!(
+            report.stopped,
+            Some(StopReason::PageFault {
+                code: "adapter.job.projection-shape".into(),
+                record: None,
+            })
+        );
+        assert!(destination.delivered().is_empty());
+        assert_eq!(report.items_new, 0);
+        for key in ["submissions/one", "submissions/two"] {
+            assert!(item(&pool, key).await.is_none());
+        }
+        assert_eq!(
+            state(&pool, "case-daily").await.position.as_ref(),
+            Some(&cursor)
+        );
+    }
+
+    let last = json!({"id":"two","contacts":[],"zones":[]});
+    let fixture = reviewed::fixture_with_rows("immediate", vec![reviewed::row(), last]).await;
+    let program = compile(&fixture).await;
+    let report = run_pass(&pool, &program, &destination, options(20)).await;
+    assert_eq!(report.stopped, None);
+    assert_eq!(report.items_acknowledged, 2);
+    assert_eq!(destination.delivered()[1].projected["contacts"], json!([]));
+    assert!(state(&pool, "case-daily").await.position.is_none());
+}
+
+#[tokio::test]
+async fn a_pending_breg_retry_maps_once_and_sends_the_operation_it_identified() {
+    use registry_adapter_job::destination::PreparedDelivery;
+    use std::sync::atomic::AtomicUsize;
+    struct Destination {
+        calls: AtomicUsize,
+        sent: AtomicUsize,
+    }
+    impl Destination {
+        fn map(&self, item: &DeliverableItem) -> Result<serde_json::Value, &'static str> {
+            // Only the pending redelivery has a one-call budget. The initial
+            // delivery can reach the receiver even on a double-mapping host.
+            if self.calls.fetch_add(1, Ordering::SeqCst) > 0 && self.sent.load(Ordering::SeqCst) > 0
+            {
+                return Err("adapter.job.breg-mapping-refused");
+            }
+            Ok(item.projected.clone())
+        }
+        fn send(&self, input: serde_json::Value) -> HandOffOutcome {
+            assert_eq!(input["contacts"][0]["id"], "2");
+            match self.sent.fetch_add(1, Ordering::SeqCst) {
+                0 => HandOffOutcome::StopPass {
+                    code: "adapter.job.breg-outcome-uncertain".into(),
+                },
+                1 => acknowledged("recovered"),
+                _ => panic!("unexpected delivery"),
+            }
+        }
+    }
+    impl JobDestination for Destination {
+        fn prepare_delivery<'a>(
+            &'a self,
+            _: &'a JobIdentity,
+            item: &'a DeliverableItem,
+        ) -> PreparedDelivery<'a> {
+            PreparedDelivery::mapped(
+                DeliveryFamily::Breg,
+                [0x11; 32],
+                self.map(item),
+                |_| [0x33; 32],
+                move |operation| self.send(operation),
+            )
+        }
+        fn delivery_identity(
+            &self,
+            _: &JobIdentity,
+            item: &DeliverableItem,
+        ) -> Option<DeliveryIdentity> {
+            Some(DeliveryIdentity {
+                family: DeliveryFamily::Breg,
+                receiver: [0x11; 32],
+                canonical_body: self.map(item).map(|_| [0x33; 32]).map_err(|_| ()),
+            })
+        }
+        fn deliver<'a>(
+            &'a self,
+            _: &'a JobIdentity,
+            item: &'a DeliverableItem,
+        ) -> Pin<Box<dyn Future<Output = HandOffOutcome> + Send + 'a>> {
+            Box::pin(async move {
+                match self.map(item) {
+                    Ok(operation) => self.send(operation),
+                    Err(code) => refused(code),
+                }
+            })
+        }
+    }
+    let fixture = reviewed::fixture("immediate").await;
+    let program = compile(&fixture).await;
+    let pool = isolated().await.pool;
+    let destination = Destination {
+        calls: AtomicUsize::new(0),
+        sent: AtomicUsize::new(0),
+    };
+    let initial = run_pass(&pool, &program, &destination, options(20)).await;
+    assert_eq!(
+        initial.stopped,
+        Some(StopReason::DestinationStop {
+            code: "adapter.job.breg-outcome-uncertain".into()
+        })
+    );
+    let pending = item(&pool, "submissions/one").await.unwrap();
+    assert_eq!(pending.status, ItemStatus::Pending);
+    assert_eq!(destination.calls.swap(0, Ordering::SeqCst), 1);
+    let retry = run_pass(&pool, &program, &destination, options(20)).await;
+    assert_eq!(retry.items_redelivered, 1);
+    let recovered = item(&pool, "submissions/one").await.unwrap();
+    assert_eq!(recovered.status, ItemStatus::Acknowledged);
+    assert_eq!(recovered.sequence, pending.sequence);
+    assert_eq!(recovered.run_id.as_deref(), Some("recovered"));
+    assert_eq!(retry.items_refused, 0);
+    assert_eq!(destination.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(destination.sent.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_reviewed_job_requires_a_breg_identity_before_polling_the_delivery() {
+    let fixture = reviewed::fixture("immediate").await;
+    let program = compile(&fixture).await;
+    let pool = isolated().await.pool;
+    let missing = ScriptedDestination::script(vec![acknowledged("unexpected")]);
+    let wrong = IdentifiedDestination::script([0x11; 32], vec![acknowledged("unexpected")]);
+    for destination in [&missing as &dyn JobDestination, &wrong] {
+        let result = run_pass(&pool, &program, destination, options(20)).await;
+        assert!(missing.delivered().is_empty() && wrong.delivered().is_empty());
+        assert_eq!(result.items_acknowledged, 0);
+        assert_eq!(
+            result.stopped,
+            Some(StopReason::DestinationStop {
+                code: registry_adapter_job::pass::BREG_RECEIVER_CHANGED.into()
+            })
+        );
+        assert_eq!(
+            item(&pool, "submissions/one").await.unwrap().status,
+            ItemStatus::Pending
+        );
+        assert!(state(&pool, "case-daily").await.position.is_none());
+    }
+    let bound = BregShapedDestination::script(vec![acknowledged("recovered")]);
+    let result = run_pass(&pool, &program, &bound, options(20)).await;
+    assert_eq!(result.items_acknowledged, 1);
+    assert_eq!(bound.writes().len(), 1);
+
+    // A changed row after admission has no new operation to identify.
+    // Keep the prior reference locally without polling the destination.
+    let mut changed = reviewed::row();
+    changed["contacts"][0]["id"] = json!("3");
+    let updated = reviewed::fixture_with_rows("immediate", vec![changed]).await;
+    let update = compile(&updated).await;
+    let held = run_pass(&pool, &update, &missing, options(20)).await;
+    assert!(missing.delivered().is_empty());
+    assert_eq!(held.items_held, 1);
+    let row = item(&pool, "submissions/one").await.unwrap();
+    assert_eq!(row.status, ItemStatus::Held);
+    assert_eq!(row.code.as_deref(), Some("adapter.job.revised-item"));
+    assert_eq!(row.run_id.as_deref(), Some("recovered"));
+}
+
+#[tokio::test]
+async fn a_reviewed_job_cannot_settle_a_refused_mapping_at_a_fixture_receiver() {
+    let fixture = reviewed::fixture("proposal").await;
+    reviewed::replace_pack(&fixture, |p| p.replace("home: H", "unknown: H"));
+    let db = isolated().await;
+    let receiver = FixtureReceiver::start(vec![Scripted::Acknowledge {
+        run_id: Some("unexpected".into()),
+    }])
+    .await;
+    let attempt = run_job(&db.url, fixture_pass_args(&fixture, &receiver)).await;
+    assert!(receiver.requests().is_empty());
+    assert!(fixture.double.requests().is_empty());
+    assert!(!attempt.status.success());
+    let diagnostic = String::from_utf8(attempt.stderr).unwrap();
+    assert!(diagnostic.contains("--fixture") && diagnostic.contains("--dry-run"));
+    assert!(diagnostic.contains("metadata") && diagnostic.contains("mapping preview"));
+    assert!(item(&db.pool, "submissions/one").await.is_none());
+    let preview = run_job(&db.url, job_args("pass", &fixture, &["--dry-run"])).await;
+    assert!(preview.status.success());
+    assert_eq!(fixture.double.requests().len(), 1);
+    let report: Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(report["itemsAcknowledged"], 0);
+    assert_eq!(report["wouldDeliver"][0]["key"], "submissions/one");
+    assert!(report["wouldDeliver"][0].get("projected").is_none());
+    let shown = run_job(
+        &db.url,
+        job_args("pass", &fixture, &["--dry-run", "--show-values"]),
+    )
+    .await;
+    assert!(shown.status.success());
+    let report: Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(report["itemsAcknowledged"], 0);
+    assert_eq!(
+        report["wouldDeliver"][0]["projected"],
+        json!({
+            "contacts":[{"id":"2","role":"home","zone":"A"},{"id":"1","role":"home","zone":"A"}],
+            "zones":[{"id":"A","label":"North"}]
+        })
+    );
+    assert!(item(&db.pool, "submissions/one").await.is_none());
+    assert!(receiver.requests().is_empty());
+}
+
+struct RefusingMapping<'a>(&'a registry_adapter_engine::job::JobProgram);
+
+impl JobDestination for RefusingMapping<'_> {
+    fn delivery_identity(
+        &self,
+        _job: &JobIdentity,
+        item: &DeliverableItem,
+    ) -> Option<DeliveryIdentity> {
+        let registry_adapter_core::JobDestination::DirectBreg { mapping, .. } =
+            &self.0.job.destination
+        else {
+            unreachable!()
+        };
+        let result = self
+            .0
+            .map_destination(mapping, &json!({"body":item.projected}));
+        assert!(result.is_err());
+        Some(DeliveryIdentity {
+            family: DeliveryFamily::Breg,
+            receiver: [0x11; 32],
+            canonical_body: Err(()),
+        })
+    }
+
+    fn deliver<'a>(
+        &'a self,
+        _job: &'a JobIdentity,
+        _item: &'a DeliverableItem,
+    ) -> Pin<Box<dyn Future<Output = HandOffOutcome> + Send + 'a>> {
+        panic!("a refused transformation must never reach the send seam")
+    }
+}
+
+#[tokio::test]
+async fn refused_reviewed_transform_stops_before_handoff_in_both_modes() {
+    for mode in ["immediate", "proposal"] {
+        let fixture = reviewed::fixture(mode).await;
+        reviewed::replace_pack(&fixture, |p| p.replace("home: H", "unknown: H"));
+        let program = compile(&fixture).await;
+        let pool = isolated().await.pool;
+        let result = run_pass(&pool, &program, &RefusingMapping(&program), options(20)).await;
+        assert_eq!(result.items_refused, 1);
+        assert_eq!(
+            result.refusals_by_code["adapter.job.breg-mapping-refused"],
+            1
+        );
+        assert_eq!(result.items_acknowledged, 0);
+    }
+}
+
+#[tokio::test]
+async fn an_interrupted_mapping_refusal_settles_only_under_the_original_reviewed_plan() {
+    let fixture = reviewed::fixture("immediate").await;
+    reviewed::replace_pack(&fixture, |p| p.replace("home: H", "unknown: H"));
+    let original = compile(&fixture).await;
+    let pool = isolated().await.pool;
+    // The mapping failed before any hand-off. Lose only the refusal write.
+    pool.get()
+        .await
+        .unwrap()
+        .batch_execute(
+            "ALTER TABLE adapter_job_items ADD CONSTRAINT interrupt_refusal \
+             CHECK (status <> 'refused')",
+        )
+        .await
+        .unwrap();
+    let interrupted = run_pass(&pool, &original, &RefusingMapping(&original), options(20)).await;
+    assert_eq!(
+        interrupted.stopped,
+        Some(StopReason::PageFault {
+            code: "adapter.job.store-refused:cause:sqlstate-23514".into(),
+            record: None,
+        })
+    );
+    let code = "adapter.job.breg-mapping-refused";
+    assert_eq!(interrupted.refusals_by_code[code], 1);
+    let staged = item(&pool, "submissions/one").await.unwrap();
+    assert_eq!(staged.status, ItemStatus::Pending);
+    assert!(!staged.admitted_before);
+    pool.get()
+        .await
+        .unwrap()
+        .batch_execute("ALTER TABLE adapter_job_items DROP CONSTRAINT interrupt_refusal")
+        .await
+        .unwrap();
+
+    // Even another plan that refuses this same input cannot settle it.
+    reviewed::replace_pack(&fixture, |p| p.replace("work: W", "work: Workplace"));
+    let changed = compile(&fixture).await;
+    assert_ne!(changed.mapping_identity(), original.mapping_identity());
+    let drifted = run_pass(&pool, &changed, &RefusingMapping(&changed), options(20)).await;
+    assert_eq!(
+        drifted.stopped,
+        Some(StopReason::DestinationStop {
+            code: registry_adapter_job::pass::BREG_BODY_CHANGED.into()
+        })
+    );
+    assert_eq!(drifted.items_refused, 0);
+    let pending = item(&pool, "submissions/one").await.unwrap();
+    assert_eq!(pending.status, ItemStatus::Pending);
+    assert_eq!(pending.sequence, staged.sequence);
+    assert!(!pending.admitted_before);
+    assert!(state(&pool, "case-daily").await.position.is_none());
+
+    let recovered = run_pass(&pool, &original, &RefusingMapping(&original), options(20)).await;
+    assert_eq!(recovered.stopped, None);
+    assert_eq!(recovered.items_redelivered, 1);
+    assert_eq!(recovered.items_refused, 1);
+    assert_eq!(recovered.refusals_by_code[code], 1);
+    assert_eq!(recovered.items_acknowledged, 0);
+    let settled = item(&pool, "submissions/one").await.unwrap();
+    assert_eq!(settled.status, ItemStatus::Refused);
+    assert_eq!(settled.code.as_deref(), Some(code));
+    assert_eq!(settled.sequence, staged.sequence);
+    assert!(!settled.admitted_before);
+}
+
+async fn legacy_with_matching_projection(mut clean: Value) -> JobFixture {
+    for contact in clean["contacts"].as_array_mut().unwrap() {
+        contact.as_object_mut().unwrap().remove("hidden");
+    }
+    clean["zones"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("internal");
+    let legacy = JobFixture::start_direct_breg(
+        vec![(200, json!({"data":[clean],"nextCursor":null}))],
+        "http://127.0.0.1:1",
+        "http://127.0.0.1:1/token",
+    )
+    .await;
+    let mut config = serde_json::to_value(compile(&legacy).await.job).unwrap();
+    config["projection"]["fields"] = json!(["contacts", "zones"]);
+    std::fs::write(&legacy.job, serde_json::to_vec(&config).unwrap()).unwrap();
+    legacy
+}
+
+#[tokio::test]
+async fn a_mapping_refusal_after_an_uncertain_handoff_keeps_the_bound_delivery_pending() {
+    let fixture = reviewed::fixture("proposal").await;
+    let program = compile(&fixture).await;
+    let pool = isolated().await.pool;
+    let uncertain = "adapter.job.breg-outcome-uncertain";
+    let mut destination = IdentifiedDestination::script_for(
+        DeliveryFamily::Breg,
+        [0x11; 32],
+        vec![HandOffOutcome::StopPass {
+            code: uncertain.into(),
+        }],
+    );
+    let first = run_pass(&pool, &program, &destination, options(20)).await;
+    assert_eq!(
+        first.stopped,
+        Some(StopReason::DestinationStop {
+            code: uncertain.into()
+        })
+    );
+    assert_eq!(destination.delivered().len(), 1);
+    let bound = item(&pool, "submissions/one").await.unwrap();
+    assert_eq!(bound.status, ItemStatus::Pending);
+
+    let legacy = legacy_with_matching_projection(reviewed::row()).await;
+    let unreviewed = compile(&legacy).await;
+    let unfenced = ScriptedDestination::script(vec![acknowledged("unexpected")]);
+    let stopped = run_pass(&pool, &unreviewed, &unfenced, options(20)).await;
+    assert!(unfenced.delivered().is_empty());
+    assert_eq!(
+        stopped.stopped,
+        Some(StopReason::DestinationStop {
+            code: registry_adapter_job::pass::BREG_RECEIVER_CHANGED.into()
+        })
+    );
+
+    // The reviewed plan is unchanged, but this attempt cannot reproduce the body.
+    destination.canonical_body = Err(());
+    let retry = run_pass(&pool, &program, &destination, options(20)).await;
+    assert_eq!(
+        retry.stopped,
+        Some(StopReason::DestinationStop {
+            code: registry_adapter_job::pass::BREG_BODY_CHANGED.into()
+        })
+    );
+    assert_eq!(retry.items_refused, 0);
+    assert_eq!(destination.delivered().len(), 1);
+    let pending = item(&pool, "submissions/one").await.unwrap();
+    assert_eq!(pending.status, ItemStatus::Pending);
+    assert_eq!(pending.sequence, bound.sequence);
+    assert_eq!(pending.last_digest, bound.last_digest);
+    assert!(state(&pool, "case-daily").await.position.is_none());
+}
+
+#[tokio::test]
+async fn a_reviewed_plan_is_frozen_when_staging_even_if_the_first_receiver_bind_fails() {
+    let fixture = reviewed::fixture("immediate").await;
+    let original = compile(&fixture).await;
+    let pool = isolated().await.pool;
+    let destination = IdentifiedDestination::script_for(
+        DeliveryFamily::Breg,
+        [0x11; 32],
+        vec![acknowledged("recovered")],
+    );
+    // Interrupt the pass after staging commits but before the first send.
+    pool.get()
+        .await
+        .unwrap()
+        .batch_execute(
+            "ALTER TABLE adapter_job_items ADD CONSTRAINT interrupt_bind \
+             CHECK (receiver_identity IS NULL)",
+        )
+        .await
+        .unwrap();
+    let interrupted = run_pass(&pool, &original, &destination, options(20)).await;
+    assert_eq!(
+        interrupted.stopped,
+        Some(StopReason::PageFault {
+            code: "adapter.job.store-refused:cause:sqlstate-23514".into(),
+            record: None,
+        })
+    );
+    assert_eq!(interrupted.items_new, 1);
+    assert!(destination.delivered().is_empty());
+    let staged = item(&pool, "submissions/one").await.unwrap();
+    assert_eq!(staged.status, ItemStatus::Pending);
+    pool.get()
+        .await
+        .unwrap()
+        .batch_execute("ALTER TABLE adapter_job_items DROP CONSTRAINT interrupt_bind")
+        .await
+        .unwrap();
+
+    reviewed::replace_pack(&fixture, |p| p.replace("work: W", "work: Workplace"));
+    let changed = compile(&fixture).await;
+    let registry_adapter_core::JobDestination::DirectBreg { mapping, .. } =
+        &original.job.destination
+    else {
+        unreachable!()
+    };
+    let body =
+        registry_adapter_job::projection::reviewed(&original.job.projection, &reviewed::row())
+            .unwrap();
+    let exchange = json!({"body": body});
+    assert_eq!(
+        original.map_destination(mapping, &exchange).unwrap(),
+        changed.map_destination(mapping, &exchange).unwrap()
+    );
+    let retry = run_pass(&pool, &changed, &destination, options(20)).await;
+    assert_eq!(
+        retry.stopped,
+        Some(StopReason::DestinationStop {
+            code: registry_adapter_job::pass::BREG_BODY_CHANGED.into()
+        })
+    );
+    assert!(destination.delivered().is_empty());
+    let pending = item(&pool, "submissions/one").await.unwrap();
+    assert_eq!(pending.status, ItemStatus::Pending);
+    assert_eq!(pending.sequence, staged.sequence);
+    assert_eq!(pending.last_digest, staged.last_digest);
+    assert!(state(&pool, "case-daily").await.position.is_none());
+
+    // An older job can construct the same projection using whole arrays.
+    // Even an unfenced destination must not settle the interrupted row.
+    let legacy = legacy_with_matching_projection(reviewed::row()).await;
+    let unreviewed = compile(&legacy).await;
+    assert!(unreviewed.mapping_identity().is_none());
+    let unfenced = ScriptedDestination::script(vec![acknowledged("unexpected")]);
+    let stopped = run_pass(&pool, &unreviewed, &unfenced, options(20)).await;
+    assert!(unfenced.delivered().is_empty());
+    assert_eq!(
+        stopped.stopped,
+        Some(StopReason::DestinationStop {
+            code: registry_adapter_job::pass::BREG_BODY_CHANGED.into()
+        })
+    );
+
+    // A caller with no reviewed model cannot take over the unbound row.
+    let mut client = pool.get().await.unwrap();
+    let token = leased(&client).await;
+    assert!(matches!(
+        store::bind_delivery_identity(
+            &mut client,
+            "case-daily",
+            "submissions/one",
+            &[0x11; 32],
+            &[0x31; 32],
+            1,
+            false,
+            token,
+            Duration::from_secs(60),
+        )
+        .await,
+        Err(store::StoreError::CanonicalBodyIdentityChanged)
+    ));
+    store::stop_pass(
+        &client,
+        "case-daily",
+        token,
+        "destination-stop:adapter.job.breg-body-changed",
+        store::PassFinished {
+            at: SystemTime::now(),
+            posture: Production,
+        },
+    )
+    .await
+    .unwrap();
+    drop(client);
+
+    let recovered = run_pass(&pool, &original, &destination, options(20)).await;
+    assert_eq!(recovered.stopped, None);
+    assert_eq!(recovered.items_redelivered, 1);
+    assert_eq!(recovered.items_acknowledged, 1);
+    assert_eq!(destination.delivered().len(), 1);
+    let settled = item(&pool, "submissions/one").await.unwrap();
+    assert_eq!(settled.sequence, staged.sequence);
+    assert_eq!(settled.status, ItemStatus::Acknowledged);
+    assert_eq!(settled.run_id.as_deref(), Some("recovered"));
+}
+
+#[tokio::test]
+async fn an_interrupted_reviewed_hold_cannot_be_acknowledged_by_a_legacy_job() {
+    let pool = isolated().await.pool;
+    let fixture = reviewed::fixture("immediate").await;
+    let original = compile(&fixture).await;
+    let receiver = BregShapedDestination::script(vec![acknowledged("original")]);
+    let sent = run_pass(&pool, &original, &receiver, options(20)).await;
+    assert_eq!(sent.items_acknowledged, 1);
+    let mut revision = reviewed::row();
+    revision["contacts"][0]["id"] = json!("3");
+    let fixture = reviewed::fixture_with_rows("immediate", vec![revision.clone()]).await;
+    let revised = compile(&fixture).await;
+    pool.get()
+        .await
+        .unwrap()
+        .batch_execute(
+            "ALTER TABLE adapter_job_items ADD CONSTRAINT interrupt_hold CHECK (status <> 'held')",
+        )
+        .await
+        .unwrap();
+    let interrupted = run_pass(&pool, &revised, &receiver, options(20)).await;
+    assert_eq!(
+        interrupted.stopped,
+        Some(StopReason::PageFault {
+            code: "adapter.job.store-refused:cause:sqlstate-23514".into(),
+            record: None,
+        })
+    );
+    pool.get()
+        .await
+        .unwrap()
+        .batch_execute("ALTER TABLE adapter_job_items DROP CONSTRAINT interrupt_hold")
+        .await
+        .unwrap();
+    let legacy = legacy_with_matching_projection(revision).await;
+    let unfenced = ScriptedDestination::script(vec![acknowledged("unexpected")]);
+    let stopped = run_pass(&pool, &compile(&legacy).await, &unfenced, options(20)).await;
+    assert!(unfenced.delivered().is_empty());
+    assert_eq!(
+        stopped.stopped,
+        Some(StopReason::DestinationStop {
+            code: registry_adapter_job::pass::BREG_BODY_CHANGED.into()
+        })
+    );
+    let retry = run_pass(&pool, &revised, &receiver, options(20)).await;
+    assert_eq!(retry.items_held, 1);
+    assert_eq!(receiver.writes().len(), 1);
+    let held = item(&pool, "submissions/one").await.unwrap();
+    assert_eq!(held.run_id.as_deref(), Some("original"));
+    assert_eq!(held.status, ItemStatus::Held);
+}
+
+#[tokio::test]
+async fn a_completed_refusal_can_use_a_new_reviewed_plan_only_on_an_explicit_rescan() {
+    let fixture = reviewed::fixture("immediate").await;
+    let pool = isolated().await.pool;
+    let original = compile(&fixture).await;
+    let destination = IdentifiedDestination::script_for(
+        DeliveryFamily::Breg,
+        [0x11; 32],
+        vec![refused("operation.invalid"), acknowledged("corrected")],
+    );
+    let first = run_pass(&pool, &original, &destination, options(20)).await;
+    assert_eq!(first.items_refused, 1);
+    reviewed::replace_pack(&fixture, |p| p.replace("work: W", "work: Workplace"));
+    let changed = compile(&fixture).await;
+    assert_ne!(original.mapping_identity(), changed.mapping_identity());
+    let normal = run_pass(&pool, &changed, &destination, options(20)).await;
+    assert_eq!(normal.items_skipped, 1);
+    assert_eq!(destination.delivered().len(), 1);
+    // Interrupt the rescan between staging the approved replacement plan
+    // and freezing its operation. Only that new plan may resume it.
+    pool.get()
+        .await
+        .unwrap()
+        .batch_execute(
+            "ALTER TABLE adapter_job_items ADD CONSTRAINT interrupt_rescan \
+         CHECK (receiver_identity IS NULL) NOT VALID",
+        )
+        .await
+        .unwrap();
+    let interrupted = run_pass(
+        &pool,
+        &changed,
+        &destination,
+        PassOptions {
+            rescan: true,
+            ..options(20)
+        },
+    )
+    .await;
+    assert_eq!(
+        interrupted.stopped,
+        Some(StopReason::PageFault {
+            code: "adapter.job.store-refused:cause:sqlstate-23514".into(),
+            record: None
+        })
+    );
+    pool.get()
+        .await
+        .unwrap()
+        .batch_execute("ALTER TABLE adapter_job_items DROP CONSTRAINT interrupt_rescan")
+        .await
+        .unwrap();
+    let old = run_pass(&pool, &original, &destination, options(20)).await;
+    assert_eq!(
+        old.stopped,
+        Some(StopReason::DestinationStop {
+            code: registry_adapter_job::pass::BREG_BODY_CHANGED.into()
+        })
+    );
+    assert_eq!(destination.delivered().len(), 1);
+    let rescan = run_pass(
+        &pool,
+        &changed,
+        &destination,
+        PassOptions {
+            rescan: true,
+            ..options(20)
+        },
+    )
+    .await;
+    assert_eq!(rescan.stopped, None);
+    assert_eq!(rescan.items_acknowledged, 1);
+    assert_eq!(rescan.items_redelivered, 1);
+    assert_eq!(destination.delivered().len(), 2);
+    let row = item(&pool, "submissions/one").await.unwrap();
+    assert_eq!(row.status, ItemStatus::Acknowledged);
+    assert_eq!(row.sequence, 1);
+    assert_eq!(row.run_id.as_deref(), Some("corrected"));
+}
+
+#[tokio::test]
+async fn pending_delivery_stops_before_a_second_send_when_only_an_unused_code_changes() {
+    let fixture = reviewed::fixture("proposal").await;
+    let pool = isolated().await.pool;
+    let program = compile(&fixture).await;
+    let original = IdentifiedDestination::script_for(
+        DeliveryFamily::Breg,
+        [0x11; 32],
+        vec![HandOffOutcome::StopPass {
+            code: "adapter.job.breg-outcome-uncertain".into(),
+        }],
+    );
+    let first = run_pass(&pool, &program, &original, options(20)).await;
+    assert!(matches!(
+        first.stopped,
+        Some(StopReason::DestinationStop { .. })
+    ));
+    assert_eq!(original.delivered().len(), 1);
+    assert!(!original.delivered()[0]
+        .projected
+        .to_string()
+        .contains("omit"));
+    reviewed::replace_pack(&fixture, |p| p.replace("work: W", "work: Workplace"));
+    let changed = compile(&fixture).await;
+    let retry = IdentifiedDestination::script_for(DeliveryFamily::Breg, [0x11; 32], vec![]);
+    let drifted = run_pass(&pool, &changed, &retry, options(20)).await;
+    assert_eq!(
+        drifted.stopped,
+        Some(StopReason::DestinationStop {
+            code: registry_adapter_job::pass::BREG_BODY_CHANGED.into()
+        })
+    );
+    assert!(retry.delivered().is_empty());
+    let restored = IdentifiedDestination::script_for(
+        DeliveryFamily::Breg,
+        [0x11; 32],
+        vec![acknowledged("recovered")],
+    );
+    let recovered = run_pass(&pool, &program, &restored, options(20)).await;
+    assert_eq!(recovered.items_redelivered, 1);
+    assert_eq!(restored.delivered().len(), 1);
 }
 
 /// A pending BReg delivery is fenced the same way, and its stop names BReg:

@@ -138,10 +138,14 @@ struct PreparedFixture {
     audit_path: PathBuf,
 }
 
+mod mapped_projection_tests;
+use mapped_projection_tests as mapped_projection;
+
 #[derive(Clone, Copy)]
 enum AcceptancePackVariant {
     AccessAttribution,
     Base,
+    MappedProjection(mapped_projection::Review),
     ExactRegistry,
     ExtraFact,
     InputsPattern,
@@ -13181,6 +13185,10 @@ fn install_acceptance_source_pack(
         ("scripts/parent-lookup.rhai", PARENT_LOOKUP),
     ];
     match variant {
+        AcceptancePackVariant::MappedProjection(_) => {
+            scripts.retain(|(path, _)| *path != "scripts/adult-lookup.rhai");
+            scripts.push(("scripts/adult-lookup.rhai", mapped_projection::LOOKUP));
+        }
         AcceptancePackVariant::AccessAttribution
         | AcceptancePackVariant::Base
         | AcceptancePackVariant::InputsPattern
@@ -13307,6 +13315,12 @@ fn install_acceptance_source_pack(
             .expect("projected acceptance fact schema is normalized");
         artifacts.insert(format!("schemas/{route}-facts.json"), bytes);
     }
+    if matches!(variant, AcceptancePackVariant::MappedProjection(_)) {
+        artifacts.insert(
+            "schemas/adult-status-facts.json".into(),
+            mapped_projection::native_schema(),
+        );
+    }
     for (path, source) in scripts {
         artifacts.insert(path.to_owned(), source.as_bytes().to_vec());
     }
@@ -13405,6 +13419,7 @@ fn install_acceptance_source_pack(
     }
     let adult_steps = match variant {
         AcceptancePackVariant::AccessAttribution
+        | AcceptancePackVariant::MappedProjection(_)
         | AcceptancePackVariant::Base
         | AcceptancePackVariant::InputsPattern
         | AcceptancePackVariant::SignedEvidence
@@ -13554,6 +13569,7 @@ fn install_acceptance_source_pack(
     };
     let mut eips = match variant {
         AcceptancePackVariant::AccessAttribution
+        | AcceptancePackVariant::MappedProjection(_)
         | AcceptancePackVariant::Base
         | AcceptancePackVariant::InputsPattern
         | AcceptancePackVariant::ExactRegistry
@@ -13740,7 +13756,7 @@ fn install_acceptance_source_pack(
     if matches!(variant, AcceptancePackVariant::SearchThenFetchOAuth) {
         adult_endpoint["authentication"] = json!({"type": "oauth2-client-credentials"});
     }
-    let pack = json!({
+    let mut pack = json!({
         "apiVersion": "id.registrystack.org/formats/adapter/pack/v1alpha1",
         "kind": "AdapterPack",
         "id": "evidence-acceptance",
@@ -13836,6 +13852,9 @@ fn install_acceptance_source_pack(
             "eips": eips
         }
     });
+    if let AcceptancePackVariant::MappedProjection(review) = variant {
+        pack["codeMaps"] = review.tables();
+    }
     let pack_bytes = serde_json::to_vec(&pack).expect("acceptance pack serializes");
     let pack_digest = registry_platform_config::sha256_uri(&pack_bytes);
     let prefix = format!(
@@ -13960,6 +13979,9 @@ sources:
         serde_norway::from_str(&bindings).expect("current source pack bindings parse");
     configuration["sourceConnections"] = bindings["sourceConnections"].clone();
     configuration["sources"] = bindings["sources"].clone();
+    if let AcceptancePackVariant::MappedProjection(review) = variant {
+        review.install(bundle_root, &mut configuration["sources"]["source-a"]);
+    }
     fs::write(
         configuration_path,
         serde_norway::to_string(&configuration).expect("acceptance source pack bindings serialize"),

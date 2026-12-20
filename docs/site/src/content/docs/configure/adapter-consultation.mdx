@@ -35,6 +35,17 @@ Discovery grants no access and discloses no credentials, source addresses, or un
 
 ## Reads
 
+For a [generated projection](../adapter/#field-mapping) with a code table, child list or join, include the model in `artifacts.scripts[].mapping`.
+Check the complete public response in a fixture.
+The host verifies the source record key independently of the mapped `data`.
+A join sees only arrays in that one authorised item.
+If the last item on a page fails projection, the caller receives neither earlier items nor a continuation.
+
+{/* Evidence: crates/registry-adapter/tests/consultation_builtin_served/mapping.rs
+    pupil_retrieve_checks_the_requested_key_and_role_before_disclosure,
+    invalid_final_child_withholds_the_whole_page_and_its_continuation,
+    crates/registry-adapter-engine/src/bound_mapping.rs compile_binding. */}
+
 The facade supports Retrieve, exact Lookup, List, and named Search (one exact identifier selector and one scalar-equality Search per Collection by default).
 Undeclared selectors or searches fail with `422 invalid-content` pointing at `/selector`, `/search`, `/values`, or `/criteria`.
 Input bounds:

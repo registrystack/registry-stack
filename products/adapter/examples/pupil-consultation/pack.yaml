@@ -1,0 +1,61 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/adapter/pack/pack.v1alpha1.schema.json
+# Synthetic origin. Fixture replay supplies the entire response as an item page.
+apiVersion: id.registrystack.org/formats/adapter/pack/v1alpha1
+kind: AdapterPack
+id: pupil-source
+version: "1"
+testedVersions: ["1"]
+endpoints:
+  - id: school
+    component: http
+    authentication:
+      type: none
+    attemptTimeoutMilliseconds: 2000
+    maximumResponseBytes: 16384
+    operations:
+      - id: read-pupil
+    testedVersions: ["1"]
+routeTemplates:
+  - id: read-pupil
+    readSupport:
+      type: read-one
+      inputs: [record-id]
+    parameters:
+      - name: id
+        type: string
+        required: false
+        description: The record identifier supplied at read time.
+    steps:
+      - setProperty:
+          name: pupilKey
+          value:
+            jsonpath: "$['record-id']"
+      - to:
+          uri: http:school
+          parameters:
+            httpMethod: GET
+            path: /pupils/{{id}}
+            pathParameters:
+              id:
+                exchangeProperty: pupilKey
+            operation: read-pupil
+      - choice:
+          when:
+            - rhai:
+                file: scripts/check-key.rhai
+                entrypoint: wrong_pupil
+              steps:
+                - throwException:
+                    exceptionType: upstream.malformed
+                    message: The source replied with a different record.
+codeMaps:
+  - id: roles
+    entries:
+      student: P
+scripts:
+  - path: scripts/check-key.rhai
+    digest: sha256:9267d1734a787661b3d3616756d1a0490afbfc74e619f2599a7d40810703267b
+capabilities:
+  components: [http]
+  languages: [jsonpath, exchangeProperty, rhai]
+  eips: [setProperty, to, choice, throwException]

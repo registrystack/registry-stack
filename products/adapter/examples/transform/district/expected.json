@@ -1,0 +1,36 @@
+{
+  "pupils": [
+    {
+      "district": "N",
+      "id": "U1",
+      "enrollments": [
+        {
+          "id": "E1",
+          "schoolId": "S1",
+          "schoolName": "Fjord"
+        },
+        {
+          "id": "E3",
+          "schoolId": "S2",
+          "schoolName": "Bay"
+        }
+      ]
+    },
+    {
+      "district": "N",
+      "id": "U2",
+      "enrollments": [
+        {
+          "id": "E2",
+          "schoolId": "S1",
+          "schoolName": "Fjord"
+        }
+      ]
+    },
+    {
+      "district": "S",
+      "id": "U1",
+      "enrollments": []
+    }
+  ]
+}

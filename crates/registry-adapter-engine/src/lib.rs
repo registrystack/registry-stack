@@ -15,6 +15,7 @@ use crate::route::is_served_auth;
 pub mod artifacts;
 pub mod async_completion;
 pub mod auth;
+mod bound_mapping;
 pub mod component;
 #[cfg(feature = "job-file")]
 pub mod decoder;
@@ -34,7 +35,7 @@ pub mod load;
 pub mod processor;
 pub mod project_transform;
 pub mod projection;
-pub mod public_schema;
+pub use registry_adapter_transform::public_schema;
 pub mod rabbitmq_config;
 pub mod read_request;
 pub mod replay;

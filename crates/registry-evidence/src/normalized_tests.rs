@@ -1052,15 +1052,183 @@ async fn normalized_compiler_retains_classic_and_multimember_pack_acquisition() 
     }
 }
 
+#[tokio::test]
+async fn a_reviewed_join_reaches_the_signer_only_with_every_mapped_child() {
+    use registry_adapter_engine::evidence::EvidenceLookup;
+
+    let fixture = normalized_runtime_with(false, Records::Grouped).await;
+    let http = TestServer::new(build_app(Arc::clone(&fixture.runtime)));
+    let pack = fixture.runtime.bundle().source_pack("records").unwrap();
+    let snapshot = |last| {
+        json!({
+            "groups":[{"id":"west"},{"id":"east"}],
+            "events":[
+                {"id":"one","groupId":"east","code":"Y"},
+                {"id":"two","groupId":"west","code":"N"},
+                {"id":"three","groupId":"east","code":last}
+            ]
+        })
+    };
+    let expected = json!({"groups":[
+        {"id":"west","children":[{"id":"two","category":"inactive"}]},
+        {"id":"east","children":[{"id":"one","category":"active"},{"id":"three","category":"inactive"}]}
+    ]});
+    let projected = pack
+        .project_lookup(
+            EvidenceLookup::Matched {
+                facts: snapshot("N"),
+            },
+            std::time::Instant::now() + Duration::from_secs(1),
+        )
+        .unwrap();
+    assert_eq!(projected, EvidenceLookup::Matched { facts: expected });
+
+    let before = fixture.transit.signatures();
+    for (code, success) in [("unmapped-private-code", false), ("N", true)] {
+        Mock::given(method("POST"))
+            .and(path("/records"))
+            .and(body_json(json!({"record_id":"grouped-record"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(snapshot(code)))
+            .expect(1)
+            .mount(&fixture.source)
+            .await;
+        let request = request(
+            REQUIREMENT_AUDIENCE,
+            "audience-check",
+            Some("grouped-record"),
+        );
+        let response = http
+            .post("/v1/evidence")
+            .add_header("authorization", format!("Bearer {}", access_token(None)))
+            .json(&request)
+            .await;
+        fixture.source.verify().await;
+        fixture.source.reset().await;
+        let audit = fs::read_to_string(&fixture.audit_path).unwrap();
+        assert!(!audit.contains("unmapped-private-code"));
+        if success {
+            response.assert_status_ok();
+            let bytes = response.as_bytes();
+            let policy = verification_policy(&fixture.runtime, &request, bytes);
+            let verified = verify_flattened_jws(bytes, fixture.runtime.jwks(), &policy).unwrap();
+            assert_eq!(verified.supported_values.len(), 1);
+            assert_eq!(
+                verified.supported_values[0].value,
+                PublicValue::Boolean(true)
+            );
+            assert_eq!(fixture.transit.signatures(), before + 1);
+            assert_eq!(audit.matches("\"phase\":\"disclosure-release\"").count(), 1);
+        } else {
+            assert_eq!(
+                pack.project_lookup(
+                    EvidenceLookup::Matched {
+                        facts: snapshot(code)
+                    },
+                    std::time::Instant::now() + Duration::from_secs(1),
+                ),
+                Err(registry_adapter_engine::project_transform::ProjectTransformError::Failed),
+            );
+            assert_eq!(
+                response.status_code(),
+                axum::http::StatusCode::SERVICE_UNAVAILABLE
+            );
+            assert_eq!(response.json::<Value>()["code"], "source.unavailable");
+            assert_eq!(fixture.transit.signatures(), before);
+            assert!(audit.contains("access-attempt"));
+            assert!(!audit.contains("disclosure-release"));
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Records {
+    Active,
+    Grouped,
+}
+
+fn install_grouped_projection(
+    project: &mut EvidenceProject,
+    assets: &mut BTreeMap<String, String>,
+) {
+    use registry_platform_config::sha256_uri;
+    let model = json!({
+        "apiVersion": registry_adapter_core::ADAPTER_MAPPING_API_VERSION,
+        "kind":"AdapterMapping",
+        "mapping":{"id":"groups","target":"evidence","targetSchema":"facts.json",
+            "script":"project.rhai","entrypoint":"project_facts"},
+        "joins":[{"from":"groups","with":"events","as":"members","type":"left",
+            "cardinality":"one-to-many","requireAll":"right","on":[{"left":"id","right":"groupId"}]}],
+        "assignments":[{"target":"groups","each":{"from":"groups","uniqueBy":"id","assignments":[
+            {"target":"id","from":"id"},
+            {"target":"children","each":{"from":"members","uniqueBy":"id","assignments":[
+                {"target":"id","from":"id"},
+                {"target":"category","from":"code","codeMap":"categories"}
+            ]}}
+        ]}}]
+    });
+    let children = json!({"type":"array","maxItems":4,"items":{
+        "type":"object","additionalProperties":false,"required":["id","category"],
+        "properties":{"id":{"type":"string"},"category":{"type":"string","enum":["active","inactive"]}}
+    }});
+    let schema = json!({"$id":"https://fixture.example/groups/v1/schema.json",
+        "type":"object","additionalProperties":false,"required":["groups"],
+        "properties":{"groups":{"type":"array","maxItems":4,"items":{
+            "type":"object","additionalProperties":false,"required":["id","children"],
+            "properties":{"id":{"type":"string"},"children":children}
+        }}}
+    });
+    let reviewed = serde_json::to_string_pretty(&model).unwrap();
+    let parsed = serde_json::from_value(model).unwrap();
+    let generated = registry_adapter_core::generate(
+        &parsed,
+        &schema,
+        "groups.mapping.yaml",
+        &sha256_uri(&serde_json::to_vec(&parsed).unwrap()),
+    )
+    .unwrap();
+    let source = project
+        .sources
+        .get_mut(&LocalId::new("records").unwrap())
+        .unwrap();
+    source.projection = Some(serde_json::from_value(json!({
+        "source":"review/groups/project.rhai","entrypoint":"project_facts",
+        "schema":"review/groups/facts.json",
+        "mapping":{"file":"review/groups/groups.mapping.yaml","digest":sha256_uri(reviewed.as_bytes())}
+    })).unwrap());
+    assets.insert("review/groups/groups.mapping.yaml".into(), reviewed);
+    assets.insert("review/groups/project.rhai".into(), generated);
+    assets.insert(
+        "review/groups/facts.json".into(),
+        serde_json::to_string_pretty(&schema).unwrap(),
+    );
+    assets.insert(
+        "functions/derive.rhai".into(),
+        r#"fn derive(facts, selectors, context) {
+        let groups = facts.groups;
+        let complete = groups.len == 2
+            && groups[0].id == "west" && groups[0].children.len == 1
+            && groups[0].children[0].id == "two" && groups[0].children[0].category == "inactive"
+            && groups[1].id == "east" && groups[1].children.len == 2
+            && groups[1].children[0].id == "one" && groups[1].children[0].category == "active"
+            && groups[1].children[1].id == "three" && groups[1].children[1].category == "inactive";
+        [#{output:"active", value:complete}]
+    }"#
+        .into(),
+    );
+}
+
 async fn normalized_runtime() -> NormalizedRuntime {
-    normalized_runtime_with(false).await
+    normalized_runtime_with(false, Records::Active).await
 }
 
 async fn normalized_runtime_with_actor_profile() -> NormalizedRuntime {
-    normalized_runtime_with(true).await
+    normalized_runtime_with(true, Records::Active).await
 }
 
-async fn normalized_runtime_with(include_optional_actor_profile: bool) -> NormalizedRuntime {
+async fn normalized_runtime_with(
+    include_optional_actor_profile: bool,
+    records: Records,
+) -> NormalizedRuntime {
     let source = MockServer::start().await;
     let source_tls = TlsSourceProxy::start(*source.address()).await;
     let temporary = tempfile::tempdir().expect("temporary normalized deployment");
@@ -1078,9 +1246,13 @@ async fn normalized_runtime_with(include_optional_actor_profile: bool) -> Normal
     fs::set_permissions(&source_ca_path, fs::Permissions::from_mode(0o400))
         .expect("source CA is immutable");
 
-    let project = normalized_project();
-    let pack_routes = pack_routes();
-    let compiled = compile::compile_with_pack_routes(&project, &scripts(), &pack_routes)
+    let mut project = normalized_project();
+    let mut assets = scripts();
+    if matches!(records, Records::Grouped) {
+        install_grouped_projection(&mut project, &mut assets);
+    }
+    let pack_routes = pack_routes(records);
+    let compiled = compile::compile_with_pack_routes(&project, &assets, &pack_routes)
         .expect("normalized project compiles against the exact checked pack closure");
     let mut bundle: Value = serde_norway::from_slice(include_bytes!(
         "../../../products/evidence/fixtures/acceptance/all-definitions/evidence.yaml"
@@ -1427,7 +1599,7 @@ fn normalized_project() -> EvidenceProject {
     serde_json::from_value(document).expect("normalized project is structurally valid")
 }
 
-fn pack_routes() -> Vec<compile::CheckedPackRoute> {
+fn pack_routes(records: Records) -> Vec<compile::CheckedPackRoute> {
     const ROUTE_SCRIPT: &str = r#"fn required(value) {
     if value == () { throw "source_protocol_error"; }
     value
@@ -1494,12 +1666,27 @@ fn members_result(exchange) {
             "recordId": {"type": "string", "minLength": 1, "maxLength": 64}
         }
     });
-    let records_facts = json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["active"],
-        "properties": {"active": {"type": "boolean"}}
-    });
+    let records_facts = match records {
+        Records::Active => json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["active"],
+            "properties": {"active": {"type": "boolean"}}
+        }),
+        Records::Grouped => json!({
+            "type":"object","additionalProperties":false,"required":["groups","events"],
+            "properties":{
+                "groups":{"type":"array","maxItems":4,"items":{
+                    "type":"object","additionalProperties":false,"required":["id"],
+                    "properties":{"id":{"type":"string"}}
+                }},
+                "events":{"type":"array","maxItems":4,"items":{
+                    "type":"object","additionalProperties":false,"required":["id","groupId","code"],
+                    "properties":{"id":{"type":"string"},"groupId":{"type":"string"},"code":{"type":"string"}}
+                }}
+            }
+        }),
+    };
     let classic_facts = json!({
         "type": "object",
         "additionalProperties": false,
@@ -1512,6 +1699,16 @@ fn members_result(exchange) {
         "required": ["members_active"],
         "properties": {"members_active": {"type": "boolean"}}
     });
+    let mut route_script = ROUTE_SCRIPT.to_owned();
+    if matches!(records, Records::Grouped) {
+        route_script.push_str(
+            r#"
+fn grouped_result(exchange) {
+    #{lookup: "matched", facts: exchange.body}
+}
+"#,
+        );
+    }
     let artifacts = BTreeMap::from([
         (
             "schemas/inputs.json".to_owned(),
@@ -1529,10 +1726,7 @@ fn members_result(exchange) {
             "schemas/members-facts.json".to_owned(),
             serde_json::to_vec(&members_facts).expect("member facts schema serializes"),
         ),
-        (
-            "scripts/routes.rhai".to_owned(),
-            ROUTE_SCRIPT.as_bytes().to_vec(),
-        ),
+        ("scripts/routes.rhai".to_owned(), route_script.into_bytes()),
     ]);
     let digest = |path: &str| {
         registry_platform_config::sha256_uri(
@@ -1551,7 +1745,11 @@ fn members_result(exchange) {
             "acquisitionPosture": "record-transformed"
         })
     };
-    let pack = json!({
+    let result = match records {
+        Records::Active => "record_result",
+        Records::Grouped => "grouped_result",
+    };
+    let mut pack = json!({
         "apiVersion": "id.registrystack.org/formats/adapter/pack/v1alpha1",
         "kind": "AdapterPack",
         "id": "normalized-retention",
@@ -1583,7 +1781,7 @@ fn members_result(exchange) {
                         "operation": "lookup",
                         "body": {"jsonpath": "$"}
                     }}},
-                    {"setBody": {"rhai": {"file": "scripts/routes.rhai", "entrypoint": "record_result"}}}
+                    {"setBody": {"rhai": {"file": "scripts/routes.rhai", "entrypoint": result}}}
                 ]
             },
             {
@@ -1669,6 +1867,9 @@ fn members_result(exchange) {
             }
         ]
     });
+    if matches!(records, Records::Grouped) {
+        pack["codeMaps"] = json!([{"id":"categories","entries":{"Y":"active","N":"inactive"}}]);
+    }
     let pack_bytes = serde_json::to_vec(&pack).expect("normalized Adapter pack serializes");
     let pack_digest = registry_platform_config::sha256_uri(&pack_bytes);
     let pack_reference = PackReference {

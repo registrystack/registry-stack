@@ -6,6 +6,15 @@
 use registry_platform_yaml::{Digest, ExternalId, LocalId, UniqueIdList, UniqueList};
 use serde::{Deserialize, Serialize};
 
+/// The reviewed bytes of an Adapter mapping model or its target schema.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MappingPin {
+    pub file: String,
+    pub digest: Digest,
+}
+
 /// One project-owned Rhai source. The deployment project, rather than the
 /// reusable source pack, owns programme and public-view transformations.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -18,6 +27,9 @@ pub struct ProjectScript {
     pub file: String,
     /// The exact sha256 digest of the Rhai source bytes.
     pub digest: Digest,
+    /// Required for generated scripts that depend on a checked transformation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapping: Option<MappingPin>,
 }
 
 impl registry_platform_yaml::Identified for ProjectScript {

@@ -209,6 +209,27 @@ lookup classification, credentials, destinations or authority. A no-match,
 ambiguous or unresolved lookup never runs the projection. A script, budget or
 output-schema failure prevents derivation and never becomes a negative fact.
 
+For a generated projection, add `projection.mapping` with `file` naming the
+reviewed project-relative `.mapping.yaml` and `digest` set to `sha256:` plus
+the 64 lowercase hexadecimal digits of the file's SHA-256 hash. The model
+must target `evidence`. Resolve its script and target schema relative to the
+model. They must be the same files as the Source's `source` and `schema`, and
+the entrypoints must agree. Keep the mapping and script within 64 KiB each
+and the schema within 256 KiB. Use ASCII letters, digits, dots, underscores,
+hyphens and slashes for these paths. Each must fit in 256 bytes including
+the packaged `source-projections/<source-id>/` prefix. Omit `mapping` for
+handwritten projections.
+
+Review changes to the model and its selected pack's `codeMaps` together.
+Regenerate the script with `adapterctl mapping generate --format json`.
+Pass `--pack` for a referenced code table.
+Use `modelFileDigest` from the report for `projection.mapping.digest`.
+The script header's `modelDigest` covers the parsed model and can stay
+the same after a comment changes the file. Run `evidencectl check` and
+replay the approved fixtures. Only the declared assets enter the
+projection. A join reads arrays from the same matched facts object. A failed
+row stops the entire projection before signing.
+
 Keep the owned pack at `adapter-packs/<pack-id>/pack.yaml` with its referenced
 scripts and schemas. The compiler captures the reviewed artifact closure,
 checks its declared digests and derives the compiled Source's exact pack digest.
@@ -874,6 +895,9 @@ sources.*.pack.id
 sources.*.pack.version
 sources.*.projection
 sources.*.projection.entrypoint
+sources.*.projection.mapping
+sources.*.projection.mapping.digest
+sources.*.projection.mapping.file
 sources.*.projection.schema
 sources.*.projection.source
 sources.*.route

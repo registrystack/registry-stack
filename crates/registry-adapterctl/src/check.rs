@@ -27,7 +27,7 @@
 
 use clap::Args;
 use registry_adapter_core::{
-    check_fixture_expected_response, check_project_pins, check_workspace,
+    check_fixture_expected_response, check_project_pins, check_workspace_with_mappings,
     derive_operation_result_schema, derive_problem_envelope_schema, finding, script_references,
     CheckCode, ScriptSite, Workspace, ADAPTER_FIXTURE_API_VERSION, ADAPTER_FIXTURE_KIND,
     ADAPTER_JOB_API_VERSION, ADAPTER_JOB_KIND, ADAPTER_PACK_API_VERSION, ADAPTER_PACK_KIND,
@@ -69,7 +69,7 @@ const SCRIPT_PROFILE: RhaiProfile = RhaiProfile {
     maximum_source_bytes: 65_536,
 };
 
-const MAXIMUM_PROJECT_SCHEMA_BYTES: usize = 256 * 1024;
+pub(crate) const MAXIMUM_PROJECT_SCHEMA_BYTES: usize = 256 * 1024;
 
 /// The authored project format, derived per CFG-ENV-2 and CFG-ENV-3 from the
 /// core naming constants.
@@ -423,11 +423,8 @@ pub(crate) fn run(
         runtime,
         fixtures: &fixtures,
     };
-    for diagnostic in check_workspace(&workspace) {
-        report.push(diagnostic);
-    }
+    compose(&workspace, &project_path, &mut report);
     if !report.has_errors() {
-        verify_govstack_transforms(&project, &project_path, &mut report);
         verify_govstack_native_replay(&project, &pack, &project_path, &mut report);
         verify_govstack_inputs(&project, &pack, &project_path, &mut report);
     }
@@ -603,68 +600,15 @@ pub(crate) fn verify_project_artifacts(
     report: &mut Report,
     files: &mut usize,
 ) -> Result<(), CheckFailure> {
-    let mut counted = BTreeSet::new();
-    for (section, entries, maximum_bytes) in [
-        (
-            "scripts",
-            project
-                .artifacts
-                .scripts
-                .iter()
-                .map(|entry| (entry.file.as_str(), &entry.digest, false))
-                .collect::<Vec<_>>(),
-            SCRIPT_PROFILE.maximum_source_bytes,
-        ),
-        (
-            "schemas",
-            project
-                .artifacts
-                .schemas
-                .iter()
-                .map(|entry| (entry.file.as_str(), &entry.digest, true))
-                .collect::<Vec<_>>(),
-            MAXIMUM_PROJECT_SCHEMA_BYTES,
-        ),
-    ] {
-        for (index, (file, digest, schema)) in entries.into_iter().enumerate() {
-            let path = project_path
-                .parent()
-                .map(|directory| directory.join(file))
-                .unwrap_or_else(|| PathBuf::from(file));
-            let pointer = format!("/artifacts/{section}/{index}");
-            let bytes = match read_bounded_file(&path, maximum_bytes) {
-                Ok(BoundedRead::Bytes(bytes)) => bytes,
-                Ok(BoundedRead::TooLarge) => {
-                    report.push(project_artifact_finding(
-                        project_path,
-                        &pointer,
-                        "the pinned project artifact is over its authoring bound",
-                        "Reduce the reviewed artifact to the supported bound, then run adapterctl project lock.",
-                        file,
-                    ));
-                    continue;
-                }
-                Err(source) if source.kind() == io::ErrorKind::NotFound => {
-                    report.push(project_artifact_finding(
-                        project_path,
-                        &pointer,
-                        "the pinned project artifact is missing",
-                        "Restore the file beside the project document, or remove the inventory entry.",
-                        file,
-                    ));
-                    continue;
-                }
-                Err(source) => {
-                    return Err(CheckFailure::Io {
-                        path: path.display().to_string(),
-                        source,
-                    });
-                }
-            };
-            if counted.insert(path) {
-                *files += 1;
-            }
-            if sha256_uri(&bytes) != digest.as_str() {
+    visit_project_artifacts(
+        project,
+        project_path,
+        report,
+        files,
+        |artifact, bytes, report| {
+            let file = artifact.file;
+            let pointer = artifact.pointer();
+            if sha256_uri(bytes) != artifact.digest.as_str() {
                 report.push(project_artifact_finding(
                     project_path,
                     &pointer,
@@ -672,10 +616,8 @@ pub(crate) fn verify_project_artifacts(
                     "Run adapterctl project lock after reviewing the artifact change, or restore the pinned bytes.",
                     file,
                 ));
-                continue;
-            }
-            if schema {
-                let valid = serde_json::from_slice(&bytes)
+            } else if artifact.section == "schemas" {
+                let valid = serde_json::from_slice(bytes)
                     .ok()
                     .and_then(|value| {
                         registry_adapter::engine::public_schema::check_public_schema(value).ok()
@@ -691,9 +633,240 @@ pub(crate) fn verify_project_artifacts(
                     ));
                 }
             }
+        },
+    )
+}
+
+/// The same inventory positions, file boundaries and byte limits govern
+/// authoring checks and lock rewrites. A nested model keeps its script's
+/// list index, even when only some scripts have mappings.
+pub(crate) struct ProjectArtifact<'a> {
+    pub section: &'static str,
+    pub index: usize,
+    file: &'a str,
+    digest: &'a Digest,
+    limit: usize,
+}
+
+impl ProjectArtifact<'_> {
+    fn pointer(&self) -> String {
+        if self.section == "mapping" {
+            format!("/artifacts/scripts/{}/mapping", self.index)
+        } else {
+            format!("/artifacts/{}/{}", self.section, self.index)
         }
     }
+}
+
+fn project_inventory(
+    project: &registry_adapter_core::AdapterProject,
+) -> impl Iterator<Item = ProjectArtifact<'_>> {
+    let scripts = project
+        .artifacts
+        .scripts
+        .iter()
+        .enumerate()
+        .map(|(index, s)| ProjectArtifact {
+            section: "scripts",
+            index,
+            file: &s.file,
+            digest: &s.digest,
+            limit: SCRIPT_PROFILE.maximum_source_bytes,
+        });
+    let models = project
+        .artifacts
+        .scripts
+        .iter()
+        .enumerate()
+        .filter_map(|(index, s)| {
+            let model = s.mapping.as_ref()?;
+            Some(ProjectArtifact {
+                section: "mapping",
+                index,
+                file: &model.file,
+                digest: &model.digest,
+                limit: registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES,
+            })
+        });
+    let schemas = project
+        .artifacts
+        .schemas
+        .iter()
+        .enumerate()
+        .map(|(index, s)| ProjectArtifact {
+            section: "schemas",
+            index,
+            file: &s.file,
+            digest: &s.digest,
+            limit: MAXIMUM_PROJECT_SCHEMA_BYTES,
+        });
+    scripts.chain(models).chain(schemas)
+}
+
+fn selected_mapping<'a>(
+    project: &'a registry_adapter_core::AdapterProject,
+    binding: &registry_adapter_core::Binding,
+) -> Option<&'a registry_adapter_core::MappingPin> {
+    let transform = project.binding_transforms.get(&binding.id)?;
+    project
+        .artifacts
+        .scripts
+        .get(transform.script.as_str())?
+        .mapping
+        .as_ref()
+}
+
+/// Resolve the reviewed model inside the project. Its script and each
+/// selected schema must also stay inside the model directory. A shared
+/// schema must satisfy every binding that selects it.
+fn model_scopes(
+    project: &registry_adapter_core::AdapterProject,
+) -> BTreeMap<&str, BTreeSet<&Path>> {
+    let mut scopes: BTreeMap<&str, BTreeSet<&Path>> = BTreeMap::new();
+    fn directory(file: &str) -> &Path {
+        Path::new(file).parent().unwrap_or_else(|| Path::new(""))
+    }
+    for script in project.artifacts.scripts.iter() {
+        if let Some(model) = &script.mapping {
+            scopes.entry(&model.file).or_default().insert(Path::new(""));
+            scopes
+                .entry(&script.file)
+                .or_default()
+                .insert(directory(&model.file));
+        }
+    }
+    for binding in project.bindings.iter() {
+        let Some(pin) = selected_mapping(project, binding) else {
+            continue;
+        };
+        if let Some(schema) =
+            binding_schema(project, binding).and_then(|id| project.artifacts.schemas.get(id))
+        {
+            scopes
+                .entry(&schema.file)
+                .or_default()
+                .insert(directory(&pin.file));
+        }
+    }
+    scopes
+}
+
+pub(crate) fn visit_project_artifacts(
+    project: &registry_adapter_core::AdapterProject,
+    project_path: &Path,
+    report: &mut Report,
+    files: &mut usize,
+    mut visit: impl FnMut(&ProjectArtifact<'_>, &[u8], &mut Report),
+) -> Result<(), CheckFailure> {
+    // Check the whole inventory before resolving a script or schema relative
+    // to a model. Lock does not compose a workspace, so it also needs the
+    // core path diagnostic here. An invalid location says nothing about pins.
+    if project_inventory(project)
+        .any(|artifact| !registry_adapter_core::is_clean_mapping_path(artifact.file))
+    {
+        for diagnostic in registry_adapter_core::check_project_transform_artifacts(project) {
+            if diagnostic.code == CheckCode::ProjectArtifactPath.code() {
+                report.push(diagnostic);
+            }
+        }
+        return Ok(());
+    }
+    let mut counted = BTreeSet::new();
+    let scopes = model_scopes(project);
+    let directory = project_path.parent().unwrap_or_else(|| Path::new(""));
+    for artifact in project_inventory(project) {
+        let file = artifact.file;
+        let finding = |message: &str, action: &str| {
+            project_artifact_finding(project_path, &artifact.pointer(), message, action, file)
+        };
+        let located = scopes
+            .get(file)
+            .into_iter()
+            .flatten()
+            .try_fold(directory.join(file), |_, scope| {
+                registry_adapter::engine::artifacts::reviewed_path(directory, file, scope)
+            });
+        let path = match located {
+            Ok(path) => path,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                report.push(finding(
+                    "the pinned project artifact is missing",
+                    "Restore the file beside the project document, or remove the inventory entry.",
+                ));
+                continue;
+            }
+            Err(_) => {
+                report.push(finding(
+                    "the reviewed artifact is unavailable or resolves outside its directory",
+                    "Keep the model inside the project and its script and schema inside the model directory.",
+                ));
+                continue;
+            }
+        };
+        let bytes = match read_bounded_file(&path, artifact.limit) {
+            Ok(BoundedRead::Bytes(bytes)) => bytes,
+            Ok(BoundedRead::TooLarge) => {
+                report.push(finding(
+                    "the pinned project artifact is over its authoring bound",
+                    "Reduce the reviewed artifact to the supported bound, then run adapterctl project lock.",
+                ));
+                continue;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                report.push(finding(
+                    "the pinned project artifact is missing",
+                    "Restore the file beside the project document, or remove the inventory entry.",
+                ));
+                continue;
+            }
+            Err(source) => {
+                return Err(CheckFailure::Io {
+                    path: path.display().to_string(),
+                    source,
+                })
+            }
+        };
+        if counted.insert(path) {
+            *files += 1;
+        }
+        visit(&artifact, &bytes, report);
+    }
     Ok(())
+}
+
+fn binding_schema<'a>(
+    project: &'a registry_adapter_core::AdapterProject,
+    binding: &registry_adapter_core::Binding,
+) -> Option<&'a str> {
+    registry_adapter::govstack::consultation::ConsultationCapability::from_binding_operation(
+        binding.operation.as_str(),
+    )
+    .and_then(|_| {
+        project
+            .consultation
+            .as_ref()
+            .and_then(|consultation| consultation.collections.get(binding.record_type.as_str()))
+            .map(|collection| collection.data_schema.as_str())
+    })
+    .or_else(|| {
+        (binding.operation.as_str() == "writable-read").then_some(())?;
+        let collection = project
+            .write
+            .as_ref()?
+            .collections
+            .get(binding.record_type.as_str())?;
+        collection
+            .update
+            .as_ref()
+            .filter(|update| update.companion_read.as_ref() == Some(&binding.id))?;
+        collection.read_data_schema.as_deref().or_else(|| {
+            project
+                .consultation
+                .as_ref()
+                .and_then(|consultation| consultation.collections.get(binding.record_type.as_str()))
+                .map(|collection| collection.data_schema.as_str())
+        })
+    })
 }
 
 /// Warn for each inventoried script that carries a generated header but no
@@ -706,6 +879,11 @@ fn verify_mapping_drift(
 ) {
     let directory = project_path.parent().unwrap_or_else(|| Path::new(""));
     for (index, entry) in project.artifacts.scripts.iter().enumerate() {
+        // The checked binding verifies the captured model and script bytes.
+        // Only older scripts rely on an advisory path from their header.
+        if entry.mapping.is_some() || !registry_adapter_core::is_clean_mapping_path(&entry.file) {
+            continue;
+        }
         let pointer = format!("/artifacts/scripts/{index}");
         if let Some(warning) =
             crate::mapping::script_drift(&directory.join(&entry.file), directory, &pointer)
@@ -715,59 +893,70 @@ fn verify_mapping_drift(
     }
 }
 
+/// Verify the selected transforms before checking table usage. A model
+/// simply listed in the inventory must not hide a genuinely unused table.
+pub(crate) fn compose(workspace: &Workspace<'_>, project_path: &Path, report: &mut Report) {
+    let project = workspace.project;
+    let bound = project.bindings.iter().any(|binding| {
+        selected_mapping(project, binding).is_some() && binding_schema(project, binding).is_some()
+    });
+    let tables = if !bound {
+        Some(BTreeSet::new())
+    } else if report.has_errors() {
+        None
+    } else {
+        verify_govstack_transforms(project, workspace.pack, project_path, report)
+    };
+    let findings = if let Some(tables) = tables {
+        let references = tables.iter().map(String::as_str).collect::<Vec<_>>();
+        check_workspace_with_mappings(workspace, &references)
+    } else {
+        registry_adapter_core::check_workspace_structure(workspace)
+    };
+    let paths_reported = report
+        .diagnostics()
+        .iter()
+        .any(|d| d.code == CheckCode::ProjectArtifactPath.code());
+    for finding in findings {
+        if !paths_reported || finding.code != CheckCode::ProjectArtifactPath.code() {
+            report.push(finding);
+        }
+    }
+    if !bound && !report.has_errors() {
+        let _ = verify_govstack_transforms(project, workspace.pack, project_path, report);
+    }
+}
+
 /// Compile every selected fixed GovStack transformation from the exact pinned
 /// project closure. Read projections and Write ingress use their owning engine
 /// compilers, so `check`, `compile`, and runtime startup admit the same code.
-pub(crate) fn verify_govstack_transforms(
+/// Only a failed mapping makes table usage unknown. Other transforms cannot
+/// reference these tables through a reviewed mapping.
+fn verify_govstack_transforms(
     project: &registry_adapter_core::AdapterProject,
+    pack: &registry_adapter_core::AdapterPack,
     project_path: &Path,
     report: &mut Report,
-) {
+) -> Option<BTreeSet<String>> {
+    let mut tables = BTreeSet::new();
     if project.consultation.is_none() && project.write.is_none() {
-        return;
+        return Some(tables);
     }
+    let mut usage_known = true;
     let directory = project_path.parent().unwrap_or_else(|| Path::new(""));
     for binding in project.bindings.iter() {
-        let output_schema = registry_adapter::govstack::consultation::ConsultationCapability::from_binding_operation(
-            binding.operation.as_str(),
-        )
-        .and_then(|_| {
-            project
-                .consultation
-                .as_ref()
-                .and_then(|consultation| {
-                    consultation.collections.get(binding.record_type.as_str())
-                })
-                .map(|collection| collection.data_schema.as_str())
-        })
-        .or_else(|| {
-            (binding.operation.as_str() == "writable-read").then_some(())?;
-            let collection = project
-                .write
-                .as_ref()?
-                .collections
-                .get(binding.record_type.as_str())?;
-            collection
-                .update
-                .as_ref()
-                .filter(|update| update.companion_read.as_ref() == Some(&binding.id))?;
-            collection.read_data_schema.as_deref().or_else(|| {
-                project
-                    .consultation
-                    .as_ref()
-                    .and_then(|consultation| {
-                        consultation.collections.get(binding.record_type.as_str())
-                    })
-                    .map(|collection| collection.data_schema.as_str())
-            })
-        });
+        let output_schema = binding_schema(project, binding);
         let valid = if let Some(data_schema) = output_schema {
-            registry_adapter::engine::project_transform::CompiledProjectTransform::compile_from_directory(
+            registry_adapter::engine::project_transform::CompiledProjectTransform::compile_with_tables(
                 project,
                 binding.id.as_str(),
                 data_schema,
                 directory,
+                &pack.code_maps,
             )
+            .inspect(|compiled| {
+                tables.extend(compiled.code_map_ids().into_iter().map(str::to_owned));
+            })
             .is_ok()
         } else if matches!(binding.operation.as_str(), "create" | "update") {
             let selected = project
@@ -792,6 +981,9 @@ pub(crate) fn verify_govstack_transforms(
         if valid {
             continue;
         }
+        if output_schema.is_some() && selected_mapping(project, binding).is_some() {
+            usage_known = false;
+        }
         let mut diagnostic = finding(
             CheckCode::ProjectTransformUncompilable,
             &format!("/bindingTransforms/{}", binding.id.as_str()),
@@ -805,6 +997,7 @@ pub(crate) fn verify_govstack_transforms(
         });
         report.push(diagnostic);
     }
+    usage_known.then_some(tables)
 }
 
 /// Verify the exact source-native replay form selected by each fixed Write
@@ -1367,14 +1560,14 @@ fn verify_inventory(
     Ok(())
 }
 
-enum BoundedRead {
+pub(crate) enum BoundedRead {
     Bytes(Vec<u8>),
     TooLarge,
 }
 
 /// Read no more than the governed source ceiling plus one sentinel byte.
 /// Metadata rejects an already oversized file before any content read.
-fn read_bounded_file(path: &Path, limit: usize) -> io::Result<BoundedRead> {
+pub(crate) fn read_bounded_file(path: &Path, limit: usize) -> io::Result<BoundedRead> {
     let file = File::open(path)?;
     let length = file.metadata()?.len();
     if length > limit as u64 {

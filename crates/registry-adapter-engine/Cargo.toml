@@ -47,6 +47,7 @@ pg_query = { workspace = true, optional = true }
 rustix = { workspace = true, optional = true }
 
 registry-adapter-core.workspace = true
+registry-adapter-transform = { workspace = true, features = ["runtime"] }
 registry-platform-authcommon.workspace = true
 registry-platform-canonical-json.workspace = true
 registry-platform-config.workspace = true

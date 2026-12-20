@@ -49,6 +49,8 @@ not products of their own.
 | `crates/registry-documentsctl` | Document Store operator tooling and the `documentsctl` binary |
 | `crates/registry-documents-client` | Bounded Rust Document Store client over the runtime's HTTP contract |
 | `products/documents` | Document Store product contracts, starter example, generated schemas and OpenAPI document, and contributor check scripts |
+| `crates/registry-adapter-transform` | Checked mapping model, code tables, bounded joins, field projection and validation of in-memory data |
+| `crates/registry-transform` | Experimental offline CLI for local files, built from source |
 | `crates/registry-adapter-core` | Source-neutral Adapter model, wire DTOs, `adapter.*` problem codes, and pure authoring checks |
 | `crates/registry-adapter-engine` | Shared bounded integration execution, compilation, components and replay; no listener, PostgreSQL client or product runtime |
 | `crates/registry-adapter` | Adapter host: record-facade serving and custody over the shared engine, plus the optional typed payment module and its separate PostgreSQL attempts |
@@ -148,7 +150,7 @@ Before editing an area, read its owning guide:
 - `registry-coordinator*`: `products/coordinator/AGENTS.md`
 - `registry-documents*`, `registry-documentsctl`:
   `products/documents/AGENTS.md`
-- `registry-adapter*`, `registry-adapterctl`:
+- `registry-adapter*`, `registry-adapterctl`, `registry-transform`:
   `products/adapter/AGENTS.md`
 - `registry-discovery*`, `registry-discoveryctl`:
   `products/discovery/AGENTS.md`
@@ -325,7 +327,8 @@ source access, trust, or native-client behavior. The clients may search,
 resolve, validate, and persist inert exact selections, but never turn catalog
 metadata into trust or credentials.
 
-**Registry Adapter** (`registry-adapter-core`, `registry-adapter-engine`, `registry-adapter`,
+**Registry Adapter** (`registry-adapter-transform`, `registry-transform`,
+`registry-adapter-core`, `registry-adapter-engine`, `registry-adapter`,
 `registry-adapterctl`, `registry-adapter-job`, `registry-adapter-connectors`) exposes a compiled,
 standard registry API over a source an institution already operates, from a
 reviewed, digest-pinned pack. The core is the source-neutral model and

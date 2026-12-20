@@ -11,7 +11,7 @@ pub(crate) mod document;
 
 use clap::Args;
 use registry_adapter_core::{
-    check_project_pins, check_workspace, AdapterPack, AdapterProfile, AdapterProject, Workspace,
+    check_project_pins, AdapterPack, AdapterProfile, AdapterProject, Workspace,
 };
 use registry_platform_yaml::{Diagnostic, Report};
 use serde_json::Value;
@@ -152,17 +152,18 @@ pub(crate) fn run(args: &CompileArgs) -> Result<CompileRun, CompileFailure> {
     ) {
         report.push(finding);
     }
-    for finding in check_workspace(&Workspace {
-        profile: &profile,
-        pack: &pack,
-        project: &project,
-        runtime: None,
-        fixtures: &[],
-    }) {
-        report.push(finding);
-    }
+    check::compose(
+        &Workspace {
+            profile: &profile,
+            pack: &pack,
+            project: &project,
+            runtime: None,
+            fixtures: &[],
+        },
+        &project_path,
+        &mut report,
+    );
     if !report.has_errors() {
-        check::verify_govstack_transforms(&project, &project_path, &mut report);
         check::verify_govstack_native_replay(&project, &pack, &project_path, &mut report);
         check::verify_govstack_inputs(&project, &pack, &project_path, &mut report);
     }

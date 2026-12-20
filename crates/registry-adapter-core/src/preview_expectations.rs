@@ -8,14 +8,15 @@
 //! the mapping accepts and which it refuses, and optionally the target a
 //! refusal names. A sample the file does not list has no expectation. The
 //! model and its checks are pure: the caller supplies the sample names and the
-//! targets the mapping reads.
+//! targets the mapping reads. The caller also resolves an accepted sample's
+//! optional output file and compares the complete JSON output.
 
 use std::collections::BTreeMap;
 
 use registry_platform_yaml::{Diagnostic, ExternalId};
 use serde::{Deserialize, Serialize};
 
-use crate::mapping::{canonical_target_path, MappingCode};
+use crate::mapping::{canonical_target_path, MappingCode, MAXIMUM_MAPPING_PATH_CHARACTERS};
 use crate::naming::{ADAPTER_PREVIEW_EXPECTATIONS_API_VERSION, ADAPTER_PREVIEW_EXPECTATIONS_KIND};
 
 /// The authored preview expectations.
@@ -52,13 +53,24 @@ impl AdapterPreviewExpectations {
 #[serde(remote = "Self", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum SampleExpectation {
     /// The mapping accepts the sample.
-    Accepted {},
+    Accepted {
+        /// Relative path to the complete expected JSON output, directly
+        /// under `outputs/` beside `expected.yaml`. Omit for acceptance alone.
+        #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 256)))]
+        #[serde(
+            rename = "outputFile",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        output_file: Option<String>,
+    },
     /// The mapping refuses the sample. With a `target`, a refusal must name
     /// that target field, in the mapping's target syntax; without one, any
     /// refusal of the mapping will do.
     Refused {
         /// An assignment's `target`, written in the mapping's target
-        /// syntax (dotted names or quoted keys).
+        /// syntax (dotted names, quoted keys or `[]` for array items),
+        /// or a join alias.
         #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 256)))]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<String>,
@@ -70,16 +82,37 @@ crate::model::serialize_tagged_union!(SampleExpectation, tag = "type");
 
 /// Whether a refusal that names `refused` is a refusal at `expected`: both
 /// are read in the mapping's target syntax, so `"a"` and `a` are one target.
-/// Text outside the syntax names only itself.
+/// Text outside the syntax cannot match.
 #[must_use]
 pub fn refusal_names_target(expected: &str, refused: &str) -> bool {
-    match (
-        canonical_target_path(expected),
-        canonical_target_path(refused),
-    ) {
+    match (refusal_path(expected), refusal_path(refused)) {
         (Some(expected), Some(refused)) => expected == refused,
         _ => false,
     }
+}
+
+/// Each array marker follows a complete target. An apparent marker inside
+/// a quoted key lacks a complete prefix and stays part of the key.
+fn refusal_path(mut text: &str) -> Option<String> {
+    if text.chars().count() > MAXIMUM_MAPPING_PATH_CHARACTERS {
+        return None;
+    }
+    let mut path = String::new();
+    while let Some((index, prefix)) = text
+        .match_indices("[]")
+        .find_map(|(index, _)| canonical_target_path(&text[..index]).map(|prefix| (index, prefix)))
+    {
+        path.push_str(&prefix);
+        path.push_str("[]");
+        text = &text[index + 2..];
+        if text.is_empty() {
+            return Some(path);
+        }
+        text = text.strip_prefix('.')?;
+        path.push('.');
+    }
+    path.push_str(&canonical_target_path(text)?);
+    Some(path)
 }
 
 fn finding(code: MappingCode, path: String, message: String, action: &str) -> Diagnostic {
@@ -102,13 +135,23 @@ pub fn check_preview_expectations(
 ) -> Vec<Diagnostic> {
     let mut findings = Vec::new();
     for (name, expectation) in &expectations.samples {
-        if !sample_names.iter().any(|sample| sample == name.as_str()) {
+        let mut matching = sample_names
+            .iter()
+            .filter(|sample| *sample == name.as_str());
+        if matching.next().is_none() {
             findings.push(finding(
                 MappingCode::ExpectationSampleUnknown,
                 format!("/samples/{}", pointer_token(name.as_str())),
                 "the expectation names a sample that has no file beside the expectations"
                     .to_string(),
                 "Add the sample file, or remove the expectation. A sample is named by its file name without the extension.",
+            ));
+        } else if matching.next().is_some() {
+            findings.push(finding(
+                MappingCode::ExpectationSampleAmbiguous,
+                format!("/samples/{}", pointer_token(name.as_str())),
+                "more than one sample file has this name without its extension".to_string(),
+                "Give each sample a distinct name before its extension and update expected.yaml.",
             ));
         }
         if let SampleExpectation::Refused {
@@ -122,9 +165,9 @@ pub fn check_preview_expectations(
                 findings.push(finding(
                     MappingCode::ExpectationTargetUnknown,
                     format!("/samples/{}/target", pointer_token(name.as_str())),
-                    "the refusal names a target that no assignment reads from the source"
+                    "the refusal names neither a source-reading target nor a join alias"
                         .to_string(),
-                    "Name the target of an assignment that has a `from`, or expect `refused` alone.",
+                    "Name a target the mapping reads (use [] for array items), a join alias, or expect `refused` alone.",
                 ));
             }
         }
@@ -167,7 +210,10 @@ mod tests {
             "missing": {"type": "refused", "target": "respondentName"},
         }));
         assert!(parsed.has_current_envelope());
-        assert_eq!(parsed.samples[&key("good")], SampleExpectation::Accepted {});
+        assert_eq!(
+            parsed.samples[&key("good")],
+            SampleExpectation::Accepted { output_file: None }
+        );
         assert_eq!(
             parsed.samples[&key("bad")],
             SampleExpectation::Refused { target: None }
@@ -184,11 +230,16 @@ mod tests {
     fn an_expectation_round_trips() {
         let parsed = expectations(json!({
             "good": {"type": "accepted"},
+            "exact": {"type": "accepted", "outputFile": "outputs/person.json"},
             "bad": {"type": "refused"},
             "missing": {"type": "refused", "target": "respondentName"},
         }));
         let value = serde_json::to_value(&parsed).unwrap();
         assert_eq!(value["samples"]["good"], json!({"type": "accepted"}));
+        assert_eq!(
+            value["samples"]["exact"],
+            json!({"type": "accepted", "outputFile": "outputs/person.json"})
+        );
         assert_eq!(value["samples"]["bad"], json!({"type": "refused"}));
         assert_eq!(
             value["samples"]["missing"],
@@ -209,6 +260,8 @@ mod tests {
             json!({"type": "rejected"}),
             json!({"type": "Accepted"}),
             json!({"type": "accepted", "target": "x"}),
+            json!({"type": "refused", "outputFile": "outputs/person.json"}),
+            json!({"type": "accepted", "outputFile": true}),
             json!({"type": "refused", "target": 7}),
             json!({"type": "refused", "extra": "b"}),
             json!({"refused": "a"}),
@@ -320,6 +373,24 @@ mod tests {
             findings[0].code,
             "adapter.mapping.expectation-target-unknown"
         );
+    }
+
+    #[test]
+    fn refusal_targets_allow_join_aliases_and_array_items_without_indices() {
+        let parsed = expectations(json!({
+            "missing": {"type": "refused", "target": "campus"},
+            "bad": {"type": "refused", "target": r#""pupils"[].enrollments[]."school.name""#},
+        }));
+        let targets = names(&["campus", r#"pupils[].enrollments[]."school.name""#]);
+        assert_eq!(
+            check_preview_expectations(&parsed, &names(&["missing", "bad"]), &targets),
+            vec![]
+        );
+        assert!(refusal_names_target("pupils[]", "pupils[]"));
+        assert!(!refusal_names_target("pupils[]", "pupils"));
+        assert!(!refusal_names_target("pupils[0].id", "pupils[].id"));
+        assert!(!refusal_names_target(r#""pupils[]".id"#, "pupils[].id"));
+        assert!(!refusal_names_target("pupils[].", "pupils[]."));
     }
 
     #[test]

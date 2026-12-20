@@ -14,6 +14,12 @@
           "additionalProperties": false,
           "description": "The mapping accepts the sample.",
           "properties": {
+            "outputFile": {
+              "description": "Relative path to the complete expected JSON output, directly\nunder `outputs/` beside `expected.yaml`. Omit for acceptance alone.",
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
             "type": {
               "const": "accepted",
               "type": "string"
@@ -29,7 +35,7 @@
           "description": "The mapping refuses the sample. With a `target`, a refusal must name\nthat target field, in the mapping's target syntax; without one, any\nrefusal of the mapping will do.",
           "properties": {
             "target": {
-              "description": "An assignment's `target`, written in the mapping's target\nsyntax (dotted names or quoted keys).",
+              "description": "An assignment's `target`, written in the mapping's target\nsyntax (dotted names, quoted keys or `[]` for array items),\nor a join alias.",
               "maxLength": 256,
               "minLength": 1,
               "type": "string"

@@ -1832,7 +1832,7 @@ fn validate_file_closure(
     for (source_id, source) in config.sources.iter() {
         expected.insert(source.fact_schema().as_str().to_owned());
         if let Some(projection) = &source.projection {
-            expected.insert(projection.script.as_str().to_owned());
+            expected.extend(projection.artifact_paths());
         }
         let pack = source_packs
             .get(source_id)
@@ -2037,10 +2037,38 @@ fn load_source_pack(
         })?;
         let id = registry_platform_yaml::LocalId::new("source-projection")
             .expect("fixed local identifier");
+        // The bundle separates executable assets from schemas. Restore their
+        // shared project-relative layout in memory, never by reopening paths
+        // from a mapping or its generated header.
+        let mut artifacts = ProjectArtifactBytes::default();
+        let mut script_path = projection.script.as_str();
+        let mut schema_path = source.fact_schema().as_str();
+        let mut mapping = projection.mapping.clone();
+        if let Some(pin) = &mut mapping {
+            script_path = script_path
+                .strip_prefix("derivations/")
+                .ok_or(BundleError::InvalidPath)?;
+            schema_path = schema_path
+                .strip_prefix("schemas/")
+                .ok_or(BundleError::InvalidPath)?;
+            let model = files.get(&pin.file).ok_or_else(|| {
+                unknown_file(
+                    &pin.file,
+                    "the reviewed source projection mapping is missing",
+                )
+            })?;
+            pin.file = pin
+                .file
+                .strip_prefix("derivations/")
+                .ok_or(BundleError::InvalidPath)?
+                .to_owned();
+            artifacts.insert(&pin.file, model.clone());
+        }
         let script = registry_adapter_core::ProjectScript {
             id: id.clone(),
-            file: projection.script.as_str().to_owned(),
+            file: script_path.to_owned(),
             digest: projection.digest.clone(),
+            mapping,
         };
         let transform = registry_adapter_core::BindingTransform {
             script: id.clone(),
@@ -2048,18 +2076,16 @@ fn load_source_pack(
         };
         let schema = registry_adapter_core::ProjectSchema {
             id,
-            file: source.fact_schema().as_str().to_owned(),
+            file: schema_path.to_owned(),
             digest: registry_platform_yaml::Digest::new(sha256_uri(projected_facts))
                 .expect("computed schema digest"),
         };
-        let artifacts = ProjectArtifactBytes::new([
-            (script.file.clone(), script_bytes.clone()),
-            (schema.file.clone(), projected_facts.clone()),
-        ]);
+        artifacts.insert(&script.file, script_bytes.clone());
+        artifacts.insert(&schema.file, projected_facts.clone());
         Some(Arc::new(
-            CompiledProjectTransform::compile_parts(&script, &transform, &schema, &artifacts)
+            CompiledProjectTransform::compile_evidence_parts(&script, &transform, &schema, &artifacts, &pack.code_maps)
                 .map_err(|_| {
-                    invalid_artifact("the governed source projection or facts schema is invalid")
+                    invalid_artifact("verify the source projection, facts schema, mapping pins and selected pack tables, then regenerate the reviewed script")
                         .in_artifact(projection.script.as_str())
                 })?,
         ))
@@ -4424,7 +4450,7 @@ fn requirement_artifact_paths(
         paths.extend(pack.artifact_paths.iter().cloned());
         paths.insert(source.fact_schema().as_str().to_owned());
         if let Some(projection) = &source.projection {
-            paths.insert(projection.script.as_str().to_owned());
+            paths.extend(projection.artifact_paths());
         }
     }
     paths.insert(requirement.derivation.script.as_str().to_owned());
@@ -8250,6 +8276,7 @@ credentialStatus:
         let script_path = "derivations/source-projections/family.rhai";
         source.projection = Some(crate::config::SourceProjectionConfig {
             script: ArtifactPath::parse(script_path).unwrap(),
+            mapping: None,
             entrypoint: "project_facts".to_owned(),
             digest: registry_platform_yaml::Digest::new(sha256_uri(&script)).unwrap(),
         });

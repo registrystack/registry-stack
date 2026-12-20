@@ -1,0 +1,7 @@
+{
+  "id": "site-7",
+  "contacts": [
+    { "id": "C1", "name": "Test A", "extra": "omit" },
+    { "id": "C2", "name": "Test B", "extra": "omit" }
+  ]
+}

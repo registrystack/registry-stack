@@ -13,7 +13,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use registry_adapter::engine::artifacts::ProjectArtifactBytes;
 use registry_adapter::engine::exchange::Exchange;
+use registry_adapter::engine::project_transform::{
+    CompiledProjectTransform, ProjectTransformError,
+};
 use registry_adapter::engine::route::{check_servable, run_route, RouteContext, RouteTable};
 use registry_adapter::engine::scripts::{CodeMaps, ScriptSet};
 use registry_adapter_core::{AdapterPack, Step};
@@ -208,6 +212,98 @@ async fn the_lookup_is_exact_and_case_sensitive() {
             "conversion.unmapped",
             "the key {key} matches nothing"
         );
+    }
+}
+
+fn role_mapping(table: registry_adapter_core::CodeMap) -> CompiledProjectTransform {
+    let model: registry_adapter_core::AdapterMapping = serde_json::from_value(json!({
+        "apiVersion":"id.registrystack.org/formats/adapter/mapping/v1alpha1",
+        "kind":"AdapterMapping",
+        "mapping":{
+            "id":"role","target":"consultation","targetSchema":"role.json",
+            "script":"role.rhai","entrypoint":"project_role"
+        },
+        "assignments":[{"target":"role","from":"role","codeMap":"roles"}]
+    }))
+    .unwrap();
+    let schema = json!({
+        "$schema":"https://json-schema.org/draft/2020-12/schema",
+        "$id":"https://registry.example/schemas/role/1/schema.json",
+        "type":"object","properties":{"role":{"type":"string"}},"required":["role"],"additionalProperties":false
+    });
+    let model_bytes = serde_json::to_vec(&model).unwrap();
+    let script = registry_adapter_core::generate(
+        &model,
+        &schema,
+        "role.mapping.yaml",
+        &sha256_uri(&model_bytes),
+    )
+    .unwrap();
+    let schema = serde_json::to_vec(&schema).unwrap();
+    let transform =
+        serde_json::from_value(json!({"script":"role","entrypoint":"project_role"})).unwrap();
+    let schema_pin = serde_json::from_value(
+        json!({"id":"role","file":"role.json","digest":sha256_uri(&schema)}),
+    )
+    .unwrap();
+    let script_pin = serde_json::from_value(
+        json!({"id":"role","file":"role.rhai","digest":sha256_uri(script.as_bytes()),
+            "mapping":{"file":"role.mapping.yaml","digest":sha256_uri(&model_bytes)}}),
+    )
+    .unwrap();
+    let mut artifacts = ProjectArtifactBytes::default();
+    artifacts.insert("role.mapping.yaml", model_bytes);
+    artifacts.insert("role.json", schema);
+    artifacts.insert("role.rhai", script);
+    CompiledProjectTransform::compile_consultation_parts(
+        &script_pin,
+        &transform,
+        &schema_pin,
+        &artifacts,
+        &[table],
+    )
+    .unwrap()
+}
+
+/// The typed processor and project transformation consume the same table,
+/// including codes that would collide if interpreted as numbers.
+#[tokio::test]
+async fn checked_mapping_and_typed_conversion_agree_on_exact_and_unknown_keys() {
+    use std::time::{Duration, Instant};
+    let table: registry_adapter_core::CodeMap = serde_json::from_value(json!({
+        "id":"roles","entries":{"student":"P","0007":"padded","7":"short"}
+    }))
+    .unwrap();
+    let maps = Arc::new(BTreeMap::from([("roles".to_owned(), table.clone())]));
+    let compiled = role_mapping(table);
+    for (key, expected) in [
+        ("student", Some("P")),
+        ("0007", Some("padded")),
+        ("7", Some("short")),
+        ("Student", None),
+        ("00007", None),
+        ("UNKNOWN-CANARY", None),
+    ] {
+        let typed = run_over(
+            steps(json!([{"convertBodyTo":{"type":"codeMap:roles"}}])),
+            json!(key),
+            maps.clone(),
+            &ScriptSet::default(),
+        )
+        .await;
+        let mapped = compiled.apply(
+            &maps,
+            &json!({"role":key}),
+            Instant::now() + Duration::from_secs(1),
+        );
+        if let Some(value) = expected {
+            assert_eq!(ok(&typed).message.body, json!(value));
+            assert_eq!(mapped.unwrap(), json!({"role":value}));
+        } else {
+            assert_eq!(failed_class(&typed), "conversion.unmapped");
+            assert!(!failed_message(&typed).contains(key));
+            assert_eq!(mapped.unwrap_err(), ProjectTransformError::Failed);
+        }
     }
 }
 

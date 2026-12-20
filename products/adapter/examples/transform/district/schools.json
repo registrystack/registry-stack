@@ -1,0 +1,17 @@
+[
+  {
+    "district": "S",
+    "id": "S1",
+    "name": "South"
+  },
+  {
+    "district": "N",
+    "id": "S2",
+    "name": "Bay"
+  },
+  {
+    "district": "N",
+    "id": "S1",
+    "name": "Fjord"
+  }
+]

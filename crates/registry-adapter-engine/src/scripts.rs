@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::artifacts::{ArtifactReadError, ArtifactSource};
+#[cfg(test)]
 use crate::load::MAXIMUM_RESPONSE_BYTES;
 use registry_adapter_core::{
     AdapterPack, BindingTransform, CodeMap, DestinationMapping, ErrorClass, ProjectScript,
@@ -22,44 +23,13 @@ use registry_adapter_core::{
 use registry_platform_config::sha256_uri;
 use registry_platform_script::rhai::{
     build_engine, call_with_fresh_scope, classify_failure, compile_entrypoint,
-    entrypoint_parameters, RhaiBaseEngine, RhaiCompileError, RhaiFailureCategory, RhaiLimits,
-    RhaiProfile,
+    entrypoint_parameters, RhaiCompileError, RhaiFailureCategory,
 };
 use rhai::{EvalAltResult, AST};
 use serde_json::Value;
 use thiserror::Error;
 
-/// Rhai counts string bytes, array items and map entries over the whole
-/// nested value, not per container. A script holds the reply it was given,
-/// at most [`MAXIMUM_RESPONSE_BYTES`], and may keep a second copy beside it,
-/// so each ceiling is sized from that cap: any reply the runtime accepts can
-/// be processed at the declared page maximum.
-const STRING_BYTES: usize = 2 * MAXIMUM_RESPONSE_BYTES;
-/// An array item needs at least two bytes of JSON (a value and a comma).
-const ARRAY_ITEMS: usize = MAXIMUM_RESPONSE_BYTES / 2;
-/// A map entry needs at least four bytes of JSON (a key, a colon, a value).
-const MAP_ENTRIES: usize = MAXIMUM_RESPONSE_BYTES / 4;
-
-/// The engine contract the entrypoints compile and run under. The
-/// operations, depth and source ceilings are the limits every maintained
-/// runtime profile publishes; the data ceilings follow the reply cap. The
-/// deterministic base has no native call that reads the clock or blocks, so
-/// the call deadline bounds every entrypoint run.
-pub const SCRIPT_PROFILE: RhaiProfile = RhaiProfile {
-    limits: RhaiLimits {
-        operations: 100_000,
-        call_levels: 32,
-        expression_depth: 64,
-        modules: 0,
-        string_bytes: STRING_BYTES,
-        array_items: ARRAY_ITEMS,
-        map_entries: MAP_ENTRIES,
-    },
-    base: RhaiBaseEngine::Deterministic,
-    disabled_symbols: &["import", "export", "eval", "print", "debug"],
-    allow_anonymous_fn: false,
-    maximum_source_bytes: 65_536,
-};
+pub use registry_adapter_transform::SCRIPT_PROFILE;
 
 /// How long one entrypoint call may run.
 const CALL_DEADLINE: Duration = Duration::from_secs(2);
@@ -385,6 +355,14 @@ impl ScriptSet {
         let source = std::str::from_utf8(bytes).map_err(|_| entrypoint_error())?;
         let ast = compile_entrypoint(&SCRIPT_PROFILE, source, entrypoint, &[parameters.len()])
             .map_err(|_: RhaiCompileError| entrypoint_error())?;
+        // A generated selection requires a native prepared snapshot. A
+        // comment, missing header or renamed file cannot supply one.
+        if (key_path.starts_with(JOB_MAPPING_PREFIX)
+            || key_path.starts_with(PROJECT_TRANSFORM_PREFIX))
+            && requires_prepared_mapping(&ast)
+        {
+            return Err(entrypoint_error());
+        }
         if entrypoint_parameters(&ast, entrypoint).as_slice() != parameters {
             return Err(entrypoint_error());
         }
@@ -570,6 +548,24 @@ impl ScriptSet {
             _ => Err(ScriptFailure::Failed),
         }
     }
+}
+
+/// A handwritten script may define its own helper. Otherwise a free call,
+/// method call or statement needs the native function installed by a plan.
+fn requires_prepared_mapping(ast: &AST) -> bool {
+    if ast
+        .iter_functions()
+        .any(|function| function.name == "mapping_bound")
+    {
+        return false;
+    }
+    !ast.walk(&mut |path| match path.last() {
+        Some(
+            rhai::ASTNode::Expr(rhai::Expr::FnCall(call, _) | rhai::Expr::MethodCall(call, _))
+            | rhai::ASTNode::Stmt(rhai::Stmt::FnCall(call, _)),
+        ) => call.name != "mapping_bound",
+        _ => true,
+    })
 }
 
 fn job_mapping_key(file: &str) -> String {

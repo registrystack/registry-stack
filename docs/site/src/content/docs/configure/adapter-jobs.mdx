@@ -86,14 +86,28 @@ fails `adapterctl check` with `adapter.job.profile-read-required`).
 
 ### Projection and item table
 
-`projection` lists the exact dotted nested field paths handed to the destination (missing fields
+`projection` lists the exact dotted nested field paths handed to the destination (missing scalar fields
 become `null`, nothing outside the list leaves the job). Flat columns named with a literal dot
 (such as CSV `household.size`) stop the pass with `adapter.job.projection-flat-dotted-name` before
 staging: group them into a nested object in `setBody`. Item digests hash the projected fields by
 default (`digestOf: projection`), or the whole `value` plus sorted field list (`digestOf: value`).
 
-The PostgreSQL item table stores only `(key, last_digest, sequence, status/code, reference)` plus
-job cursor, lease, and last-pass schedule, never payloads.
+For a child list, name each approved field, for example
+`fields: ["contacts[].id", "contacts[].name"]`.
+Include the child keys and parent links the mapping reads.
+Selecting `contacts` would also hand over fields such as phone numbers.
+A reviewed child mapping requires explicit child paths and an array of objects for each list.
+Supply `[]` when the list is empty.
+A missing list, `null`, a malformed child or more than 100 children in a list stops the page with `adapter.job.projection-shape`.
+The job stops before staging or delivering any item on that page.
+Correct the source or projection and rerun the job from the same cursor.
+
+{/* Evidence: crates/registry-adapter-job/src/projection.rs,
+    crates/registry-adapter-job/tests/reviewed_mapping.rs,
+    crates/registry-adapter-job/tests/postgres_job.rs a_malformed_reviewed_child_in_the_last_item_stops_before_staging_the_page. */}
+
+The PostgreSQL item table holds keys, digests, sequence numbers, delivery identities,
+references and status, never payloads. Job state tracks the cursor, lease and schedule.
 
 ### Pass and triggers
 
@@ -131,7 +145,7 @@ cancels or tombstones.
 | --- | --- | --- |
 | Use when | One BReg immediate Action or Proposal start+submit with no lookup | Needs lookup, branching, waits, human escalation, or non-BReg writes |
 | Adapter holds | `registry-breg-client` + BReg credential | One 32 to 64 byte HMAC key per trigger, no product client |
-| Mapping | Pure Rhai `AdapterMapping` in the job ([Field mapping](../adapter/#field-mapping)) | Rhai Transform inside the Coordinator workflow |
+| Mapping | [Reviewed field mapping](../adapter/#field-mapping) or a job-owned Rhai script | Rhai Transform inside the Coordinator workflow |
 | Retry identity | Command keys from `(job, key, sequence)` | Stable event ID from `(job, key, sequence)` |
 | Accepted means | BReg committed Action or submitted Proposal | Coordinator admitted event and opened a Run |
 
@@ -151,13 +165,33 @@ keys are refused at bind time (`adapter.job.breg-action-guarded`): route updates
 Coordinator instead (BReg's `lookup.unresolved` does not distinguish missing from duplicate or
 hidden records).
 
-Mappings (`map(item, context) -> input | refusal(diagnostics)`) are pure Rhai with no I/O, clock,
-or secrets, validate against the operation's input schema, never clear fields on missing answers,
-and emit value-free diagnostics.
+For a generated mapping that uses tables, child lists or joins, add both
+`destination.mapping.model` and `destination.mapping.schema`.
+Each has a job-relative `file` and `digest` alongside the existing script pin.
+Generate with the selected pack and run `adapterctl job lock job.yaml --pack pack.yaml`
+after reviewing the files. Run `adapterctl job check` before starting the job.
+
+Use `adapterctl mapping preview` to check the mapped result against examples.
+For sources other than RabbitMQ, `adapter-job pass --dry-run` shows which items
+would be handed off. It omits projected values by default. Add `--show-values`
+only when authorised to see the source fields in the projection.
+Reviewed mappings reject `--fixture` before reading the source because the loopback receiver
+accepts projections without validating the mapped operation.
+
+The job validates the mapped operation before hand-off.
+Immediate mode sends the item. Proposal mode puts it in `startInput.input` with an empty `submitBody`.
+Staging pins the reviewed plan before the first attempt.
+Changing even an unused entry in a referenced table stops a pending retry with `adapter.job.breg-body-changed`.
+This also applies after an interruption before the first send.
+Restore the original approved set or reconcile the pending receipt with the receiver before continuing.
 
 {/* Evidence: crates/registry-adapter-core/src/job.rs, DirectBregMode, receipt_retention_days;
-    crates/registry-adapter-core/src/mapping.rs; crates/registry-adapter-job/src/pass.rs;
+    crates/registry-adapter-transform/src/mapping.rs; crates/registry-adapter-job/src/pass.rs;
+    crates/registry-adapter-engine/src/job/mapping.rs;
+    crates/registry-adapterctl/tests/job_lock.rs;
     crates/registry-adapter-job/src/runtime_destination.rs;
+    crates/registry-adapter-job/tests/postgres_job.rs a_reviewed_plan_is_frozen_when_staging_even_if_the_first_receiver_bind_fails;
+    crates/registry-adapter-job/tests/postgres_job.rs a_reviewed_job_cannot_settle_a_refused_mapping_at_a_fixture_receiver;
     crates/registry-adapter-job/tests/seam.rs;
     crates/registry-adapter-job/tests/direct_breg_native.rs. */}
 

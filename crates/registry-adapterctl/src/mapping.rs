@@ -23,31 +23,24 @@ use registry_adapter_core::{
     generate, is_clean_mapping_path, model_reference_from, parse_generated_header, parse_selector,
     refusal_names_target, target_tree, AdapterMapping, AdapterPreviewExpectations,
     BindingTransform, GeneratedHeaderState, IngestionMode, MappingTarget, ProjectSchema,
-    ProjectScript, SampleExpectation, ADAPTER_MAPPING_API_VERSION, ADAPTER_MAPPING_KIND,
+    ProjectScript, SampleExpectation, ADAPTER_MAPPING_FORMAT,
     ADAPTER_PREVIEW_EXPECTATIONS_API_VERSION, ADAPTER_PREVIEW_EXPECTATIONS_KIND,
     MAXIMUM_GENERATED_SCRIPT_BYTES,
 };
+use registry_adapter_transform::{Budget, TransformPlan};
 use registry_platform_config::{sha256_uri, AuthoredExpressions};
 use registry_platform_yaml::{
     ApiVersion, Diagnostic, EnvelopeRule, Expect, FormatSpec, Reader, Report, Severity, Source,
 };
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
-use std::io::{self, Write};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::check::{read, CheckFailure};
+use crate::check::{read, CheckFailure, PACK_FORMAT};
 
-/// The authored mapping format.
-pub(crate) const MAPPING_FORMAT: FormatSpec<'static> = FormatSpec {
-    kind: ADAPTER_MAPPING_KIND,
-    envelope: EnvelopeRule::ApiVersionKind {
-        api_versions: &[ApiVersion::current(ADAPTER_MAPPING_API_VERSION)],
-        retired_api_versions: &[],
-    },
-    removed_keys: &[],
-};
+mod exact;
 
 /// A preview input is one source value in a YAML file, which has no envelope.
 const INPUT_FORMAT: FormatSpec<'static> = FormatSpec {
@@ -81,7 +74,6 @@ pub(crate) const SCRIPT_DRIFT_CODE: &str = "adapter.mapping.script-drift";
 /// job's projection does not hand over.
 pub(crate) const UNPROJECTED_CODE: &str = "adapter.job.mapping-unprojected";
 
-const MAXIMUM_SCHEMA_BYTES: u64 = 256 * 1024;
 const MAXIMUM_INPUT_BYTES: u64 = 1024 * 1024;
 const PREVIEW_DEADLINE: Duration = Duration::from_secs(5);
 
@@ -112,6 +104,10 @@ pub struct MappingCheckArgs {
     #[arg(value_name = "MODEL")]
     pub model: PathBuf,
 
+    /// Adapter pack supplying the model's code maps. Required for `codeMap`.
+    #[arg(long, value_name = "FILE")]
+    pub pack: Option<PathBuf>,
+
     /// Exit 1 when a warning is reported.
     /// Development posture listings do not count.
     #[arg(long)]
@@ -124,6 +120,10 @@ pub struct MappingGenerateArgs {
     /// The mapping model (`*.mapping.yaml`).
     #[arg(value_name = "MODEL")]
     pub model: PathBuf,
+
+    /// Adapter pack supplying the model's code maps. Required for `codeMap`.
+    #[arg(long, value_name = "FILE")]
+    pub pack: Option<PathBuf>,
 
     /// Overwrite a handwritten script (one without the generated header)
     /// at the path the model names.
@@ -138,11 +138,16 @@ pub struct MappingPreviewArgs {
     #[arg(value_name = "MODEL")]
     pub model: PathBuf,
 
+    /// Adapter pack supplying the model's code maps. Required for `codeMap`.
+    #[arg(long, value_name = "FILE")]
+    pub pack: Option<PathBuf>,
+
     /// A JSON or YAML file holding one source value; repeatable. A YAML
     /// input cannot hold `null`; use JSON for that. An `expected.yaml` beside
     /// the inputs records the result each sample should give, named by its
     /// file name without the extension; the run exits 1 when a result
-    /// differs. The `expected.yaml` itself is never a sample.
+    /// differs. For an accepted sample, set `outputFile: outputs/name.json`
+    /// to compare the complete result. The `expected.yaml` itself is never a sample.
     #[arg(long, value_name = "FILE", required = true)]
     pub input: Vec<PathBuf>,
 
@@ -221,6 +226,9 @@ pub(crate) fn run(command: &MappingCommand) -> Result<MappingRun, MappingFailure
 /// A model read with the target schema it names.
 pub(crate) struct Loaded {
     pub mapping: AdapterMapping,
+    // Hosts pin the exact file bytes. The script header separately records
+    // the parsed model so that comments do not force script regeneration.
+    file_digest: String,
     /// The target schema, `None` when it could not be read (a finding says
     /// why) or its path is not clean (the model check says so).
     pub schema: Option<Value>,
@@ -268,11 +276,25 @@ pub(crate) fn load(
     report: &mut Report,
     files: &mut usize,
 ) -> Result<Option<Loaded>, CheckFailure> {
-    let Some((decoded, _bytes)) = read::<AdapterMapping>(model, &MAPPING_FORMAT, report, files)?
+    let Some((decoded, bytes)) =
+        read::<AdapterMapping>(model, &ADAPTER_MAPPING_FORMAT, report, files)?
     else {
         return Ok(None);
     };
     let mapping = decoded.value;
+    if mapping.mapping.target == MappingTarget::Document {
+        model_failure(
+            report,
+            model,
+            Diagnostic::error(
+                "adapterctl.mapping-document-unsupported",
+                "/mapping/target",
+                "the document target is for offline transformations",
+                "Use registry-transform for a document mapping.",
+            ),
+        );
+        return Ok(None);
+    }
     let directory = model.parent().map(Path::to_path_buf).unwrap_or_default();
     let file_name = model
         .file_name()
@@ -280,7 +302,13 @@ pub(crate) fn load(
         .unwrap_or_default();
     let schema = if is_clean_mapping_path(&mapping.mapping.target_schema) {
         match contained_schema(&directory, &mapping.mapping.target_schema)? {
-            Some(path) => read_schema(&path, model, report, files)?,
+            Some(path) => read_schema(
+                &path,
+                model,
+                mapping.mapping.target != MappingTarget::SourceRequest,
+                report,
+                files,
+            )?,
             None => {
                 model_failure(
                     report,
@@ -300,6 +328,7 @@ pub(crate) fn load(
         Some(Value::Null)
     };
     Ok(Some(Loaded {
+        file_digest: sha256_uri(&bytes),
         mapping,
         schema,
         directory,
@@ -338,6 +367,7 @@ fn contained_schema(
 fn read_schema(
     path: &Path,
     model: &Path,
+    pinnable: bool,
     report: &mut Report,
     files: &mut usize,
 ) -> Result<Option<Value>, CheckFailure> {
@@ -349,32 +379,42 @@ fn read_schema(
             "Restore the JSON Schema beside the model at mapping.targetSchema, or correct the path.",
         )
     };
-    match std::fs::metadata(path) {
-        Ok(meta) if meta.len() > MAXIMUM_SCHEMA_BYTES => {
-            model_failure(
-                report,
-                model,
-                unreadable("is over the 256 KiB authoring bound"),
-            );
-            return Ok(None);
-        }
-        Ok(_) => {}
-        Err(source) if source.kind() == io::ErrorKind::NotFound => {
-            model_failure(report, model, unreadable("does not exist"));
-            return Ok(None);
-        }
-        Err(source) => {
-            return Err(CheckFailure::Io {
-                path: path.display().to_string(),
-                source,
-            })
-        }
-    }
-    let bytes = std::fs::read(path).map_err(|source| CheckFailure::Io {
-        path: path.display().to_string(),
-        source,
-    })?;
+    let bytes =
+        match crate::check::read_bounded_file(path, crate::check::MAXIMUM_PROJECT_SCHEMA_BYTES) {
+            Ok(crate::check::BoundedRead::Bytes(bytes)) => bytes,
+            Ok(crate::check::BoundedRead::TooLarge) => {
+                model_failure(
+                    report,
+                    model,
+                    unreadable("is over the 256 KiB authoring bound"),
+                );
+                return Ok(None);
+            }
+            Err(source) if source.kind() == io::ErrorKind::NotFound => {
+                model_failure(report, model, unreadable("does not exist"));
+                return Ok(None);
+            }
+            Err(source) => {
+                return Err(CheckFailure::Io {
+                    path: path.display().to_string(),
+                    source,
+                })
+            }
+        };
     *files += 1;
+    if pinnable {
+        // The runtime reads a pinned mapping's schema with the exact parser.
+        // Reject ambiguous schemas here, before writing a script it cannot run.
+        return Ok(registry_adapter_core::parse_exact_schema_json(&bytes)
+            .map_err(|_| {
+                model_failure(
+                    report,
+                    model,
+                    unreadable("must be JSON with unique keys and numbers that round-trip exactly"),
+                );
+            })
+            .ok());
+    }
     match serde_json::from_slice(&bytes) {
         Ok(value) => Ok(Some(value)),
         Err(_) => {
@@ -451,7 +491,14 @@ fn run_check(args: &MappingCheckArgs) -> Result<MappingRun, MappingFailure> {
         return Err(refusal_with(report, files, tree_members, annotations));
     }
     let loaded = loaded.expect("the model decoded");
-    let Some(script) = generated(&loaded, &args.model, &mut report) else {
+    let Some((script, evaluator)) = prepare(
+        &loaded,
+        &args.model,
+        args.pack.as_deref(),
+        &mut report,
+        &mut files,
+    )?
+    else {
         return Err(refusal_with(report, files, tree_members, annotations));
     };
     // The script on disk is judged as generate would judge it: a missing
@@ -479,6 +526,13 @@ fn run_check(args: &MappingCheckArgs) -> Result<MappingRun, MappingFailure> {
         ("assignments", json!(loaded.mapping.assignments.len())),
     ];
     members.extend(tree_members);
+    if let Evaluator::Bound(plan) = evaluator {
+        members.push((
+            "experimentalCapabilities",
+            json!(loaded.mapping.experimental_capabilities()),
+        ));
+        members.push(("transformIdentity", json!(plan.identity())));
+    }
     Ok(MappingRun {
         warnings: report.into_diagnostics(),
         files_checked: files,
@@ -503,30 +557,53 @@ fn target_name(target: MappingTarget) -> &'static str {
         MappingTarget::Evidence => "evidence",
         MappingTarget::Ingestion => "ingestion",
         MappingTarget::SourceRequest => "source-request",
+        MappingTarget::Document => "document",
     }
 }
 
-/// Load, check, and generate; the script bytes come back with the model.
-fn generate_script(
+enum Evaluator {
+    Script(Box<CompiledProjectTransform>),
+    Bound(Box<TransformPlan>),
+    SourceRequest,
+}
+
+/// Check, generate and preview all compile the same in-memory mapping.
+/// Script generation cannot depend on a script already existing on disk.
+fn prepare(
+    loaded: &Loaded,
     model: &Path,
+    pack: Option<&Path>,
     report: &mut Report,
     files: &mut usize,
-) -> Result<Option<(Loaded, String)>, MappingFailure> {
-    let Some(loaded) = load(model, report, files)? else {
-        return Ok(None);
+) -> Result<Option<(String, Evaluator)>, CheckFailure> {
+    let pack = if let Some(path) = pack {
+        let Some((decoded, _)) =
+            read::<registry_adapter_core::AdapterPack>(path, &PACK_FORMAT, report, files)?
+        else {
+            return Ok(None);
+        };
+        for diagnostic in registry_adapter_core::check_pack_structure(&decoded.value) {
+            model_failure(report, path, diagnostic);
+        }
+        Some(decoded.value)
+    } else {
+        if !loaded.mapping.code_map_ids().is_empty() {
+            model_failure(
+                report,
+                model,
+                Diagnostic::error(
+                    "adapterctl.mapping-pack-required",
+                    "/assignments",
+                    "this mapping reads a code map from an Adapter pack",
+                    "Pass --pack <FILE> with the Adapter pack that declares the code map.",
+                ),
+            );
+        }
+        None
     };
     if report.has_errors() {
         return Ok(None);
     }
-    Ok(generated(&loaded, model, report).map(|script| (loaded, script)))
-}
-
-/// The script a loaded model generates, or `None` with the generator's
-/// findings reported against the model. The caller has checked the model
-/// reads cleanly. A target the runtime runs as a project transformation is
-/// also compiled exactly as preview compiles it, so a schema the runtime
-/// refuses is refused here, at the schema.
-fn generated(loaded: &Loaded, model: &Path, report: &mut Report) -> Option<String> {
     let schema = loaded
         .schema
         .as_ref()
@@ -538,16 +615,38 @@ fn generated(loaded: &Loaded, model: &Path, report: &mut Report) -> Option<Strin
             for finding in findings {
                 model_failure(report, model, finding);
             }
-            return None;
+            return Ok(None);
         }
     };
-    if loaded.mapping.mapping.target != MappingTarget::SourceRequest {
-        if let Err(error) = compile_preview(loaded, &script) {
-            model_failure(report, model, compile_refusal(loaded, schema, error));
-            return None;
+    let evaluator = if loaded.mapping.requires_binding() {
+        let tables = pack.as_ref().map_or(&[][..], |pack| &pack.code_maps[..]);
+        match TransformPlan::compile_reviewed(
+            &loaded.mapping,
+            schema,
+            tables,
+            &loaded.file_name,
+            script.as_bytes(),
+        ) {
+            Ok(plan) => Evaluator::Bound(Box::new(plan)),
+            Err(findings) => {
+                for finding in findings {
+                    model_failure(report, model, finding);
+                }
+                return Ok(None);
+            }
         }
-    }
-    Some(script)
+    } else if loaded.mapping.mapping.target == MappingTarget::SourceRequest {
+        Evaluator::SourceRequest
+    } else {
+        match compile_preview(loaded, &script) {
+            Ok(compiled) => Evaluator::Script(Box::new(compiled)),
+            Err(error) => {
+                model_failure(report, model, compile_refusal(loaded, schema, error));
+                return Ok(None);
+            }
+        }
+    };
+    Ok(Some((script, evaluator)))
 }
 
 /// Why the runtime would not compile the generated script: the public-schema
@@ -589,7 +688,17 @@ fn compile_refusal(loaded: &Loaded, schema: &Value, error: ProjectTransformError
 fn run_generate(args: &MappingGenerateArgs) -> Result<MappingRun, MappingFailure> {
     let mut report = Report::new(Vec::new());
     let mut files = 0usize;
-    let Some((loaded, script)) = generate_script(&args.model, &mut report, &mut files)? else {
+    let Some(loaded) = load(&args.model, &mut report, &mut files)? else {
+        return Err(refusal(report, files));
+    };
+    let Some((script, _)) = prepare(
+        &loaded,
+        &args.model,
+        args.pack.as_deref(),
+        &mut report,
+        &mut files,
+    )?
+    else {
         return Err(refusal(report, files));
     };
     let path = loaded.script_path();
@@ -610,6 +719,7 @@ fn run_generate(args: &MappingGenerateArgs) -> Result<MappingRun, MappingFailure
         MappingTarget::Ingestion => {
             "Run adapterctl job lock on the job to pin the script digest, then adapterctl job check."
         }
+        MappingTarget::Evidence => "Set projection.mapping.digest to the modelFileDigest from --format json for a reviewed mapping, then run evidencectl check.",
         _ => "Run adapterctl project lock to pin the script digest, then adapterctl check.",
     };
     Ok(MappingRun {
@@ -618,6 +728,7 @@ fn run_generate(args: &MappingGenerateArgs) -> Result<MappingRun, MappingFailure
         members: vec![
             ("model", json!(args.model.display().to_string())),
             ("modelDigest", json!(loaded.digest())),
+            ("modelFileDigest", json!(loaded.file_digest)),
             ("script", json!(path.display().to_string())),
             ("scriptDigest", json!(digest)),
             ("changed", json!(changed)),
@@ -828,54 +939,93 @@ pub(crate) fn write_atomically(
     Ok(())
 }
 
+impl Evaluator {
+    /// Only the closed failure vocabulary and model-declared targets may
+    /// leave an unsuccessful evaluation. Neither path returns a partial value.
+    fn apply(&self, loaded: &Loaded, input: &Value, fields: &[&str]) -> Result<Value, Value> {
+        match self {
+            Self::Bound(plan) => plan.apply(input, Budget::default()).map_err(|failure| {
+                let mut result = json!({"failure": failure.code});
+                if fields.contains(&failure.target.as_str()) {
+                    result["field"] = json!(failure.target);
+                }
+                result
+            }),
+            Self::Script(_) if !registry_adapter_transform::integers_fit_engine(input) => {
+                Err(json!({"failure":"mapping.engine"}))
+            }
+            Self::Script(compiled) => compiled
+                .apply_for_preview(
+                    &CodeMaps::default(),
+                    input,
+                    Instant::now() + PREVIEW_DEADLINE,
+                )
+                .map(|output| wrap_for_runtime(loaded, output))
+                .map_err(|refusal| {
+                    match refusal
+                        .thrown
+                        .as_deref()
+                        .and_then(|thrown| named_failure(thrown, fields))
+                    {
+                        Some((failure, message, field)) => json!({
+                            "failure": failure,
+                            "field": field,
+                            "message": message,
+                        }),
+                        None => json!({
+                            "failure": variant_name(refusal.error),
+                            "message": refusal.error.to_string(),
+                        }),
+                    }
+                }),
+            Self::SourceRequest => {
+                unreachable!("preview refuses source-request before compilation")
+            }
+        }
+    }
+}
+
 fn run_preview(args: &MappingPreviewArgs) -> Result<MappingRun, MappingFailure> {
     let mut report = Report::new(Vec::new());
     let mut files = 0usize;
-    let loaded = load(&args.model, &mut report, &mut files)?;
-    if let Some(loaded) = &loaded {
-        if loaded.mapping.mapping.target == MappingTarget::SourceRequest && !report.has_errors() {
-            model_failure(
-                &mut report,
-                &args.model,
-                Diagnostic::error(
-                    "adapterctl.mapping-preview-unsupported",
-                    "/mapping/target",
-                    "the source-request target has no preview: its write direction is checked and generated only",
-                    "Run adapterctl mapping check or adapterctl mapping generate for this model.",
-                ),
-            );
-            return Err(refusal(report, files));
-        }
-    }
-    drop(loaded);
-    let Some((loaded, script)) = generate_script(&args.model, &mut report, &mut files)? else {
+    let Some(loaded) = load(&args.model, &mut report, &mut files)? else {
         return Err(refusal(report, files));
     };
-    let compiled = compile_preview(&loaded, &script).map_err(|error| {
-        let schema = loaded.schema.as_ref().expect("a checked schema");
+    if loaded.mapping.mapping.target == MappingTarget::SourceRequest && !report.has_errors() {
         model_failure(
             &mut report,
             &args.model,
-            compile_refusal(&loaded, schema, error),
+            Diagnostic::error(
+                "adapterctl.mapping-preview-unsupported",
+                "/mapping/target",
+                "the source-request target has no preview: its write direction is checked and generated only",
+                "Run adapterctl mapping check or adapterctl mapping generate for this model.",
+            ),
         );
-        refusal(Report::new(report.diagnostics().to_vec()), files)
-    })?;
-    let fields: Vec<&str> = loaded
-        .mapping
-        .assignments
-        .iter()
-        .filter(|assignment| assignment.from.is_some())
-        .map(|assignment| assignment.target.as_str())
-        .collect();
+        return Err(refusal(report, files));
+    }
+    let Some((_, evaluator)) = prepare(
+        &loaded,
+        &args.model,
+        args.pack.as_deref(),
+        &mut report,
+        &mut files,
+    )?
+    else {
+        return Err(refusal(report, files));
+    };
+    let bound = matches!(&evaluator, Evaluator::Bound(_));
+    let targets = loaded.mapping.read_targets();
+    let fields: Vec<&str> = targets.iter().map(String::as_str).collect();
 
-    // The expectations file is not a sample, so `--input preview/*` works.
+    // A preview glob can include both expected.yaml and its outputs directory.
     let inputs: Vec<&PathBuf> = args
         .input
         .iter()
         .filter(|input| {
-            input
-                .file_name()
-                .is_none_or(|name| name != EXPECTATIONS_FILE)
+            input.file_name().is_none_or(|name| {
+                name != EXPECTATIONS_FILE && !(name == "outputs" && input.is_dir())
+            })
         })
         .collect();
     if inputs.is_empty() {
@@ -892,7 +1042,7 @@ fn run_preview(args: &MappingPreviewArgs) -> Result<MappingRun, MappingFailure> 
             ),
         });
     }
-    let expectations = read_expectations(&inputs, &fields, &mut report, &mut files)?;
+    let expectations = read_expectations(&inputs, &targets, &mut report, &mut files)?;
     if report.has_errors() {
         return Err(refusal(report, files));
     }
@@ -901,52 +1051,76 @@ fn run_preview(args: &MappingPreviewArgs) -> Result<MappingRun, MappingFailure> 
     let (mut accepted, mut refused) = (0usize, 0usize);
     for input in inputs {
         let shown = input.display().to_string();
-        let value = match read_input(input, &mut files)? {
+        let exact = bound
+            || expectations
+                .get(&input_directory(input))
+                .is_some_and(|found| {
+                    // Refusals beside an exact test need the same decoder.
+                    // A duplicate source key could otherwise manufacture a miss.
+                    found.samples.contains_key(&sample_name(input))
+                        && found.samples.values().any(|expectation| {
+                            matches!(
+                                expectation,
+                                SampleExpectation::Accepted {
+                                    output_file: Some(_)
+                                }
+                            )
+                        })
+                });
+        let value = match read_input(input, exact, &mut files)? {
             Ok(value) => value,
             Err(why) => {
                 refused += 1;
+                if bound {
+                    model_failure(&mut report, input, Diagnostic::error(
+                        "adapterctl.mapping-preview-input",
+                        "",
+                        "the preview input could not be read as one bounded source value",
+                        "Use a sample up to 1 MiB. In JSON, use unique keys and numbers that round-trip exactly.",
+                    ));
+                }
                 results.push(json!({"input": shown, "outcome": "refused", "failure": why}));
                 continue;
             }
         };
-        match compiled.apply_for_preview(
-            &CodeMaps::default(),
-            &value,
-            Instant::now() + PREVIEW_DEADLINE,
-        ) {
+        match evaluator.apply(&loaded, &value, &fields) {
             Ok(output) => {
                 accepted += 1;
-                results.push(json!({
-                    "input": shown,
-                    "outcome": "accepted",
-                    "output": wrap_for_runtime(&loaded, output),
-                }));
+                results.push(json!({"input": shown, "outcome": "accepted", "output": output}));
             }
-            Err(refusal) => {
+            Err(mut failure) => {
                 refused += 1;
-                let named = refusal
-                    .thrown
-                    .as_deref()
-                    .and_then(|thrown| named_failure(thrown, &fields));
-                results.push(match named {
-                    Some((failure, message, field)) => json!({
-                        "input": shown,
-                        "outcome": "refused",
-                        "failure": failure,
-                        "field": field,
-                        "message": message,
-                    }),
-                    None => json!({
-                        "input": shown,
-                        "outcome": "refused",
-                        "failure": variant_name(refusal.error),
-                        "message": refusal.error.to_string(),
-                    }),
-                });
+                if let Some(code) = failure["failure"]
+                    .as_str()
+                    .filter(|code| execution_failed(code))
+                {
+                    model_failure(
+                        &mut report,
+                        input,
+                        Diagnostic::error(
+                            "adapterctl.mapping-preview-failed",
+                            "",
+                            format!("the transformation could not finish ({code})"),
+                            "Check the sample size and mapping bounds, then retry the preview.",
+                        ),
+                    );
+                }
+                failure["input"] = json!(shown);
+                failure["outcome"] = json!("refused");
+                results.push(failure);
             }
         }
     }
-    let mismatched = judge(&mut results, &expectations, &mut report);
+    let mismatched = judge(&mut results, &expectations, &loaded, &mut report);
+    if report.has_errors() || (args.deny_warnings && !report.diagnostics().is_empty()) {
+        // The entire failed report must be safe to share, including other
+        // accepted samples from this run.
+        for result in &mut results {
+            if let Some(fields) = result.as_object_mut() {
+                fields.remove("output");
+            }
+        }
+    }
     let members = vec![
         ("model", json!(args.model.display().to_string())),
         ("target", json!(target_name(loaded.mapping.mapping.target))),
@@ -957,7 +1131,7 @@ fn run_preview(args: &MappingPreviewArgs) -> Result<MappingRun, MappingFailure> 
     ];
     // A result that differs from its expectation fails the run, and the
     // report still carries every result.
-    if mismatched > 0 {
+    if report.has_errors() {
         return Err(MappingFailure::Refused {
             diagnostics: report.into_diagnostics(),
             files_checked: files,
@@ -979,6 +1153,7 @@ fn run_preview(args: &MappingPreviewArgs) -> Result<MappingRun, MappingFailure> 
 struct Expectations {
     file: PathBuf,
     samples: BTreeMap<String, SampleExpectation>,
+    outputs: BTreeMap<String, Value>,
 }
 
 /// Expectations by the directory of the samples they sit beside.
@@ -1006,12 +1181,17 @@ fn sample_name(input: &Path) -> String {
 /// The sample files in `directory`: the JSON and YAML files other than the
 /// expectations file, by sample name, and every input passed from it
 /// whatever its extension.
-fn sample_names(directory: &Path, passed: &[String]) -> Result<Vec<String>, MappingFailure> {
+fn sample_names(directory: &Path, passed: &[&Path]) -> Result<Vec<String>, MappingFailure> {
     let io_failure = |source: io::Error| MappingFailure::Io {
         path: directory.display().to_string(),
         source,
     };
-    let mut names = Vec::new();
+    // Count an explicitly passed file only once even if also discovered
+    // in the directory. Distinct files may still have the same stem.
+    let mut files: BTreeSet<PathBuf> = passed
+        .iter()
+        .filter_map(|path| path.file_name().map(PathBuf::from))
+        .collect();
     for entry in std::fs::read_dir(directory).map_err(io_failure)? {
         let entry = entry.map_err(io_failure)?;
         let file = PathBuf::from(entry.file_name());
@@ -1024,11 +1204,10 @@ fn sample_names(directory: &Path, passed: &[String]) -> Result<Vec<String>, Mapp
                     .any(|known| extension.eq_ignore_ascii_case(known))
             });
         if sample && file != Path::new(EXPECTATIONS_FILE) && entry.path().is_file() {
-            names.push(sample_name(&file));
+            files.insert(file);
         }
     }
-    names.extend(passed.iter().cloned());
-    Ok(names)
+    Ok(files.iter().map(|file| sample_name(file)).collect())
 }
 
 /// Read the expectations file beside each input's directory, when there is
@@ -1036,21 +1215,20 @@ fn sample_names(directory: &Path, passed: &[String]) -> Result<Vec<String>, Mapp
 /// reads. Findings go to the report; the caller refuses on an error.
 fn read_expectations(
     inputs: &[&PathBuf],
-    read_targets: &[&str],
+    read_targets: &[String],
     report: &mut Report,
     files: &mut usize,
 ) -> Result<ExpectationsByDirectory, MappingFailure> {
     let mut found = ExpectationsByDirectory::new();
-    let targets: Vec<String> = read_targets.iter().map(ToString::to_string).collect();
     for input in inputs {
         let directory = input_directory(input);
         if found.contains_key(&directory) {
             continue;
         }
-        let passed: Vec<String> = inputs
+        let passed: Vec<&Path> = inputs
             .iter()
             .filter(|other| input_directory(other) == directory)
-            .map(|other| sample_name(other))
+            .map(|other| other.as_path())
             .collect();
         let file = directory.join(EXPECTATIONS_FILE);
         if !file.is_file() {
@@ -1065,14 +1243,14 @@ fn read_expectations(
                 Expectations {
                     file,
                     samples: BTreeMap::new(),
+                    outputs: BTreeMap::new(),
                 },
             );
             continue;
         };
         let expectations = decoded.value;
-        for mut finding in
-            check_preview_expectations(&expectations, &sample_names(&directory, &passed)?, &targets)
-        {
+        let names = sample_names(&directory, &passed)?;
+        for mut finding in check_preview_expectations(&expectations, &names, read_targets) {
             finding.source = Some(Source {
                 file: file.display().to_string(),
                 line: None,
@@ -1080,10 +1258,12 @@ fn read_expectations(
             });
             report.push(finding);
         }
+        let outputs = exact::read_outputs(&expectations, &file, &passed, report, files);
         found.insert(
             directory,
             Expectations {
                 file,
+                outputs,
                 samples: expectations
                     .samples
                     .into_iter()
@@ -1095,17 +1275,27 @@ fn read_expectations(
     Ok(found)
 }
 
+// A legacy script and a reviewed plan use different public code names.
+// Neither an engine error nor a resource limit is an expected data refusal.
+fn execution_failed(code: &str) -> bool {
+    matches!(
+        code,
+        "mapping.engine" | "mapping.budget" | "failed" | "budget"
+    )
+}
+
 /// Whether a preview result is the one its expectation asks for. A sample
 /// that could not be read as a source value matches no expectation.
 fn matches(expectation: &SampleExpectation, result: &Value) -> bool {
     let outcome = result["outcome"].as_str();
-    let read_failure = matches!(
-        result["failure"].as_str(),
-        Some("input-too-large" | "input-unreadable")
-    );
+    if result["failure"].as_str().is_some_and(|code| {
+        matches!(code, "input-too-large" | "input-unreadable") || execution_failed(code)
+    }) {
+        return false;
+    }
     match expectation {
-        SampleExpectation::Accepted {} => outcome == Some("accepted"),
-        SampleExpectation::Refused { target: None } => outcome == Some("refused") && !read_failure,
+        SampleExpectation::Accepted { .. } => outcome == Some("accepted"),
+        SampleExpectation::Refused { target: None } => outcome == Some("refused"),
         // A refusal names one target field, so it is a refusal at the target
         // exactly when that field is the target.
         SampleExpectation::Refused {
@@ -1122,7 +1312,7 @@ fn matches(expectation: &SampleExpectation, result: &Value) -> bool {
 /// How an expectation reads in a report.
 fn expectation_member(expectation: &SampleExpectation) -> Value {
     match expectation {
-        SampleExpectation::Accepted {} => json!({"outcome": "accepted"}),
+        SampleExpectation::Accepted { .. } => json!({"outcome": "accepted"}),
         SampleExpectation::Refused { target: None } => json!({"outcome": "refused"}),
         SampleExpectation::Refused {
             target: Some(target),
@@ -1136,6 +1326,7 @@ fn expectation_member(expectation: &SampleExpectation) -> Value {
 fn judge(
     results: &mut [Value],
     expectations: &ExpectationsByDirectory,
+    loaded: &Loaded,
     report: &mut Report,
 ) -> usize {
     let mut mismatched = 0;
@@ -1148,23 +1339,38 @@ fn judge(
         let Some(expectation) = found.samples.get(&name) else {
             continue;
         };
-        let matched = matches(expectation, result);
+        let difference = found
+            .outputs
+            .get(&name)
+            .and_then(|expected| exact::difference(loaded, result.get("output")?, expected));
+        let matched = matches(expectation, result) && difference.is_none();
         result["expected"] = expectation_member(expectation);
         result["matched"] = json!(matched);
         if matched {
             continue;
         }
         mismatched += 1;
-        let mut finding = Diagnostic::error(
-            "adapterctl.mapping-preview-mismatch",
-            format!("/samples/{}", name.replace('~', "~0").replace('/', "~1")),
-            format!(
-                "the sample was {}, but the expectations record {}",
-                describe_result(result),
-                describe_expectation(expectation),
-            ),
-            "Fix the mapping or the sample, or correct the expectation in expected.yaml.",
-        );
+        let path = format!("/samples/{}", name.replace('~', "~0").replace('/', "~1"));
+        let mut finding = if let Some(field) = difference {
+            result["field"] = json!(field);
+            Diagnostic::error(
+                "adapterctl.mapping-preview-mismatch",
+                format!("{path}/outputFile"),
+                format!("the accepted output differs from the expected JSON at {field}"),
+                "Check this target in the mapping and compare the complete expected output with the sample.",
+            )
+        } else {
+            Diagnostic::error(
+                "adapterctl.mapping-preview-mismatch",
+                path,
+                format!(
+                    "the sample was {}, but the expectations record {}",
+                    describe_result(result),
+                    describe_expectation(expectation),
+                ),
+                "Fix the mapping or the sample, or correct the expectation in expected.yaml.",
+            )
+        };
         finding.source = Some(Source {
             file: found.file.display().to_string(),
             line: None,
@@ -1190,7 +1396,7 @@ fn describe_result(result: &Value) -> String {
 
 fn describe_expectation(expectation: &SampleExpectation) -> String {
     match expectation {
-        SampleExpectation::Accepted {} => "accepted".to_owned(),
+        SampleExpectation::Accepted { .. } => "accepted".to_owned(),
         SampleExpectation::Refused { target: None } => "refused".to_owned(),
         SampleExpectation::Refused {
             target: Some(target),
@@ -1292,6 +1498,7 @@ fn variant_name(error: ProjectTransformError) -> &'static str {
 /// error is a categorical, value-free reason the file is not a source value.
 fn read_input(
     path: &Path,
+    exact: bool,
     files: &mut usize,
 ) -> Result<Result<Value, &'static str>, MappingFailure> {
     let io_failure = |source: io::Error| MappingFailure::Io {
@@ -1302,18 +1509,39 @@ fn read_input(
     if length > MAXIMUM_INPUT_BYTES {
         return Ok(Err("input-too-large"));
     }
-    let bytes = std::fs::read(path).map_err(io_failure)?;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(MAXIMUM_INPUT_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(io_failure)?;
     *files += 1;
-    if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
+    if bytes.len() as u64 > MAXIMUM_INPUT_BYTES {
+        return Ok(Err("input-too-large"));
+    }
+    if exact {
+        let yaml = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml"));
+        // A JSON parse refusal must never fall through to the YAML parser.
+        if !yaml || serde_json::from_slice::<serde::de::IgnoredAny>(&bytes).is_ok() {
+            return Ok(
+                registry_adapter_core::parse_exact_json(&bytes).map_err(|_| "input-unreadable")
+            );
+        }
+    } else if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
         return Ok(Ok(value));
     }
     let mut hook = AuthoredExpressions;
     let decoded = Reader::new(path.display().to_string())
         .with_hook(&mut hook)
         .decode::<Value>(&bytes, &Expect::one(&INPUT_FORMAT));
-    Ok(decoded
-        .map(|decoded| decoded.value)
-        .map_err(|_| "input-unreadable"))
+    Ok(decoded.map_err(|_| "input-unreadable").and_then(|decoded| {
+        if exact && !exact::yaml_numbers(decoded.document.root(), &bytes) {
+            Err("input-unreadable")
+        } else {
+            Ok(decoded.value)
+        }
+    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -1503,8 +1731,26 @@ pub(crate) fn unprojected_sources(
 
 #[cfg(test)]
 mod tests {
-    use super::{lexical, named_failure};
+    use super::{lexical, matches, named_failure, SampleExpectation};
+    use serde_json::json;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn infrastructure_failures_are_never_expected_mapping_refusals() {
+        for failure in [
+            "input-unreadable",
+            "input-too-large",
+            "mapping.engine",
+            "mapping.budget",
+            "failed",
+            "budget",
+        ] {
+            let result = json!({"outcome":"refused","failure":failure,"field":"name"});
+            for target in [None, Some("name".to_owned())] {
+                assert!(!matches(&SampleExpectation::Refused { target }, &result));
+            }
+        }
+    }
 
     /// Only the generator's exact text for a known field is named; anything
     /// else stays a plain `failed` refusal.

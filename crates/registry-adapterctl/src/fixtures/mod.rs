@@ -18,8 +18,8 @@
 
 use clap::{Args, Subcommand};
 use registry_adapter_core::{
-    check_project_pins, check_workspace, AdapterFixture, AdapterPack, AdapterProfile,
-    AdapterProject, ExpectedFacade, Workspace,
+    check_project_pins, AdapterFixture, AdapterPack, AdapterProfile, AdapterProject,
+    ExpectedFacade, Workspace,
 };
 use registry_platform_yaml::{Diagnostic, Report};
 use serde_json::Value;
@@ -177,17 +177,18 @@ pub(crate) fn run(args: &ReplayArgs) -> Result<ReplayRun, ReplayFailure> {
     ) {
         report.push(finding);
     }
-    for finding in check_workspace(&Workspace {
-        profile: &profile,
-        pack: &pack,
-        project: &project,
-        runtime: None,
-        fixtures: &fixtures,
-    }) {
-        report.push(finding);
-    }
+    check::compose(
+        &Workspace {
+            profile: &profile,
+            pack: &pack,
+            project: &project,
+            runtime: None,
+            fixtures: &fixtures,
+        },
+        &project_path,
+        &mut report,
+    );
     if !report.has_errors() {
-        check::verify_govstack_transforms(&project, &project_path, &mut report);
         check::verify_govstack_native_replay(&project, &pack, &project_path, &mut report);
         check::verify_govstack_inputs(&project, &pack, &project_path, &mut report);
     }

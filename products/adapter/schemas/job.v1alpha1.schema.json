@@ -2,6 +2,14 @@
   "$defs": {
     "DestinationMapping": {
       "additionalProperties": false,
+      "dependentRequired": {
+        "model": [
+          "schema"
+        ],
+        "schema": [
+          "model"
+        ]
+      },
       "description": "One job-owned direct-destination mapping. Its file is resolved relative to\nthe job document, not the provider pack, so an institution can reuse the\nsame source integration without forking it for programme semantics.",
       "properties": {
         "digest": {
@@ -15,6 +23,13 @@
         "file": {
           "description": "The clean relative path of the Rhai source beside the job document.",
           "type": "string"
+        },
+        "model": {
+          "$ref": "#/$defs/MappingPin",
+          "description": "Reviewed mapping model and target schema, pinned relative to the job.\nThese are always supplied together for a bound transformation."
+        },
+        "schema": {
+          "$ref": "#/$defs/MappingPin"
         }
       },
       "required": [
@@ -307,6 +322,23 @@
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
       "type": "string"
     },
+    "MappingPin": {
+      "additionalProperties": false,
+      "description": "The reviewed bytes of an Adapter mapping model or its target schema.",
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "file": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "digest"
+      ],
+      "type": "object"
+    },
     "PinnedRef": {
       "additionalProperties": false,
       "description": "A pinned reference to a profile or pack: plain identifier plus the\nversion and digest `adapterctl check` verifies (CFG-ID-4).",
@@ -333,14 +365,14 @@
     },
     "ProjectionDecl": {
       "additionalProperties": false,
-      "description": "The projection of one source item the destination needs: the dotted\npaths of the item `value` the destination receives, and what the\nitem row's Last digest covers.\n\nThe projection is the job's data-minimization declaration. The\nsource route shapes each item's `value` as a projection of the\ndestination's fields, not the captured source record,\nand the job host enforces the declared list at hand-off: for each item it delivers, the pass builds an object with one\nmember per declared field, in declaration order, carrying the value\nat that path (or `null` where the path misses), and hands the\ndestination that object. A member the route shaped beyond the\ndeclared fields never leaves the job host. The item digest covers\nthe projected object, or under [`ProjectionDigestOf::Value`] the item\n`value` as the route shaped it together with the sorted declared\nfield list, so a field-list edit re-flags every item either way. The\npass also stores\n[`AdapterJob::projection_digest`] on the job's state row so status\nshows a projection edit; items re-flag only through their own item\ndigests.",
+      "description": "The projection of one source item the destination needs: the dotted\npaths of the item `value` the destination receives, and what the\nitem row's Last digest covers.\n\nThe projection is the job's data-minimization declaration. The\nsource route shapes each item's `value` as a projection of the\ndestination's fields, not the captured source record,\nand the job host enforces the declared list at hand-off. The pass\ncarries each scalar field under its literal dotted name, or `null`\nwhere the path misses. A reviewed mapping groups explicit array\nchildren under their parent, in source order. A member beyond the\ndeclared fields never leaves the job host. The item digest covers\nthe projected object, or under [`ProjectionDigestOf::Value`] the item\n`value` as the route shaped it together with the sorted declared\nfield list, so a field-list edit re-flags every item either way. The\npass also stores\n[`AdapterJob::projection_digest`] on the job's state row so status\nshows a projection edit; items re-flag only through their own item\ndigests.",
       "properties": {
         "digestOf": {
           "$ref": "#/$defs/ProjectionDigestOf",
           "description": "What the item row's Last digest covers: `projection`, the\nserialized projected fields (the default), or `value`, the item\n`value` as the source route shaped it together with the sorted\ndeclared field list. A `value` digest means an item counts as\nchanged when any part of its shaped value changed or the field\nlist changed, and the projection then names only what the\ndestination reads."
         },
         "fields": {
-          "description": "The projected paths, each a dotted identifier path whose segments\ncarry ASCII letters, digits, underscores, and dashes, at most\n[`MAXIMUM_PROJECTION_SEGMENTS`] segments and\n[`MAXIMUM_PROJECTION_FIELD_CHARACTERS`] characters; at most\n[`MAXIMUM_PROJECTION_FIELDS`] paths and at most\n[`MAXIMUM_PROJECTION_BYTES`] bytes serialized. The checks refuse a\njob that declares no fields under\n`adapter.job.projection-shape` and any other fault of the list\nunder `adapter.job.projection-shape` or\n`adapter.job.projection-bound`.",
+          "description": "The projected paths, each a dotted identifier path whose segments\ncarry ASCII letters, digits, underscores, and dashes. A reviewed\nmapping selects array children explicitly, such as `contacts[].id`.\nEach path has at most\n[`MAXIMUM_PROJECTION_SEGMENTS`] segments and\n[`MAXIMUM_PROJECTION_FIELD_CHARACTERS`] characters; at most\n[`MAXIMUM_PROJECTION_FIELDS`] paths and at most\n[`MAXIMUM_PROJECTION_BYTES`] bytes serialized. The checks refuse a\njob that declares no fields under\n`adapter.job.projection-shape` and any other fault of the list\nunder `adapter.job.projection-shape` or\n`adapter.job.projection-bound`.",
           "items": {
             "type": "string"
           },

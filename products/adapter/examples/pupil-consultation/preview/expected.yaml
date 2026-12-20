@@ -1,0 +1,10 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/adapter/preview-expectations/preview-expectations.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/adapter/preview-expectations/v1alpha1
+kind: AdapterPreviewExpectations
+samples:
+  good:
+    type: accepted
+    outputFile: outputs/good.json
+  bad-role:
+    type: refused
+    target: role

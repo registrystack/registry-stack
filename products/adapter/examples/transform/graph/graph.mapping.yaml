@@ -1,0 +1,21 @@
+apiVersion: id.registrystack.org/formats/adapter/mapping/v1alpha1
+kind: AdapterMapping
+mapping:
+  id: graph
+  target: document
+  targetSchema: graph.schema.json
+assignments:
+  - target: pupils
+    each:
+      from: people
+      uniqueBy: id
+      assignments:
+        - { target: id, from: id }
+        - { target: schoolId, from: school }
+  - target: schools
+    each:
+      from: organisations
+      uniqueBy: id
+      assignments:
+        - { target: id, from: id }
+        - { target: kind, from: level }

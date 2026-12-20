@@ -1,0 +1,27 @@
+{
+  "id": "H1",
+  "members": [
+    {
+      "householdId": "H1",
+      "id": "M2",
+      "clinicId": "C2"
+    },
+    {
+      "householdId": "H1",
+      "id": "M1",
+      "clinicId": "C1"
+    }
+  ],
+  "clinics": [
+    {
+      "id": "C1",
+      "region": "R1",
+      "name": "East Test Clinic"
+    },
+    {
+      "id": "C2",
+      "region": "R1",
+      "name": "West Test Clinic"
+    }
+  ]
+}

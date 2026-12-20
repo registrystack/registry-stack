@@ -313,23 +313,168 @@ To find the exchange behind a response:
 
 ## Field mapping
 
-An `AdapterMapping` YAML file compiles to an ordinary Rhai script via `adapterctl mapping generate` for Consultation views, Evidence facts, or ingestion direct destinations (scalar copies, constants, nested objects, exact keyed array lookup `[name = "value"]` with one required match, explicit integer/text conversion, and `YYYY-MM-DD` date validation, no loops or arbitrary code).
+A school office needs a local ID, a pupil number and a role.
+Both IDs are strings, so a schema alone would accept them in the wrong fields.
+Use a synthetic example to check the values and the fields the recipient will see.
 
-- `adapterctl mapping check [--format json]`: validates assignments against `targetSchema`, reports `targetTree` and `adapter.mapping.required-unmapped` findings, and warns on `adapter.mapping.script-drift` (`model-changed` or `script-differs`).
-- `adapterctl mapping generate [--force]`: emits the script with a header recording its model digest (refuses to overwrite handwritten scripts unless `--force`, removing the header keeps a script handwritten).
-- `adapterctl project lock` / `adapterctl job lock [--pack]`: updates script, schema, and pack digest pins.
-- `adapterctl mapping preview --input <files>`: runs the generated script offline against sample items and reports value-free field failures (`mapping.missing`, `mapping.duplicate`, `mapping.conversion`).
+The [pupil project](https://github.com/registrystack/registry-stack/tree/main/products/adapter/examples/pupil-consultation) selects identifiers by type, even if the source changes their order.
+These assignments come from `pupil.mapping.yaml`.
 
-{/* Evidence: crates/registry-adapter-core/src/mapping.rs AdapterMapping;
-    crates/registry-adapterctl/src/mapping.rs script_drift;
-    crates/registry-adapterctl/tests/mapping.rs generate_refuses_to_overwrite_a_handwritten_script_unless_forced, preview_names_the_failing_field_without_the_value. */}
+```yaml
+assignments:
+  - target: localId
+    from: userIds[type = "personLIN"].identifier
+  - target: number
+    from: userIds[type = "studentID"].identifier
+  - target: role
+    from: role
+    codeMap: roles
+```
+
+Use `adapterctl` from the same checkout for these experimental fields.
+Upgrade the authoring tools and the host before adding them to an existing project.
+From the repository root, check the mapping and preview two independent samples.
+You can do both before generating a script.
+
+:::caution[Use synthetic records]
+A successful JSON preview includes the mapped values.
+Keep real records out of preview files, terminal logs and version control.
+:::
+
+```sh
+example=products/adapter/examples/pupil-consultation
+adapterctl mapping check "$example/pupil.mapping.yaml" --pack "$example/pack.yaml"
+adapterctl mapping preview --format json "$example/pupil.mapping.yaml" --pack "$example/pack.yaml" \
+  --input "$example/preview/good.json" --input "$example/preview/bad-role.json"
+```
+
+Expect one acceptance and a refusal at `role`.
+The accepted result keeps the pupil number's leading zeros and omits the source comment.
+
+```json
+{ "localId": "L-02", "number": "0007", "role": "P" }
+```
+
+The pack's `roles` table maps `student` to `P`.
+`Student` is an unknown code and fails with `mapping.unmapped`.
+A table needs a `from` selector and an exact string match.
+Supply `--pack` for table lookups on check, preview and generation.
+Keep `convert` for separate integer, text or date conversions.
+You can also assign a scalar `constant`.
+
+A missing or null value normally fails with `mapping.missing`.
+Use `whenMissing: omit` for an optional property when the owner accepts its absence.
+An unknown code, malformed parent or duplicate identifier still fails.
+
+{/* Evidence: products/adapter/examples/pupil-consultation/pupil.mapping.yaml,
+    products/adapter/examples/pupil-consultation/preview/outputs/good.json,
+    crates/registry-adapter-transform/src/mapping.rs AdapterMapping,
+    crates/registry-adapterctl/tests/mapping.rs pack_code_maps_bind_before_generation_and_identify_preview_semantics,
+    crates/registry-adapterctl/tests/consumer_parity.rs. */}
 
 ### Expected results
 
-Place an optional `expected.yaml` (`kind: AdapterPreviewExpectations`) beside preview sample files to assert `type: accepted` or `type: refused` (with optional `target` field) per sample filename without extension.
-`adapterctl mapping preview` reads `expected.yaml` automatically, ignores it as a sample, and fails with `adapterctl.mapping-preview-mismatch` on any mismatch without printing source values.
+Put `expected.yaml` next to the samples.
+Use the filename without its extension as the key.
+For an accepted sample, keep the complete expected JSON in a file directly under `outputs/`, up to 1 MiB.
+A refused sample can name a target field or join alias.
 
-{/* Evidence: crates/registry-adapter-core/src/preview_expectations.rs AdapterPreviewExpectations. */}
+```yaml
+apiVersion: id.registrystack.org/formats/adapter/preview-expectations/v1alpha1
+kind: AdapterPreviewExpectations
+samples:
+  good:
+    type: accepted
+    outputFile: outputs/good.json
+  bad-role:
+    type: refused
+    target: role
+```
+
+Preview reads the expectations automatically.
+Without `outputFile`, an acceptance checks the outcome alone.
+An unlisted sample has no expected result.
+Exact comparison ignores object key order and checks every array position, field and value.
+A missing field differs from `null` and `1` differs from `1.0`.
+Use strings for exact decimals and identifiers.
+
+Try changing the selector for `number` to `personLIN` in a copy and preview again.
+`adapterctl.mapping-preview-mismatch` points to `number`.
+Restore `studentID` and rerun both samples.
+For an unexpected field the report points to the nearest declared parent, using `[]` for array items.
+Compare the sample with the approved output before changing an expectation.
+
+{/* Evidence: crates/registry-adapter-core/src/preview_expectations.rs AdapterPreviewExpectations,
+    crates/registry-adapterctl/src/mapping/exact.rs,
+    crates/registry-adapterctl/tests/mapping.rs,
+    products/adapter/examples/pupil-consultation/preview/expected.yaml. */}
+
+### Review and pin a change
+
+Review the field list, relationships, failures and complete response with the registry owner.
+Have the code list owner check the table meanings.
+A change under the same table name can change results without changing the script.
+The check report gives the experimental capabilities and the transform identity separately from the mapped data.
+
+In a project, `artifacts.scripts[].mapping` pins the reviewed model by its project-relative `file` and `digest`.
+The script and schema paths in the model resolve from its directory.
+After approval, generate and lock in your working copy.
+These commands update files.
+Save the previous approved set first.
+
+```sh
+adapterctl mapping generate "$example/pupil.mapping.yaml" --pack "$example/pack.yaml"
+adapterctl project lock "$example"
+adapterctl check "$example" --deny-warnings
+adapterctl fixtures replay "$example"
+```
+
+Replay checks the full response, including the record ID the host supplies.
+A bound script must match the model, selected entrypoint and schema.
+Removing its header fails verification.
+If a pin is stale, restore or review the files before deciding which tables to remove.
+The project checks for unused tables once it can verify every selected mapping.
+For a handwritten script, keep the original until you have reviewed any replacement with `--force`.
+If a change fails, restore the previous model, schema, script, pack and project together.
+
+For [direct ingestion](../adapter-jobs/#direct-to-breg), use `adapterctl job lock` with the source pack.
+For an Evidence projection, pin the model file in the Evidence project and run `evidencectl check`.
+Source requests support scalar checks and generation only.
+
+{/* Evidence: crates/registry-adapterctl/tests/reviewed_project.rs a_table_change_requires_new_approval_even_if_every_script_byte_is_unchanged,
+    crates/registry-adapterctl/tests/reviewed_project.rs a_stale_pin_defers_table_usage_but_keeps_structural_errors,
+    crates/registry-adapterctl/tests/job_lock.rs lock_updates_the_whole_reviewed_mapping_and_pack_atomically,
+    crates/registry-adapterctl/tests/mapping.rs generate_for_evidence_reports_the_raw_file_pin_separately_from_the_script_header,
+    crates/registry-adapter-engine/src/bound_mapping.rs compile_binding. */}
+
+### Project children or join local files
+
+Use `each` to build a new object for each child in source order.
+List only the fields the recipient may receive.
+The target array needs a finite `maxItems` and closed object items.
+Use `uniqueBy` to reject repeated identifiers within a group and `requireEqual` to check a parent link.
+The host must first verify the permitted subject, purpose and complete snapshot.
+Matching keys alone cannot establish that all pages and contacts are present.
+
+For one authorised object, [the school example](https://github.com/registrystack/registry-stack/tree/main/products/adapter/examples/transform/school) joins enrolments to schools in that object.
+For separate local files, follow [the district example](https://github.com/registrystack/registry-stack/tree/main/products/adapter/examples/transform) with the source-built `registry-transform` CLI.
+Its `document` target omits `script`, `entrypoint` and `ingestionMode`.
+It writes one complete JSON object to a new file.
+Check that the command exits successfully before using the file.
+The identity on standard output describes the plan and appears before publication.
+A join never fetches another record.
+
+The experimental limits are eight joins, 100 rows per input list, 1,000 matched pairs and 1 MiB each for input and output.
+The mapping shares 100,000 operations and at most two seconds across indexing and projection.
+A host can set tighter limits.
+If any limit is exceeded the mapping refuses the whole result.
+Keep related records together when reducing the input.
+
+{/* Evidence: crates/registry-adapter-transform/src/budget.rs,
+    crates/registry-adapter-transform/src/joins.rs,
+    crates/registry-adapter-transform/tests/limits.rs,
+    crates/registry-adapter-transform/examples/approved_snapshot.rs acquire,
+    crates/registry-transform/tests/offline.rs. */}
 
 ## Fixture replay
 

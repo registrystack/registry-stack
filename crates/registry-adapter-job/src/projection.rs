@@ -12,6 +12,7 @@
 //! of it exposes no answers.
 
 use registry_adapter_core::{ProjectionDecl, ProjectionDigestOf};
+use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
 
@@ -34,6 +35,139 @@ pub fn project(declaration: &ProjectionDecl, value: &serde_json::Value) -> serde
     serde_json::Value::Object(projected)
 }
 
+/// Select only declared scalar leaves for a reviewed ingestion mapping.
+/// Scalar dotted names keep their literal job spelling. Array paths rebuild
+/// fresh objects in source order, keeping missing leaves as null so the
+/// mapping can apply its declared missing-value policy.
+///
+/// # Errors
+/// Refuses missing or malformed list containers, whole-object or whole-array
+/// leaves, or selection beyond the bounded mapping profile. An empty list
+/// must be supplied as an explicit array.
+pub fn reviewed(declaration: &ProjectionDecl, value: &Value) -> Result<Value, ProjectionRefused> {
+    let mut projected = json!({});
+    select_reviewed(declaration, value, Some(&mut projected))?;
+    Ok(projected)
+}
+
+/// Walk the same bounded paths before staging, without allocating a second
+/// page of projected rows or copying any source values.
+pub(crate) fn check_reviewed(
+    declaration: &ProjectionDecl,
+    value: &Value,
+) -> Result<(), ProjectionRefused> {
+    select_reviewed(declaration, value, None)
+}
+
+fn select_reviewed(
+    declaration: &ProjectionDecl,
+    value: &Value,
+    mut projected: Option<&mut Value>,
+) -> Result<(), ProjectionRefused> {
+    let mut remaining = 100_000_usize;
+    for field in &declaration.fields {
+        if field.contains("[]") {
+            select_children(value, field, projected.as_deref_mut(), &mut remaining)?;
+        } else {
+            let mut current = value;
+            for part in field.split('.') {
+                current = member(current, part)?;
+            }
+            select_scalar(current, field, projected.as_deref_mut())?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ProjectionRefused;
+
+fn member<'a>(value: &'a Value, name: &str) -> Result<&'a Value, ProjectionRefused> {
+    if !value.is_null() && !value.is_object() {
+        return Err(ProjectionRefused);
+    }
+    Ok(value.get(name).unwrap_or(&MISSING_FIELD))
+}
+
+fn select_scalar(
+    value: &Value,
+    field: &str,
+    selected: Option<&mut Value>,
+) -> Result<(), ProjectionRefused> {
+    if value.is_object() || value.is_array() {
+        return Err(ProjectionRefused);
+    }
+    if let Some(selected) = selected {
+        selected[field] = value.clone();
+    }
+    Ok(())
+}
+
+fn projected_rows<'a>(value: &'a Value, name: &str) -> Option<&'a [Value]> {
+    value
+        .get(name)?
+        .as_array()
+        .filter(|rows| rows.len() <= 100)
+        .map(Vec::as_slice)
+}
+
+fn select_children(
+    value: &Value,
+    path: &str,
+    selected: Option<&mut Value>,
+    remaining: &mut usize,
+) -> Result<(), ProjectionRefused> {
+    *remaining = remaining.checked_sub(1).ok_or(ProjectionRefused)?;
+    if selected
+        .as_ref()
+        .is_some_and(|out| !out.is_null() && !out.is_object())
+    {
+        return Err(ProjectionRefused);
+    }
+    let Some((segment, rest)) = path.split_once('.') else {
+        return select_scalar(member(value, path)?, path, selected);
+    };
+    // Apply the same flat-column check inside array rows as at the root.
+    if is_flat_member(value, path) {
+        return Err(ProjectionRefused);
+    }
+    if let Some(name) = segment.strip_suffix("[]") {
+        let rows = projected_rows(value, name).ok_or(ProjectionRefused)?;
+        let mut output = if let Some(selected) = selected {
+            if selected[name].is_null() {
+                selected[name] = Value::Array(vec![json!({}); rows.len()]);
+            }
+            Some(
+                selected[name]
+                    .as_array_mut()
+                    .ok_or(ProjectionRefused)?
+                    .iter_mut(),
+            )
+        } else {
+            None
+        };
+        for row in rows {
+            if !row.is_object() {
+                return Err(ProjectionRefused);
+            }
+            select_children(
+                row,
+                rest,
+                output.as_mut().and_then(Iterator::next),
+                remaining,
+            )?;
+        }
+    } else {
+        select_children(
+            member(value, segment)?,
+            rest,
+            selected.map(|out| &mut out[segment]),
+            remaining,
+        )?;
+    }
+    Ok(())
+}
+
 /// Walk one dotted path through an object value, `null` on every miss.
 fn lookup(value: &serde_json::Value, path: &str) -> serde_json::Value {
     walk(value, path).cloned().unwrap_or(MISSING_FIELD)
@@ -42,6 +176,31 @@ fn lookup(value: &serde_json::Value, path: &str) -> serde_json::Value {
 fn walk<'a>(value: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
     path.split('.')
         .try_fold(value, |current, segment| current.get(segment))
+}
+
+fn is_flat_member(value: &Value, path: &str) -> bool {
+    value.get(path).is_some() && walk(value, path).is_none()
+}
+
+/// Inspect the same row-local names as select_children before the pass
+/// stages any item. Only walk the declared branches, without copying rows.
+fn flat_child(value: &Value, path: &str) -> bool {
+    let Some((segment, rest)) = path.split_once('.') else {
+        return false;
+    };
+    if is_flat_member(value, path) {
+        return true;
+    }
+    if !rest.contains('.') {
+        return false;
+    }
+    if let Some(name) = segment.strip_suffix("[]") {
+        projected_rows(value, name).is_some_and(|rows| rows.iter().any(|row| flat_child(row, rest)))
+    } else {
+        value
+            .get(segment)
+            .is_some_and(|child| flat_child(child, rest))
+    }
 }
 
 /// The first declared dotted field the item value misses as a path but
@@ -59,9 +218,11 @@ pub fn flat_dotted_member<'a>(
         .fields
         .iter()
         .find(|field| {
-            field.contains('.')
-                && walk(value, field).is_none()
-                && value.get(field.as_str()).is_some()
+            if field.contains("[]") {
+                flat_child(value, field)
+            } else {
+                field.contains('.') && is_flat_member(value, field)
+            }
         })
         .map(String::as_str)
 }
@@ -96,7 +257,15 @@ pub fn digest_input(
 #[must_use]
 pub fn item_digest(declaration: &ProjectionDecl, value: &serde_json::Value) -> String {
     let projected = project(declaration, value);
-    let digest = Sha256::digest(digest_input(declaration, value, &projected).as_slice());
+    projected_digest(declaration, value, &projected)
+}
+
+pub(crate) fn projected_digest(
+    declaration: &ProjectionDecl,
+    value: &Value,
+    projected: &Value,
+) -> String {
+    let digest = Sha256::digest(digest_input(declaration, value, projected).as_slice());
     format!("sha256:{}", hex_lower(&digest))
 }
 
@@ -153,6 +322,62 @@ mod tests {
             fields: fields.iter().map(|field| (*field).to_string()).collect(),
             digest_of: ProjectionDigestOf::default(),
         }
+    }
+
+    #[test]
+    fn flat_dotted_members_are_found_inside_projected_rows_without_matching_nested_objects() {
+        let fields = declaration(&["household.contacts[].office.name"]);
+        let mut input =
+            json!({"household":{"contacts":[{"office":{"name":"a"}},{"office.name":"b"}]}});
+        assert_eq!(
+            flat_dotted_member(&fields, &input),
+            Some("household.contacts[].office.name")
+        );
+        input["household"]["contacts"][1]["office"] = json!({"name":"c"});
+        assert_eq!(flat_dotted_member(&fields, &input), None);
+        assert_eq!(
+            reviewed(&fields, &input).unwrap()["household"]["contacts"][1]["office"]["name"],
+            "c"
+        );
+    }
+
+    #[test]
+    fn reviewed_projection_keeps_row_alignment_and_excludes_undeclared_children() {
+        use serde_json::json;
+        let declared = declaration(&[
+            "id",
+            "household.size",
+            "contacts[].id",
+            "contacts[].office.name",
+        ]);
+        let mut input = json!({"id":"a","household":{"size":3,"secret":"omit"},
+            "contacts":[{"id":"2","office":{"name":"x","extra":123}},{"id":"1","office":{"name":null},"other":"omit"}]});
+        let expected = json!({"id":"a","household.size":3,
+            "contacts":[{"id":"2","office":{"name":"x"}},{"id":"1","office":{"name":null}}]});
+        assert_eq!(reviewed(&declared, &input).unwrap(), expected);
+        input["contacts"][0]["office"]["extra"] = json!("changed");
+        assert_eq!(reviewed(&declared, &input).unwrap(), expected);
+        assert!(reviewed(&declaration(&["contacts"]), &input).is_err());
+        assert!(reviewed(&declaration(&["contacts[].office"]), &input).is_err());
+        for malformed in [
+            json!(true),
+            json!({}),
+            json!([1]),
+            json!([{"id":"x","office":0}]),
+            json!([{"id":"x","office.name":"flat"}]),
+            json!([{"id":"x","office":{"name":[]}}]),
+            json!(vec![json!({"id":"x"}); 101]),
+        ] {
+            input["contacts"] = malformed;
+            assert!(reviewed(&declared, &input).is_err());
+        }
+        input["contacts"] = json!([{"id":"x"}]);
+        assert_eq!(
+            reviewed(&declared, &input).unwrap()["contacts"],
+            json!([{"id":"x","office":{"name":null}}])
+        );
+        input["contacts"] = json!([]);
+        assert_eq!(reviewed(&declared, &input).unwrap()["contacts"], json!([]));
     }
 
     #[test]

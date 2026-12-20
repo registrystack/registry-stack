@@ -8,7 +8,12 @@
 use std::path::Path;
 use std::time::Instant;
 
-use registry_adapter_core::{AdapterProject, BindingTransform, ProjectSchema, ProjectScript};
+use crate::bound_mapping::{compile_binding, Binding};
+use registry_adapter_core::{
+    AdapterProject, BindingTransform, CodeMap, MappingPin, MappingTarget, ProjectSchema,
+    ProjectScript,
+};
+use registry_adapter_transform::{Budget, TransformPlan, MAXIMUM_OPERATIONS};
 use registry_platform_config::sha256_uri;
 use serde_json::Value;
 use thiserror::Error;
@@ -52,18 +57,27 @@ pub struct PreviewRefusal {
 
 /// One compiled binding transformation and its exact selected public schema.
 pub struct CompiledProjectTransform {
+    implementation: Implementation,
+    closure_digest: String,
+}
+
+enum Implementation {
+    Reviewed(Box<TransformPlan>),
+    Script(Box<ScriptTransform>),
+}
+
+struct ScriptTransform {
     transform: BindingTransform,
     script: ProjectScript,
     scripts: ScriptSet,
     schema: CheckedPublicSchema,
-    closure_digest: String,
 }
 
 impl std::fmt::Debug for CompiledProjectTransform {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("CompiledProjectTransform")
-            .field("schema", &self.schema.identity())
+            .field("schema", &self.schema().identity())
             .field("closure_digest", &self.closure_digest)
             .finish_non_exhaustive()
     }
@@ -78,7 +92,7 @@ impl CompiledProjectTransform {
         data_schema: &str,
         artifacts: &ProjectArtifactBytes,
     ) -> Result<Self, ProjectTransformError> {
-        compile_from(project, binding, data_schema, artifacts)
+        compile_from(project, binding, data_schema, artifacts, &[])
     }
 
     /// File-based convenience for the maintained Adapter loader. Paths in the
@@ -89,7 +103,56 @@ impl CompiledProjectTransform {
         data_schema: &str,
         project_directory: &Path,
     ) -> Result<Self, ProjectTransformError> {
-        compile_from(project, binding, data_schema, project_directory)
+        compile_from(project, binding, data_schema, project_directory, &[])
+    }
+
+    /// Compile only the assignment tables selected by this verified binding.
+    pub fn compile_with_tables(
+        project: &AdapterProject,
+        binding: &str,
+        data_schema: &str,
+        project_directory: &Path,
+        tables: &[CodeMap],
+    ) -> Result<Self, ProjectTransformError> {
+        compile_from(project, binding, data_schema, project_directory, tables)
+    }
+
+    /// Compile a supplied, already captured Consultation closure.
+    pub fn compile_consultation_parts(
+        script: &ProjectScript,
+        transform: &BindingTransform,
+        schema: &ProjectSchema,
+        artifacts: &ProjectArtifactBytes,
+        tables: &[CodeMap],
+    ) -> Result<Self, ProjectTransformError> {
+        compile_parts_from(
+            "consultation",
+            script,
+            transform,
+            schema,
+            artifacts,
+            tables,
+            MappingTarget::Consultation,
+        )
+    }
+
+    /// A governed Evidence projection must be authored for the facts target.
+    pub fn compile_evidence_parts(
+        script: &ProjectScript,
+        transform: &BindingTransform,
+        schema: &ProjectSchema,
+        artifacts: &ProjectArtifactBytes,
+        tables: &[CodeMap],
+    ) -> Result<Self, ProjectTransformError> {
+        compile_parts_from(
+            "projected-source",
+            script,
+            transform,
+            schema,
+            artifacts,
+            tables,
+            MappingTarget::Evidence,
+        )
     }
 
     /// Compile from already-resolved project-owned parts. Embedding hosts such
@@ -101,12 +164,24 @@ impl CompiledProjectTransform {
         schema: &ProjectSchema,
         artifacts: &ProjectArtifactBytes,
     ) -> Result<Self, ProjectTransformError> {
-        compile_parts_from("projected-source", script, transform, schema, artifacts)
+        Self::compile_evidence_parts(script, transform, schema, artifacts, &[])
     }
 
     #[must_use]
     pub fn schema(&self) -> &CheckedPublicSchema {
-        &self.schema
+        match &self.implementation {
+            Implementation::Reviewed(plan) => plan.schema(),
+            Implementation::Script(program) => &program.schema,
+        }
+    }
+
+    /// Handwritten scripts and detached declarations cannot establish usage.
+    #[must_use]
+    pub fn code_map_ids(&self) -> std::collections::BTreeSet<&str> {
+        match &self.implementation {
+            Implementation::Reviewed(plan) => plan.code_map_ids(),
+            Implementation::Script(_) => std::collections::BTreeSet::new(),
+        }
     }
 
     /// Digest over the exact selected script and schema bytes plus the
@@ -146,9 +221,37 @@ impl CompiledProjectTransform {
         if Instant::now() >= deadline {
             return Err(refuse(ProjectTransformError::Budget));
         }
-        let output = self
+        let program = match &self.implementation {
+            Implementation::Reviewed(plan) => {
+                let budget = Budget::new(
+                    deadline,
+                    MAXIMUM_OPERATIONS,
+                    crate::exchange::MAXIMUM_EXCHANGE_BYTES,
+                );
+                return plan.apply(source, budget).map_err(|problem| {
+                    let error = match problem.code {
+                        "mapping.budget" => ProjectTransformError::Budget,
+                        "mapping.schema" => ProjectTransformError::OutputInvalid,
+                        _ => ProjectTransformError::Failed,
+                    };
+                    PreviewRefusal {
+                        error,
+                        thrown: (!problem.target.is_empty())
+                            .then(|| format!("{}: {}", problem.code, problem.target)),
+                    }
+                });
+            }
+            Implementation::Script(program) => program,
+        };
+        let output = program
             .scripts
-            .call_project_transform(code_maps, &self.script, &self.transform, source, deadline)
+            .call_project_transform(
+                code_maps,
+                &program.script,
+                &program.transform,
+                source,
+                deadline,
+            )
             .map_err(|(failure, thrown)| {
                 let error = script_failure(failure);
                 PreviewRefusal {
@@ -164,7 +267,7 @@ impl CompiledProjectTransform {
         }) {
             return Err(refuse(ProjectTransformError::Budget));
         }
-        let valid = self.schema.validates(&output);
+        let valid = program.schema.validates(&output);
         if Instant::now() > deadline {
             return Err(refuse(ProjectTransformError::Budget));
         }
@@ -191,6 +294,7 @@ fn compile_from<S: ArtifactSource + ?Sized>(
     binding: &str,
     data_schema: &str,
     artifacts: &S,
+    tables: &[CodeMap],
 ) -> Result<CompiledProjectTransform, ProjectTransformError> {
     let transform = project
         .binding_transforms
@@ -208,7 +312,15 @@ fn compile_from<S: ArtifactSource + ?Sized>(
         .schemas
         .get(data_schema)
         .ok_or(ProjectTransformError::SchemaMissing)?;
-    compile_parts_from(binding, script, transform, schema, artifacts)
+    compile_parts_from(
+        binding,
+        script,
+        transform,
+        schema,
+        artifacts,
+        tables,
+        MappingTarget::Consultation,
+    )
 }
 
 fn compile_parts_from<S: ArtifactSource + ?Sized>(
@@ -217,7 +329,38 @@ fn compile_parts_from<S: ArtifactSource + ?Sized>(
     transform: &BindingTransform,
     schema: &ProjectSchema,
     artifacts: &S,
+    tables: &[CodeMap],
+    target: MappingTarget,
 ) -> Result<CompiledProjectTransform, ProjectTransformError> {
+    if script.id != transform.script {
+        return Err(ProjectTransformError::ScriptInvalid);
+    }
+    if let Some(model) = &script.mapping {
+        let plan = compile_binding(
+            artifacts,
+            Binding {
+                model,
+                script: &script.file,
+                digest: &script.digest,
+                entrypoint: &transform.entrypoint,
+                schema: &MappingPin {
+                    file: schema.file.clone(),
+                    digest: schema.digest.clone(),
+                },
+                tables,
+                target,
+                ingestion_mode: None,
+            },
+        )?;
+        let closure_digest = sha256_uri(
+            &serde_json::to_vec(&(identity, transform, script, schema, plan.identity()))
+                .expect("reviewed projection identity serializes"),
+        );
+        return Ok(CompiledProjectTransform {
+            implementation: Implementation::Reviewed(Box::new(plan)),
+            closure_digest,
+        });
+    }
     let schema_bytes = read_checked_schema(artifacts, schema)?;
     let schema = compile_schema_bytes(&schema_bytes)?;
 
@@ -240,10 +383,12 @@ fn compile_parts_from<S: ArtifactSource + ?Sized>(
         &schema_bytes,
     );
     Ok(CompiledProjectTransform {
-        transform: transform.clone(),
-        script: script.clone(),
-        scripts,
-        schema,
+        implementation: Implementation::Script(Box::new(ScriptTransform {
+            transform: transform.clone(),
+            script: script.clone(),
+            scripts,
+            schema,
+        })),
         closure_digest,
     })
 }
@@ -355,6 +500,7 @@ mod tests {
                     scripts
                         .iter()
                         .map(|(id, file, bytes)| ProjectScript {
+                            mapping: None,
                             id: LocalId::new(*id).unwrap(),
                             file: (*file).to_owned(),
                             digest: digest(bytes),

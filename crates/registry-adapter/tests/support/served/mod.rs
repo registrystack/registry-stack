@@ -997,7 +997,7 @@ authentication:
         served.await_refusal()
     }
 
-    async fn spawn_stateless(
+    pub(super) async fn spawn_stateless(
         upstream_url: &str,
         project: &Path,
         pack: &Path,
@@ -1191,7 +1191,7 @@ audit:
 
     /// The stderr of an adapter that refuses to start; panics when it
     /// starts, or never exits.
-    fn await_refusal(&mut self) -> String {
+    pub(super) fn await_refusal(&mut self) -> String {
         self.stderr.await_refusal(&mut self.child)
     }
 

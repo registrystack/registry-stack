@@ -1,0 +1,14 @@
+{
+  "people": [
+    {
+      "id": "p1",
+      "school": "s1"
+    }
+  ],
+  "organisations": [
+    {
+      "id": "s1",
+      "level": "primary"
+    }
+  ]
+}

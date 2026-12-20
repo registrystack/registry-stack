@@ -284,6 +284,23 @@
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
       "type": "string"
     },
+    "MappingPin": {
+      "additionalProperties": false,
+      "description": "The reviewed bytes of an Adapter mapping model or its target schema.",
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "file": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "digest"
+      ],
+      "type": "object"
+    },
     "PinnedRef": {
       "additionalProperties": false,
       "description": "A pinned reference to a profile or pack: plain identifier plus the\nversion and digest `adapterctl check` verifies (CFG-ID-4).",
@@ -397,6 +414,10 @@
         "id": {
           "$ref": "#/$defs/LocalId",
           "description": "The local name transformations use."
+        },
+        "mapping": {
+          "$ref": "#/$defs/MappingPin",
+          "description": "Required for generated scripts that depend on a checked transformation."
         }
       },
       "required": [

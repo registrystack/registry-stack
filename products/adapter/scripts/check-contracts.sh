@@ -43,8 +43,12 @@ if includes_lane contracts; then
   # the caller's PATH.
   PATH="$HOME/.cargo/bin:$PATH" cargo fmt --all --check
   clear_completed_adapter_lane
-  PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter -p registry-adapter-core -p registry-adapter-engine -p registry-adapter-job -p registry-adapterctl -p registry-payment-protocol -p registry-payment-client -p registry-payment-simulator-connector -p registry-payment-mifos-connector --all-targets -- -D warnings
-  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter -p registry-adapter-core -p registry-adapter-engine -p registry-adapter-job -p registry-adapterctl -p registry-payment-protocol -p registry-payment-client -p registry-payment-simulator-connector -p registry-payment-mifos-connector --no-fail-fast
+  # Pure authoring remains usable without an execution engine or a host.
+  PATH="$HOME/.cargo/bin:$PATH" cargo check --locked -p registry-adapter-transform --no-default-features
+  PATH="$HOME/.cargo/bin:$PATH" cargo check --locked -p registry-adapter-transform --no-default-features --features schema
+  PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter-transform -p registry-transform -p registry-adapter -p registry-adapter-core -p registry-adapter-engine -p registry-adapter-job -p registry-adapterctl -p registry-payment-protocol -p registry-payment-client -p registry-payment-simulator-connector -p registry-payment-mifos-connector --all-targets -- -D warnings
+  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-transform -p registry-transform -p registry-adapter -p registry-adapter-core -p registry-adapter-engine -p registry-adapter-job -p registry-adapterctl -p registry-payment-protocol -p registry-payment-client -p registry-payment-simulator-connector -p registry-payment-mifos-connector --no-fail-fast
+  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-transform --example approved_snapshot
   clear_completed_adapter_lane
 fi
 
@@ -250,9 +254,10 @@ printf 'Example fixture replay passed\n'
 
 # Built-in Consultation projects own only source bindings, transformations and
 # schemas. Their standard protocol comes from Rust, so no --profile is supplied.
-for example in dhis2-consultation opencrvs-consultation openspp-consultation; do
+for example in dhis2-consultation opencrvs-consultation openspp-consultation pupil-consultation; do
   project_dir="products/adapter/examples/${example}"
   case "$example" in
+  pupil-consultation) pack="$project_dir/pack.yaml" ;;
   dhis2-consultation) pack="products/adapter/packs/dhis2-tracker/pack.yaml" ;;
   opencrvs-consultation) pack="products/adapter/packs/opencrvs-events/pack.yaml" ;;
   openspp-consultation) pack="products/adapter/packs/openspp-api-v2/pack.yaml" ;;
@@ -298,18 +303,15 @@ for mapping_model in \
 done
 "$adapterctl_bin" check products/adapter/examples/dhis2-consultation/project.yaml \
   --pack products/adapter/packs/dhis2-tracker/pack.yaml --deny-warnings >/dev/null
-# The KoboToolbox samples record their expected results beside them, so the
-# refused sample is a deliberate input: a result that differs from
-# preview/expected.yaml fails the preview. The whole directory is passed, so a
-# sample added with an expectation is judged too (the expectations file is
-# never a sample).
-preview_inputs=()
-for sample in products/adapter/examples/kobotoolbox-job/preview/*; do
-  preview_inputs+=(--input "$sample")
-done
-"$adapterctl_bin" mapping preview \
+# Include every sample alongside the reviewed expectations. Expected output
+# documents stay in a separate subdirectory.
+pupil=products/adapter/examples/pupil-consultation
+"$adapterctl_bin" mapping check "$pupil/pupil.mapping.yaml" --pack "$pupil/pack.yaml" --deny-warnings >/dev/null
+bash products/adapter/scripts/preview-samples.sh "$adapterctl_bin" \
+  "$pupil/pupil.mapping.yaml" "$pupil/preview" --pack "$pupil/pack.yaml" >/dev/null
+bash products/adapter/scripts/preview-samples.sh "$adapterctl_bin" \
   products/adapter/examples/kobotoolbox-job/mappings/register-household.mapping.yaml \
-  "${preview_inputs[@]}" >/dev/null
+  products/adapter/examples/kobotoolbox-job/preview >/dev/null
 printf 'Mapping model checks passed\n'
 
 # The OpenCRVS birth example is held to the same two commands. Its fixtures

@@ -1,0 +1,9 @@
+{
+  "@context": {
+    "@version": 1.1,
+    "@vocab": "urn:example:education:",
+    "id": "@id",
+    "schoolId": {"@id": "urn:example:education:attends", "@type": "@id"},
+    "kind": "urn:example:education:kind"
+  }
+}

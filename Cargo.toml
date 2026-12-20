@@ -106,6 +106,8 @@ members = [
     "crates/registry-documentsctl",
     "crates/registry-documents-client",
     "crates/registry-adapter-core",
+    "crates/registry-adapter-transform",
+    "crates/registry-transform",
     "crates/registry-adapter-engine",
     "crates/registry-adapter",
     "crates/registry-adapterctl",
@@ -189,6 +191,8 @@ registry-documentsctl = { path = "crates/registry-documentsctl", version = "0.61
 registry-documents-client = { path = "crates/registry-documents-client", version = "0.61.0" }
 registry-adapter = { path = "crates/registry-adapter", version = "0.61.0" }
 registry-adapter-core = { path = "crates/registry-adapter-core", version = "0.61.0" }
+registry-adapter-transform = { path = "crates/registry-adapter-transform", version = "0.61.0", default-features = false }
+registry-transform = { path = "crates/registry-transform", version = "0.61.0" }
 registry-adapter-engine = { path = "crates/registry-adapter-engine", version = "0.61.0" }
 registry-adapterctl = { path = "crates/registry-adapterctl", version = "0.61.0" }
 registry-adapter-connectors = { path = "crates/registry-adapter-connectors", version = "0.61.0", default-features = false }
@@ -374,6 +378,7 @@ typst-assets = { version = "0.15.1", features = ["fonts"] }
 comemo = { version = "0.5" }
 ttf-parser = { version = "0.25" }
 ulid = { version = "3" }
+unicode-normalization = { version = "0.1" }
 # No TLS backend by default: each member selects one, so the ureq default
 # (`ring`) reaches only the members that ask for it.
 ureq = { version = "3.4.2", default-features = false, features = ["gzip"] }

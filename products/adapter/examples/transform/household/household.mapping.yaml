@@ -1,0 +1,26 @@
+apiVersion: id.registrystack.org/formats/adapter/mapping/v1alpha1
+kind: AdapterMapping
+mapping:
+  id: household
+  target: document
+  targetSchema: household.schema.json
+joins:
+  - from: members
+    with: clinics
+    as: facility
+    type: left
+    cardinality: many-to-one
+    requireAll: left
+    "on":
+      - { left: clinicId, right: id }
+assignments:
+  - { target: householdId, from: id }
+  - target: members
+    each:
+      from: members
+      uniqueBy: id
+      requireEqual: { item: householdId, root: id }
+      assignments:
+        - { target: memberId, from: id }
+        - { target: clinicId, from: facility.id }
+        - { target: clinicName, from: facility.name }

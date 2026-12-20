@@ -47,6 +47,7 @@ export const expectedBinaries = [
   'registry-mcp',
   'registry-render',
   'registry-session',
+  'registry-transform',
   'rstack',
   'scheduling',
   'schedulingctl',
@@ -87,7 +88,7 @@ const groups = [
   { title: 'Evidence presentation verifier', binaries: ['evidence-oid4vp'] },
   { title: 'Registry Manifest', binaries: ['manifest'] },
   { title: 'Registry Render', binaries: ['registry-render'] },
-  { title: 'Registry Adapter', binaries: ['adapter', 'adapter-job', 'adapterctl'], product: 'registry-adapter' },
+  { title: 'Registry Adapter', binaries: ['adapter', 'adapter-job', 'adapterctl', 'registry-transform'], product: 'registry-adapter' },
 ];
 
 function exactKeys(value, expected, label) {

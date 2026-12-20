@@ -1,0 +1,24 @@
+[package]
+name = "registry-transform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Check and run Registry Adapter transformations on local JSON files."
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+clap.workspace = true
+registry-adapter-core.workspace = true
+registry-adapter-transform = { workspace = true, features = ["runtime"] }
+registry-platform-buildinfo.workspace = true
+registry-platform-config.workspace = true
+registry-platform-yaml.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+unicode-normalization.workspace = true

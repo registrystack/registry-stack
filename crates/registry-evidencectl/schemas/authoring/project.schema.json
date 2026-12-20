@@ -292,6 +292,11 @@
       ],
       "type": "object"
     },
+    "Digest": {
+      "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
     "DisplayLogo": {
       "additionalProperties": false,
       "properties": {
@@ -803,6 +808,22 @@
       ],
       "type": "string"
     },
+    "ProjectionMapping": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "file": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "digest"
+      ],
+      "type": "object"
+    },
     "PublicCheck": {
       "additionalProperties": false,
       "description": "The public certificate check's view of one assertion definition: where the\nstored check code is read from, and which two outputs form the answer. Other\noutputs of the definition stay on the relying-service path.",
@@ -1067,6 +1088,10 @@
       "properties": {
         "entrypoint": {
           "type": "string"
+        },
+        "mapping": {
+          "$ref": "#/$defs/ProjectionMapping",
+          "description": "The exact reviewed AdapterMapping that generated this projection."
         },
         "schema": {
           "type": "string"

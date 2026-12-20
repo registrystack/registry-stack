@@ -830,6 +830,15 @@ its output must validate against the bundle's versioned final facts schema.
 Both schemas and the script remain governed; failures release no derived result.
 No-match, ambiguous and unresolved outcomes bypass the projection unchanged.
 
+For a generated projection, `projection.mapping.file` names a reviewed
+`.mapping.yaml` under `derivations/`. Its `digest` pins the exact model
+bytes. The compiler preserves relative paths under the separate
+`derivations/` and `schemas/` inventories so the loader can compare the
+model's script, schema and entrypoint with the selected projection. It
+regenerates the script in memory, checks it byte for byte, and binds code
+maps from the digest-checked Source pack. The package and each dependent
+requirement revision cover the model. A failed row releases no partial facts.
+
 ### Requirement derivation selector inputs
 
 `requirements[].derivation.selectorInputs` is optional. Omission means the
@@ -1621,6 +1630,9 @@ sources.*.posture
 sources.*.projection
 sources.*.projection.digest
 sources.*.projection.entrypoint
+sources.*.projection.mapping
+sources.*.projection.mapping.digest
+sources.*.projection.mapping.file
 sources.*.projection.script
 sources.*.route
 subjectBinding

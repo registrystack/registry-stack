@@ -344,8 +344,28 @@ fn authored_body_prefixes<'a>(
 /// Run every check over one composed workspace.
 #[must_use]
 pub fn check_workspace(workspace: &Workspace<'_>) -> Vec<Diagnostic> {
+    check_workspace_with_mappings(workspace, &[])
+}
+
+/// Count only references obtained by verifying the deployment's selected mappings.
+#[must_use]
+pub fn check_workspace_with_mappings(
+    workspace: &Workspace<'_>,
+    tables: &[&str],
+) -> Vec<Diagnostic> {
+    check_workspace_inner(workspace, Some(tables))
+}
+
+/// When a selected mapping could not be verified, defer only the unused-table
+/// finding. A verified empty set of references still requires a full check.
+#[must_use]
+pub fn check_workspace_structure(workspace: &Workspace<'_>) -> Vec<Diagnostic> {
+    check_workspace_inner(workspace, None)
+}
+
+fn check_workspace_inner(workspace: &Workspace<'_>, tables: Option<&[&str]>) -> Vec<Diagnostic> {
     let mut findings = check_profile(workspace.profile);
-    findings.extend(check_pack(workspace.pack));
+    findings.extend(check_pack_inner(workspace.pack, tables));
     findings.extend(check_routes(workspace.pack, workspace.project));
     findings.extend(check_job_boundaries(workspace.pack, workspace.project));
     findings.extend(problem_data_route_faults(
@@ -1373,6 +1393,23 @@ fn envelope_checks(path: &str, envelope: &EnvelopeTemplate) -> Vec<Diagnostic> {
 /// reserved header names.
 #[must_use]
 pub fn check_pack(pack: &AdapterPack) -> Vec<Diagnostic> {
+    check_pack_with_mappings(pack, &[])
+}
+
+/// Author one model before all project or job consumers are known.
+/// Only the unused-table finding is deferred.
+#[must_use]
+pub fn check_pack_structure(pack: &AdapterPack) -> Vec<Diagnostic> {
+    check_pack_inner(pack, None)
+}
+
+/// Check a composed pack with table references from verified, selected models.
+#[must_use]
+pub fn check_pack_with_mappings(pack: &AdapterPack, tables: &[&str]) -> Vec<Diagnostic> {
+    check_pack_inner(pack, Some(tables))
+}
+
+fn check_pack_inner(pack: &AdapterPack, tables: Option<&[&str]>) -> Vec<Diagnostic> {
     let mut findings = Vec::new();
     let evidence_only_endpoints = evidence_only_endpoint_ids(pack);
     for (index, endpoint) in pack.endpoints.iter().enumerate() {
@@ -1567,7 +1604,7 @@ pub fn check_pack(pack: &AdapterPack) -> Vec<Diagnostic> {
     }
     findings.extend(script_reference_checks(pack));
     findings.extend(template_parameter_checks(pack));
-    findings.extend(code_map_checks(pack));
+    findings.extend(code_map_checks(pack, tables));
     findings.extend(source_route_checks(pack));
     let mut check_transfer = |prefix: String, steps: &[Step], evidence: bool| {
         if let Err(reason) = crate::check_handoff_steps(pack, steps, evidence) {
@@ -3425,12 +3462,12 @@ fn push_convert_findings(
 
 /// The code-map checks: every
 /// entry is a JSON scalar, and every declared map is referenced by at
-/// least one conversion step in the pack's routes or route templates. A
+/// least one verified mapping or conversion in a route or template. A
 /// Rhai `code_map` call also references a map, but a script's references
 /// are not statically countable; this check counts authored steps only.
-fn code_map_checks(pack: &AdapterPack) -> Vec<Diagnostic> {
+fn code_map_checks(pack: &AdapterPack, tables: Option<&[&str]>) -> Vec<Diagnostic> {
     let mut findings = Vec::new();
-    let mut referenced: HashSet<&str> = HashSet::new();
+    let mut referenced: HashSet<&str> = tables.unwrap_or_default().iter().copied().collect();
     let mut bodies: Vec<&[Step]> = pack
         .routes
         .iter()
@@ -3465,12 +3502,12 @@ fn code_map_checks(pack: &AdapterPack) -> Vec<Diagnostic> {
                 ));
             }
         }
-        if !referenced.contains(map.id.as_str()) {
+        if tables.is_some() && !referenced.contains(map.id.as_str()) {
             findings.push(finding(
                 CheckCode::PackCodeMapUnreferenced,
                 &format!("/codeMaps/{index}"),
-                "no conversion step references the declared code map",
-                "Reference the map from a conversion step's type (codeMap:<id>), or remove it.",
+                "no conversion step or bound mapping references the declared code map",
+                "Reference the map from a conversion step or a selected mapping assignment, or remove it.",
             ));
         }
     }
@@ -5082,6 +5119,18 @@ pub fn check_project_transform_artifacts(project: &AdapterProject) -> Vec<Diagno
         }
     }
     for (index, script) in project.artifacts.scripts.iter().enumerate() {
+        if script
+            .mapping
+            .as_ref()
+            .is_some_and(|pin| !clean_project_artifact_path(&pin.file))
+        {
+            findings.push(finding(
+                CheckCode::ProjectArtifactPath,
+                &format!("/artifacts/scripts/{index}/mapping/file"),
+                "a mapping model path is not a clean bounded relative path",
+                "Keep the reviewed model under the project directory.",
+            ));
+        }
         if !clean_project_artifact_path(&script.file) {
             findings.push(finding(
                 CheckCode::ProjectArtifactPath,
@@ -5540,14 +5589,7 @@ fn bounded_registry_uri(value: &str) -> bool {
 }
 
 pub(crate) fn clean_project_artifact_path(path: &str) -> bool {
-    !path.is_empty()
-        && path.len() <= 256
-        && !path.starts_with('/')
-        && !path.contains('\\')
-        && !path.contains(':')
-        && path
-            .split('/')
-            .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+    registry_adapter_transform::is_clean_mapping_path(path)
 }
 
 fn async_contract_checks(
@@ -10033,6 +10075,30 @@ mod tests {
         .expect("unique");
         let findings = check_pack(&pack);
         assert_count(&findings, CheckCode::PackCodeMapEntryNotScalar, 2);
+        assert_count(
+            &check_pack_structure(&pack),
+            CheckCode::PackCodeMapEntryNotScalar,
+            2,
+        );
+    }
+
+    #[test]
+    fn workspace_defers_only_usage_when_mapping_references_are_unknown() {
+        let profile = profile_builder(vec![operation("cases-find", HttpMethod::Get)]);
+        let mut pack = pack_builder(vec![oauth_endpoint()], vec![]);
+        pack.code_maps = UniqueIdList::new(vec![code_map(
+            "statuses",
+            &[("active", serde_json::json!(["ACTIVE"]))],
+        )])
+        .expect("unique");
+        let project = project_builder(&pack);
+        let ws = workspace(&profile, &pack, &project);
+        let checked = check_workspace(&ws);
+        assert_has(&checked, CheckCode::PackCodeMapEntryNotScalar);
+        assert_has(&checked, CheckCode::PackCodeMapUnreferenced);
+        let deferred = check_workspace_structure(&ws);
+        assert_has(&deferred, CheckCode::PackCodeMapEntryNotScalar);
+        assert_count(&deferred, CheckCode::PackCodeMapUnreferenced, 0);
     }
 
     #[test]
@@ -10044,6 +10110,12 @@ mod tests {
         )])
         .expect("unique");
         assert_has(&check_pack(&pack), CheckCode::PackCodeMapUnreferenced);
+        assert_clean(check_pack_structure(&pack));
+        assert_clean(check_pack_with_mappings(&pack, &["statuses"]));
+        assert_has(
+            &check_pack_with_mappings(&pack, &["other"]),
+            CheckCode::PackCodeMapUnreferenced,
+        );
 
         // A conversion in a route template references the map too: a
         // Rhai `code_map` call is not statically countable and does not.
