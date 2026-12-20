@@ -2525,28 +2525,33 @@ class CiChangesTest(unittest.TestCase):
         )
 
     def test_breg_tutorial_runs_native_example_recovery(self) -> None:
-        workflow = Path(".github/workflows/ci.yml").read_text()
-        breg_job = workflow.split("\n  breg-tutorial:\n", 1)[1].split(
-            "\n  breg-evidence-composition:\n", 1
-        )[0]
+        job = self.workflow_jobs["breg-tutorial"]
+        self.assertEqual(job["strategy"]["matrix"]["shard"], ["1/2", "2/2"])
+        # Each retained-state proof runs once, beside the shorter tutorial replay.
+        steps = job["steps"]
+        lifecycle, = [s for s in steps if "--restart breg" in s.get("run", "")]
+        recovery, = [s for s in steps if "BREG_EXAMPLE_BIN_DIR" in s.get("env", {})]
+        self.assertEqual(lifecycle["if"], "matrix.shard == '1/2'")
+        self.assertEqual(recovery["if"], "matrix.shard == '1/2'")
+        recovery_script = recovery["run"]
         tests = (
             "examples::recovery_tests::native_create_recovers_after_process_exit_without_duplicate_records",
             "examples::recovery_tests::native_invoke_recovers_original_conditions_after_restart",
             "examples::recovery_tests::native_proposal_recovers_start_submit_and_apply_after_restart",
             "examples::recovery_tests::live_run_examples_replay_the_same_attempt",
         )
-        self.assertIn('"$test" -- --ignored --exact', breg_job)
+        self.assertIn('"$test" -- --ignored --exact', recovery_script)
         # A renamed test would otherwise leave the step running zero tests.
         self.assertIn(
             "grep -q 'test result: ok\\. 1 passed' "
             '"${RUNNER_TEMP}/breg-example-recovery-${test}.log" || '
             '{ echo "::error::expected exactly one passing test for '
             '${test}"; exit 1; }',
-            breg_job,
+            recovery_script,
         )
         source = Path("crates/registry-bregctl/src/examples/recovery_tests.rs").read_text()
         for test in tests:
-            self.assertIn(test, breg_job)
+            self.assertIn(test, recovery_script)
             self.assertIn(f"fn {test.rsplit('::', 1)[1]}()", source)
 
     def test_breg_tutorial_runs_the_publicschema_issued_permission_journey(self) -> None:
