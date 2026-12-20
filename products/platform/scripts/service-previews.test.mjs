@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -6,7 +7,47 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { replaceFile } from './service-preview-session-probes.mjs'
-import { command, referenceHostFiles } from './test-service-previews.mjs'
+import { command, previewPlan, referenceHostFiles } from './test-service-previews.mjs'
+
+test('the four source groups partition the default preview run exactly once', () => {
+  const complete = previewPlan()
+  const grouped = ['ui', 'review', 'examples', 'failures'].flatMap(group => {
+    const plan = previewPlan('--group=' + group)
+    assert.ok(plan.length > 0, group)
+    return plan
+  })
+  assert.deepEqual(grouped.toSorted(), complete.toSorted())
+  assert.equal(new Set(grouped).size, grouped.length)
+  assert.deepEqual(complete.toSorted(), [
+    'built-ui', 'current-source', 'current-source-esignet', 'dev-ui', 'esignet',
+    'examples', 'failed-start', 'function-free', 'rebuild',
+  ])
+  assert.deepEqual(previewPlan('--group=examples'), ['examples', 'rebuild'])
+  assert.ok(!complete.includes('public-functions'))
+  assert.deepEqual(previewPlan('--public-functions'), ['public-functions'])
+})
+
+test('a source group cannot narrow candidate smoke or silently select no previews', () => {
+  assert.deepEqual(previewPlan(undefined, true), ['examples'])
+  assert.throws(() => previewPlan('--group=ui', true), /source-build/u)
+  assert.throws(() => previewPlan('--group=typo'), /Unknown preview group/u)
+  assert.deepEqual(previewPlan('--dev-ui', true), ['dev-ui'])
+  assert.deepEqual(previewPlan('--current-source-esignet'), ['current-source-esignet'])
+})
+
+test('the preview CLI refuses ambiguous or unsupported groups before opening the client archive', () => {
+  const script = fileURLToPath(new URL('./test-service-previews.mjs', import.meta.url))
+  for (const [options, env, diagnostic] of [
+    [['--group=ui', '--built-ui'], {}, /Usage:/u],
+    [['--group=toString'], {}, /Unknown preview group/u],
+    [['--group=review'], { RSTACK_PREVIEW_INSTALL_ROOT: '/candidate' }, /source-build/u],
+  ]) {
+    const result = spawnSync(process.execPath, [script, '/rstack', '/browser', '/client.tgz', ...options],
+      { env, encoding: 'utf8' })
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, diagnostic)
+  }
+})
 
 test('the lock CLI pins every service preview example to the local client archive', async t => {
   const examples = fileURLToPath(new URL('../examples/service-previews/', import.meta.url))

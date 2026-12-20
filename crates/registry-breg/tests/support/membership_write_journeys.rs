@@ -14,7 +14,7 @@ use registry_breg::migration::{
 };
 use registry_breg::package::{
     load_package, prepare_package_with_project_assets, PackageBuildRequest, PackageLoadContext,
-    PackageMigrationPlanInput, PackageSourceFile, FIXTURE_JOURNEYS_PATH,
+    PackageMigrationPlanInput, PackageSourceFile, PreparedPackage, FIXTURE_JOURNEYS_PATH,
 };
 use registry_breg::postgres::{
     install_compiled_schema, managed_schema_fingerprint, ExpectedManagedCatalog,
@@ -29,7 +29,12 @@ use registry_platform_oidc::{ActorKind, DeclaredKinds, JwksFetcher, JwksFetcherC
 use registry_platform_testing::{oidc_verifier_config, MockIdp};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::OnceCell;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -64,6 +69,40 @@ struct Keys {
     second_membership: String,
 }
 
+type PackageSlot = Arc<OnceCell<PreparedPackage>>;
+
+fn package_slot(project: &[u8], assets: &[ModuleAssetSource]) -> PackageSlot {
+    // With no separate assets the project bytes are the only variable build input.
+    // Each new database still rehearses and verifies its own catalog during apply.
+    if !assets.is_empty() {
+        return PackageSlot::default();
+    }
+    static PACKAGES: Mutex<BTreeMap<Vec<u8>, PackageSlot>> = Mutex::new(BTreeMap::new());
+    PACKAGES
+        .lock()
+        .unwrap()
+        .entry(project.to_vec())
+        .or_default()
+        .clone()
+}
+
+#[test]
+fn only_identical_asset_free_projects_share_package_preparation() {
+    let source = serde_json::to_vec(&membership_write_project::project()).unwrap();
+    let other = serde_json::to_vec(&membership_write_project::steward_project()).unwrap();
+    let first = package_slot(&source, &[]);
+    assert!(Arc::ptr_eq(&first, &package_slot(&source, &[])));
+    assert!(!Arc::ptr_eq(&first, &package_slot(&other, &[])));
+    let assets = [ModuleAssetSource {
+        module: None,
+        path: "planner.rhai".into(),
+        bytes: b"42".to_vec(),
+    }];
+    let scripted = package_slot(&source, &assets);
+    assert!(!Arc::ptr_eq(&first, &scripted));
+    assert!(!Arc::ptr_eq(&scripted, &package_slot(&source, &assets)));
+}
+
 impl Fixture {
     async fn create(lock_timeout: Duration) -> Self {
         Self::configured(
@@ -95,6 +134,46 @@ impl Fixture {
         Self::configured_with_pool(lock_timeout, project, assets, isolation, 4, configure).await
     }
 
+    async fn prepare_package(
+        database: &TestDatabase,
+        compiled: &CompiledRegistry,
+        bytes: Vec<u8>,
+        assets: Vec<ModuleAssetSource>,
+    ) -> PreparedPackage {
+        let (mut migration, connection) = database.connect_migration().await;
+        let tx = migration.transaction().await.unwrap();
+        install_compiled_schema(&tx, compiled, &database.runtime_role)
+            .await
+            .unwrap();
+        let fingerprint = managed_schema_fingerprint(
+            &tx,
+            &database.runtime_role,
+            &ExpectedManagedCatalog::compiled(compiled),
+        )
+        .await
+        .unwrap();
+        tx.rollback().await.unwrap();
+        drop(migration);
+        connection.abort();
+
+        prepare_package_with_project_assets(PackageBuildRequest {
+            from_package_digest: None,
+            compiler_source_revision: "membership-writes-fixture".into(),
+            schema_fingerprint: fingerprint,
+            project: PackageSourceFile {
+                path: "registry.json".into(),
+                bytes,
+            },
+            modules: vec![],
+            fixture_journeys: PackageSourceFile {
+                path: FIXTURE_JOURNEYS_PATH.into(),
+                bytes: b"apiVersion: id.registrystack.org/formats/breg/journeys/v1\nkind: BRegJourneys\njourneys: []\n".to_vec(),
+            },
+            migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
+        }, assets.into_iter().map(|asset| PackageSourceFile {path:asset.path, bytes:asset.bytes}).collect())
+        .unwrap()
+    }
+
     async fn configured_with_pool(
         lock_timeout: Duration,
         project: Value,
@@ -112,38 +191,10 @@ impl Fixture {
         )
         .expect("Production admits membership-bound Records and immediate Actions");
         let database = TestDatabase::create(pool_size).await;
-        let (mut migration, connection) = database.connect_migration().await;
-        let tx = migration.transaction().await.unwrap();
-        install_compiled_schema(&tx, &compiled, &database.runtime_role)
-            .await
-            .unwrap();
-        let fingerprint = managed_schema_fingerprint(
-            &tx,
-            &database.runtime_role,
-            &ExpectedManagedCatalog::compiled(&compiled),
-        )
-        .await
-        .unwrap();
-        tx.rollback().await.unwrap();
-        drop(migration);
-        connection.abort();
-
-        let prepared = prepare_package_with_project_assets(PackageBuildRequest {
-            from_package_digest: None,
-            compiler_source_revision: "membership-writes-fixture".into(),
-            schema_fingerprint: fingerprint,
-            project: PackageSourceFile {
-                path: "registry.json".into(),
-                bytes,
-            },
-            modules: vec![],
-            fixture_journeys: PackageSourceFile {
-                path: FIXTURE_JOURNEYS_PATH.into(),
-                bytes: b"apiVersion: id.registrystack.org/formats/breg/journeys/v1\nkind: BRegJourneys\njourneys: []\n".to_vec(),
-            },
-            migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
-        }, assets.into_iter().map(|asset| PackageSourceFile {path:asset.path, bytes:asset.bytes}).collect())
-        .unwrap();
+        let slot = package_slot(&bytes, &assets);
+        let prepared = slot
+            .get_or_init(|| Self::prepare_package(&database, &compiled, bytes, assets))
+            .await;
         let directory = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let package_root = directory.path().join("package");
         prepared.publish_to_directory(&package_root).unwrap();
