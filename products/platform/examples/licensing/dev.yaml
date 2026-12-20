@@ -2,13 +2,6 @@
 apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
 kind: RStackDev
 issuer: https://identity.licensing.example.test
-products:
-  breg:
-    projects:
-      breg:
-        path: registry
-  casework:
-    path: casework
 audiences:
   breg: "urn:example:licensing:registry"
   casework: "urn:example:licensing:review"

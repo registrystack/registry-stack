@@ -3132,7 +3132,7 @@ impl LocalIdentity {
         let entry = match entries.as_slice() {
             [entry] => *entry,
             [] => anyhow::bail!(
-                "This run has no {name} project. The shortcut needs exactly one. Check the directory and the products in dev.yaml."
+                "This run has no {name} project. The shortcut needs exactly one. Check the directory and the products in service.yaml or, for a standalone development plan, dev.yaml."
             ),
             _ => anyhow::bail!(
                 "This run has multiple {name} projects ({}). The shortcut needs exactly one. Use the chosen project's local settings with {explicit}",
@@ -5612,6 +5612,8 @@ exit {exit}
         };
         let error = refuse(&input, Product::Evidence, "operator", "no evidence");
         assert!(error.contains("exactly one"), "{error}");
+        assert!(error.contains("service.yaml"), "{error}");
+        assert!(error.contains("dev.yaml"), "{error}");
         refuse(&input, Product::Breg, "operator-client", "not in");
 
         let mut changed = input.clone();

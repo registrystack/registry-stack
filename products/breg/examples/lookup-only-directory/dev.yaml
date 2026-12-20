@@ -2,11 +2,6 @@
 apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
 kind: RStackDev
 issuer: run
-products:
-  breg:
-    projects:
-      breg:
-        path: .
 audiences:
   breg: urn:example:lookup-only-directory
 people:

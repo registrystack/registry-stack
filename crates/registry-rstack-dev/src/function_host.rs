@@ -195,7 +195,10 @@ fn report_unknown_outcome(
     }
     writeln!(
         stderr,
-        "rstack: function outcome unknown. The write may have happened. Retry the same command with --key set to the Idempotency-Key shown above."
+        "rstack: function outcome unknown. Check whether the write already happened. \
+         Keep the Idempotency-Key shown above. Retry only if you confirm no write occurred \
+         or the downstream service deduplicates writes by that key. \
+         On retry, pass the same key with --key."
     )
     .map_err(|_| CallError::Operational("cannot write the function outcome"))
 }

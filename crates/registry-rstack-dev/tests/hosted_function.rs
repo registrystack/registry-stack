@@ -793,6 +793,11 @@ fn confirmed_no_write_and_unknown_precedence_on_both_caller_paths() {
 }
 
 const CUSTOM_PROBLEM: &str = r#"{"type":"https://example.test/problems/refused"}"#;
+const UNKNOWN_OUTCOME: &str =
+    "rstack: function outcome unknown. Check whether the write already happened. \
+     Keep the Idempotency-Key shown above. Retry only if you confirm no write occurred \
+     or the downstream service deduplicates writes by that key. \
+     On retry, pass the same key with --key.";
 
 const CHILD_KEY: &str = "RSTACK_TEST_PREVIEW_CALL_KEY";
 
@@ -1076,7 +1081,7 @@ fn check_answer(preview: bool, failure: AnswerFixture, generated_key: bool) {
             assert_eq!(stderr, format!("{key_line}rstack: nothing was written.\n"));
         }
         _ => {
-            let mut diagnostic = format!("Idempotency-Key: {sent_key}\nrstack: function outcome unknown. The write may have happened. Retry the same command with --key set to the Idempotency-Key shown above.\n");
+            let mut diagnostic = format!("Idempotency-Key: {sent_key}\n{UNKNOWN_OUTCOME}\n");
             if !matches!(
                 failure,
                 AnswerFixture::Missing | AnswerFixture::Marked { .. } | AnswerFixture::EncodedUnknown
@@ -1297,12 +1302,7 @@ fn check_invocations(cases: &[InvocationCase]) {
             assert!(keys.is_empty(), "{stderr}");
         }
         if unknown {
-            assert!(stderr.contains("outcome unknown"), "{stderr}");
-            assert!(stderr.contains("write may have happened"), "{stderr}");
-            assert!(
-                stderr.contains("Retry the same command with --key"),
-                "{stderr}"
-            );
+            assert!(stderr.contains(UNKNOWN_OUTCOME), "{stderr}");
         } else if status.starts_with('3') {
             let mut diagnostic = format!("HTTP {}\n", &status[..3]);
             if let Some(location) = redirect_location {

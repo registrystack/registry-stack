@@ -1452,10 +1452,11 @@ def spatial_project(root, name):
 
 
 def write_plan(checkout, plan, roles):
-    """Write the plan and its separate development journeys file."""
+    """Keep the product inventory and roles together, separate from local settings."""
     (checkout / "service.yaml").write_text(json.dumps({
         "apiVersion": "id.registrystack.org/formats/rstack/service/v1alpha1",
         "kind": "RStackService",
+        "products": plan.pop("products"),
         "roles": roles,
     }))
     journey = plan.pop("journey")
@@ -1833,10 +1834,11 @@ def verify_offline_plan(root, bin_dir, project):
         review_pair / "casework",
     )
     facility = STACK / "products/breg/examples/facility"
+    paired_service = yaml.safe_load((facility / "service.yaml").read_text())
+    paired_service["products"]["breg"]["projects"]["breg"]["path"] = "registry"
+    paired_service["products"]["casework"] = {"path": "casework"}
     paired_plan = yaml.safe_load((facility / "dev.yaml").read_text())
     paired_plan["issuer"] = "https://identity.example.test"
-    paired_plan["products"]["breg"]["projects"]["breg"]["path"] = "registry"
-    paired_plan["products"]["casework"] = {"path": "casework"}
     paired_plan["audiences"]["casework"] = "urn:facility:casework"
     paired_plan["bindings"] = {
         "bregReviewAuthority": {
@@ -1859,7 +1861,6 @@ def verify_offline_plan(root, bin_dir, project):
         },
     })
     (review_pair / "dev.yaml").write_text(yaml.safe_dump(paired_plan, sort_keys=False))
-    paired_service = yaml.safe_load((facility / "service.yaml").read_text())
     paired_service["roles"].update({
         "staff": {"actorKind": "human", "accessProfiles": {"casework": ["staff"]}},
         "requester": {"actorKind": "service", "accessProfiles": {"casework": ["requester"]}},

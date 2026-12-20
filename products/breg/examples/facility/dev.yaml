@@ -5,11 +5,6 @@ kind: RStackDev
 # key under this logical issuer. Keep dev-journeys.yaml at the project root
 # and BReg's native schema checks under tests/.
 issuer: https://identity.facility.example.test
-products:
-  breg:
-    projects:
-      breg:
-        path: .
 audiences:
   breg: "urn:example:facility-registry"
 people:

@@ -1380,19 +1380,28 @@ mod tests {
     #[test]
     fn init_next_step_points_at_rstack_dev_start() {
         let temp = tempfile::tempdir().unwrap();
-        for template in ["standalone-decision", "canonical-review"] {
+        for template in templates::TEMPLATE_NAMES {
             let project = temp.path().join(template);
             let report = project::init(&project, template).unwrap();
             let next = report["next"].as_str().unwrap();
             assert!(next.contains("rstack dev start"), "{template}: {next}");
             assert!(!next.contains("caseworkctl dev"), "{template}: {next}");
             assert!(next.contains("dev.yaml"), "{template}: {next}");
-            assert!(project.join("service.yaml").is_file(), "{template}");
-            let plan = registry_platform_yaml::Reader::new("dev.yaml")
-                .scan(&std::fs::read(project.join("dev.yaml")).unwrap())
-                .unwrap()
-                .unwrap()
-                .to_json_value();
+            let read = |name: &str| {
+                registry_platform_yaml::Reader::new(name)
+                    .scan(&std::fs::read(project.join(name)).unwrap())
+                    .unwrap()
+                    .unwrap()
+                    .to_json_value()
+            };
+            let plan = read("dev.yaml");
+            let service = read("service.yaml");
+            assert!(plan.get("products").is_none(), "{template}");
+            assert_eq!(
+                service["products"],
+                json!({"casework": {"path": "."}}),
+                "{template}"
+            );
             assert!(
                 plan["people"]
                     .as_object()

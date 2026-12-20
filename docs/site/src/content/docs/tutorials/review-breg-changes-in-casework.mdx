@@ -160,9 +160,18 @@ contextProviders:
 
 Copy `facility/service.yaml` and `facility/dev.yaml` beside `facility` and `review-local`.
 Keeping both files preserves every facility role and person that `facility/dev-journeys.yaml` and `facility/tests/journeys.yaml` require.
-In the shared `service.yaml`, add the Casework roles (`requester`, `administrator`, `staff`) from `review-local/service.yaml` and a service role for BReg's `casework-review-status` profile:
+In the shared `service.yaml`, replace `products` with the two project paths below.
+Keep the existing `roles` and copy `requester`, `administrator` and `staff` into that section from `review-local/service.yaml`.
+Add the `casework-review-status` role shown below so Casework can read the Proposal status.
 
 ```yaml title="service.yaml"
+products:
+  breg:
+    projects:
+      breg:
+        path: facility
+  casework:
+    path: review-local
 roles:
   casework-review-status:
     actorKind: service
@@ -178,13 +187,6 @@ Update the top-level fields following [Native review handoff](../../configure/ru
 
 ```yaml title="dev.yaml"
 issuer: run
-products:
-  breg:
-    projects:
-      breg:
-        path: facility
-  casework:
-    path: review-local
 audiences:
   breg: "urn:example:facility-registry"
   casework: "urn:example:casework"
@@ -236,12 +238,13 @@ rstack dev check .
 rstack --format json dev start .
 ```
 
-If startup refuses with `casework.runtime.context-providers-mismatch`, confirm the plan points to `review-local` where `deploymentRef` matches `caseworkContextProvider.id`.
+If startup refuses with `casework.runtime.context-providers-mismatch`, confirm that `products.casework.path` in `service.yaml` points to `review-local` and that `deploymentRef` there matches `caseworkContextProvider.id` in `dev.yaml`.
 Next, [bootstrap the directory](../../operate/casework/#establish-directory-authority) as `administrator` with queue `facility-addresses`, the `staff` subject and the report's `issuer`.
 
 {/* Evidence: products/breg/examples/facility/{dev.yaml,dev-journeys.yaml,registry.yaml,service.yaml};
     products/breg/examples/facility/tests/journeys.yaml;
     products/casework/examples/canonical-review/{casework.yaml,README.md};
+    crates/registry-platform-config/src/service_compiler.rs, development_inventory, project_dev;
     crates/registry-platform-config/src/service_roles.rs, roles_from_document, holder_claim_name, derive_roles_with_purposes;
     crates/registry-rstack-dev/src/roles.rs, resolve_person;
     crates/registry-caseworkctl/src/project.rs, development_plan;

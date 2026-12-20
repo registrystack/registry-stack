@@ -1,6 +1,13 @@
 # yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json
 apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
 kind: RStackService
+products:
+  breg:
+    projects:
+      breg:
+        path: registry
+  casework:
+    path: casework
 roles:
   applicant:
     actorKind: human

@@ -5991,6 +5991,11 @@ recordTypes:
         let registry = yaml("registry.yaml");
         let service = yaml("service.yaml");
         let development = yaml("dev.yaml");
+        assert!(development.get("products").is_none());
+        assert_eq!(
+            service["products"],
+            json!({"breg": {"projects": {"breg": {"path": "."}}}})
+        );
         assert!(registry["accessProfiles"].get("operator").is_some());
         assert_eq!(
             service["roles"]["operator"]["accessProfiles"]["breg"],

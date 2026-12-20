@@ -7,9 +7,6 @@ kind: RStackDev
 # appears in. The case-notices profile requires a service actor, so its token
 # carries registry_actor_kind.
 issuer: https://identity.starter.example.test
-products:
-  messaging:
-    path: .
 audiences:
   messaging: "urn:example:messaging"
 people:

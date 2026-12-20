@@ -54,7 +54,7 @@ pub(super) fn project_files(plan: &Plan) -> BTreeMap<String, Vec<u8>> {
         ("README.md".to_owned(), readme(plan).into_bytes()),
         ("registry.yaml".to_owned(), registry(plan).into_bytes()),
         ("dev.yaml".to_owned(), development_plan(plan).into_bytes()),
-        ("service.yaml".to_owned(), service_roles(plan).into_bytes()),
+        ("service.yaml".to_owned(), service(plan).into_bytes()),
         ("dev-journeys.yaml".to_owned(), stack_journeys.into_bytes()),
         (
             "runtime.example.yaml".to_owned(),
@@ -76,11 +76,6 @@ fn development_plan(plan: &Plan) -> String {
     );
     yaml.line(0, "kind: RStackDev");
     yaml.entry(0, "issuer", &base_iri(plan));
-    yaml.line(0, "products:");
-    yaml.line(1, "breg:");
-    yaml.line(2, "projects:");
-    yaml.line(3, "breg:");
-    yaml.line(4, "path: .");
     yaml.line(0, "audiences:");
     yaml.entry(1, "breg", &format!("urn:example:{}", plan.registry_id));
     yaml.line(0, "people:");
@@ -104,7 +99,7 @@ fn development_plan(plan: &Plan) -> String {
     yaml.finish()
 }
 
-fn service_roles(plan: &Plan) -> String {
+fn service(plan: &Plan) -> String {
     let mut yaml = Yaml::default();
     yaml.line(0, "# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json");
     yaml.entry(
@@ -113,6 +108,11 @@ fn service_roles(plan: &Plan) -> String {
         registry_platform_config::service_roles::API_VERSION,
     );
     yaml.entry(0, "kind", registry_platform_config::service_roles::KIND);
+    yaml.line(0, "products:");
+    yaml.line(1, "breg:");
+    yaml.line(2, "projects:");
+    yaml.line(3, "breg:");
+    yaml.line(4, "path: .");
     yaml.line(0, "roles:");
     let profiles = if plan.issued_permissions {
         [
@@ -1298,7 +1298,7 @@ fn write_access_and_files(out: &mut String, plan: &Plan) {
     }
     let _ = writeln!(
         out,
-        "| `dev.yaml` | Local callers and the journey file for `rstack dev`. |\n| `service.yaml` | Roles and their Registry access profiles. |"
+        "| `dev.yaml` | Local callers and the journey file for `rstack dev`. |\n| `service.yaml` | The registry project, roles and their access profiles. |"
     );
     let _ = writeln!(
         out,
@@ -2288,6 +2288,8 @@ recordTypes:
         assert_eq!(operator["roles"][0], OPERATOR_PROFILE);
         assert!(operator.get("grants").is_none());
         let service = yaml(&files, "service.yaml");
+        assert!(development.get("products").is_none());
+        assert_eq!(service["products"]["breg"]["projects"]["breg"]["path"], ".");
         assert_eq!(
             service["roles"][OPERATOR_PROFILE]["accessProfiles"]["breg"][0],
             OPERATOR_PROFILE

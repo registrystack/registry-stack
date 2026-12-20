@@ -2,11 +2,6 @@
 apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
 kind: RStackDev
 issuer: https://identity.starter.example.test
-products:
-  coordinator:
-    projects:
-      coordinator:
-        path: .
 audiences:
   coordinator: "urn:example:coordinator"
 people:

@@ -5,9 +5,6 @@ kind: RStackDev
 # `requester` entry in casework.yaml trusts. A run signs its test tokens with a
 # throwaway local key under this name.
 issuer: https://identity.standalone.example.test
-products:
-  casework:
-    path: .
 audiences:
   casework: "urn:example:standalone-decision"
 people:

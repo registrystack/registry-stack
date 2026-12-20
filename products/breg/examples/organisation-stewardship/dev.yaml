@@ -5,11 +5,6 @@ kind: RStackDev
 # issuer. It runs tests/journeys.yaml before serving the package, then the
 # HTTP request in dev-journeys.yaml.
 issuer: https://identity.organisations.example.test
-products:
-  breg:
-    projects:
-      breg:
-        path: .
 audiences:
   breg: "urn:example:organisation-stewardship"
 people:

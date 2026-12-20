@@ -282,14 +282,14 @@ fn the_dev_schema_takes_the_service_inventory_and_requires_audiences() {
         "audiences are required"
     );
 
-    let mut service_owned = plan.clone();
-    service_owned
-        .as_object_mut()
-        .expect("the development example is a mapping")
-        .remove("products");
+    assert!(plan.get("products").is_none());
+    let service = example("products/platform/examples/licensing/service.yaml");
+    assert!(service["products"].is_object());
+    let mut dev_owned = plan.clone();
+    dev_owned["products"] = service["products"].clone();
     assert!(
-        schema.is_valid(&service_owned),
-        "a sibling service.yaml may own the inventory"
+        schema.is_valid(&dev_owned),
+        "a development plan may still supply the inventory"
     );
 
     for products in [

@@ -326,7 +326,7 @@ export async function stageGuardianPreview(project, archive) {
   const dev = await readFile(new URL('dev.yaml', starter), 'utf8')
   // A browser preview takes its products from service.yaml. Session selects
   // the register by audience, while the document policy names its local ID.
-  const plan = replace(dev, /\nissuer: .*\nproducts:\n  documents:\n    path: \.\naudiences:\n/u, `
+  const plan = replace(dev, /\nissuer: .*\naudiences:\n/u, `
 issuer: run
 audiences:
   civil-register: urn:test:register
@@ -446,7 +446,7 @@ accessProfiles:
   - id: guardian-for-child
     title: Read a child's document
 `,
-    'service.yaml': replace(service, '\nroles:\n', `
+    'service.yaml': replace(service, '\nproducts:\n  documents:\n    path: .\nroles:\n', `
 service:
   manifest: manifest.yaml
   publicService: guardian-for-child

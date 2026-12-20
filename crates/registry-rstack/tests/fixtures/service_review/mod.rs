@@ -33,6 +33,10 @@ const CASEWORK_PROJECT: FormatSpec<'static> = FormatSpec {
 const BREG_TOOL: &str = r#"#!/usr/bin/env bash
 set -euo pipefail
 if [[ "$1" == rstack-dev ]]; then
+    # macOS strips DYLD_* when starting the system shell.
+    if [[ -n "${REGISTRY_CARGO_RUNTIME_LIBRARY_PATH:-}" ]]; then
+        export DYLD_FALLBACK_LIBRARY_PATH="$REGISTRY_CARGO_RUNTIME_LIBRARY_PATH"
+    fi
     exec "$RSTACK_TEST_BREGCTL_HOST" "$@"
 fi
 case "$3" in
@@ -54,6 +58,9 @@ case "$3" in
     check)
         [[ "$5" == --review-package-provider ]]
         if [[ -f "$(dirname -- "$0")/native-package-check" ]]; then
+            if [[ -n "${REGISTRY_CARGO_RUNTIME_LIBRARY_PATH:-}" ]]; then
+                export DYLD_FALLBACK_LIBRARY_PATH="$REGISTRY_CARGO_RUNTIME_LIBRARY_PATH"
+            fi
             exec "$RSTACK_TEST_CASEWORKCTL_HOST" "$@"
         fi
         cat -- "$4/package-check.json"

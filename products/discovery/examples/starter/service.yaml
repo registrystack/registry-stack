@@ -1,4 +1,7 @@
 # yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json
 apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
 kind: RStackService
+products:
+  discovery:
+    path: .
 # Discovery serves a public index and has no token holders.

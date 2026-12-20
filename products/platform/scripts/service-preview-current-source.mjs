@@ -168,7 +168,7 @@ me:
 `)
   }
   await writeFile(join(project, 'dev.yaml'), facilityPlan
-    .replace('issuer: https://identity.facility.example.test\nproducts:\n  breg:\n    projects:\n      breg:\n        path: .', 'issuer: run')
+    .replace('issuer: https://identity.facility.example.test', 'issuer: run')
     .replace('  breg: "urn:example:facility-registry"\n', '  breg: "urn:example:facility-registry"\n  casework: "urn:example:facility-review"\n')
     .replace('roles: [proposal-reviewer]', 'roles: [proposal-reviewer, staff]')
     .replace('journeyFile: dev-journeys.yaml\n', '') + `  function-reviewer:

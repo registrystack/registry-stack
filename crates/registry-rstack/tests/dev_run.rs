@@ -368,6 +368,18 @@ fn product_starters_write_plans_that_pass_dev_check() {
         }
         assert!(target.join("dev.yaml").is_file(), "{product}");
         assert!(target.join("service.yaml").is_file(), "{product}");
+        let read = |name: &str| {
+            registry_platform_yaml::Reader::new(name)
+                .scan(&fs::read(target.join(name)).unwrap())
+                .unwrap()
+                .unwrap()
+                .to_json_value()
+        };
+        let service = read("service.yaml");
+        let dev = read("dev.yaml");
+        assert!(service["products"][product].is_object(), "{product}");
+        assert!(dev.get("products").is_none(), "{product}");
+        assert!(dev["audiences"].is_object(), "{product}");
         let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
             .arg("--install-root")
             .arg(scratch.path().join("install"))
@@ -4382,6 +4394,7 @@ fn represented_policy_project(project: &std::path::Path) {
         "representativeProfiles": ["citizen"]
     });
     let mut service = read(&starter.join("service.yaml"));
+    service["products"]["breg"] = json!({"projects": {"civil-register": {"path": "registry"}}});
     service["roles"]["checker"] = json!({
         "actorKind": "service", "accessProfiles": {"breg": ["checker"]}
     });
@@ -4395,7 +4408,6 @@ fn represented_policy_project(project: &std::path::Path) {
         });
     }
     dev["issuer"] = json!("run");
-    dev["products"]["breg"] = json!({"projects": {"civil-register": {"path": "registry"}}});
     dev["audiences"]["civil-register"] = json!("urn:test:register");
     dev["people"]["checker"] = json!({
         "subject": "service", "client": "check-client", "roles": ["checker"]
@@ -4413,6 +4425,39 @@ fn represented_policy_project(project: &std::path::Path) {
         project.join("dev-journeys.yaml"),
     )
     .unwrap();
+}
+
+#[test]
+fn represented_policy_service_projects_the_named_register_and_documents_for_dev() {
+    let scratch = tempfile::tempdir().unwrap();
+    let project = scratch.path().join("project");
+    represented_policy_project(&project);
+    let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
+        .current_dir(&project)
+        .arg("--install-root")
+        .arg(scratch.path().join("install"))
+        .args([
+            "service",
+            "plan",
+            "service.yaml",
+            "--dev-config",
+            "dev.yaml",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["products"][0]["id"], "civil-register");
+    assert_eq!(
+        report["devPlan"]["products"],
+        serde_json::json!([
+            {"product": "breg", "project": "registry", "audience": "urn:test:register"},
+            {"product": "documents", "project": ".", "audience": "urn:example:documents"},
+        ])
+    );
 }
 
 fn represented_policy_run() -> serde_json::Value {

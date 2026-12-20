@@ -213,8 +213,15 @@ test('the local pairing keeps the facility identities and derives grant claims f
   const project = parse(readFileSync(resolve(repoRoot, 'products/breg/examples/facility/registry.yaml'), 'utf8'));
   const snippets = new Map(yamlFences(local).map(({ title, body }) => [title, parse(body)]));
   const plan = snippets.get('dev.yaml');
+  const service = snippets.get('service.yaml');
+  assert.equal(Object.hasOwn(plan, 'products'), false);
+  assert.deepEqual(service.products, {
+    breg: { projects: { breg: { path: 'facility' } } },
+    casework: { path: 'review-local' },
+  });
+  assert.deepEqual(Object.keys(plan.audiences).sort(), ['breg', 'casework']);
   const identity = plan.people[plan.bindings.caseworkContextProvider.identity];
-  const role = snippets.get('service.yaml').roles[identity.roles[0]];
+  const role = service.roles[identity.roles[0]];
   const status = project.accessProfiles['casework-review-status'];
   assert.equal(role.actorKind, status.actorKind);
   assert.deepEqual(role.accessProfiles.breg, ['casework-review-status']);

@@ -2,10 +2,12 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { stageCurrentSourcePreview } from './service-preview-current-source.mjs'
 import { replaceFile } from './service-preview-session-probes.mjs'
 import { command, previewPlan, referenceHostFiles } from './test-service-previews.mjs'
 
@@ -47,6 +49,23 @@ test('the preview CLI refuses ambiguous or unsupported groups before opening the
     assert.equal(result.status, 1)
     assert.match(result.stderr, diagnostic)
   }
+})
+
+test('the current-source preview uses the run issuer and a single service inventory', async t => {
+  const { parse } = createRequire(new URL('../../../clients/typescript/package.json', import.meta.url))('yaml')
+  const project = await mkdtemp(join(tmpdir(), 'preview-current-source-'))
+  t.after(() => rm(project, { recursive: true }))
+  for (const dir of ['functions', 'web/public', 'web/src']) await mkdir(join(project, dir), { recursive: true })
+  await stageCurrentSourcePreview(project)
+  const service = parse(await readFile(join(project, 'service.yaml'), 'utf8'))
+  const dev = parse(await readFile(join(project, 'dev.yaml'), 'utf8'))
+  assert.equal(dev.issuer, 'run')
+  assert.equal(Object.hasOwn(dev, 'products'), false)
+  assert.deepEqual(service.products, {
+    breg: { projects: { breg: { path: 'facility' } } },
+    casework: { path: 'review' },
+  })
+  assert.deepEqual(dev.audiences, { breg: 'urn:example:facility-registry', casework: 'urn:example:facility-review' })
 })
 
 test('the lock CLI pins every service preview example to the local client archive', async t => {

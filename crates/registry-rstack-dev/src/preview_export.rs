@@ -1957,14 +1957,12 @@ mod tests {
             let built = built_preview(scratch.path());
             fs::create_dir_all(built.join("migrations/ledger")).unwrap();
             let fifo = built.join("migrations/ledger/0001_init.sql");
-            rustix::fs::mknodat(
-                rustix::fs::CWD,
-                &fifo,
-                rustix::fs::FileType::Fifo,
-                rustix::fs::Mode::from_raw_mode(0o600),
-                0,
-            )
-            .unwrap();
+            assert!(std::process::Command::new("mkfifo")
+                .args(["-m", "600"])
+                .arg(&fifo)
+                .status()
+                .expect("run mkfifo")
+                .success());
             with_ledger_manifest(&built, serde_json::json!(["0001_init.sql"]));
             let output = scratch.path().join("bundle");
             let message = refusal(&built, &output);
