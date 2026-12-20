@@ -302,6 +302,12 @@ publishes the generated OpenAPI document unauthenticated at `GET /openapi.json`.
 The complete contract and change rules are in
 [the operator contract](OPERATOR-CONTRACT.md#discovery-of-available-evidence).
 
+For a public listing, the [DCAT example](../discovery/examples/evidence-dcat/)
+links to just the signed operation. Two separate experiments check
+[transport through an EDC sample](examples/edc-pull/) and
+[withdrawal during a lookup](examples/external-authorization/).
+Neither changes the direct Evidence API.
+
 ## Public certificate check
 
 An operator can activate one experimental public check, so that anyone holding
