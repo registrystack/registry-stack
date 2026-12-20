@@ -227,20 +227,26 @@ run_sharded_targets() {
   fi
 }
 
-# Every registry-breg target here builds against one of two feature sets, so
-# the crate compiles at most twice per run instead of once per target group.
+# Keep registry-breg tests on two feature sets per shard so Cargo can reuse
+# the runtime and PostgreSQL builds across target groups.
 # The runtime set leaves out postgres-test because runtime_config and
-# startup_http select different tests when it is on. test-attachment-s3.sh
-# uses the same two sets, so a later S3 step reuses these builds.
+# startup_http select different tests when it is on.
 if [[ "$lane" == all || "$lane" == postgres ]]; then
-  run_sharded_targets runtime,tooling,schema "${runtime_targets[@]}"
-  run_sharded_targets postgres-test,tooling,schema "${postgres_targets[@]}"
+  # Shards one and two need no schema derives for their selected tests.
+  # Shard three needs schema for runtime_config and the S3 and worker steps.
+  # Shard four shares its build with immediate-actions.
+  schema_feature=,schema
+  if ((shard_count == 4 && shard_index <= 2)); then
+    schema_feature=
+  fi
+  run_sharded_targets "runtime,tooling$schema_feature" "${runtime_targets[@]}"
+  run_sharded_targets "postgres-test,tooling$schema_feature" "${postgres_targets[@]}"
 
   # The Evidence proof builds the real service once and runs from the first
   # shard only, so parallel shards do not each rebuild the Evidence tree.
   # This proof must start the real Evidence service, never silently skip it.
   if ((shard_index == 1)); then
-    cargo test --locked -p registry-breg --features postgres-test,tooling,schema \
+    cargo test --locked -p registry-breg --features "postgres-test,tooling$schema_feature" \
       --lib postgres_posture_
     cargo test --locked -p registry-bregctl --features postgres-test --test cli \
       posture_tests::
@@ -265,19 +271,19 @@ print(binaries[0])
       exit 2
     }
     export BREG_TEST_BREGCTL_BINARY="$bregctl_binary"
-    cargo test --locked -p registry-breg --features postgres-test,tooling,schema \
+    cargo test --locked -p registry-breg --features "postgres-test,tooling$schema_feature" \
       --test postgres_record_timer_operator
-    cargo test --locked -p registry-breg --features postgres-test,tooling,schema \
+    cargo test --locked -p registry-breg --features "postgres-test,tooling$schema_feature" \
       --test postgres_webhook_delivery -- --ignored --exact production_hook_replays_through_configured_bregctl
-    cargo test --locked -p registry-breg --features postgres-test,tooling,schema \
+    cargo test --locked -p registry-breg --features "postgres-test,tooling$schema_feature" \
       --test postgres_history_erasure -- --ignored --exact history_erase_previews_then_applies_through_configured_bregctl
-    cargo test --locked -p registry-breg --features postgres-test,tooling,schema \
+    cargo test --locked -p registry-breg --features "postgres-test,tooling$schema_feature" \
       --test postgres_native_retention -- --ignored --exact proposal_retention_erase_previews_then_applies_through_configured_bregctl
-    cargo test --locked -p registry-breg --features postgres-test,tooling,schema \
+    cargo test --locked -p registry-breg --features "postgres-test,tooling$schema_feature" \
       --test postgres_action_evidence_retention -- --ignored --exact \
       evidence_retention_previews_then_applies_through_configured_bregctl \
       idempotency_retention_previews_then_applies_through_configured_bregctl
-    cargo test --locked -p registry-breg --features postgres-test,tooling,schema \
+    cargo test --locked -p registry-breg --features "postgres-test,tooling$schema_feature" \
       --test postgres_external_projection
 
     # Use Cargo's reported executable so configured target directories work too.
@@ -324,7 +330,7 @@ print(binaries[0])
     "$BREG_TEST_PYTHON_BINARY" \
       products/breg/acceptance/farmer-landholding-evidence/evidence/tests/test-provider-pack.py
     # The trio runs as one unit on its owning shard, never split further.
-    cargo test --locked -p registry-breg --features postgres-test,tooling,schema \
+    cargo test --locked -p registry-breg --features "postgres-test,tooling$schema_feature" \
       --test postgres_action_evidence \
       --test postgres_action_evidence_targets \
       --test postgres_action_evidence_retention

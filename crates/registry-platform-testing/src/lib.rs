@@ -61,6 +61,7 @@ use registry_platform_crypto::{LocalJwkSigner, PrivateJwk, PublicJwk, SigningAlg
 use serde_json::{json, Map, Value};
 use thiserror::Error;
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
+#[cfg(any(test, feature = "mock-http-upstream"))]
 use wiremock::{
     matchers::{method, path},
     Mock, MockServer, ResponseTemplate,
@@ -314,11 +315,13 @@ fn now_unix_seconds() -> i64 {
         .as_secs() as i64
 }
 
+#[cfg(any(test, feature = "mock-http-upstream"))]
 #[derive(Debug)]
 pub struct MockHttpUpstream {
     server: MockServer,
 }
 
+#[cfg(any(test, feature = "mock-http-upstream"))]
 impl MockHttpUpstream {
     pub async fn start() -> Self {
         Self {
@@ -346,6 +349,7 @@ impl MockHttpUpstream {
     }
 }
 
+#[cfg(any(test, feature = "mock-http-upstream"))]
 #[derive(Debug)]
 pub struct MockExpectation<'a> {
     server: &'a MockServer,
@@ -353,6 +357,7 @@ pub struct MockExpectation<'a> {
     path: String,
 }
 
+#[cfg(any(test, feature = "mock-http-upstream"))]
 impl MockExpectation<'_> {
     pub async fn respond(self, response: ResponseTemplate) {
         Mock::given(method(self.method.as_str()))

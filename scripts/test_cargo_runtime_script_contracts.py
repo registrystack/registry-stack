@@ -251,6 +251,32 @@ sys.exit(37)
 """,
         )
 
+    def test_backup_uses_both_supplied_binaries_or_builds_the_pair(self):
+        # Stop at the executable check, before the drill starts a container.
+        self.write_executable(self.bin / "docker", '#!/bin/sh\n[ "$1" = info ]\n')
+        for tool in ("curl", "jq", "sha256sum", "openssl"):
+            self.write_executable(self.bin / tool, "#!/bin/sh\nexit 91\n")
+        drill = self.checkpoint.with_name("test-backup-restore.sh")
+        shutil.copyfile(ROOT / drill.relative_to(self.root), drill)
+        env = {
+            **self.env,
+            "CARGO_TARGET_DIR": str(self.target),
+            "CASEWORK_BIN": str(self.root / "missing"),
+        }
+        for system, supplied in (("Linux", True), ("Linux", False), ("Darwin", True)):
+            with self.subTest(system=system, supplied=supplied):
+                env["TEST_SYSTEM"] = system
+                self.cargo_log.write_text("", encoding="utf-8")
+                if supplied:
+                    env["CASEWORKCTL_BIN"] = str(self.candidate)
+                else:
+                    del env["CASEWORKCTL_BIN"]
+                run = subprocess.run(["bash", str(drill)], env=env, capture_output=True, text=True)
+                self.assertEqual(run.returncode, 1, run.stderr)
+                self.assertIn(f"candidate binary is not executable: {env['CASEWORK_BIN']}", run.stderr)
+                expected = [] if supplied and system == "Linux" else ["build"]
+                self.assertEqual([command[0] for command in self.cargo_commands()], expected)
+
     def run_checkpoint(self):
         return subprocess.run(
             # Set DYLD inside the shell: macOS strips it when launching /bin/sh.

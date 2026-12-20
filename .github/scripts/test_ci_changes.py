@@ -2582,6 +2582,16 @@ class CiChangesTest(unittest.TestCase):
         self.assertIn(
             "run: products/casework/scripts/test-backup-restore.sh", casework_job
         )
+        steps = self.workflow_jobs["casework-postgres"]["steps"]
+        drill = next(
+            step for step in steps
+            if step.get("run") == "products/casework/scripts/test-backup-restore.sh"
+        )
+        for binary in ("casework", "caseworkctl"):
+            self.assertEqual(
+                drill["env"][binary.upper() + "_BIN"],
+                "${{ github.workspace }}/target/debug/" + binary,
+            )
         # The BReg proof drives bregctl and breg; the Casework proof drives
         # the shared development runner and both runtimes, so a change to
         # either product or to either script selects the job that runs it.
@@ -3332,7 +3342,7 @@ class CiChangesTest(unittest.TestCase):
             for step in self.workflow_jobs["casework-postgres"]["steps"]
         )
         targets = set(re.findall(r"--test\s+([a-zA-Z0-9_-]+)", commands))
-        self.assertTrue(targets)
+        self.assertIn("breg_task_context_access_log", targets)
         for target in targets:
             with self.subTest(target=target):
                 self.assertTrue(
@@ -6006,6 +6016,11 @@ on:
         self.assertLessEqual(
             TOKEN_FIXTURE_PACKAGES, set(classify(self.workspace, (corpus,))["rust_packages"])
         )
+
+    def test_platform_mock_http_transport_is_opt_in(self) -> None:
+        manifest = tomllib.loads(Path("crates/registry-platform-testing/Cargo.toml").read_text())
+        self.assertTrue(manifest["dependencies"]["wiremock"].get("optional", False))
+        self.assertNotIn("mock-http-upstream", manifest["features"]["default"])
 
     def test_platform_shard_runs_the_feature_gated_token_corpus_test(self) -> None:
         # No platform crate enables token-fixtures, so the shard's own run

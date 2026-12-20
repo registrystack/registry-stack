@@ -1330,8 +1330,12 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build the Casework authoring tool
+      - name: Build the offline authoring tools
+        if: matrix.part == 'offline'
         run: cargo build --locked -p registry-caseworkctl -p registry-bregctl
+      - name: Build the operator binaries together for the runtime journeys
+        if: matrix.part == 'runtime'
+        run: cargo build --locked -p registry-casework -p registry-caseworkctl -p registry-bregctl
       - name: Verify Casework product contracts and offline authoring journeys
         if: matrix.part == 'offline'
         env:
@@ -1343,6 +1347,9 @@ jobs:
         # Drives the public operator binaries and `casework serve` against an
         # owned disposable PostgreSQL container, preserving the backup point and
         # append-only audit journal.
+        env:
+          CASEWORK_BIN: ${{ github.workspace }}/target/debug/casework
+          CASEWORKCTL_BIN: ${{ github.workspace }}/target/debug/caseworkctl
         run: products/casework/scripts/test-backup-restore.sh
       - name: Verify the rewritten Evidence deployment loads through the Evidence loader
         if: matrix.part == 'runtime'
@@ -1376,7 +1383,8 @@ jobs:
             --test review_postgres \
             --test review_http \
             --test review_payment_fixture_postgres \
-            --test breg_review_journey
+            --test breg_review_journey \
+            --test breg_task_context_access_log
           cargo test --locked -p registry-casework --features postgres-test --lib task_grants::
       - name: Verify operator refusal reports and split runtime database roles
         if: matrix.part == 'runtime'

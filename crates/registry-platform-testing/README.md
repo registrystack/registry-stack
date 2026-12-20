@@ -12,7 +12,7 @@ This crate is test-only. It fails to compile unless callers enable the
 - `TestAuthorizationServer` (feature `test-authorization-server`), an
   in-process authorization server with the authorization-code, client
   credentials, and token-exchange grants.
-- `MockHttpUpstream`, a WireMock-backed upstream.
+- `MockHttpUpstream` (feature `mock-http-upstream`), a WireMock-backed upstream.
 - `CommitProxy`, a loopback PostgreSQL proxy that withholds a COMMIT reply
   while a test observes or changes the committed state, then drops the connection.
 - Ed25519 JWK fixtures for signing and verification tests.
@@ -121,10 +121,12 @@ and `with_service_subject`. `verifier_config(audiences)` returns a
 access tokens, and `issue_access_token` signs one directly, with a
 caller-chosen expiry, for refusal tests.
 
-### `MockExpectation<'a>`
+### `MockHttpUpstream` and `MockExpectation<'a>`
 
-Builder returned by `MockHttpUpstream::expect(method, path)`. Wire up the
-response with:
+Enable `mock-http-upstream` on the `registry-platform-testing` dev-dependency
+to use these fixtures. `MockHttpUpstream::expect(method, path)` returns a
+`MockExpectation` builder with three response methods.
+
 - `respond(ResponseTemplate)`: arbitrary WireMock response.
 - `respond_status(u16)`: status only.
 - `respond_json(u16, Value)`: JSON body.
