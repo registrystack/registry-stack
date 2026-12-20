@@ -42,9 +42,14 @@ export REGISTRY_STACK_POSTURE=development
 ## What Evidence needs from your API
 
 For DHIS2 Tracker or OpenCRVS, download the [source recipe catalogue](../../examples/evidence-source-recipes.tar.gz).
-Read the assumptions in `dhis2-tracker/README.md` or `opencrvs-event-search/README.md`.
-From the unpacked catalogue, run `bash ./run-fixtures.sh` to check both recipes offline.
+For the status of the person you looked up, start with `dhis2-tracker`.
+For the status of a linked record in a second program, review the separate synthetic `dhis2-tracker-linked` example.
+For registered parent references, start with `opencrvs-event-search`.
+The repeated search example only tests a second POST.
+From the unpacked catalogue, run `bash ./run-fixtures.sh` to check all four recipes offline.
 Use the catalogue's `README.md` to import a recipe.
+Before following a link, check that you may disclose the ID to the second recipient and read the related record.
+The [handoff step](../../configure/adapter-routes/#follow-a-verified-reference) limits what crosses between reads.
 
 Set your API address and credentials in the deployment target.
 Check the connection against your API.
@@ -53,6 +58,9 @@ To issue a credential, define the question, grant access and [enable SD-JWT VC](
 {/* Evidence: products/evidence/source-recipes/README.md;
     products/evidence/source-recipes/dhis2-tracker/README.md;
     products/evidence/source-recipes/opencrvs-event-search/README.md;
+    products/evidence/source-recipes/dhis2-tracker-linked/README.md;
+    products/evidence/source-recipes/opencrvs-event-repeat/README.md;
+    crates/registry-evidencectl/tests/linked_source_recipes.rs, linked_recipes_use_only_the_recorded_calls_and_release_only_second_read_facts;
     crates/registry-evidencectl/tests/source_recipes.rs, exported_recipe_routes_refuse_returned_identity_mismatch_before_facts. */}
 
 Make three decisions about the operation you connect.

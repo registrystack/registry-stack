@@ -116,6 +116,60 @@ Bounded route rules:
     crates/registry-adapter/tests/adapter_continuation.rs;
     crates/registry-adapter-core/src/pack.rs. */}
 
+## Follow a verified reference
+
+Use `handoff` when one Evidence source needs exactly two fixed HTTP reads.
+For example, an institution can resolve a household by a stable reference,
+then request its complete roster. Evidence can check membership locally
+without sending the candidate's identifier to either endpoint.
+Download the [Evidence examples](../../examples/evidence-examples.tar.gz)
+and open `linked-lookups/README.md` to try this offline.
+
+The pack author puts this step after the first reply's schema and lookup checks.
+The lookup must verify a unique record, the original selector and the relationship.
+It returns a matched fact such as `household_id`.
+
+```yaml
+- handoff:
+    from: household_id
+    to: householdId
+    slot:
+      path: household-id
+    helper:
+      file: scripts/follow.rhai
+      entrypoint: next_inputs
+```
+
+The engine gives the pinned helper just that fact and the declared field names.
+It checks the helper's one-field output and discards earlier headers and properties.
+The next read starts with a body such as `{"householdId":"HH-008"}`.
+The approved endpoint supplies its own credentials.
+
+| Second request | Slot | Binding |
+| --- | --- | --- |
+| GET path | `{path: household-id}` | Bind one complete path segment to `$.householdId` or a property set from it. |
+| GET query | `{query: trackedEntities}` | Bind that parameter to the new field. Keep other parameters fixed. |
+| Read-only POST | `{body: /query/clauses/0/trackingId/term}` | A pinned script builds the JSON body. The pointer must select the transferred string. |
+
+The engine checks the rendered slot against the original fact before each send,
+including a credential refresh retry. Validate the identifier grammar and scope
+in the first lookup. Check the echoed ID, completeness and allowed values in
+the second. Each stage needs a named HTTP operation, a pinned response schema
+and a lookup script. Keep HTTP failure handling enabled and allow only 2xx
+success codes. A projection script can select the provider fields before
+schema validation. The two stages share one deadline and acquisition budget.
+Only the second matched facts reach Evidence.
+
+If the first lookup reports no match, ambiguity or an unresolved relationship,
+the route stops there. An invalid reference or a failed second lookup prevents
+an answer. An incomplete roster cannot support a negative answer.
+Do not use this step for paging, fan-out, writes or a second authorization decision.
+
+{/* Evidence: crates/registry-adapter-core/src/handoff.rs, check_handoff_steps;
+    crates/registry-adapter-engine/src/processor/handoff.rs, handoff_compares_rendered_path_query_and_post_on_every_attempt;
+    crates/registry-adapter-engine/src/evidence/tests/handoff.rs, handoff_rechecks_the_nested_post_and_preserves_acquisition_limits;
+    products/evidence/examples/linked-lookups/README.md. */}
+
 ## Error handling
 
 Each failed exchange carries one class from a closed hierarchy (closest declared ancestor wins,
