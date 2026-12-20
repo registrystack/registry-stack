@@ -388,6 +388,11 @@ zeroize = { version = "1", features = ["derive"] }
 [profile.dev]
 debug = "line-tables-only"
 
+# Each installed rstack command verifies every file in the selected generation.
+# Keep that check fast in development and in the tests that launch real tools.
+[profile.dev.package."sha2@0.11"]
+opt-level = 3
+
 [profile.test]
 debug = "line-tables-only"
 
