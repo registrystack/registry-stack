@@ -1369,6 +1369,69 @@ browser journeys and identifies the finished Coordinator run, workflow and
 revision. The Coordinator proof and the reviewed-notice overlay each own
 the Coordinator service, so run them in separate Compose projects.
 
+### Run with a local service runtime image
+
+The [service runtime overlay](coordinator/compose.service-runtime.yaml)
+runs BReg and Coordinator in separate containers from one image. Session,
+the gateway, Node.js Functions and the administration tools stay separate.
+Use the [disposable host setup](#run-the-browser-smoke-on-a-disposable-host)
+above with `coordinatorctl` built too. Load and verify a matching Linux
+[runtime image](../../../release/docker/Dockerfile.registry-service-runtime)
+locally. Set `image` to its full `sha256:…` image ID or `repository@sha256:…`
+digest and choose a new receipt path.
+
+```bash
+REFERENCE_SERVICE_RUNTIME_IMAGE="$image" \
+  bash "$recipe/tests/run-reference.sh" coordinator "$PWD/target/release" \
+    "$client/node_modules/playwright-core/index.mjs" \
+    "$client/node_modules/yaml/dist/index.js" "$PWD/reference-service-runtime-receipt.json"
+```
+
+The runner never pulls this image and rejects tags and candidate mode.
+The receipt's `service_runtime.image_id` records the immutable local image ID
+matched by both containers. It establishes no release or publication status.
+Between the admission checks and the workflow, the runner restarts Functions
+alone. It checks container IDs and start times for Functions, BReg, Coordinator,
+the gateway, Session and the function relay before recording
+`functions_restarted` and `peers_unchanged`.
+
+The disposable code-only rollout also delays one successful registration
+reply past the Functions deadline. The caller must see HTTP 504 with
+`outcomeUnknown: true`. The test checks Session and BReg audit records,
+reads back the committed registration, and repeats the same request with
+the same idempotency key. It requires the same record and no duplicate
+before recording `committed_timeout` in the receipt. This recovery depends
+on BReg's idempotency guarantee. Check an external provider's outcome
+before retrying an operation that may have taken effect.
+
+To exercise a crash on this disposable host, add
+`REFERENCE_SERVICE_RUNTIME_CRASH=1` to the same command with a new receipt
+path. The runner kills only the test Functions container after observing
+the committed record. It checks the HTTP 502 response and a refused restart
+on the occupied socket. After confirming that the old process stopped, it
+moves the test socket aside and starts Functions again. The restarted
+fixture delays its first successful reply too, so the same request sees
+504 before returning 200. The receipt adds `committed_timeout.interruption`
+only after three distinct audited calls, one record and unchanged peers.
+Never move a production socket until you have confirmed exclusive ownership.
+
+The receipt also records three Functions pins. For a reviewed deployment,
+take these values from the trusted `rstack dev export-preview` output, each
+as 64 lowercase hexadecimal digits without a prefix.
+
+| Host setting | Reviewed value |
+| --- | --- |
+| `REGISTRY_FUNCTIONS_BUNDLE_SHA256` | Export report's `bundleDigest` |
+| `REGISTRY_FUNCTIONS_MANIFEST_SHA256` | SHA-256 of the exact exported `manifest.json` bytes |
+| `REGISTRY_FUNCTIONS_DECLARATION_SHA256` | Export report's `declarationDigest`, which excludes `ui.dev` |
+
+With these pins the host reserves the private socket before running migrations
+or loading handlers. It also accepts `127.0.0.1:8300` behind a local relay.
+After an abrupt stop, a leftover socket blocks startup. Confirm the previous
+host has stopped, check the private directory and socket owner, and verify
+that no process is listening before removing only the orphaned
+`$REFERENCE_CONFIG/functions/host.sock`. Then restart Functions.
+
 ## Back up and restore the instance
 
 The instance keeps its state in three project volumes and in

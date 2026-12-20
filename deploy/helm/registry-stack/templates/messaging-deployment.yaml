@@ -64,12 +64,7 @@ spec:
               mountPath: /work/secrets
       containers:
         - name: messaging
-          image: {{ include "registry-stack.image" .Values.messaging.image | quote }}
-          imagePullPolicy: {{ .Values.messaging.image.pullPolicy }}
-          args:
-            - --runtime-config
-            - /etc/registry-messaging/runtime.yaml
-            - serve
+          {{- include "registry-stack.servingCommand" (dict "values" .Values "product" "messaging" "runtime" "/etc/registry-messaging/runtime.yaml") | nindent 10 }}
           ports:
             - name: http
               containerPort: 8107

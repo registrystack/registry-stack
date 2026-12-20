@@ -1,0 +1,109 @@
+{{- /* Refuse drift between the service compiler inventory and the selected release.
+      Stopped workloads remain enabled while a reviewed operation runs. */ -}}
+{{- $runtime := .Values.serviceRuntime | default dict -}}
+{{- $functions := .Values.functions -}}
+{{- $provided := $functions.provided | default dict -}}
+{{- $admin := ($provided.operation | default dict).adminSecretName -}}
+{{- if or $runtime $functions.secretName $provided.secretName $admin $functions.connections -}}
+{{- $zero := repeat 64 "0" -}}
+{{- if or (eq $runtime.digest (printf "sha256:%s" $zero)) (eq $runtime.declarationDigest $zero) -}}
+{{- fail "serviceRuntime requires real image and declaration digests" -}}
+{{- end -}}
+{{- $members := $runtime.products -}}
+{{- $secrets := dict -}}
+{{- range .Values.global.imagePullSecrets -}}
+  {{- $_ := set $secrets .name true -}}
+{{- end -}}
+{{- with .Values.extensions -}}
+  {{- $_ := set $secrets .tlsSecretName true -}}
+  {{- range .endpoints -}}
+    {{- with .credentialsSecretName -}}
+      {{- $_ := set $secrets . true -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- $claims := dict -}}
+{{- $products := list "breg" "casework" "coordinator" "messaging" "evidence" -}}
+{{- $components := concat $products (list "appKit" "documents" "evidenceOid4vp" "session" "application") -}}
+{{- range $product := $components -}}
+  {{- $settings := index $.Values $product -}}
+  {{- if and $runtime (has $product $products) (ne $settings.enabled (has $product $members)) -}}
+    {{- fail (printf "serviceRuntime.products differs from the enabled workloads at %[1]s. Regenerate the selection from service.yaml. If you removed this product, review retained work and storage, clear operation settings and set %[1]s.serve=false and %[1]s.enabled=false in the base values." $product) -}}
+  {{- end -}}
+  {{- if $settings.enabled -}}
+    {{- range $key := list "runtimeSecrets" "migrationSecrets" "activationSecrets" "secrets" -}}
+      {{- $secret := (index $settings $key | default dict).secretName -}}
+      {{- if $secret -}}
+        {{- if hasKey $secrets $secret -}}
+          {{- fail (printf "Use a separate secret for %s.%s" $product $key) -}}
+        {{- end -}}
+        {{- $_ := set $secrets $secret true -}}
+      {{- end -}}
+    {{- end -}}
+    {{- range $key := list "audit" "authority" "package" "runtimeInputs" "bundle" -}}
+      {{- $claim := (index $settings $key | default dict).existingClaim -}}
+      {{- if $claim -}}
+        {{- if hasKey $claims $claim -}}
+          {{- fail (printf "Use a separate storage claim for %s.%s" $product $key) -}}
+        {{- end -}}
+        {{- $_ := set $claims $claim true -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- if and $runtime $functions.manifest -}}
+  {{- $manifest := $functions.manifest | mustFromJson -}}
+  {{- if ne $manifest.declarationDigest $runtime.declarationDigest -}}
+    {{- fail "functions.manifest declarationDigest must match the reviewed service deployment" -}}
+  {{- end -}}
+{{- end -}}
+{{- $protected := dict "Functions handlers" $functions.secretName -}}
+{{- if $.Values.session.enabled -}}
+  {{- $_ := set $protected "Session gateway" $.Values.session.gateway.tls.secretName -}}
+{{- end -}}
+{{- if $.Values.evidence.enabled -}}
+  {{- $_ := set $protected "Evidence reconciliation" $.Values.evidence.credentialStatus.reconcile.privateJwkSecretName -}}
+  {{- $proxy := $.Values.evidence.transitProxy | default dict -}}
+  {{- if $proxy.enabled -}}
+    {{- $_ := set $protected "the Evidence signing proxy" ($proxy.secrets | default dict).secretName -}}
+  {{- end -}}
+{{- end -}}
+{{- range $role, $name := $protected -}}
+  {{- if $name -}}
+    {{- if hasKey $secrets $name -}}
+      {{- fail (printf "Use a separate secret for %s" $role) -}}
+    {{- end -}}
+    {{- $_ := set $secrets $name true -}}
+  {{- end -}}
+{{- end -}}
+{{- /* Multiple ingresses may use the same TLS Secret. */ -}}
+{{- $ingress := dict -}}
+{{- range $component := $components -}}
+  {{- $settings := index $.Values $component -}}
+  {{- if and $settings.enabled $settings.ingress $settings.ingress.enabled -}}
+    {{- with ($settings.ingress.tls | default dict).secretName -}}
+      {{- if hasKey $secrets . -}}
+        {{- fail (printf "Use a separate secret for %s ingress TLS" $component) -}}
+      {{- end -}}
+      {{- $_ := set $ingress . true -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- $_ := merge $secrets $ingress -}}
+{{- /* The provisioning Job checks the administrator against each database
+      Secret and identifies the exact conflicting connection. */ -}}
+{{- if and $admin (hasKey $secrets $admin) -}}
+  {{- fail "Use a separate secret for the Functions administrator" -}}
+{{- end -}}
+{{- with $provided.secretName -}}
+  {{- if hasKey $secrets . -}}
+    {{- fail "Use a separate secret for the Functions database" -}}
+  {{- end -}}
+  {{- $_ := set $secrets . true -}}
+{{- end -}}
+{{- range $mapping := $functions.connections -}}
+  {{- if and $mapping.secretName (hasKey $secrets $mapping.secretName) -}}
+    {{- fail "Use a separate secret for the Functions connection" -}}
+  {{- end -}}
+{{- end -}}
+{{- end -}}

@@ -68,11 +68,7 @@ spec:
               mountPath: /work/secrets
       containers:
         - name: breg
-          image: {{ include "registry-stack.image" .Values.breg.image | quote }}
-          imagePullPolicy: {{ .Values.breg.image.pullPolicy }}
-          args:
-            - --runtime-config
-            - /etc/breg-runtime/runtime.yaml
+          {{- include "registry-stack.servingCommand" (dict "values" .Values "product" "breg" "runtime" "/etc/breg-runtime/runtime.yaml") | nindent 10 }}
           ports:
             - name: http
               containerPort: 8080

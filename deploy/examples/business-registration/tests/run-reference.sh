@@ -20,6 +20,8 @@ if [[ ${1:-} == --claim ]]; then
 fi
 chromium_options=()
 if [[ ${1:-} == --candidate ]]; then
+  [[ ! -v REFERENCE_SERVICE_RUNTIME_IMAGE ]] ||
+    refuse 'Use the service runtime image only for the local coordinator proof.'
   candidate=true
   export REFERENCE_ARTIFACTS=${2:?Pass the absolute verified candidate stage directory}
   receipt=${3:?Pass an absolute path for the proof receipt}
@@ -55,11 +57,30 @@ if "$claim" && { "$candidate" || [[ "$profile" != breg ]]; }; then
   refuse 'Use --claim with the local breg profile.'
 fi
 
+declare -A verified_images=()
+if [[ -v REFERENCE_SERVICE_RUNTIME_CRASH ]]; then
+  [[ "$REFERENCE_SERVICE_RUNTIME_CRASH" == 1 && -n ${REFERENCE_SERVICE_RUNTIME_IMAGE:-} ]] ||
+    refuse 'Use REFERENCE_SERVICE_RUNTIME_CRASH=1 only with a local service runtime image.'
+fi
+if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then
+  [[ "$profile" == coordinator ]] ||
+    refuse 'Use the service runtime image only for the local coordinator proof.'
+  ref=$REFERENCE_SERVICE_RUNTIME_IMAGE
+  [[ "$ref" =~ ^([a-z0-9][a-z0-9._:/-]*@)?sha256:[0-9a-f]{64}$ ]] ||
+    refuse 'Set the service runtime image to a full local image ID or repository digest.'
+  runtime_id=$(docker image inspect "$ref" 2>/dev/null | jq -er --arg ref "$ref" '
+    select(length == 1) | .[0] | select(.Os == "linux" and (.Id | test("^sha256:[0-9a-f]{64}$"))) |
+    select(.Id == $ref or ((.RepoDigests // []) | index($ref))) | .Id') ||
+    refuse 'The service runtime image does not match a local Linux image.'
+  image_names=(breg coordinator)
+  for name in "${image_names[@]}"; do verified_images[$name]=$runtime_id; done
+fi
+
 binaries=(rstack breg bregctl registry-session)
 if [[ "$profile" == casework ]]; then binaries+=(casework caseworkctl); fi
 if [[ "$profile" == coordinator ]]; then
   binaries+=(coordinatorctl)
-  if ! "$candidate"; then binaries+=(coordinator); fi
+  if ! "$candidate" && [[ ! -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then binaries+=(coordinator); fi
 fi
 for bin in "${binaries[@]}"; do
   [[ -x "$REFERENCE_ARTIFACTS/$bin" ]] || refuse "Missing executable $bin."
@@ -89,7 +110,6 @@ image_id() {
              $labels["org.opencontainers.image.version"] == $version) | .Id'
 }
 
-declare -A verified_images=()
 candidate_coordinator_image=
 export REFERENCE_SESSION_DIGEST
 if "$candidate"; then
@@ -146,6 +166,7 @@ if [[ "$profile" == casework ]]; then compose_files+=("$recipe/casework/compose.
 if [[ "$profile" == coordinator ]]; then
   compose_files+=("$recipe/coordinator/compose.yaml")
   if ! "$candidate"; then compose_files+=("$recipe/coordinator/compose.local.yaml"); fi
+  if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then compose_files+=("$recipe/coordinator/compose.service-runtime.yaml"); fi
 fi
 if "$candidate"; then
   export REFERENCE_HOST="$scratch/host"
@@ -373,6 +394,11 @@ if ! "$rstack" dev export-preview "$preview" --output "$REGISTRY_FUNCTIONS_BUNDL
   exit 1
 fi
 REGISTRY_FUNCTIONS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest | select(test("^[0-9a-f]{64}$"))' "$scratch/export.json")
+if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then
+  export REGISTRY_FUNCTIONS_DECLARATION_SHA256 REGISTRY_FUNCTIONS_MANIFEST_SHA256
+  REGISTRY_FUNCTIONS_DECLARATION_SHA256=$(jq -er '.declarationDigest | select(test("^[0-9a-f]{64}$"))' "$scratch/export.json")
+  REGISTRY_FUNCTIONS_MANIFEST_SHA256=$(sha256sum "$REGISTRY_FUNCTIONS_BUNDLE/manifest.json" | cut -d' ' -f1)
+fi
 
 # Keep the declaration and build inputs and change only the staged handler source.
 phase 'export code-only rollout bundle'
@@ -380,9 +406,21 @@ function_entry="$preview/functions/register-business/index.ts"
 node --input-type=module - "$function_entry" <<'JS'
 import { readFileSync, writeFileSync } from 'node:fs'
 const path = process.argv[2]
-const source = readFileSync(path, 'utf8')
+let source = readFileSync(path, 'utf8')
 const handler = "defineFunction('register-business', async (request, ctx) => {"
 if (!source.includes(handler)) throw new Error('The registration function entry has changed.')
+if (process.env.REFERENCE_SERVICE_RUNTIME_IMAGE) {
+  // Delay one successful reply past the call deadline, only in this
+  // disposable rollout. The retry sends the identical registration.
+  const result = 'return handler(request)'
+  if (!source.includes(result)) throw new Error('The registration result has changed.')
+  source = 'let holdFirstReply = true\n' + source.replace(result, `const reply = await handler(request)
+  if (reply.ok && holdFirstReply && new URL(request.url).pathname === '/api/functions/register-business/__reference-committed') {
+    holdFirstReply = false
+    await new Promise(resolve => setTimeout(resolve, 15_000))
+  }
+  return reply`)
+}
 writeFileSync(path, source.replace(handler, handler + `
   if (new URL(request.url).pathname === '/api/functions/register-business/__reference-rollout') {
     return Response.json({ revision: 'code-only-rollout' })
@@ -395,6 +433,10 @@ if ! "$rstack" dev export-preview "$preview" --output "$REFERENCE_ROLLOUT_BUNDLE
 fi
 export REFERENCE_ROLLOUT_SHA256
 REFERENCE_ROLLOUT_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest | select(test("^[0-9a-f]{64}$"))' "$scratch/rollout-export.json")
+if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then
+  cmp "$REGISTRY_FUNCTIONS_BUNDLE/manifest.json" "$REFERENCE_ROLLOUT_BUNDLE/manifest.json" ||
+    refuse 'The code-only rollout changed the pinned Functions manifest.'
+fi
 if [[ "$profile" == breg ]] && ! "$claim"; then
   # The README's logical backup listing names the store's database beside the
   # connection named store, even without --store.
@@ -744,7 +786,7 @@ elif ! "${up[@]}"; then
   "${compose[@]}" logs --no-log-prefix issuer-ready gateway-check
   exit 1
 fi
-if "$candidate"; then
+if "$candidate" || [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then
   for name in "${image_names[@]}"; do
     svc=$name
     if [[ "$name" == registry-session ]]; then svc=session; fi
@@ -825,6 +867,30 @@ if [[ "$profile" == coordinator ]]; then
   if ! timeout --kill-after=5s 45s "${run[@]}" --no-deps machine-door-proof; then
     printf 'Coordinator calls the reference host logged: %s\n' "$(coordinator_outcomes)" >&2
     refuse 'Session did not enforce the function machine-door admission rules.'
+  fi
+  if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then
+    phase 'restart only the pinned Functions host'
+    started() {
+      local service container
+      for service in "$@"; do
+        container=$("${compose[@]}" ps --status running -q "$service") || return 1
+        [[ -n "$container" ]] || return 1
+        docker inspect --format '{{.Id}} {{.State.StartedAt}}' "$container" || return 1
+      done
+    }
+    peers=(breg coordinator gateway session function-relay)
+    before_host=$(started application)
+    before_peers=$(started "${peers[@]}")
+    "${compose[@]}" restart --no-deps application
+    wait_for_serving || refuse 'The restarted Functions host did not become ready.'
+    after_host=$(started application)
+    after_peers=$(started "${peers[@]}")
+    [[ "$before_host" != "$after_host" && "$before_peers" == "$after_peers" ]] ||
+      refuse 'Expected only the Functions host to restart.'
+    jq -n --arg image "$runtime_id" --arg bundle "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" \
+      --arg manifest "$REGISTRY_FUNCTIONS_MANIFEST_SHA256" --arg declaration "$REGISTRY_FUNCTIONS_DECLARATION_SHA256" '
+      {image_id:$image, bundle_sha256:$bundle, manifest_sha256:$manifest, declaration_sha256:$declaration,
+       functions_restarted:true, peers_unchanged:true}' >"$scratch/service-runtime.json"
   fi
   if ! timeout --kill-after=5s 90s "${run[@]}" --no-deps coordinator-proof >"$scratch/coordinator-runtime.json"; then
     printf 'Coordinator calls the reference host logged: %s\n' "$(coordinator_outcomes)" >&2
@@ -934,5 +1000,17 @@ if "$candidate"; then
     "$binding" >"$proof_path"
 elif [[ "$profile" == coordinator ]]; then
   proof_path="$scratch/proof.json"
-  jq "${coordinator_receipt[@]}" '. + {coordinator:$coordinator[0]}' "$scratch/browser-receipt.json" >"$proof_path"
+  if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then
+    coordinator_receipt+=(--slurpfile runtime "$scratch/service-runtime.json" --slurpfile doors "$scratch/door-proof.json")
+  fi
+  jq -e "${coordinator_receipt[@]}" '. + {coordinator:$coordinator[0]} |
+    if $ARGS.named.runtime then
+      $ARGS.named.doors[0].committedTimeout as $proof |
+      select($proof == ({status:504,outcomeUnknown:true,committed:1,replayed:true} +
+        (if env.REFERENCE_SERVICE_RUNTIME_CRASH == "1" then
+          {interruption:{status:502,outcomeUnknown:true,calls:3}}
+        else {} end))) |
+      . + {service_runtime:($ARGS.named.runtime[0] + {committed_timeout:$proof})}
+    else . end' \
+    "$scratch/browser-receipt.json" >"$proof_path"
 fi

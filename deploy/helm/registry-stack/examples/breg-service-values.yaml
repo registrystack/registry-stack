@@ -1,0 +1,29 @@
+# Offline render only. Replace both image references, the package digest
+# and all resource names before installation. Never put credentials here.
+staging:
+  image:
+    repository: registry.invalid/busybox
+    digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+breg:
+  enabled: true
+  serve: false
+  image:
+    repository: registry.invalid/breg
+    digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  runtimeConfig:
+    configMapName: example-breg-runtime
+    key: runtime.yaml
+  runtimeSecrets:
+    secretName: example-breg-runtime-inputs
+  migrationSecrets:
+    secretName: example-breg-migration-inputs
+  package:
+    existingClaim: example-breg-package
+    expectedDigest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+  audit:
+    existingClaim: example-breg-audit
+  # Supply approved callers and dependencies before serving.
+  networkPolicy:
+    ingress: []
+    dependencyEgress: []

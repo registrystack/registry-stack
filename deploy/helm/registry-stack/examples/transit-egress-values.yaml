@@ -1,0 +1,16 @@
+# Helm values for the Evidence Pod, paired with transit-ingress.yaml.
+# Use the provider's actual Pod labels, namespace and listening port.
+evidence:
+  networkPolicy:
+    enabled: true
+    transitEgress:
+      - to:
+          namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: signing
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: transit
+        ports:
+          - protocol: TCP
+            port: 8200

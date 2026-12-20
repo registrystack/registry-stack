@@ -135,6 +135,8 @@ SHARDS = {
     ),
     "developer-tools": (
         "registry-cli-api",
+        "registry-compact-bench",
+        "registry-service-runtime",
         "registry-coordinator",
         "registry-coordinator-client",
         "registry-coordinator-client-node",
@@ -2078,9 +2080,12 @@ def classify(
             "registry-session", "registry-breg", "registry-bregctl",
             "registry-casework", "registry-caseworkctl",
             "registry-coordinator", "registry-messaging", "registry-messagingctl",
+            "registry-service-runtime",
         }))
         or any(matches(
             path,
+            "release/docker/Dockerfile.registry-service-runtime",
+            "release/scripts/install-runtime-packages.sh",
             "deploy/examples/business-registration/**",
             "products/coordinator/examples/reviewed-notice/**",
             "products/coordinator/examples/reviewed-notice-service/**",

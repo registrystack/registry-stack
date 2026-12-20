@@ -1,4 +1,15 @@
+{{- $handlerKeys := include "registry-stack.handlerSecretKeys" .Values.functions | fromJson }}
+{{- $manifest := fromJson (.Values.functions.manifest | default "{}") }}
+{{- if hasKey $manifest "declarationDigest" }}
+{{- $digest := $manifest.declarationDigest }}
+{{- if or (not (kindIs "string" $digest)) (not (regexMatch "^[a-f0-9]{64}$" $digest)) (eq $digest (repeat 64 "0")) }}
+{{- fail "functions.manifest declarationDigest must be a nonzero SHA-256 digest in lowercase hexadecimal." }}
+{{- end }}
+{{- end }}
 {{- if and .Values.application.enabled .Values.application.serve }}
+{{- if and $handlerKeys (not .Values.functions.secretName) }}
+{{- fail "Set functions.secretName to a separate Kubernetes Secret with the declared handler keys." }}
+{{- end }}
 {{- if not (and .Values.session.enabled .Values.session.serve) }}
 {{- fail "The application needs the Session gateway served in this release." }}
 {{- end }}
@@ -11,6 +22,7 @@
 {{- end }}
 {{- end }}
 {{- $store := include "registry-stack.serviceStore" .Values.functions | fromJson }}
+{{- $stageSecrets := or $postgres $store $handlerKeys }}
 {{- $digest := $mappings }}
 {{- if $store }}
 {{- $digest = dict "connections" $mappings "store" $store }}
@@ -69,7 +81,7 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       {{- include "registry-stack.imagePullSecrets" . | nindent 6 }}
-      {{- if or $postgres $store }}
+      {{- if $stageSecrets }}
       initContainers:
         - name: stage-connection-credentials
           image: {{ include "registry-stack.image" .Values.staging.image | quote }}
@@ -80,7 +92,7 @@ spec:
               umask 077
               mkdir -p /work/private
               chmod 0700 /work/private
-              for source in{{ if $postgres }} /staging/connection-*{{ end }}{{ with $store }} /staging/service-store{{ if .caBundleKey }} /staging/service-store-ca.pem{{ end }}{{ end }}; do
+              for source in{{ if $handlerKeys }} /staging/handlers/*{{ end }}{{ if $postgres }} /staging/connection-*{{ end }}{{ with $store }} /staging/service-store{{ if .caBundleKey }} /staging/service-store-ca.pem{{ end }}{{ end }}; do
                 [ -f "$source" ]
                 target="/work/private/${source##*/}"
                 [ ! -e "$target" ] || chmod 0600 "$target"
@@ -110,6 +122,10 @@ spec:
             - name: REGISTRY_FUNCTIONS_MANIFEST_SHA256
               value: {{ .Values.functions.manifest | sha256sum | quote }}
             {{- if $functionsDoor }}
+            {{- with $manifest.declarationDigest }}
+            - name: REGISTRY_FUNCTIONS_DECLARATION_SHA256
+              value: {{ . | quote }}
+            {{- end }}
             - name: REGISTRY_FUNCTIONS_LISTEN
               value: "127.0.0.1:8300"
             - name: REGISTRY_FUNCTIONS_EGRESS_PROXY
@@ -141,7 +157,7 @@ spec:
               mountPath: /run/connections/functions
               readOnly: true
             {{- end }}
-            {{- if or $postgres $store }}
+            {{- if $stageSecrets }}
             - name: connection-credentials
               mountPath: /run/secrets/functions
               subPath: private
@@ -177,7 +193,7 @@ spec:
           configMap:
             name: {{ include "registry-stack.connectionsConfigName" (dict "root" . "mappings" $mappings) }}
         {{- end }}
-        {{- if or $postgres $store }}
+        {{- if $stageSecrets }}
         - name: connection-credentials
           emptyDir:
             medium: Memory
@@ -185,6 +201,15 @@ spec:
           projected:
             defaultMode: 0444
             sources:
+              {{- if $handlerKeys }}
+              - secret:
+                  name: {{ .Values.functions.secretName | quote }}
+                  items:
+                    {{- range $key, $_ := $handlerKeys }}
+                    - key: {{ $key | quote }}
+                      path: {{ printf "handlers/%s" $key | quote }}
+                    {{- end }}
+              {{- end }}
               {{- range $name, $mapping := $postgres }}
               - secret:
                   name: {{ $mapping.secretName | quote }}

@@ -12,7 +12,9 @@ import { readFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
+import { isDeepStrictEqual } from 'node:util'
 import { json, referenceHost } from './reference-browser.mjs'
+import { retainedReview } from './reviewed-notice-rollback.mjs'
 
 const [config, appPort, issuerPort, ...composeArgs] = process.argv.slice(2)
 const { Browser, compose, inProducts } = referenceHost({ config, appPort, issuerPort, composeArgs })
@@ -52,9 +54,12 @@ const plain = await new Promise(resolve => {
 })
 assert.equal(plain, 'refused', 'Plain HTTP reached an HTTP listener on the app port.')
 check('plain-http-refused')
-const anonymous = await new Browser().app('/casework/v1/review-tasks?queue=applications&accessProfile=staff')
-assert.equal(anonymous.status, 401)
-assert.equal(json(anonymous).code, 'session.expired')
+async function checkGateway() {
+  const anonymous = await new Browser().app('/casework/v1/review-tasks?queue=applications&accessProfile=staff')
+  assert.equal(anonymous.status, 401)
+  assert.equal(json(anonymous).code, 'session.expired')
+}
+await checkGateway()
 check('anonymous-module-call-refused', { status: 401 })
 
 // The administrator staffs the queue through the gateway.
@@ -76,6 +81,17 @@ proof.runId = started.runId
 const waiting = await status(started.runId, run => run.step === 'await-review', 90)
 assert.equal(waiting.state, 'running')
 check('run-waits-for-review', { step: waiting.step })
+
+let switchProducts
+if (process.env.REFERENCE_SERVICE_RUNTIME_ROLLBACK === '1') {
+  switchProducts = retainedReview({ config, appPort, issuerPort, composeArgs, compose, inProducts, checkGateway })
+  const milliseconds = await switchProducts('native')
+  const retained = intake('status', started.runId)
+  assert.equal(retained.runId, started.runId)
+  assert.equal(retained.state, 'running')
+  assert.equal(retained.step, waiting.step)
+  check('retained-review-on-native', { milliseconds })
+}
 
 // The reviewer signs in, reads, claims and approves through the gateway.
 const reviewer = new Browser()
@@ -129,5 +145,16 @@ const mailboxProbe = readFileSync(new URL('./reviewed-notice-mailbox.mjs', impor
 const mailbox = JSON.parse(inProducts(mailboxProbe))
 assert.deepEqual(mailbox, [{ to: [applicant.email], subject: 'Application approved' }])
 check('one-notice-delivered-to-the-address-on-record')
+
+if (switchProducts) {
+  const milliseconds = await switchProducts('common')
+  const returned = intake('status', started.runId)
+  assert.equal(returned.runId, started.runId)
+  assert.equal(returned.state, 'finished')
+  assert.equal(returned.outcome, 'notice-accepted')
+  assert.ok(isDeepStrictEqual(returned.output, finished.output), 'The workflow result changed on return.')
+  assert.ok(isDeepStrictEqual(JSON.parse(inProducts(mailboxProbe)), mailbox), 'The delivered notice changed on return.')
+  check('confirmed-same-result-on-common', { milliseconds })
+}
 
 console.log(JSON.stringify(proof, null, 2))

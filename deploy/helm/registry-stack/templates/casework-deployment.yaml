@@ -68,12 +68,7 @@ spec:
               mountPath: /work/secrets
       containers:
         - name: casework
-          image: {{ include "registry-stack.image" .Values.casework.image | quote }}
-          imagePullPolicy: {{ .Values.casework.image.pullPolicy }}
-          args:
-            - --runtime-config
-            - /etc/registry-casework/runtime.yaml
-            - serve
+          {{- include "registry-stack.servingCommand" (dict "values" .Values "product" "casework" "runtime" "/etc/registry-casework/runtime.yaml") | nindent 10 }}
           ports:
             - name: http
               containerPort: 8100

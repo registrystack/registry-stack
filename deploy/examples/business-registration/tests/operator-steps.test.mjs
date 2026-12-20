@@ -546,7 +546,7 @@ test('the restore check tears down the instance with the README command', () => 
   const script = readFileSync(join(recipe, 'tests/backup-restore.sh'), 'utf8')
   const teardown = '"${compose[@]}" --profile setup down --volumes --remove-orphans --rmi local'
   assert.ok(readme.includes('\n' + teardown + '\n'), 'The README removes the instance with this command.')
-  assert.ok(script.includes('\n' + teardown + '\n'),
+  assert.ok(script.split('\n').some(line => line.trim() === teardown),
     'The restore check removes the locally built image as the README does, so a restore must rebuild it.')
   const create = /\n("\$\{compose\[@\]\}" create[^\n]*)\n/
   const restored = create.exec(readme.slice(readme.indexOf('To restore, start from no instance')))

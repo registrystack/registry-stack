@@ -1,0 +1,30 @@
+# Merge after the two local overlays. Keep administration on the staged tools.
+# The operator UID can enter its read-only inputs. The image workdir is private to UID 65532.
+x-runtime: &runtime
+  image: ${REFERENCE_SERVICE_RUNTIME_IMAGE:?Set the verified local service runtime image}
+  pull_policy: never
+
+services:
+  breg:
+    <<: *runtime
+    entrypoint: !reset null
+    working_dir: /run/breg
+    command: [breg, --runtime-config, /run/breg/runtime.yaml]
+    volumes: !override
+      - ${REFERENCE_CONFIG}/breg/runtime:/run/breg:ro
+      - ${REFERENCE_CONFIG}/breg/audit:/var/lib/breg
+      - ${REFERENCE_CONFIG}/trust:/run/trust:ro
+  coordinator:
+    <<: *runtime
+    entrypoint: !reset null
+    working_dir: /run/coordinator
+    command: [coordinator, --runtime-config, /run/coordinator/runtime.yaml]
+    volumes: !override
+      - ${REFERENCE_CONFIG}/coordinator/runtime:/run/coordinator:ro
+      - ${REFERENCE_CONFIG}/coordinator/package:/run/coordinator-package:ro
+      - ${REFERENCE_CONFIG}/coordinator/audit:/var/lib/registry-coordinator
+      - ${REFERENCE_CONFIG}/trust:/run/trust:ro
+  application:
+    environment:
+      REGISTRY_FUNCTIONS_MANIFEST_SHA256: ${REGISTRY_FUNCTIONS_MANIFEST_SHA256:?Set the exported manifest digest}
+      REGISTRY_FUNCTIONS_DECLARATION_SHA256: ${REGISTRY_FUNCTIONS_DECLARATION_SHA256:?Set the deployment declaration digest}

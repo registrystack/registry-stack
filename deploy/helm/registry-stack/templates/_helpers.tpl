@@ -96,6 +96,33 @@ labels:
 {{- end -}}
 {{- end }}
 
+{{/* One projected file per handler key. Connection and store credentials
+share the host's private directory, so reserve their filenames here. */}}
+{{- define "registry-stack.handlerSecretKeys" -}}
+{{- $manifest := fromJson (.manifest | default "{}") -}}
+{{- $keys := dict -}}
+{{- if kindIs "slice" $manifest.functions -}}
+  {{- range $handler := $manifest.functions -}}
+    {{- if or (not (kindIs "map" $handler)) (and (hasKey $handler "secrets") (not (kindIs "slice" $handler.secrets))) -}}
+      {{- fail "functions.manifest: each function's secrets must be an array of names." -}}
+    {{- end -}}
+    {{- $seen := dict -}}
+    {{- range $key := $handler.secrets -}}
+      {{- if or (not (kindIs "string" $key)) (not (regexMatch "^[a-z][a-z0-9-]{0,62}$" $key))
+                (hasPrefix "connection-" $key) (hasPrefix "service-store" $key) (hasKey $seen $key) -}}
+        {{- fail "functions.manifest: use distinct handler secrets of 1 to 63 lowercase letters, digits and hyphens starting with a letter. The connection- and service-store prefixes are reserved." -}}
+      {{- end -}}
+      {{- $_ := set $seen $key true -}}
+      {{- $_ := set $keys $key true -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- if and .secretName (not $keys) -}}
+  {{- fail "Omit functions.secretName when no handler declares secrets." -}}
+{{- end -}}
+{{- $keys | toJson -}}
+{{- end }}
+
 {{/*
 A served chart component a one-host relay forwards to, as a dict with the
 Service host, the Pod target port and the component label. Fails visibly when
@@ -217,6 +244,25 @@ app.kubernetes.io/component: {{ .component }}
 
 {{- define "registry-stack.image" -}}
 {{- printf "%s@%s" .repository .digest -}}
+{{- end }}
+
+{{- /* Only the serving container changes. Admin jobs continue to use the native image. */ -}}
+{{- define "registry-stack.servingCommand" -}}
+{{- $native := (index .values .product).image -}}
+{{- $common := .values.serviceRuntime -}}
+image: {{ include "registry-stack.image" (default $native $common) | quote }}
+imagePullPolicy: {{ $native.pullPolicy }}
+args:
+  {{- if $common }}
+  - {{ .product }}
+  {{- else if eq .product "evidence" }}
+  - serve
+  {{- end }}
+  - --runtime-config
+  - {{ .runtime }}
+  {{- if and (not $common) (has .product (list "messaging" "casework")) }}
+  - serve
+  {{- end }}
 {{- end }}
 
 {{- define "registry-stack.podSecurityContext" -}}

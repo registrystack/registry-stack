@@ -33,6 +33,27 @@ for your installation. [Chart release target](helm/registry-stack/README.md#whic
   request. The Pod probe checks the local listener, while the browser check
   exercises the issuer, gateway and routed application. [Session chart inputs and probes](helm/registry-stack/README.md#session-gateway-and-application-input-contract) · [Check a running Session service](../docs/site/src/content/docs/configure/session.mdx#4-runtime-calls-errors-and-sign-out)
 
+## Recover an interrupted BReg create
+
+If a serving process stops during a create, keep traffic closed. Prevent
+the previous process from reconnecting and confirm its database sessions
+have ended. A replacement Pod alone cannot establish this.
+
+Match audit requests and responses by `correlation`. Preserve an unmatched
+request and record the investigation separately. A missing response leaves
+the commit uncertain. Check the register and the caller's records.
+
+If the write is still intended and the replacement uses the same current
+database, have the original caller repeat the exact request with the same
+identity, body and `Idempotency-Key` within the
+[receipt window](../docs/site/src/content/docs/operate/breg-retention.mdx#drop-expired-idempotency-responses).
+This can create the record if the first transaction rolled back. Confirm
+the record ID and revision and reconcile the new audit entries before
+reopening traffic. Stop on `409` or `410`, a missing key or an uncertain
+restore point. Reconcile against the authoritative records before deciding
+whether another write is needed. A backup may predate both the write and
+its receipt.
+
 ## Review function egress on Compose
 
 The Compose function host uses an isolated bridge with a forward proxy
@@ -47,6 +68,41 @@ DNS name, pinned IP address and port. The named relay carries traffic to
 that destination. The client still verifies the certificate and authenticates
 to the upstream service. A compromised function can send what it reads over
 any relay it can use. [Compose named TCP destinations](examples/business-registration/README.md#named-tcp-destinations)
+
+## Check an unknown function outcome
+
+A function can time out after a provider accepts a write.
+Treat a lost or incomplete reply, `outcomeUnknown: true` or
+`Registry-Function-Outcome: unknown` as unresolved.
+Restarting the host cannot tell you what the provider did.
+
+1. Pause calls to the affected function, including scheduled jobs, webhook
+   deliveries and Coordinator dispatch. Allow in-flight calls to finish.
+   After a restore, include every attempt between the recovery point and
+   the time the original writers stopped.
+2. Match the original request and any idempotency key to the handler's
+   receipts or the provider's operation reference. Check each write with
+   the receiving provider. A missing local receipt or an ordinary record
+   search cannot prove that a write never happened.
+3. If the provider accepted the write, use the handler's recovery procedure
+   to record the result. For example, the [DHIS2 publisher](../products/platform/examples/service-previews/dhis2-publisher/README.md#recovery-rules)
+   can report `confirmed` on its next scan when the stored values and writer
+   match a pending receipt. If it reports `ownership-uncertain`, have the
+   owner resolve the discrepancy before continuing.
+4. Before retrying, check every write. The provider must have ruled out the
+   original write or still deduplicate it under the same account and key.
+   Keep the original caller, request and key. Check which key the handler
+   actually sends downstream.
+   For [Coordinator calls](../docs/site/src/content/docs/operate/coordinator.mdx#external-reads-and-commands),
+   `service.invoke-function/v1` has no receipt lookup through `reconcile`.
+   Check for automatic retries after HTTP 503. Use `retry-same` only if
+   the run permits it before its deadline and the handler still deduplicates
+   the original command. During a [Coordinator restore](../docs/site/src/content/docs/operate/coordinator.mdx#back-up-and-restore),
+   keep dispatch off while the execution hold applies.
+5. Record the decision and provider reference. Resume callers only when
+   you can account for every affected write and queued retry. If evidence
+   is missing or conflicts, keep the affected work paused and involve the
+   service owner.
 
 ## Back up a consistent installation
 
@@ -76,6 +132,7 @@ audit claims. Keep the migration Secrets for the apply Jobs. [Coordinator and Me
 | Messaging | Its PostgreSQL database and roles, which preserve the queue, idempotency records, attempts and receipts, and its exact sealed package and digest. Keep the runtime and operator audit streams, their audit key, and the provider account, callback and caller bindings. Retain the provider evidence needed to investigate uncertain sends. [Messaging journal and metrics](../docs/site/src/content/docs/operate/messaging.mdx#watch-the-journal-and-metrics) · [Settle an unknown send](../docs/site/src/content/docs/operate/messaging.mdx#settle-an-unknown-outcome) |
 | Document Store | Its PostgreSQL database and roles, which preserve custody records, grants, verification state, undelivered events and, with database storage, the document bytes. Copy its S3 bucket after the dump when the runtime file uses one. Keep its exact sealed package and digest, the runtime and operator audit streams, their audit hash key, and the verifier, hook and storage credentials. [Back up the Document Store](../docs/site/src/content/docs/operate/documents.mdx#back-up-the-document-store) |
 | Session | The runtime file and its exact generated `envoy.json` as a pair, their ConfigMap names and keys, the pinned Session and Envoy images, upstream mappings, TLS and trust inputs, OIDC client registrations, and recovery material for the runtime Secrets. Keep the retained audit claim and audit hash key. If you serve the page and function host, keep its image and the exact frozen application bundle and digest. Back up Session's PostgreSQL database and retain its roles and matching sealing keys. Keep key material separately protected. [Session, gateway and application inputs](helm/registry-stack/README.md#session-gateway-and-application-input-contract) · [Stored sign-ins and sessions](../docs/site/src/content/docs/security/session.mdx#stored-sign-ins-and-sessions) |
+| Functions | Back up any [service store and connection databases](helm/registry-stack/README.md#configure-function-connections) and their roles at the same recovery point. Keep the handler's receipts, caller and provider bindings, mapping revision and provider references to [check an unknown function outcome](#check-an-unknown-function-outcome). |
 
 1. Drain callers, scheduled jobs, imports, outstanding notifications and partner endpoints that can write. Pause Casework, Evidence and other participants whose state you capture. Freeze identity administration if taking an identity backup. Write the BReg `status` JSON to a file while the release is ready, then run the operator's `stop`. Confirm serving Pods have terminated.
 
@@ -106,6 +163,7 @@ audit claims. Keep the migration Secrets for the apply Jobs. [Coordinator and Me
        --values /srv/registry-directory/inputs/values.json stop
    )
    ```
+
 2. Assemble a private directory. It holds the exact chart bindings, packaged code, runtime files, credential recovery material, and audit and authority stores. Copy the files from their owning storage, using its consistent snapshot or copy procedure. Keep TLS material, the App Kit PostgreSQL state and encryption key, and the issuer's signing keys and database in the recovery set. This applies to each one you operate. For an external issuer, record who owns its recovery. Verify that it preserves the issuer URL and subject mapping. Preserve the signer key versions through the signer's backup procedure. Back up the attachment bucket if used. BReg refuses a versioned bucket.
 
    On the reference single server, make a root-only directory for this backup, named like its bundle, and copy in the input directory and the BReg audit claim. `mkdir` refuses a name that already exists, so each backup starts from an empty directory. Copy the audit claim while serving is stopped.
@@ -420,6 +478,9 @@ values when its BReg checks pass.
    audit streams while traffic stays closed. Restore issuer identity and
    signing continuity, and verify receiving products' state and retained
    receipts before allowing Coordinator to dispatch to them.
+   For Functions, restore the service store and connection databases with
+   the matching bundle and provider bindings. Keep callers paused while you
+   [check each unknown function outcome](#check-an-unknown-function-outcome).
 2. Keep the Messaging worker off and outbound delivery fenced while you
    compare the recovered queue and receipts with the caller's records and
    the provider's evidence, especially sends after the recovery point. An

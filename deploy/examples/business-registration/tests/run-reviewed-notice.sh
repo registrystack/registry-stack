@@ -25,7 +25,13 @@ phase() {
 }
 
 candidate=false
+if [[ ${REFERENCE_SERVICE_RUNTIME_ROLLBACK+x} ]]; then
+  [[ "$REFERENCE_SERVICE_RUNTIME_ROLLBACK" == 1 && -n ${REFERENCE_SERVICE_RUNTIME_IMAGE:-} && ${1:-} != --candidate ]] ||
+    refuse 'Use rollback only with REFERENCE_SERVICE_RUNTIME_ROLLBACK=1 and a verified local service runtime image.'
+fi
 if [[ ${1:-} == --candidate ]]; then
+  [[ ! ${REFERENCE_SERVICE_RUNTIME_IMAGE+x} ]] ||
+    refuse 'Use the service runtime image only for the local workflow proof.'
   candidate=true
   [[ $# == 3 || ($# == 4 && $4 == --with-deps) ]] ||
     refuse 'Pass the stage and receipt paths, followed by optional --with-deps.'
@@ -48,7 +54,20 @@ fi
   refuse 'Use an absolute input directory and a new absolute receipt path.'
 [[ "$(node --version)" == v24.* ]] || refuse 'Use Node.js 24.'
 
-binaries=(rstack breg bregctl casework caseworkctl coordinator coordinatorctl messaging messagingctl registry-session)
+runtime_id=
+if [[ ${REFERENCE_SERVICE_RUNTIME_IMAGE+x} ]]; then
+  ref=$REFERENCE_SERVICE_RUNTIME_IMAGE
+  [[ "$ref" =~ ^([a-z0-9][a-z0-9._:/-]*@)?sha256:[0-9a-f]{64}$ ]] ||
+    refuse 'Set the service runtime image to a full local image ID or repository digest.'
+  runtime_id=$(docker image inspect "$ref" 2>/dev/null | jq -er --arg ref "$ref" '
+    select(length == 1) | .[0] | select(.Os == "linux" and (.Id | test("^sha256:[0-9a-f]{64}$"))) |
+    select(.Id == $ref or ((.RepoDigests // []) | index($ref))) | .Id') ||
+    refuse 'The service runtime image does not match a local Linux image.'
+fi
+binaries=(rstack bregctl caseworkctl coordinatorctl messagingctl registry-session)
+if [[ ! "$runtime_id" || ${REFERENCE_SERVICE_RUNTIME_ROLLBACK:-} == 1 ]]; then
+  binaries+=(breg casework coordinator messaging)
+fi
 for bin in "${binaries[@]}"; do
   [[ -x "$REFERENCE_ARTIFACTS/$bin" ]] || refuse "Missing executable $bin."
 done
@@ -129,6 +148,9 @@ else
 fi
 # Host-environment overrides only, such as explicit network subnets.
 if [[ -n "${REFERENCE_EXTRA_COMPOSE_FILE:-}" ]]; then compose_files+=("$REFERENCE_EXTRA_COMPOSE_FILE"); fi
+if [[ ${REFERENCE_SERVICE_RUNTIME_IMAGE+x} ]]; then
+  compose_files+=("$recipe/reviewed-notice/compose.service-runtime.yaml")
+fi
 compose=(docker compose --progress quiet --env-file /dev/null --project-name "$project")
 for path in "${compose_files[@]}"; do compose+=(--file "$path"); done
 run=("${compose[@]}" run -T --rm)
@@ -448,6 +470,16 @@ if ! "${compose[@]}" up --detach --wait --wait-timeout 120 >"$scratch/up.log" 2>
   exit 1
 fi
 cmp "$REFERENCE_CONFIG/gateway/envoy.json" "$REFERENCE_CONFIG/gateway-checked/envoy.json"
+check_runtime_images() {
+  [[ -n "$runtime_id" ]] || return 0
+  local product container
+  for product in breg casework coordinator messaging; do
+    container=$("${compose[@]}" ps --status running -q "$product")
+    [[ -n "$container" && "$(docker inspect --format '{{.Image}}' "$container")" == "$runtime_id" ]] ||
+      refuse "The running $product container differs from the verified service runtime image."
+  done
+}
+check_runtime_images
 setup_seconds=$((SECONDS - started))
 
 phase 'drive the journey'
@@ -465,13 +497,15 @@ if ! bash "$recipe/tests/backup-restore.sh" "$project" "$REFERENCE_CONFIG" "$scr
   tail -c 4000 "$scratch/backup-restore.log" >&2
   exit 1
 fi
+check_runtime_images
 
 node --input-type=module - "$scratch/journey.json" "$breg_digest" "$coordinator_digest" "$setup_seconds" "$journey_seconds" \
-  "${version:-local}" >"$proof" <<'JS'
+  "${version:-local}" "$runtime_id" >"$proof" <<'JS'
 import { readFileSync } from 'node:fs'
-const [journey, breg, coordinator, setup, run, version] = process.argv.slice(2)
+const [journey, breg, coordinator, setup, run, version, image] = process.argv.slice(2)
 console.log(JSON.stringify({
   profile: 'workflow', version, posture: 'production',
+  service_runtime: image ? { image_id: image, products: ['breg', 'casework', 'coordinator', 'messaging'] } : undefined,
   packages: { breg, coordinator },
   seconds: { setup: Number(setup), journey: Number(run) },
   journey: JSON.parse(readFileSync(journey, 'utf8')),

@@ -155,6 +155,152 @@ test('the host CLI rejects either legacy bundle variable even with the current n
   assert.match(currentNames.stderr, /digest differs from the deployment pin/u)
 })
 
+test('a deployment pin binds the exact manifest, service declaration and handlers before import', async t => {
+  const root = await fixture(t, { module: functionModule('() => new Response()', 'throw new Error("imported")') })
+  const digest = await bundleDigest(root)
+  const pins = {
+    declarationSha256: 'd'.repeat(64),
+    manifestSha256: createHash('sha256').update(await readFile(join(root, 'manifest.json'))).digest('hex'),
+    functionsListen: 'unix:' + root + '.sock', pagesPort: 0, ...required,
+  }
+  for (const [change, refusal] of [
+    [{ declarationSha256: '' }, /declaration.*pin/u],
+    [{ declarationSha256: 'c'.repeat(64) }, /declaration.*pin/u],
+    [{ manifestSha256: undefined }, /manifest.*pin/u],
+    [{ manifestSha256: 'c'.repeat(64) }, /manifest.*pin/u],
+    [{ functionsListen: undefined }, /private function listener/u],
+    [{ functionsListen: '0.0.0.0:8300' }, /private function listener/u],
+    [{ functionsListen: '127.0.0.1:8300' }, /Cannot initialize function/u],
+  ]) {
+    await assert.rejects(startHost(root, digest, { ...pins, ...change }), refusal)
+  }
+  await writeFile(join(root, 'functions/register-business.mjs'), 'throw new Error("replaced")')
+  await assert.rejects(startHost(root, digest, pins), /bundle digest differs/u)
+  const empty = await fixture(t, { manifest: manifestFor([]) })
+  await assert.rejects(start(t, empty, {
+    ...pins, manifestSha256: createHash('sha256').update(await readFile(join(empty, 'manifest.json'))).digest('hex'),
+  }), /at least one function/u)
+})
+
+test('a pinned host reserves its private listener throughout startup and releases it on failure', async t => {
+  for (const address of ['unix', 'tcp']) {
+    const gate = Promise.withResolvers()
+    const entered = Promise.withResolvers()
+    let imports = 0
+    globalThis.referenceStartup = () => {
+      if (++imports !== 1) throw new Error('second owner imported code')
+      entered.resolve()
+      return gate.promise
+    }
+    t.after(() => { delete globalThis.referenceStartup })
+    const root = await fixture(t, {
+      module: functionModule('() => new Response()', 'await globalThis.referenceStartup()'),
+    })
+    const digest = await bundleDigest(root)
+    const socketPath = root + '.sock'
+    const options = {
+      ...required, pagesPort: 0, declarationSha256: 'd'.repeat(64),
+      manifestSha256: createHash('sha256').update(await readFile(join(root, 'manifest.json'))).digest('hex'),
+      functionsListen: address === 'unix' ? 'unix:' + socketPath : '127.0.0.1:8300',
+    }
+    const starting = startHost(root, digest, options)
+    try {
+      await Promise.race([entered.promise, starting])
+      await assert.rejects(startHost(root, digest, options), /already serving/u)
+      assert.equal(imports, 1)
+      const status = await new Promise((resolve, reject) => {
+        const target = address === 'unix' ? { socketPath } : { host: '127.0.0.1', port: 8300 }
+        const call = httpRequest({ ...target, path: route, signal: AbortSignal.timeout(2000) }, reply => {
+          reply.resume()
+          resolve(reply.statusCode)
+        })
+        call.once('error', reject)
+        call.end()
+      })
+      assert.equal(status, 503)
+    } finally {
+      gate.reject(new Error('initialization failed'))
+      await assert.rejects(starting, /Cannot initialize function/u)
+    }
+    globalThis.referenceStartup = () => {}
+    const reopened = await startHost(root, digest, options)
+    await reopened.close()
+  }
+})
+
+test('a pinned listener declines admitted calls during startup without dispatching or disclosing inputs', async t => {
+  const gate = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  let calls = 0
+  globalThis.referenceStartup = () => { entered.resolve(); return gate.promise }
+  globalThis.referenceDispatch = () => { calls++; return new Response('ready') }
+  t.after(() => { delete globalThis.referenceStartup; delete globalThis.referenceDispatch })
+  const root = await fixture(t, {
+    module: functionModule('() => globalThis.referenceDispatch()', 'await globalThis.referenceStartup()'),
+  })
+  const lines = []
+  t.mock.method(console, 'log', line => lines.push(line))
+  t.mock.method(console, 'error', line => lines.push(line))
+  const starting = startHost(root, await bundleDigest(root), {
+    ...required, pagesPort: 0, declarationSha256: 'd'.repeat(64),
+    manifestSha256: createHash('sha256').update(await readFile(join(root, 'manifest.json'))).digest('hex'),
+    functionsListen: '127.0.0.1:8300',
+  })
+  t.after(async () => { gate.resolve(); await (await starting).close() })
+  await Promise.race([entered.promise, starting])
+  const origin = 'http://127.0.0.1:8300'
+  const platform = { ...callHeaders, 'registry-call-caller': coordinatorHeader }
+  const answer = await post(origin, { platform })
+  assert.equal(answer.status, 503)
+  assert.equal(answer.headers.get('retry-after'), '1')
+  assert.equal(answer.headers.get('connection'), 'close')
+  assert.equal(answer.headers.get('cache-control'), 'no-store')
+  assert.equal(answer.headers.get('registry-function-outcome'), null)
+  assert.equal(answer.headers.get('registry-call-id'), sentCallId)
+  assert.equal(answer.headers.get('content-type'), 'application/problem+json')
+  assert.deepEqual(await answer.json(), {
+    type: 'https://id.registrystack.org/problems/registry-platform/function/not-started',
+    title: 'Function not started', status: 503, code: 'function.not-started',
+    detail: 'The function host did not start this call.', traceId: sentCallId, outcomeUnknown: false,
+  })
+  const invalid = await post(origin, { platform: { ...platform, 'registry-call-id': 'private-canary' } })
+  assert.equal(invalid.headers.has('registry-call-id'), false)
+  assert.equal((await invalid.json()).traceId, undefined)
+  const publicCaller = Buffer.from(JSON.stringify({ kind: 'public', via: 'public' })).toString('base64url')
+  const open = await post(origin, { platform: { ...platform, 'registry-call-caller': publicCaller } })
+  assert.equal(open.headers.has('registry-call-id'), false)
+  assert.equal((await open.json()).traceId, undefined)
+  for (const options of [{ authorization: null }, { path: '/api/functions/unknown', platform }]) {
+    const refused = await post(origin, options)
+    assert.equal(refused.status, 503)
+    assert.equal(await refused.text(), '')
+  }
+  assert.equal(calls, 0)
+  const outcome = { function: 'register-business', caller: 'coordinator', status: 503 }
+  assert.deepEqual(lines.map(line => JSON.parse(line)), [outcome, outcome])
+  gate.resolve()
+  await starting
+  assert.equal(await (await post(origin, { platform })).text(), 'ready')
+  assert.equal(calls, 1)
+})
+
+test('the CLI refuses a stale deployment before importing code and omits the supplied value', async t => {
+  const root = await fixture(t, { module: functionModule('() => new Response()', 'throw new Error("imported")') })
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('../host.mjs', import.meta.url))], {
+    encoding: 'utf8', timeout: 3_000, env: {
+      REGISTRY_FUNCTIONS_BUNDLE: root, REGISTRY_FUNCTIONS_BUNDLE_SHA256: await bundleDigest(root),
+      REGISTRY_FUNCTIONS_MANIFEST_SHA256: createHash('sha256').update(await readFile(join(root, 'manifest.json'))).digest('hex'),
+      REGISTRY_FUNCTIONS_DECLARATION_SHA256: 'private-canary',
+      REGISTRY_FUNCTIONS_PUBLIC_ORIGIN: publicOrigin, REGISTRY_FUNCTIONS_PRODUCTS_URL: productsUrl,
+      REGISTRY_FUNCTIONS_LISTEN: 'unix:' + root + '.sock',
+    },
+  })
+  assert.equal(result.status, 1)
+  assert.equal(result.stdout, '')
+  assert.match(result.stderr, /declaration.*pin/u)
+  assert.doesNotMatch(result.stderr, /private-canary|imported/u)
+})
+
 test('a checked page-only bundle starts without a function listener or products door', async t => {
   const root = await fixture(t, { manifest: manifestFor([]) })
   const { host } = await start(t, root, { productsUrl: undefined })
@@ -2786,6 +2932,22 @@ test('the host runs startup migrations after digest/pin and mapping checks, reta
   const preMigrationOptions = { functionsPort: 0, pagesPort: 0, ...required, connectionsDir, secretsDir, connectMigration: denyConnect }
   await assert.rejects(startHost(root, '0'.repeat(64), preMigrationOptions), /bundle digest differs/)
   await assert.rejects(startHost(root, digest, { ...preMigrationOptions, manifestSha256: 'a'.repeat(64) }), /manifest digest differs/)
+  // A duplicate deployment must not run migrations against the current owner's database.
+  const socketPath = root + '.sock'
+  const owner = createServer(socket => socket.end())
+  t.after(() => owner.close())
+  owner.listen(socketPath)
+  await once(owner, 'listening')
+  await assert.rejects(startHost(root, digest, {
+    ...preMigrationOptions, manifestSha256, declarationSha256: manifest.declarationDigest, functionsListen: 'unix:' + socketPath,
+  }), /already serving/u)
+  const relayOwner = createServer(socket => socket.end())
+  t.after(() => relayOwner.close())
+  relayOwner.listen(8300, '127.0.0.1')
+  await once(relayOwner, 'listening')
+  await assert.rejects(startHost(root, digest, {
+    ...preMigrationOptions, manifestSha256, declarationSha256: manifest.declarationDigest, functionsListen: '127.0.0.1:8300',
+  }), /already serving/u)
   await rm(join(connectionsDir, 'unused-pg.json'))
   await assert.rejects(startHost(root, digest, preMigrationOptions), /Connection unused-pg is missing a valid mapping file\./)
   assert.equal(prematureConnects, 0)

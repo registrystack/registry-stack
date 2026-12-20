@@ -290,6 +290,113 @@ the runtime user at mode `0400`, which the runtime's secret-file rule accepts. A
 owner-only volumes can mount the Secret directly with `defaultMode: 0440` and `fsGroup` instead,
 which the rule also accepts.
 
+### One serving image with separate processes
+
+For a source deployment you can use one digest for BReg, Casework, Coordinator,
+Messaging and Evidence. Each runs in its own Deployment. This changes how
+many serving images you maintain. The number of Pods, database roles,
+listeners and audit destinations stays the same. A fix to one product can
+require rebuilding and rolling out the shared image to every product.
+Keep the native images for administration, migrations, activation and rollback.
+The [source build](../../../release/SERVICE-RUNTIME.md) is outside the published
+release inventory. Use it only after verifying the build and its exact digest
+under your own deployment policy.
+
+With a UI or Functions, use the
+[reviewed service bundle](../../README.md#generate-and-review-a-helm-service-bundle)
+and its `--service-runtime-image` option. Its supported workload combinations
+still apply. The [Coordinator Compose example](../../examples/business-registration/README.md#run-with-a-local-service-runtime-image)
+exercises the same separation with a machine caller.
+
+For an API-only service, use Python 3, Helm 4 and a copy of `rstack`
+built from the same source as the runtime. No Node installation is needed. Set
+`runtime_image` to the verified `registry/repository@sha256:…` reference.
+To try BReg alone, run this from the source root with a fresh output
+directory. The [example values](examples/breg-service-values.yaml) leave
+`serve: false`, so the staged render contains no Kubernetes objects. The last command
+previews one Deployment, one Service and one NetworkPolicy offline.
+
+```bash
+set -euo pipefail
+project=products/breg/examples/minimal
+chart=deploy/helm/registry-stack
+out="$(mktemp -d)"
+printf 'Review files in %s\n' "$out"
+cp "$chart/examples/breg-service-values.yaml" "$out/deployment-values.yaml"
+python3 -B deploy/helm_runtime_values.py \
+  --service "$project/service.yaml" \
+  --service-runtime-image "$runtime_image" > "$out/serving-images.json"
+helm template directory "$chart" --namespace directory \
+  --values "$out/deployment-values.yaml" --values "$out/serving-images.json" \
+  > "$out/staged.yaml"
+helm template directory "$chart" --namespace directory \
+  --values "$out/deployment-values.yaml" --values "$out/serving-images.json" \
+  --set breg.serve=true > "$out/workloads.yaml"
+```
+
+Do not install the example as supplied. Replace both `registry.invalid`
+references and their digests with the verified staging and native BReg
+images. Replace the package digest and every `example-` name with the
+[prepared BReg inputs](#breg-input-contract). Allow only approved callers
+and dependencies, including PostgreSQL, in the network policy. Keep
+credentials in separate Secrets. Complete the BReg operations before
+setting `breg.serve: true` in your own values and reviewing the render again.
+
+If the helper reports a plan failure, run
+`rstack --format json service plan "$project/service.yaml"` locally with
+the same workspace root and compiler. Inspect the diagnostic privately,
+correct the input and rerun the helper. Discard any partial output.
+
+Supply `--workspace-root` only when a declared project lives in a sibling
+directory inside that root. The selection enables one project per declared
+product. It leaves the `serve` and operation settings unchanged. For example,
+to add Messaging, declare `products.messaging.path` and its roles in
+`service.yaml`. Prepare the [Messaging inputs](#coordinator-and-messaging-input-contract)
+with `messaging.serve: false`. Regenerate the selection. It enables both
+products for you. Preview with both serving flags set to true.
+
+The chart rejects missing or extra enabled runtime products. Removing a
+product from `service.yaml` does not stop a running workload. Drain it
+first. Review its retained work and storage, clear any operation settings
+and set `messaging.serve: false`. If your base values also enable
+Messaging, set `messaging.enabled: false` there. Remove the declaration,
+regenerate the selection and render again. Review the result before using
+the same two values files for an installation. The API-only helper
+refuses applications that need the Session or Functions checks.
+
+Check that each product receives only its own runtime file and credentials.
+Keep the Transit proxy in the Evidence Pod. A common executable contains
+all five servers, so access to another product's credentials would defeat
+this isolation. Keep separate network policies, storage and database roles.
+The executable accepts one product and an absolute runtime path. It refuses
+development mode and grouped execution. Its exit status is 2 for invalid
+usage or posture and 1 for startup failures, including unavailable Evidence
+dependencies. Use the selected product's diagnostic and readiness probe
+to investigate a failed start.
+
+For Functions, keep the Node 24 host separate behind the Session gateway.
+The host checks the bundle, manifest and deployment declaration digests.
+The bundle generator also compares handlers, product grants, connection
+kinds, SQL files and store collections to the compiled service. It checks
+the exported access report against `rstack service access-report` and
+matches the host's timeout, body size, concurrency and streaming settings
+to the effective limits for each handler. After a change, export the
+application again and review the new bundle and access report. Give
+`functions.secretName` a dedicated Kubernetes Secret only when handlers
+declare application secrets. Use the exact declared keys. The prefixes
+`connection-` and `service-store` are reserved. The chart stages only those
+keys in memory and mounts them read-only for Node. The host process can
+read the union of the application's keys. Use separate deployments for
+handlers with different trust boundaries.
+
+Before switching images, retain the reviewed native values and stop
+admission. Drain work and confirm the old Pods have terminated. Check the
+replacement privately on the same endpoints and stores before reopening.
+To return to native images, regenerate the bundle without the option or
+remove the generated selection from the API-only render. Review the
+result and follow the same drain and reopen procedure. Preserve the
+current database, activation receipts and audit history.
+
 ## BReg input contract
 
 Set these references when `breg.enabled` is true:
@@ -493,6 +600,31 @@ NetworkPolicy cannot distinguish their egress, so
 at Pod scope, while `dependencyEgress` admits Evidence issuer and source paths.
 Secret separation, the Unix socket, provider policy, and Evidence's fixed
 source bindings remain the authorisation boundaries.
+
+For a dedicated Transit endpoint in the cluster, restrict both ends of the
+connection. Product egress rules alone leave unrelated workloads free to
+contact a provider that accepts traffic from anywhere.
+
+1. Have the provider operator review the [ingress example](examples/transit-ingress.yaml).
+   It selects Transit Pods in `signing` and admits TCP 8200 only from
+   Evidence Pods in the `pilot` release in `registry-pilot`. Replace the
+   names, labels and port with the actual values. Keep both selectors in
+   the same peer so the namespace **and** Pod labels must match.
+2. Review the provider's other callers and policies. Kubernetes combines
+   allowed traffic across policies. A broader rule can still grant access,
+   and applying the first ingress policy can cut off other legitimate clients.
+   Apply the provider policy separately in the signing namespace.
+3. Merge the corresponding [egress values](examples/transit-egress-values.yaml)
+   into the reviewed release. Keep required issuer and register rules under
+   `dependencyEgress`. Check the rendered policies before deploying.
+4. Verify connectivity from the Evidence Pod, then verify that an unrelated
+   workload and each other product cannot reach the same endpoint. Confirm
+   readiness and a signed test answer. Repeat after changing either policy.
+
+Restrict who may create or relabel Pods and change policies in these
+namespaces. Labels select the network path. The provider must authenticate
+the proxy and restrict it to the approved signing key and operations.
+For an external provider, enforce the equivalent inbound controls there.
 
 ### Credential status reconciliation
 

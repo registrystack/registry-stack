@@ -141,9 +141,20 @@ def successor_job_values(deployed, target):
     return {"breg": breg}
 
 
-def require_supported_bundle_workloads(values, declared=(), *, coordinator=False):
+def require_supported_bundle_workloads(values, declared=(), *, coordinator=False, status_only=False):
     """Keep workloads that require a separate shutdown procedure out of reviewed bundles."""
-    for product in (("messaging", "documents") if coordinator else ("coordinator", "messaging", "documents")):
+    # Status only uses the reviewed product status Jobs. Stop reapplies the bundle
+    # stages, which in older bundles can include a provisioning Job or leave a
+    # verifier serving after the products stop.
+    provisioning = values.get("functions", {}).get("provided", {}).get("operation", {})
+    if not status_only and (provisioning.get("name") or provisioning.get("adminSecretName")):
+        raise OperationError(
+            "Remove functions.provided.operation. Run provisioning separately before installation. "
+            "Existing bundles need a separate shutdown procedure to avoid replaying the provisioning Job."
+        )
+    for product in ("coordinator", "messaging", "documents", "evidenceOid4vp"):
+        if (product == "coordinator" and coordinator) or (product == "evidenceOid4vp" and status_only):
+            continue
         settings = values.get(product)
         if product in declared or (isinstance(settings, dict) and settings.get("enabled")):
             if product == "coordinator":
@@ -153,7 +164,7 @@ def require_supported_bundle_workloads(values, declared=(), *, coordinator=False
                 )
             raise OperationError(
                 f"Reviewed Helm service bundles do not support {product}. "
-                "Use the ordinary chart deployment procedure for this service."
+                "Use the ordinary chart deployment procedure for this service and review a separate shutdown plan."
             )
 
 
@@ -1849,7 +1860,7 @@ def bind_service_bundle(args, snapshot):
         if not isinstance(values, dict):
             raise OperationError("Reviewed Helm values must be a JSON object.")
         managed_coordinator = isinstance(args.coordinator_database_id, str) and bool(args.coordinator_database_id)
-        require_supported_bundle_workloads(values, coordinator=managed_coordinator)
+        require_supported_bundle_workloads(values, coordinator=managed_coordinator, status_only=args.action == "status")
         if (args.coordinator_database_id is not None and not managed_coordinator
                 or managed_coordinator != bool(values.get("coordinator", {}).get("enabled"))):
             raise OperationError("The reviewed Coordinator values and database identity must agree.")

@@ -267,8 +267,11 @@ jobs:
       - name: Test the README start path
         run: python3 -I -m unittest discover -s products/platform/scripts -p test_readme_start_path.py
 
-      - name: Test platform fuzz runner
-        run: uv run --no-project --with PyYAML==6.0.2 python -m unittest products/platform/scripts/test_run_fuzz_smoke.py
+      - name: Test platform fuzz runner and example service inventories
+        run: >-
+          uv run --no-project --with PyYAML==6.0.2 python -m unittest
+          products/platform/scripts/test_run_fuzz_smoke.py
+          products/platform/scripts/test_service_inventory.py
 
       - name: Test evidence fuzz runner
         run: uv run --no-project --with PyYAML==6.0.2 python -m unittest products/evidence/scripts/test_run_fuzz_smoke.py
@@ -2859,7 +2862,7 @@ jobs:
         run: python3 -m unittest release/scripts/test_release_supporting_images.py
 
       - name: Test release image build command
-        run: python3 -m unittest release/scripts/test_build_release_image.py
+        run: python3 -m unittest release/scripts/test_build_release_image.py release/scripts/test_service_runtime_image.py
 
       - name: Test candidate reference host inputs and workflow
         run: uv run --no-project --with PyYAML==6.0.2 python3 -m unittest release/scripts/test_candidate_host_smoke.py
@@ -4821,6 +4824,15 @@ jobs:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Build the serving image executable in isolation
+        if: needs.changes.outputs.reference_host_smoke == 'true'
+        run: |
+          set -euo pipefail
+          # Native tools enable Cargo features that the serving image cannot rely on.
+          cargo build --locked --profile ci --bin registry-service-runtime -p registry-service-runtime
+          mkdir -p "${RUNNER_TEMP}/ci-binaries"
+          install -s -m 0755 target/ci/registry-service-runtime "${RUNNER_TEMP}/ci-binaries/registry-service-runtime"
+
       - name: Build the shared CI-profile binaries
         run: |
           set -euo pipefail
@@ -4978,6 +4990,46 @@ jobs:
             "$recipe/tests/jwks-diff.test.mjs"
           bash "$recipe/tests/run-reviewed-notice.sh" "$RUNNER_TEMP/ci-binaries" "$yaml_module" \
             "$RUNNER_TEMP/reference-host-receipt.json"
+
+      - name: Repeat the journey with the common service image
+        if: matrix.profile == 'coordinator' || matrix.profile == 'workflow'
+        timeout-minutes: 15
+        env:
+          REFERENCE_PROFILE: ${{ matrix.profile }}
+        run: |
+          set -euo pipefail
+          context=$(mktemp -d "$RUNNER_TEMP/service-runtime.XXXXXX")
+          mkdir -p "$context/dist/image-bin" "$context/release/scripts"
+          install -m 0755 "$RUNNER_TEMP/ci-binaries/registry-service-runtime" "$context/dist/image-bin/"
+          install -m 0755 release/scripts/install-runtime-packages.sh "$context/release/scripts/"
+          install -m 0644 LICENSE THIRD_PARTY_NOTICES "$context/"
+          # Resolve Docker's local image ID after loading into the runner's image store.
+          tag="localhost/registry-service-runtime:ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${REFERENCE_PROFILE}"
+          docker buildx build --load --provenance=false --tag "$tag" \
+            --file release/docker/Dockerfile.registry-service-runtime "$context"
+          image=$(docker image inspect "$tag" | jq -er '
+            select(length == 1) | .[0] | select(.Config.User == "65532" and
+            .Config.Entrypoint == ["/usr/local/bin/registry-service-runtime"]) |
+            .Id | select(test("^sha256:[0-9a-f]{64}$"))')
+          recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
+          client="$GITHUB_WORKSPACE/clients/typescript"
+          export REFERENCE_SERVICE_RUNTIME_IMAGE="$image"
+          receipt="$RUNNER_TEMP/reference-host-service-runtime-receipt.json"
+          if [[ "$REFERENCE_PROFILE" == workflow ]]; then
+            bash "$recipe/tests/run-reviewed-notice.sh" "$RUNNER_TEMP/ci-binaries" \
+              "$client/node_modules/yaml/dist/index.js" "$receipt"
+          else
+            bash "$recipe/tests/run-reference.sh" coordinator "$RUNNER_TEMP/ci-binaries" \
+              "$client/node_modules/playwright-core/index.mjs" "$client/node_modules/yaml/dist/index.js" "$receipt"
+          fi
+
+      - name: Upload the common image journey receipt
+        if: matrix.profile == 'coordinator' || matrix.profile == 'workflow'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reference-host-${{ matrix.profile }}-service-runtime-receipt
+          path: ${{ runner.temp }}/reference-host-service-runtime-receipt.json
+          if-no-files-found: error
 
       - name: Run the reviewed-source journey
         if: matrix.profile == 'source'

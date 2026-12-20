@@ -108,12 +108,7 @@ spec:
               mountPath: /work/secrets
       containers:
         - name: evidence
-          image: {{ include "registry-stack.image" .Values.evidence.image | quote }}
-          imagePullPolicy: {{ .Values.evidence.image.pullPolicy }}
-          args:
-            - serve
-            - --runtime-config
-            - /etc/registry-evidence/runtime.yaml
+          {{- include "registry-stack.servingCommand" (dict "values" .Values "product" "evidence" "runtime" "/etc/registry-evidence/runtime.yaml") | nindent 10 }}
           ports:
             - name: http
               containerPort: 8080

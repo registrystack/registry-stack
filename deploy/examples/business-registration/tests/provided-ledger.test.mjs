@@ -2593,7 +2593,7 @@ function restoreBrowser(fixture) {
       + door.slice(tail) + '\n})()', {
       ...context, providedLedger: true, restoredContainers: undefined, products: {}, forbidden: [],
       registered: { status: 200 }, replay: { status: 200 },
-      functionTimeouts: undefined, hostFailure: undefined, journalRecovery: undefined,
+      functionTimeouts: undefined, committedTimeout: undefined, hostFailure: undefined, journalRecovery: undefined,
       console: { log() { output.push('proof') }, error(...args) { output.push(...args) } },
     })
   }

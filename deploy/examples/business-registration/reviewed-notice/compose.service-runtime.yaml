@@ -1,0 +1,43 @@
+# Keep administration and Session on the native tools. The operator UID owns
+# the runtime inputs, while the image's default workdir is private to UID 65532.
+x-runtime: &runtime
+  image: ${REFERENCE_SERVICE_RUNTIME_IMAGE:?Set the verified local service runtime image}
+  pull_policy: never
+
+services:
+  breg:
+    <<: *runtime
+    entrypoint: !reset null
+    working_dir: /run/breg
+    command: [breg, --runtime-config, /run/breg/runtime.yaml]
+    volumes: !override
+      - ${REFERENCE_CONFIG}/breg/runtime:/run/breg:ro
+      - ${REFERENCE_CONFIG}/breg/audit:/var/lib/breg
+      - ${REFERENCE_CONFIG}/trust:/run/trust:ro
+  casework:
+    <<: *runtime
+    entrypoint: !reset null
+    working_dir: /run/casework
+    command: [casework, --runtime-config, /run/casework/runtime.yaml]
+    volumes: !override
+      - ${REFERENCE_CONFIG}/casework/runtime:/run/casework:ro
+      - ${REFERENCE_CONFIG}/casework/audit:/var/lib/casework
+      - ${REFERENCE_CONFIG}/trust:/run/trust:ro
+  coordinator:
+    <<: *runtime
+    entrypoint: !reset null
+    working_dir: /run/coordinator
+    command: [coordinator, --runtime-config, /run/coordinator/runtime.yaml]
+    volumes: !override
+      - ${REFERENCE_CONFIG}/coordinator/runtime:/run/coordinator:ro
+      - ${REFERENCE_CONFIG}/coordinator/audit:/var/lib/coordinator
+      - ${REFERENCE_CONFIG}/trust:/run/trust:ro
+  messaging:
+    <<: *runtime
+    entrypoint: !reset null
+    working_dir: /run/messaging
+    command: [messaging, --runtime-config, /run/messaging/runtime.yaml]
+    volumes: !override
+      - ${REFERENCE_CONFIG}/messaging/runtime:/run/messaging:ro
+      - ${REFERENCE_CONFIG}/messaging/audit:/var/lib/messaging
+      - ${REFERENCE_CONFIG}/trust:/run/trust:ro

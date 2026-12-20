@@ -5,6 +5,21 @@
   "properties": {
     "nameOverride": {"type": "string", "maxLength": 63},
     "fullnameOverride": {"type": "string", "maxLength": 63},
+    "serviceRuntime": {
+      "description": "Optional serving-only image and selection derived from the compiled service plan.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "digest", "declarationDigest", "products"],
+      "properties": {
+        "repository": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9][a-z0-9._-]*)+$"},
+        "digest": {"$ref": "#/definitions/requiredDigest"},
+        "declarationDigest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "products": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": {"enum": ["breg", "casework", "coordinator", "messaging", "evidence"]}
+        }
+      }
+    },
     "global": {
       "type": "object",
       "additionalProperties": false,
@@ -118,6 +133,7 @@
       "additionalProperties": false,
       "properties": {
         "manifest": {"type": "string", "maxLength": 1048576},
+        "secretName": {"$ref": "#/definitions/dnsName"},
         "provided": {
           "type": "object",
           "additionalProperties": false,
