@@ -230,9 +230,9 @@ pub fn flat_dotted_member<'a>(
 /// The bytes the item digest covers, per the job's `digestOf`
 /// declaration: the canonical serialization of the projected fields by
 /// default, or of the item value as the route shaped it together with the
-/// sorted declared field list. The field list decides what the
-/// destination receives, so editing it re-flags every item even under a
-/// value digest. Canonical means compact, UTF-8, and every object's
+/// sorted declared field list. A projection digest changes only when the
+/// projected object changes. A value digest also tracks field-list edits
+/// when an array is empty. Canonical means compact, UTF-8, and every object's
 /// members sorted by key, so the same logical value always digests to the
 /// same bytes across runs and processes.
 #[must_use]
@@ -254,10 +254,23 @@ pub fn digest_input(
 /// The plain item digest, stored and handed off as `sha256:` followed by
 /// 64 lowercase hex digits. No keyed construction and no digest secret:
 /// the digest says only whether the bytes the job covers changed.
-#[must_use]
-pub fn item_digest(declaration: &ProjectionDecl, value: &serde_json::Value) -> String {
-    let projected = project(declaration, value);
-    projected_digest(declaration, value, &projected)
+///
+/// # Errors
+/// A checked declaration with child paths requires a reviewed projection.
+/// Refuse a malformed item instead of digesting missing children as null.
+pub fn item_digest(
+    declaration: &ProjectionDecl,
+    value: &Value,
+) -> Result<String, ProjectionRefused> {
+    let projected = if declaration.fields.iter().any(|field| field.contains("[]")) {
+        if flat_dotted_member(declaration, value).is_some() {
+            return Err(ProjectionRefused);
+        }
+        reviewed(declaration, value)?
+    } else {
+        project(declaration, value)
+    };
+    Ok(projected_digest(declaration, value, &projected))
 }
 
 pub(crate) fn projected_digest(
@@ -433,10 +446,73 @@ mod tests {
     }
 
     #[test]
+    fn child_digest_matches_the_pass_and_tracks_only_selected_children_in_order() {
+        let fields = declaration(&["contacts[].id", "contacts[].office.name"]);
+        let mut input = json!({"contacts":[{"id":1,"extra":"a"},{"id":2,"office":{"name":"b"}}]});
+        let expected = projected_digest(&fields, &input, &reviewed(&fields, &input).unwrap());
+        assert_eq!(item_digest(&fields, &input).unwrap(), expected);
+        input["contacts"][0]["extra"] = json!("changed");
+        assert_eq!(item_digest(&fields, &input).unwrap(), expected);
+        input["contacts"].as_array_mut().unwrap().reverse();
+        assert_ne!(item_digest(&fields, &input).unwrap(), expected);
+        input["contacts"].as_array_mut().unwrap().reverse();
+        input["contacts"][1]["office"]["name"] = json!("changed");
+        assert_ne!(item_digest(&fields, &input).unwrap(), expected);
+    }
+
+    #[test]
+    fn malformed_children_have_no_item_digest_in_either_mode() {
+        let mut fields = declaration(&["contacts[].id", "office.name"]);
+        for mode in [ProjectionDigestOf::Projection, ProjectionDigestOf::Value] {
+            fields.digest_of = mode;
+            for invalid in [
+                json!({}),
+                json!({"contacts":[1]}),
+                json!({"contacts":[{"id":[]}]}),
+                json!({"contacts":[],"office.name":"flat"}),
+            ] {
+                assert!(item_digest(&fields, &invalid).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_digest_includes_the_sorted_child_paths_even_for_empty_arrays() {
+        let input = json!({"contacts":[]});
+        let digest = |paths: &[&str]| {
+            let mut fields = declaration(paths);
+            fields.digest_of = ProjectionDigestOf::Value;
+            item_digest(&fields, &input).unwrap()
+        };
+        let original = digest(&["contacts[].id", "contacts[].name"]);
+        assert_eq!(original, digest(&["contacts[].name", "contacts[].id"]));
+        assert_ne!(original, digest(&["contacts[].id"]));
+    }
+
+    #[test]
+    fn child_rows_keep_the_same_digest_as_identical_legacy_projections() {
+        let legacy = declaration(&["contacts"]);
+        let children = declaration(&["contacts[].id"]);
+        for item in [
+            json!({"contacts":[]}),
+            json!({"contacts":[{"id":2},{"id":1}]}),
+        ] {
+            assert_eq!(
+                item_digest(&legacy, &item).unwrap(),
+                item_digest(&children, &item).unwrap()
+            );
+            assert_eq!(
+                digest_input(&children, &item, &item),
+                canonical_bytes(&item)
+            );
+        }
+    }
+
+    #[test]
     fn the_digest_is_plain_sha256_over_the_canonical_projection() {
         let declaration = declaration(&["id", "answers.age"]);
         let value = serde_json::json!({"answers": {"age": "045"}, "id": "a"});
-        let digest = item_digest(&declaration, &value);
+        let digest = item_digest(&declaration, &value).unwrap();
         assert!(
             digest.starts_with("sha256:"),
             "the digest carries the sha256 label"
@@ -451,10 +527,10 @@ mod tests {
         // The digest covers the canonical projection, so member order in
         // the source value cannot move it.
         let reordered = serde_json::json!({"id": "a", "answers": {"age": "045"}});
-        assert_eq!(item_digest(&declaration, &reordered), digest);
+        assert_eq!(item_digest(&declaration, &reordered).unwrap(), digest);
         // A changed projected field changes the digest.
         let changed = serde_json::json!({"id": "a", "answers": {"age": "046"}});
-        assert_ne!(item_digest(&declaration, &changed), digest);
+        assert_ne!(item_digest(&declaration, &changed).unwrap(), digest);
     }
 
     #[test]
@@ -462,10 +538,10 @@ mod tests {
         let mut decl = declaration(&["id"]);
         decl.digest_of = ProjectionDigestOf::Value;
         let value = serde_json::json!({"id": "a", "nested": {"b": 1, "a": 2}});
-        let digest = item_digest(&decl, &value);
+        let digest = item_digest(&decl, &value).unwrap();
         let reordered = serde_json::json!({"nested": {"a": 2, "b": 1}, "id": "a"});
         assert_eq!(
-            item_digest(&decl, &reordered),
+            item_digest(&decl, &reordered).unwrap(),
             digest,
             "the canonical form, not the arriving member order, defines the digest"
         );
@@ -475,7 +551,7 @@ mod tests {
         let mut other_projection = declaration(&["answers.age"]);
         other_projection.digest_of = ProjectionDigestOf::Value;
         assert_ne!(
-            item_digest(&other_projection, &value),
+            item_digest(&other_projection, &value).unwrap(),
             digest,
             "a changed field list changes a value digest"
         );
@@ -484,8 +560,8 @@ mod tests {
         let mut swapped = declaration(&["nested.a", "id"]);
         swapped.digest_of = ProjectionDigestOf::Value;
         assert_eq!(
-            item_digest(&two, &value),
-            item_digest(&swapped, &value),
+            item_digest(&two, &value).unwrap(),
+            item_digest(&swapped, &value).unwrap(),
             "the field list's order plays no part"
         );
     }

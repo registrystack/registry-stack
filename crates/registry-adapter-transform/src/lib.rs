@@ -9,7 +9,7 @@ mod joins;
 pub mod mapping;
 #[cfg(feature = "runtime")]
 mod plan;
-#[cfg(feature = "runtime")]
+#[cfg(feature = "validation")]
 pub mod public_schema;
 mod schema_keywords;
 mod tables;

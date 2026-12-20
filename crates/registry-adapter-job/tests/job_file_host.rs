@@ -236,7 +236,7 @@ fn deliverable(
     DeliverableItem {
         key: key.to_string(),
         sequence: 1,
-        digest: projection::item_digest(&program.job.projection, value),
+        digest: projection::item_digest(&program.job.projection, value).unwrap(),
         prior_run_id: None,
         admitted_before: false,
         first_seen: SystemTime::UNIX_EPOCH,

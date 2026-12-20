@@ -1,19 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{
-    generate,
-    mapping::{json_equal, projection::target_node},
-    model_reference_from, parse_target_path, AdapterMapping, Assignment,
-};
-use registry_platform_config::sha256_uri;
-use registry_platform_yaml::{Diagnostic, ExternalId, LocalId};
+use registry_platform_yaml::{ExternalId, LocalId};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::collections::BTreeMap;
+#[cfg(feature = "validation")]
+use {
+    crate::{
+        generate,
+        mapping::{json_equal, projection::target_node},
+        model_reference_from, parse_target_path,
+        public_schema::compile_validator,
+        AdapterMapping, Assignment,
+    },
+    registry_platform_config::sha256_uri,
+    registry_platform_yaml::Diagnostic,
+    serde_json::Value,
+    std::collections::BTreeMap,
+};
 
 /// The same byte-for-byte generation and table checks used by the runtime,
 /// available to an offline authoring tool without compiling or running Rhai.
 /// The host verifies the target role, artifact paths, digests and schema.
+#[cfg(feature = "validation")]
 pub fn verify_mapping_source(
     model: &AdapterMapping,
     schema: &Value,
@@ -24,6 +31,7 @@ pub fn verify_mapping_source(
     prepare(model, schema, tables, Some((model_file_name, script))).map(|_| ())
 }
 
+#[cfg(feature = "validation")]
 pub(crate) fn prepare(
     model: &AdapterMapping,
     schema: &Value,
@@ -54,15 +62,19 @@ pub(crate) fn prepare(
         resolved.insert(id.to_owned(), table.clone());
     }
 
-    check_entries(&model.assignments, schema, &resolved, "")?;
+    if !resolved.is_empty() {
+        check_entries(&model.assignments, schema, &resolved, "", false)?;
+    }
     Ok((script, resolved))
 }
 
+#[cfg(feature = "validation")]
 fn check_entries(
     assignments: &[Assignment],
     schema: &Value,
     tables: &BTreeMap<String, CodeMap>,
     pointer: &str,
+    parent_patterns: bool,
 ) -> Result<(), Vec<Diagnostic>> {
     for (i, a) in assignments.iter().enumerate() {
         if a.code_map.is_none() && a.each.is_none() {
@@ -70,21 +82,43 @@ fn check_entries(
         }
         let at = format!("{pointer}/assignments/{i}");
         let path = parse_target_path(&a.target).map_err(|_| invalid(&at, "invalid target path"))?;
-        let target =
-            target_node(schema, &path).ok_or_else(|| invalid(&at, "invalid target path"))?;
+        // A pattern can constrain the same field as properties, or its
+        // enclosing list. A single field validator cannot prove that case.
+        let mut patterns = parent_patterns;
+        let mut target = schema;
+        for name in &path {
+            patterns |= target
+                .get("patternProperties")
+                .and_then(Value::as_object)
+                .is_some_and(|patterns| !patterns.is_empty());
+            target = target_node(target, std::slice::from_ref(name))
+                .ok_or_else(|| invalid(&at, "invalid target path"))?;
+        }
         if let Some(each) = &a.each {
             check_entries(
                 &each.assignments,
                 &target["items"],
                 tables,
                 &format!("{at}/each"),
+                patterns,
             )?;
         }
         if let Some(id) = &a.code_map {
+            if patterns {
+                return Err(vec![Diagnostic::error(
+                    "adapter.mapping.invalid-plan",
+                    format!("{at}/codeMap"),
+                    "the codeMap target is inside an object with patternProperties",
+                    "Declare the target's constraints directly under properties.",
+                )]);
+            }
+            // A table can feed several fields, each with its own constraints.
+            let validator = compile_validator(target)
+                .map_err(|_| invalid(&format!("{at}/target"), "invalid codeMap target schema"))?;
             if tables[id.as_str()]
                 .entries
                 .values()
-                .any(|v| !accepts(target, v))
+                .any(|v| !accepts(target, v) || !validator.is_valid(v))
             {
                 return Err(invalid(
                     &format!("{at}/codeMap"),
@@ -96,6 +130,9 @@ fn check_entries(
     Ok(())
 }
 
+// Preserve the engine's scalar and integer limits and exact enum/const
+// comparisons even where JSON Schema permits numeric coercion.
+#[cfg(feature = "validation")]
 fn accepts(schema: &Value, value: &Value) -> bool {
     let fits = |name: &str| match name {
         "string" => value.is_string(),
@@ -120,6 +157,7 @@ fn accepts(schema: &Value, value: &Value) -> bool {
             .is_none_or(|vs| vs.iter().any(|v| json_equal(value, v)))
 }
 
+#[cfg(feature = "validation")]
 pub(crate) fn invalid(path: &str, reason: &'static str) -> Vec<Diagnostic> {
     vec![Diagnostic::error(
         "adapter.mapping.invalid-plan",

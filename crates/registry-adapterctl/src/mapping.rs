@@ -12,22 +12,17 @@
 //! own path is not what the model generates now.
 
 use clap::{Args, Subcommand};
-use registry_adapter::engine::artifacts::ProjectArtifactBytes;
-use registry_adapter::engine::project_transform::{
-    CompiledProjectTransform, ProjectTransformError,
-};
+use registry_adapter::engine::project_transform::ProjectTransformError;
 use registry_adapter::engine::public_schema::{check_public_schema, PublicSchemaError};
-use registry_adapter::engine::scripts::CodeMaps;
 use registry_adapter_core::{
     canonical_target_path, check_mapping_file, check_mapping_findings, check_preview_expectations,
     generate, is_clean_mapping_path, model_reference_from, parse_generated_header, parse_selector,
     refusal_names_target, target_tree, AdapterMapping, AdapterPreviewExpectations,
-    BindingTransform, GeneratedHeaderState, IngestionMode, MappingTarget, ProjectSchema,
-    ProjectScript, SampleExpectation, ADAPTER_MAPPING_FORMAT,
+    GeneratedHeaderState, MappingTarget, SampleExpectation, ADAPTER_MAPPING_FORMAT,
     ADAPTER_PREVIEW_EXPECTATIONS_API_VERSION, ADAPTER_PREVIEW_EXPECTATIONS_KIND,
     MAXIMUM_GENERATED_SCRIPT_BYTES,
 };
-use registry_adapter_transform::{Budget, TransformPlan};
+use registry_adapter_transform::{Budget, Refusal, TransformPlan};
 use registry_platform_config::{sha256_uri, AuthoredExpressions};
 use registry_platform_yaml::{
     ApiVersion, Diagnostic, EnvelopeRule, Expect, FormatSpec, Reader, Report, Severity, Source,
@@ -36,7 +31,6 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use crate::check::{read, CheckFailure, PACK_FORMAT};
 
@@ -75,7 +69,6 @@ pub(crate) const SCRIPT_DRIFT_CODE: &str = "adapter.mapping.script-drift";
 pub(crate) const UNPROJECTED_CODE: &str = "adapter.job.mapping-unprojected";
 
 const MAXIMUM_INPUT_BYTES: u64 = 1024 * 1024;
-const PREVIEW_DEADLINE: Duration = Duration::from_secs(5);
 
 /// The `mapping` command group.
 #[derive(Debug, Args)]
@@ -491,7 +484,7 @@ fn run_check(args: &MappingCheckArgs) -> Result<MappingRun, MappingFailure> {
         return Err(refusal_with(report, files, tree_members, annotations));
     }
     let loaded = loaded.expect("the model decoded");
-    let Some((script, evaluator)) = prepare(
+    let Some(Prepared { script, plan }) = prepare(
         &loaded,
         &args.model,
         args.pack.as_deref(),
@@ -526,7 +519,8 @@ fn run_check(args: &MappingCheckArgs) -> Result<MappingRun, MappingFailure> {
         ("assignments", json!(loaded.mapping.assignments.len())),
     ];
     members.extend(tree_members);
-    if let Evaluator::Bound(plan) = evaluator {
+    if loaded.mapping.requires_binding() {
+        let plan = plan.expect("a bound model has a checked plan");
         members.push((
             "experimentalCapabilities",
             json!(loaded.mapping.experimental_capabilities()),
@@ -561,10 +555,10 @@ fn target_name(target: MappingTarget) -> &'static str {
     }
 }
 
-enum Evaluator {
-    Script(Box<CompiledProjectTransform>),
-    Bound(Box<TransformPlan>),
-    SourceRequest,
+struct Prepared {
+    script: String,
+    // Source-request mappings support generation only.
+    plan: Option<TransformPlan>,
 }
 
 /// Check, generate and preview all compile the same in-memory mapping.
@@ -575,7 +569,7 @@ fn prepare(
     pack: Option<&Path>,
     report: &mut Report,
     files: &mut usize,
-) -> Result<Option<(String, Evaluator)>, CheckFailure> {
+) -> Result<Option<Prepared>, CheckFailure> {
     let pack = if let Some(path) = pack {
         let Some((decoded, _)) =
             read::<registry_adapter_core::AdapterPack>(path, &PACK_FORMAT, report, files)?
@@ -618,7 +612,9 @@ fn prepare(
             return Ok(None);
         }
     };
-    let evaluator = if loaded.mapping.requires_binding() {
+    let plan = if loaded.mapping.mapping.target == MappingTarget::SourceRequest {
+        None
+    } else {
         let tables = pack.as_ref().map_or(&[][..], |pack| &pack.code_maps[..]);
         match TransformPlan::compile_reviewed(
             &loaded.mapping,
@@ -627,7 +623,11 @@ fn prepare(
             &loaded.file_name,
             script.as_bytes(),
         ) {
-            Ok(plan) => Evaluator::Bound(Box::new(plan)),
+            Ok(plan) => Some(plan),
+            Err(_) if !loaded.mapping.requires_binding() => {
+                model_failure(report, model, compile_refusal(loaded, schema));
+                return Ok(None);
+            }
             Err(findings) => {
                 for finding in findings {
                     model_failure(report, model, finding);
@@ -635,28 +635,21 @@ fn prepare(
                 return Ok(None);
             }
         }
-    } else if loaded.mapping.mapping.target == MappingTarget::SourceRequest {
-        Evaluator::SourceRequest
-    } else {
-        match compile_preview(loaded, &script) {
-            Ok(compiled) => Evaluator::Script(Box::new(compiled)),
-            Err(error) => {
-                model_failure(report, model, compile_refusal(loaded, schema, error));
-                return Ok(None);
-            }
-        }
     };
-    Ok(Some((script, evaluator)))
+    Ok(Some(Prepared { script, plan }))
 }
 
 /// Why the runtime would not compile the generated script: the public-schema
 /// rule the target schema breaks, or the compile error itself.
-fn compile_refusal(loaded: &Loaded, schema: &Value, error: ProjectTransformError) -> Diagnostic {
+fn compile_refusal(loaded: &Loaded, schema: &Value) -> Diagnostic {
     let Err(rule) = check_public_schema(schema.clone()) else {
         return Diagnostic::error(
             "adapterctl.mapping-compile",
             "/mapping",
-            format!("the generated script does not compile for the runtime: {error}"),
+            format!(
+                "the generated script does not compile for the runtime: {}",
+                ProjectTransformError::ScriptInvalid
+            ),
             "Check the model's entrypoint and target schema, then retry.",
         );
     };
@@ -691,7 +684,7 @@ fn run_generate(args: &MappingGenerateArgs) -> Result<MappingRun, MappingFailure
     let Some(loaded) = load(&args.model, &mut report, &mut files)? else {
         return Err(refusal(report, files));
     };
-    let Some((script, _)) = prepare(
+    let Some(Prepared { script, .. }) = prepare(
         &loaded,
         &args.model,
         args.pack.as_deref(),
@@ -939,50 +932,42 @@ pub(crate) fn write_atomically(
     Ok(())
 }
 
-impl Evaluator {
-    /// Only the closed failure vocabulary and model-declared targets may
-    /// leave an unsuccessful evaluation. Neither path returns a partial value.
-    fn apply(&self, loaded: &Loaded, input: &Value, fields: &[&str]) -> Result<Value, Value> {
-        match self {
-            Self::Bound(plan) => plan.apply(input, Budget::default()).map_err(|failure| {
-                let mut result = json!({"failure": failure.code});
-                if fields.contains(&failure.target.as_str()) {
-                    result["field"] = json!(failure.target);
-                }
-                result
-            }),
-            Self::Script(_) if !registry_adapter_transform::integers_fit_engine(input) => {
-                Err(json!({"failure":"mapping.engine"}))
-            }
-            Self::Script(compiled) => compiled
-                .apply_for_preview(
-                    &CodeMaps::default(),
-                    input,
-                    Instant::now() + PREVIEW_DEADLINE,
-                )
-                .map(|output| wrap_for_runtime(loaded, output))
-                .map_err(|refusal| {
-                    match refusal
-                        .thrown
-                        .as_deref()
-                        .and_then(|thrown| named_failure(thrown, fields))
-                    {
-                        Some((failure, message, field)) => json!({
-                            "failure": failure,
-                            "field": field,
-                            "message": message,
-                        }),
-                        None => json!({
-                            "failure": variant_name(refusal.error),
-                            "message": refusal.error.to_string(),
-                        }),
-                    }
-                }),
-            Self::SourceRequest => {
-                unreachable!("preview refuses source-request before compilation")
-            }
-        }
+/// Preserve the original scalar preview vocabulary. The plan supplies a typed
+/// refusal, never raw script text. Only declared targets may leave the preview.
+fn preview_failure(problem: Refusal, bound: bool, fields: &[String]) -> Value {
+    let mut result = json!({"failure":problem.code});
+    if fields.contains(&problem.target) {
+        result["field"] = json!(problem.target);
     }
+    if bound {
+        return result;
+    }
+    let (code, message) = match problem.code {
+        "mapping.budget" => ("budget", ProjectTransformError::Budget.to_string()),
+        "mapping.schema" => (
+            "output-invalid",
+            ProjectTransformError::OutputInvalid.to_string(),
+        ),
+        "mapping.engine" => return result,
+        "mapping.missing" | "mapping.duplicate" | "mapping.conversion"
+            if result.get("field").is_some() =>
+        {
+            let message = match problem.code {
+                "mapping.missing" => "the source has no value for the field",
+                "mapping.duplicate" => {
+                    "the selector matched more than one source value for the field"
+                }
+                _ => "the source value does not convert to the field's type",
+            };
+            (problem.code, message.to_owned())
+        }
+        _ => {
+            return json!({"failure":"failed", "message":ProjectTransformError::Failed.to_string()})
+        }
+    };
+    result["failure"] = json!(code);
+    result["message"] = json!(message);
+    result
 }
 
 fn run_preview(args: &MappingPreviewArgs) -> Result<MappingRun, MappingFailure> {
@@ -1004,7 +989,7 @@ fn run_preview(args: &MappingPreviewArgs) -> Result<MappingRun, MappingFailure> 
         );
         return Err(refusal(report, files));
     }
-    let Some((_, evaluator)) = prepare(
+    let Some(Prepared { plan, .. }) = prepare(
         &loaded,
         &args.model,
         args.pack.as_deref(),
@@ -1014,9 +999,9 @@ fn run_preview(args: &MappingPreviewArgs) -> Result<MappingRun, MappingFailure> 
     else {
         return Err(refusal(report, files));
     };
-    let bound = matches!(&evaluator, Evaluator::Bound(_));
+    let plan = plan.expect("preview refused source-request before compilation");
+    let bound = loaded.mapping.requires_binding();
     let targets = loaded.mapping.read_targets();
-    let fields: Vec<&str> = targets.iter().map(String::as_str).collect();
 
     // A preview glob can include both expected.yaml and its outputs directory.
     let inputs: Vec<&PathBuf> = args
@@ -1083,12 +1068,13 @@ fn run_preview(args: &MappingPreviewArgs) -> Result<MappingRun, MappingFailure> 
                 continue;
             }
         };
-        match evaluator.apply(&loaded, &value, &fields) {
+        match plan.apply(&value, Budget::default()) {
             Ok(output) => {
                 accepted += 1;
                 results.push(json!({"input": shown, "outcome": "accepted", "output": output}));
             }
-            Err(mut failure) => {
+            Err(problem) => {
+                let mut failure = preview_failure(problem, bound, &targets);
                 refused += 1;
                 if let Some(code) = failure["failure"]
                     .as_str()
@@ -1404,96 +1390,6 @@ fn describe_expectation(expectation: &SampleExpectation) -> String {
     }
 }
 
-/// Compile the generated script through the same seam the runtime uses for
-/// project transformations; an ingestion mapping previews its inner
-/// `<entrypoint>_input` function.
-fn compile_preview(
-    loaded: &Loaded,
-    script: &str,
-) -> Result<CompiledProjectTransform, ProjectTransformError> {
-    let header = &loaded.mapping.mapping;
-    let schema_bytes = serde_json::to_vec(loaded.schema.as_ref().expect("a checked schema"))
-        .map_err(|_| ProjectTransformError::SchemaInvalid)?;
-    let entrypoint = match header.target {
-        MappingTarget::Ingestion => format!("{}_input", header.entrypoint),
-        _ => header.entrypoint.clone(),
-    };
-    let script_ref: ProjectScript = serde_json::from_value(json!({
-        "id": "mapping-script",
-        "file": header.script,
-        "digest": sha256_uri(script.as_bytes()),
-    }))
-    .map_err(|_| ProjectTransformError::ScriptInvalid)?;
-    let schema_ref: ProjectSchema = serde_json::from_value(json!({
-        "id": "mapping-schema",
-        "file": header.target_schema,
-        "digest": sha256_uri(&schema_bytes),
-    }))
-    .map_err(|_| ProjectTransformError::SchemaInvalid)?;
-    let transform: BindingTransform = serde_json::from_value(json!({
-        "script": "mapping-script",
-        "entrypoint": entrypoint,
-    }))
-    .map_err(|_| ProjectTransformError::ScriptInvalid)?;
-    let artifacts = ProjectArtifactBytes::new([
-        (header.script.clone(), script.as_bytes().to_vec()),
-        (header.target_schema.clone(), schema_bytes),
-    ]);
-    CompiledProjectTransform::compile_parts(&script_ref, &transform, &schema_ref, &artifacts)
-}
-
-/// Show an ingestion result as the runtime sees it: a proposal mapping's
-/// output is wrapped as the start input of the Proposal.
-fn wrap_for_runtime(loaded: &Loaded, output: Value) -> Value {
-    match (
-        loaded.mapping.mapping.target,
-        loaded.mapping.mapping.ingestion_mode,
-    ) {
-        (MappingTarget::Ingestion, Some(IngestionMode::Proposal)) => {
-            json!({"startInput": {"input": output}, "submitBody": {}})
-        }
-        _ => output,
-    }
-}
-
-/// A refusal the generated script raises, as its category, a value-free
-/// message and the target field. Only the exact text the generator throws,
-/// `mapping.<category>: <target>` for a target the model reads from the
-/// source, is recognised; any other text may carry a value and is not shown.
-fn named_failure<'a>(
-    thrown: &str,
-    fields: &[&'a str],
-) -> Option<(&'static str, &'static str, &'a str)> {
-    let (category, field) = thrown.split_once(": ")?;
-    let (failure, message) = match category {
-        "mapping.missing" => ("mapping.missing", "the source has no value for the field"),
-        "mapping.duplicate" => (
-            "mapping.duplicate",
-            "the selector matched more than one source value for the field",
-        ),
-        "mapping.conversion" => (
-            "mapping.conversion",
-            "the source value does not convert to the field's type",
-        ),
-        _ => return None,
-    };
-    let field = fields.iter().find(|known| **known == field)?;
-    Some((failure, message, field))
-}
-
-fn variant_name(error: ProjectTransformError) -> &'static str {
-    match error {
-        ProjectTransformError::TransformMissing => "transform-missing",
-        ProjectTransformError::ScriptMissing => "script-missing",
-        ProjectTransformError::SchemaMissing => "schema-missing",
-        ProjectTransformError::ScriptInvalid => "script-invalid",
-        ProjectTransformError::SchemaInvalid => "schema-invalid",
-        ProjectTransformError::Budget => "budget",
-        ProjectTransformError::Failed => "failed",
-        ProjectTransformError::OutputInvalid => "output-invalid",
-    }
-}
-
 /// Read one preview input. The outer error is the environment; the inner
 /// error is a categorical, value-free reason the file is not a source value.
 fn read_input(
@@ -1731,7 +1627,7 @@ pub(crate) fn unprojected_sources(
 
 #[cfg(test)]
 mod tests {
-    use super::{lexical, matches, named_failure, SampleExpectation};
+    use super::{lexical, matches, preview_failure, Refusal, SampleExpectation};
     use serde_json::json;
     use std::path::{Path, PathBuf};
 
@@ -1752,30 +1648,29 @@ mod tests {
         }
     }
 
-    /// Only the generator's exact text for a known field is named; anything
-    /// else stays a plain `failed` refusal.
     #[test]
-    fn named_failure_accepts_only_the_generator_text_for_a_known_field() {
-        let fields = ["source.id", "household.size"];
-        assert_eq!(
-            named_failure("mapping.missing: source.id", &fields).map(|(f, _, p)| (f, p)),
-            Some(("mapping.missing", "source.id"))
-        );
-        assert_eq!(
-            named_failure("mapping.duplicate: household.size", &fields).map(|(f, _, p)| (f, p)),
-            Some(("mapping.duplicate", "household.size"))
-        );
-        for thrown in [
-            "mapping.missing: other.field",
-            "mapping.missing: source.id ",
-            "mapping.missing: source.id: SECRET",
-            "mapping.missing:source.id",
-            "mapping.unknown: source.id",
-            "SECRET",
-            "",
-        ] {
-            assert!(named_failure(thrown, &fields).is_none(), "{thrown}");
+    fn scalar_preview_names_only_declared_fields_and_known_categories() {
+        let fields = ["source.id".to_owned()];
+        let report = |code, field: &str| {
+            preview_failure(
+                Refusal {
+                    code,
+                    target: field.to_owned(),
+                },
+                false,
+                &fields,
+            )
+        };
+        for code in ["mapping.missing", "mapping.duplicate", "mapping.conversion"] {
+            assert_eq!(report(code, "source.id")["field"], "source.id");
+            for field in ["other.field", "source.id ", "source.id: SECRET", ""] {
+                let refusal = report(code, field);
+                assert_eq!(refusal["failure"], "failed");
+                assert!(refusal.get("field").is_none());
+                assert!(!refusal.to_string().contains("SECRET"));
+            }
         }
+        assert_eq!(report("mapping.unknown", "source.id")["failure"], "failed");
     }
 
     /// A `..` cancels only a named component, never an earlier `..`, so two

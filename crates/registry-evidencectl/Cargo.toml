@@ -16,7 +16,7 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
-registry-adapter-core.workspace = true
+registry-adapter-core = { workspace = true, features = ["mapping-validation"] }
 registry-cli-report.workspace = true
 anyhow.workspace = true
 axum.workspace = true

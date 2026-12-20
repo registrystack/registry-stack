@@ -1756,6 +1756,38 @@ fn the_expectations_file_is_never_a_sample() {
 }
 
 #[test]
+fn proposal_preview_counts_the_wrapper_towards_the_document_limit() {
+    let root = workspace();
+    let model = path(&root, "ingest.mapping.yaml");
+    let limit = registry_adapter_transform::MAXIMUM_DOCUMENT_BYTES;
+    let empty = json!({
+        "startInput":{"input":{"source":{"id":"","kind":"person"},"household":{"size":5}}},
+        "submitBody":{}
+    });
+    let room = limit - serde_json::to_vec(&empty).unwrap().len();
+    let preview = |bytes| {
+        let input = json!({"id":"x".repeat(bytes),"size":"5"});
+        let sample = write_input(&root, "input.json", &input.to_string());
+        run_json(&["mapping", "preview", &model, "--input", &sample])
+    };
+    let (exit, report, _) = preview(room);
+    assert_eq!(exit, ExitCode::SUCCESS);
+    assert_eq!(
+        serde_json::to_vec(&report["results"][0]["output"])
+            .unwrap()
+            .len(),
+        limit
+    );
+
+    let (exit, report, stderr) = preview(room + 1);
+    assert_eq!(exit, ExitCode::from(1));
+    assert_refused(exit, &report, "adapterctl.mapping-preview-failed");
+    assert_eq!(report["results"][0]["failure"], "budget");
+    assert!(report["results"][0].get("output").is_none());
+    assert!(stderr.is_empty());
+}
+
+#[test]
 fn an_expectations_file_of_another_format_is_refused_by_the_shared_reader() {
     let (root, inputs) = expectation_workspace("  good:\n    type: accepted\n");
     std::fs::write(

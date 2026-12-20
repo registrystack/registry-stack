@@ -98,11 +98,13 @@ Include the child keys and parent links the mapping reads.
 Selecting `contacts` would also hand over fields such as phone numbers.
 A reviewed child mapping requires explicit child paths and an array of objects for each list.
 Supply `[]` when the list is empty.
+For example, adding `contacts[].name` to a projection of `contacts[].id` leaves an empty list unchanged.
+The default digest skips that unchanged item. With `digestOf: value`, changing the selected fields flags even that item.
 A missing list, `null`, a malformed child or more than 100 children in a list stops the page with `adapter.job.projection-shape`.
 The job stops before staging or delivering any item on that page.
 Correct the source or projection and rerun the job from the same cursor.
 
-{/* Evidence: crates/registry-adapter-job/src/projection.rs,
+{/* Evidence: crates/registry-adapter-job/src/projection.rs a_value_digest_includes_the_sorted_child_paths_even_for_empty_arrays,
     crates/registry-adapter-job/tests/reviewed_mapping.rs,
     crates/registry-adapter-job/tests/postgres_job.rs a_malformed_reviewed_child_in_the_last_item_stops_before_staging_the_page. */}
 

@@ -374,6 +374,28 @@ fn scalar() -> TempDir {
 }
 
 #[test]
+fn an_optional_plain_selector_rejects_malformed_or_oversized_input_before_publication() {
+    let tmp = scalar();
+    let dir = tmp.path();
+    let model = format!(
+        "{SCALAR}  - {{ target: nickname, from: person.name, whenMissing: omit }}\n  - {{ target: number, from: 'ids[type = \"student\"].id', whenMissing: omit }}\n"
+    );
+    fs::write(dir.join(ROLE), model).unwrap();
+    let mut schema = read(dir, "role.schema.json");
+    for field in ["nickname", "number"] {
+        schema["properties"][field] = json!({"type":"string"});
+    }
+    fs::write(dir.join("role.schema.json"), schema.to_string()).unwrap();
+    success(dir, &["check", ROLE]);
+    let input = dir.join("value.json");
+    fs::write(&input, r#"{"role":"student","person":7}"#).unwrap();
+    assert!(refused(dir, RUN, "mapping").contains("category=mapping.conversion target=nickname"));
+    let too_many = json!({"role":"student","ids":vec![json!({"type":"other"});101]});
+    fs::write(input, too_many.to_string()).unwrap();
+    refused(dir, RUN, "budget");
+}
+
+#[test]
 fn existing_hosts_need_no_generated_script_and_proposal_wraps_only_once() {
     for target in [
         "consultation",
@@ -479,6 +501,20 @@ codeMaps:
     entries: {DO_NOT_PRINT: pupil}
 capabilities: {}
 "#;
+    let mut bounded = read(dir, "role.schema.json");
+    bounded["properties"]["role"]["maxLength"] = json!(5);
+    fs::write(dir.join("role.schema.json"), bounded.to_string()).unwrap();
+    fs::write(
+        dir.join("pack.yaml"),
+        pack.replace("pupil}", "pupil, teacher: TEACHER}"),
+    )
+    .unwrap();
+    for args in [&check[..], &[RUN, &["--pack", "pack.yaml"]].concat()] {
+        let message = refused(dir, args, "config");
+        assert!(message.contains("adapter.mapping.invalid-plan"));
+        assert!(!message.contains("TEACHER"));
+    }
+    fs::write(dir.join("role.schema.json"), ROLE_SCHEMA).unwrap();
     for invalid in [
         pack.replace("id: roles\n    entries", "id: unknown\n    entries"),
         pack.replace("pupil", "[pupil]"),

@@ -6661,7 +6661,7 @@
       },
       "artifact": {
         "path": "products/adapter/schemas/job.v1alpha1.schema.json",
-        "sha256": "0306aabc81fc7d0385d1e09bb9e0f43b85281072b3a6a2b15dc883b91dd27248",
+        "sha256": "08cce5bced748caaf3565f238a716d3b476a935fac9cd293f21090ee7b4ce810",
         "mediaType": "application/schema+json"
       }
     },

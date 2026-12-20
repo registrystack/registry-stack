@@ -113,6 +113,39 @@ fn school_consultation_checks_the_last_enrolment_and_the_selected_pupil() {
 }
 
 #[test]
+fn optional_scalar_paths_reject_malformed_parents_and_filter_rows_across_consumers() {
+    let mut mapping = example("pupil-consultation/pupil.mapping.yaml");
+    mapping["assignments"] = json!([
+        {"target":"role","from":"role"},
+        {"target":"nickname","from":"person.name","whenMissing":"omit"},
+        {"target":"number","from":r#"ids[type = "student"].id"#,"whenMissing":"omit"}
+    ]);
+    let mut schema = example("pupil-consultation/schemas/pupil.schema.json");
+    schema["properties"] = json!({
+        "role":{"type":"string"}, "nickname":{"type":"string"}, "number":{"type":"string"}
+    });
+    schema["required"] = json!(["role"]);
+    let case = Example {
+        model: mapping,
+        schema,
+        source: json!({"role":"student","person":{"name":null}}),
+        expected: json!({"role":"student"}),
+    };
+    case.compare(&[
+        (
+            json!({"role":"student","person":7}),
+            "mapping.conversion",
+            "nickname",
+        ),
+        (
+            json!({"role":"student","ids":[{}]}),
+            "mapping.conversion",
+            "number",
+        ),
+    ]);
+}
+
+#[test]
 fn nested_selectors_and_code_tables_agree_on_every_preview_target() {
     let mut case = district();
     let assignments =
