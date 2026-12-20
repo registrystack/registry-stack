@@ -317,15 +317,17 @@ class HelmServiceBundleTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_service_runtime_backend_values_come_from_the_plan(self):
-        def render():
+        def render(image=RUNTIME):
             return subprocess.run([
                 sys.executable, "-B", str(DEPLOY / "helm_runtime_values.py"),
-                "--service", str(self.service), "--service-runtime-image", RUNTIME,
+                "--service", str(self.service),
+                *(["--service-runtime-image", image] if image is not None else []),
                 "--rstack-bin", str(self.scratch / "rstack"),
             ], env={**os.environ, "HELM_BUNDLE_TEST_LOG": str(self.log), "HELM_BUNDLE_TEST_PLAN": str(self.plan)},
                capture_output=True, text=True, check=False)
 
         self.assertIn("helm_service_bundle.py", render().stderr)
+        self.assertIn("helm_service_bundle.py", render(None).stderr)
         products = ["breg", "casework", "coordinator", "messaging", "evidence"]
         for extra, problem in ((["breg"], "one breg"), (["documents"], "documents"), ([], None)):
             self.plan.write_text(json.dumps({
@@ -333,10 +335,12 @@ class HelmServiceBundleTest(unittest.TestCase):
                 "deploymentDeclarationDigest": self.declaration_digest, "functions": {},
             }))
             result = render()
+            native = render(None)
             if problem:
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(problem, result.stderr)
-                self.assertEqual(result.stdout, "")
+                for refused in (result, native):
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertIn(problem, refused.stderr)
+                    self.assertEqual(refused.stdout, "")
             else:
                 self.assertEqual(result.returncode, 0, result.stderr)
                 values = json.loads(result.stdout)
@@ -344,6 +348,9 @@ class HelmServiceBundleTest(unittest.TestCase):
                 self.assertEqual(values["serviceRuntime"]["products"], sorted(products))
                 for name in products:
                     self.assertEqual(values[name], {"enabled": True})
+                self.assertEqual(native.returncode, 0, native.stderr)
+                del values["serviceRuntime"]
+                self.assertEqual(json.loads(native.stdout), values)
 
     def test_materializes_the_checked_application_and_separates_breg_operations(self):
         result = self.generate()
@@ -457,6 +464,16 @@ class HelmServiceBundleTest(unittest.TestCase):
         self.products.pop()
         self.write_plan()
         self.assert_rejected("casework is not declared in service.yaml")
+
+    def test_native_and_common_bundles_require_one_unambiguous_inventory(self):
+        self.products = []
+        self.write_plan()
+        for image in (None, RUNTIME):
+            self.assert_rejected("Declare at least one product in service.yaml", image=image)
+        self.products = [{"id": name, "product": "breg"} for name in ("a", "b")]
+        self.write_plan()
+        for image in (None, RUNTIME):
+            self.assert_rejected("one breg project per release", image=image)
 
     def test_refuses_an_unsupported_product_instead_of_omitting_it(self):
         self.products.append({"id": "scheduling", "product": "scheduling", "project": "/opaque/other"})
