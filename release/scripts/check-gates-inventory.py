@@ -345,14 +345,15 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
     ),
     (
         "Casework current review transaction aggregate",
-        "cargo test --locked -p registry-casework --features postgres-test \\\n"
+        "\n          cargo test --locked -p registry-casework --features postgres-test \\\n"
         "            --test review_acceptance_postgres \\\n"
         "            --test review_migration_postgres \\\n"
         "            --test review_directory_postgres \\\n"
         "            --test review_postgres \\\n"
         "            --test review_http \\\n"
         "            --test review_payment_fixture_postgres \\\n"
-        "            --test breg_review_journey",
+        "            --test breg_review_journey \\\n"
+        "            --test breg_task_context_access_log\n",
     ),
     (
         "Casework current task-grant library suite",
