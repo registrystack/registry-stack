@@ -116,6 +116,9 @@ pub enum Step {
     /// digest-pinned JSON Schema before extraction. A mismatch is a terminal
     /// source-protocol refusal, not a catchable route validation outcome.
     ValidateSchema(crate::model::ScriptReference),
+    /// Isolate an Evidence follow-up and bind one verified fact to its
+    /// outgoing slot. This is an Adapter extension to body replacement.
+    Handoff(HandoffStep),
     /// Stop routing the exchange.
     Stop(StopStep),
     /// Raise a closed error class now; the route's clauses handle it like
@@ -147,6 +150,29 @@ pub enum Step {
     OnException(OnExceptionStep),
     /// `doTry` with `doCatch` and `doFinally` clauses.
     DoTry(DoTryStep),
+}
+
+/// The single destination for the verified reference. A body slot is
+/// a JSON Pointer into the reviewed read-only POST.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HandoffSlot {
+    Path(String),
+    Query(String),
+    Body(String),
+}
+
+/// A checked boundary between two fixed Evidence reads. The engine
+/// verifies the helper's one-field result and the rendered request.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HandoffStep {
+    pub from: String,
+    pub to: String,
+    pub slot: HandoffSlot,
+    pub helper: RhaiExpression,
 }
 
 /// A `to` send: the static destination and its parameters. The `http` component
@@ -1792,6 +1818,18 @@ mod tests {
         assert_eq!(reference.path, "schemas/provider.json");
         let back = serde_json::to_string(&step).expect("serialize");
         assert_eq!(serde_json::from_str::<Step>(&back).ok(), Some(step));
+    }
+
+    #[test]
+    fn handoff_round_trips_with_exactly_one_destination() {
+        let mut wire = serde_json::json!({"handoff": {
+            "from": "household_id", "to": "householdId", "slot": {"path": "household-id"},
+            "helper": {"file": "scripts/follow.rhai", "entrypoint": "next_inputs"}
+        }});
+        let step: Step = serde_json::from_value(wire.clone()).expect("checked transfer");
+        assert_eq!(serde_json::to_value(step).unwrap(), wire);
+        wire["handoff"]["slot"]["query"] = serde_json::json!("id");
+        assert!(serde_json::from_value::<Step>(wire).is_err());
     }
 
     /// `stop`, ported from

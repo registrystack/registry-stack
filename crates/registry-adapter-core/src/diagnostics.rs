@@ -50,6 +50,7 @@ pub enum CheckCode {
     PackGraphQlOperationUnknown,
     PackGraphQlQueryInvalid,
     PackGraphQlQueryRequired,
+    PackHandoffInvalid,
     PackInvalidHeaderName,
     PackMapParameterMisplaced,
     PackReadSupportInvalid,
@@ -209,6 +210,7 @@ impl CheckCode {
         Self::PackGraphQlOperationUnknown,
         Self::PackGraphQlQueryInvalid,
         Self::PackGraphQlQueryRequired,
+        Self::PackHandoffInvalid,
         Self::PackInvalidHeaderName,
         Self::PackMapParameterMisplaced,
         Self::PackProjectionInvalid,
@@ -368,6 +370,7 @@ impl CheckCode {
             Self::PackGraphQlOperationUnknown => "adapter.pack.graphql-operation-unknown",
             Self::PackGraphQlQueryInvalid => "adapter.pack.graphql-query-invalid",
             Self::PackGraphQlQueryRequired => "adapter.pack.graphql-query-required",
+            Self::PackHandoffInvalid => "adapter.pack.handoff-invalid",
             Self::PackInvalidHeaderName => "adapter.pack.invalid-header-name",
             Self::PackMapParameterMisplaced => "adapter.pack.map-parameter-misplaced",
             Self::PackReadSupportInvalid => "adapter.pack.read-support-invalid",
@@ -594,6 +597,7 @@ impl CheckCode {
             | Self::PackGraphQlOperationUnknown
             | Self::PackGraphQlQueryInvalid
             | Self::PackGraphQlQueryRequired
+            | Self::PackHandoffInvalid
             | Self::PackInvalidHeaderName
             | Self::PackMapParameterMisplaced
             | Self::PackReadSupportInvalid

@@ -1875,6 +1875,7 @@ fn substitute(node: &mut Value, values: &BTreeMap<&str, &Value>) {
 /// `filter` decode to a value rather than sitting in a field.
 pub(crate) fn step_expressions(step: &Step) -> Vec<Expression> {
     match step {
+        Step::Handoff(binding) => vec![Expression::Rhai(binding.helper.clone())],
         Step::SetBody(expression) | Step::Transform(expression) | Step::Script(expression) => {
             vec![expression.clone()]
         }

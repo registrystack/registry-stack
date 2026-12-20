@@ -24,6 +24,7 @@ pub mod convert;
 pub mod do_try;
 pub mod enrich;
 pub mod filter;
+pub(crate) mod handoff;
 pub mod idempotent_consumer;
 pub mod r#loop;
 #[cfg(any(feature = "job-file", feature = "job-rabbitmq"))]

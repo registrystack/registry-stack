@@ -79,7 +79,7 @@ rows:
 - concept: '`setBody`, `transform`'
   reference: '`components/next/eips/setBody-eip.html`, `transform-eip.html`'
   form: Same
-  divergence: None
+  divergence: 'Adapter adds `handoff` for isolated, checked body replacement between two Evidence reads'
   inc: 1
 - concept: '`setHeader`, `setProperty`, `removeHeader`, `removeProperty`'
   reference: '`components/next/eips/setHeader-eip.html` and siblings'

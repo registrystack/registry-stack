@@ -529,6 +529,7 @@
         "enrich",
         "errorHandler",
         "filter",
+        "handoff",
         "idempotentConsumer",
         "loop",
         "onException",
@@ -1039,6 +1040,72 @@
           "type": "string"
         }
       ]
+    },
+    "HandoffSlot": {
+      "description": "The single destination for the verified reference. A body slot is\na JSON Pointer into the reviewed read-only POST.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "query": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "body": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "body"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HandoffStep": {
+      "additionalProperties": false,
+      "description": "A checked boundary between two fixed Evidence reads. The engine\nverifies the helper's one-field result and the rendered request.",
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "helper": {
+          "$ref": "#/$defs/RhaiExpression"
+        },
+        "slot": {
+          "$ref": "#/$defs/HandoffSlot"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "slot",
+        "helper"
+      ],
+      "type": "object"
     },
     "HostProtocol": {
       "additionalProperties": false,
@@ -2212,6 +2279,19 @@
           },
           "required": [
             "validateSchema"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Isolate an Evidence follow-up and bind one verified fact to its\noutgoing slot. This is an Adapter extension to body replacement.",
+          "properties": {
+            "handoff": {
+              "$ref": "#/$defs/HandoffStep"
+            }
+          },
+          "required": [
+            "handoff"
           ],
           "type": "object"
         },
