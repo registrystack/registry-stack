@@ -1,0 +1,51 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/adapter/pack/pack.v1alpha1.schema.json
+#
+# Expect adapter.pack.handoff-invalid. The pack uses handoff in a facade template.
+# target/debug/adapterctl check products/adapter/fixtures/corpus/bad/adapter.pack.handoff-invalid/project.yaml
+apiVersion: id.registrystack.org/formats/adapter/pack/v1alpha1
+kind: AdapterPack
+id: case-api-pack
+version: "1"
+testedVersions:
+  - "1.0"
+endpoints:
+  - id: cases
+    component: http
+    authentication:
+      type: basic
+    attemptTimeoutMilliseconds: 10000
+    maximumResponseBytes: 1048576
+scripts:
+  - path: scripts/follow.rhai
+    digest: sha256:7177bb87a4a668402cc8887392c7bddb81fca1e483b524b46a9f752f1d70a4f0
+routeTemplates:
+  - id: find-cases
+    parameters:
+      - name: type
+        type: string
+        required: false
+      - name: case_id
+        type: string
+        required: false
+    steps:
+      - to:
+          uri: http:cases
+          parameters:
+            httpMethod: GET
+            path: /v2/cases/{{type}}/{{case_id}}
+            pathParameters:
+              type:
+                constant: welfare
+              case_id:
+                header: recordId
+            query:
+              _format:
+                constant: json
+              filter[region]:
+                constant: west
+      - handoff:
+          from: case_id
+          to: caseId
+          slot: {path: case-id}
+          helper: {file: scripts/follow.rhai, entrypoint: next_inputs}
+capabilities: {}

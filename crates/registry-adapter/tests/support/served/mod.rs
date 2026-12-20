@@ -72,8 +72,7 @@ pub enum Store<'a> {
 pub enum AuditSink {
     /// A durable file in the process's private directory.
     File,
-    /// Standard output, whose reading end the harness closes at once, so
-    /// every audit write fails.
+    /// Standard output with writes shut down before the child starts.
     ClosedStdout,
 }
 
@@ -924,7 +923,7 @@ authentication:
     }
 
     /// As [`Self::start_without_database`], auditing to a standard output
-    /// whose reading end is already closed.
+    /// whose write side is already shut down.
     pub async fn start_without_database_auditing_to_closed_stdout(
         upstream_url: &str,
         project: &Path,
@@ -946,8 +945,8 @@ authentication:
     }
 
     /// Start the read-only `project` with no `database` block, auditing to a
-    /// standard output whose reading end is already closed: the journal
-    /// reads ready until its first entry fails.
+    /// standard output whose write side is shut down. The journal reads
+    /// ready until its first entry fails.
     pub async fn start_with_project_auditing_to_closed_stdout(
         upstream_url: &str,
         project: &Path,
@@ -1160,15 +1159,24 @@ audit:
             .env("TEST_AUDIT_KEY", AUDIT_KEY)
             .stdout(match sink {
                 AuditSink::File => Stdio::null(),
-                AuditSink::ClosedStdout => Stdio::piped(),
+                AuditSink::ClosedStdout => {
+                    use std::os::fd::OwnedFd;
+                    use std::os::unix::net::UnixStream;
+
+                    // A concurrent fork can keep a pipe reader alive. Shut down
+                    // the writer itself so the very first audit write fails.
+                    let (_reader, writer) = UnixStream::pair().expect("audit stream pair");
+                    writer
+                        .shutdown(std::net::Shutdown::Both)
+                        .expect("shut down the audit stream");
+                    Stdio::from(OwnedFd::from(writer))
+                }
             })
             .stderr(Stdio::piped());
         for name in omitted_env {
             command.env_remove(name);
         }
         let mut child = command.spawn().expect("the adapter binary starts");
-        // Closing the reading end makes every write to standard output fail.
-        drop(child.stdout.take());
         let stderr = StderrLog::drain(&mut child);
         Self {
             child,
