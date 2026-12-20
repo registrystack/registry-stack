@@ -148,8 +148,10 @@ reaches.
 ## Develop a composed project
 
 Run a project's BReg, Casework, Evidence and Messaging services, alone or
-together, with `rstack dev start PROJECT`. The project's `dev.yaml` declares
-the products, test people and journeys file.
+together, with `rstack dev start PROJECT`. Declare the product directories and
+roles in `service.yaml`. Put local settings, including audiences, test people
+and the path to the journeys file, in `dev.yaml`. Existing projects can keep
+`products` in `dev.yaml` as long as only one file declares it.
 
 The Evidence-only starter needs neither PostgreSQL nor Docker.
 If the project needs PostgreSQL, `rstack` requires Docker to run its own server

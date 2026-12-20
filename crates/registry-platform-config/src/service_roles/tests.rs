@@ -44,6 +44,32 @@ fn recognizes_the_service_compilers_inventory_keys() {
 }
 
 #[test]
+fn development_role_remedy_names_the_file_that_declares_products() {
+    for (inventory, file) in [
+        ("", "dev.yaml"),
+        ("products: {casework: {path: review}}\n", "service.yaml"),
+    ] {
+        let service = format!(
+            "{HEADER}{inventory}roles: {{reader: {{actorKind: human, accessProfiles: {{breg: [read]}}}}}}\n"
+        );
+        let role = decode_role_document("service.yaml", service.as_bytes()).unwrap();
+        let report = role
+            .validate_development_references(&BTreeSet::from(["reader"]), |_, _| None)
+            .unwrap_err();
+        let [diagnostic] = report.diagnostics() else {
+            panic!("expected one role reference diagnostic: {report}");
+        };
+        assert_eq!(diagnostic.code, "identity.deployment.unknown-product");
+        assert_eq!(
+            diagnostic.suggested_action,
+            format!(
+                "List this product in {file} if supported, or change the role in service.yaml."
+            )
+        );
+    }
+}
+
+#[test]
 fn validates_profiles_for_supplied_products_and_requires_facts_for_assigned_roles() {
     let document = decode_role_document(
         "service.yaml",

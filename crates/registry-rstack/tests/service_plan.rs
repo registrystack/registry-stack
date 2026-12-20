@@ -2697,7 +2697,7 @@ fn plans_a_role_free_public_service_without_inventory() {
     let fixture = Fixture::new();
     fs::write(
         fixture.root.join("service.yaml"),
-        include_str!("../../../products/discovery/examples/starter/service.yaml"),
+        "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\nkind: RStackService\n",
     )
     .unwrap();
     let plan = fixture.plan("service.yaml", &[]);

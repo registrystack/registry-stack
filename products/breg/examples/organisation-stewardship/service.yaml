@@ -1,6 +1,11 @@
 # yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json
 apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
 kind: RStackService
+products:
+  breg:
+    projects:
+      breg:
+        path: .
 # The issuer decides who may hold each job. Which organisation a steward or
 # member acts for is a record in the registry, so no role lists a claim that
 # names one.

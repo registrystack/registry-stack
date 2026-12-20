@@ -356,13 +356,13 @@ fn development_plan(project: &CaseworkProject) -> Result<(String, String, String
     let service = serde_norway::to_string(&json!({
         "apiVersion": registry_platform_config::service_roles::API_VERSION,
         "kind": registry_platform_config::service_roles::KIND,
+        "products": {"casework": {"path": "."}},
         "roles": roles,
     }))?;
     let plan = serde_norway::to_string(&json!({
         "apiVersion": "id.registrystack.org/formats/rstack/dev/v1alpha1",
         "kind": "RStackDev",
         "issuer": issuer,
-        "products": {"casework": {"path": "."}},
         "audiences": {"casework": "urn:example:casework"},
         "people": people,
         "journeyFile": "dev-journeys.yaml",

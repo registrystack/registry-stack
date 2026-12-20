@@ -94,6 +94,38 @@ fn source_file(diagnostic: &Diagnostic) -> String {
 }
 
 #[test]
+fn licensing_example_projects_the_same_service_inventory_for_plan_and_dev() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/platform/examples/licensing")
+        .canonicalize()
+        .unwrap();
+    let settings = read_settings(&root).unwrap();
+    assert!(settings.span_of("/products").is_none());
+    assert_eq!(
+        development_product_kinds(&root).unwrap(),
+        ["breg", "casework"]
+    );
+    let development = development_plan(&root, &settings).unwrap();
+    assert_eq!(
+        development.native["products"],
+        json!([
+            {"product": "breg", "project": "registry", "audience": "urn:example:licensing:registry"},
+            {"product": "casework", "project": "casework", "audience": "urn:example:licensing:review"},
+        ])
+    );
+    let service = plan(
+        &root.join("service.yaml"),
+        Options {
+            dev_config: Some(&root.join("dev.yaml")),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(service.products.len(), 2);
+    assert_eq!(service.dev_plan.unwrap(), development.native);
+}
+
+#[test]
 fn a_dev_owned_inventory_projects_native_products_without_a_service_file() {
     let directory = Directory::new(DEV_INVENTORY);
     let plan = directory.plan().expect("the dev inventory projects");
@@ -174,6 +206,7 @@ fn a_directory_without_an_inventory_names_dev_yaml() {
     let diagnostic = refusal(directory.plan().err().expect("no inventory"));
     assert_eq!(diagnostic.code, "rstack.service.projects");
     assert_eq!(source_file(&diagnostic), "dev.yaml");
+    assert!(diagnostic.suggested_action.contains("service.yaml"));
 }
 
 #[test]

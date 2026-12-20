@@ -381,10 +381,12 @@ class DependentTests(unittest.TestCase):
                     + NAMES[dependency], failures(stack_client=[dependency]),
                 )
 
-    def test_allowed_dependents_are_the_cli_reference_and_client_facade(self):
+    def test_allowed_dependents_include_only_the_named_servers_beside_existing_consumers(self):
         self.assertEqual(
             MODULE.ALLOWED_DEPENDENTS,
-            {"registry-cli-docs": frozenset({"registry-coordinator"}),
+            {"registry-compact-bench": frozenset({"registry-coordinator"}),
+             "registry-service-runtime": frozenset({"registry-coordinator"}),
+             "registry-cli-docs": frozenset({"registry-coordinator"}),
              "registry-stack-client": frozenset({"registry-coordinator-client"})},
         )
 

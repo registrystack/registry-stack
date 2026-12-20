@@ -169,19 +169,28 @@ For a Casework request, pass the private file path after `casework headers` to c
 Each product checks its own token. For BReg use the BReg header file and [choose an access profile](../breg-access/#how-a-token-reaches-a-profile) if more than one matches.
 Finish with `rstack dev stop <run-id>`.
 
-{/* Evidence: products/platform/examples/licensing/dev.yaml;
+{/* Evidence: products/platform/examples/licensing/{service.yaml,dev.yaml};
     crates/registry-rstack-dev/src/lib.rs header_file. */}
 
 ## Write the development plan
 
-A project directory holds `dev.yaml` (`apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1`, `kind: RStackDev`), a sibling `service.yaml` for roles and shared product inventory, and a journey file named by `journeyFile`.
+Declare the roles and product directories in `service.yaml`.
+For BReg, Coordinator and Evidence, use `products.<kind>.projects.<id>.path`.
+You can run several projects of each of these kinds by giving each one a distinct ID in `service.yaml`.
+For other products, use a single `products.<kind>.path`.
+For example, the licensing project sets `products.breg.projects.breg.path` to `registry` and `products.casework.path` to `casework`.
+
+If an existing project declares `products` in `dev.yaml`, you can keep it there or move the whole section to `service.yaml`.
+Declaring it in both files makes `rstack dev check` fail.
+
+Put local settings in `dev.yaml` beside `service.yaml`.
+Use `apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1` and `kind: RStackDev`.
 
 <ConfigurationFormatChecks product="rstack" />
 
 Key fields in `dev.yaml`:
 
 - `issuer`: the token issuer URI for local test tokens, or `run` when using a browser preview, declared application, Evidence plan, Casework run-issuer binding, or [Document Store policy with representation](#document-store-mandate-checks). Fixed HTTP issuers are refused.
-- `products`: product directories, using `projects.<id>.path` for BReg, Coordinator, and Evidence (allowing multiple projects of those kinds with a sibling `service.yaml`), and a single `path` for other products. Omit `products` from `dev.yaml` when the sibling `service.yaml` declares them.
 - `audiences`: distinct token audience URIs keyed by project ID. Optional `personAudience` names a shared page audience (BReg only, because Casework, Messaging, and Evidence cannot share it).
   If you run more than one instance of a product, use each project ID in the role's `accessProfiles` and the function's `asCaller`.
   For [hosted identity generation](../../operate/advanced/generate-identity-configuration/#several-instances-of-one-product), use the same IDs under `audiences` in the deployment file.
@@ -195,7 +204,7 @@ Key fields in `dev.yaml`:
 Use matching tool versions: an incompatible owner report refuses startup until the tools match.
 
 {/* Evidence: crates/registry-platform-config/src/service_roles.rs RoleDocument::validate_references(), RoleDocument::validate_development_references();
-    crates/registry-platform-config/src/service_compiler.rs project_dev;
+    crates/registry-platform-config/src/service_compiler.rs development_inventory, two_inventories, project_dev;
     crates/registry-thunderid-tooling/src/identity_facts.rs merge_with_audiences;
     crates/registry-rstack-dev/src/plan.rs journeyFile, schemaTestPeople, person_audience, validate_run_issuer(), a_represented_policy_alone_allows_the_run_issuer;
     crates/registry-rstack-dev/src/dev_facts.rs load_product_facts, validate_offline_report;
@@ -532,10 +541,14 @@ Read an acting user's email from `ctx.caller.person.claims.email` rather than an
 For later decision notices, read the applicant's email from the authoritative registry record.
 
 When throwing `FunctionProblem` after reading a private connection without writing, set `outcomeUnknown: false` only after awaiting outbound calls so the binding emits `Registry-Function-Outcome: not-written`.
-If a write, pending `ctx.afterResponse` work, or untracked effect may have occurred, the binding reports `outcomeUnknown: true` (`Registry-Function-Outcome: unknown`) so callers retry safely with the same key.
+If a write, pending `ctx.afterResponse` work, or untracked effect may have occurred, the binding reports `outcomeUnknown: true` (`Registry-Function-Outcome: unknown`).
 Call machine functions locally with `rstack function call <id> [--as ROLE] --body request.json`, and unit-test handlers with `fakeContext` and `expectRetrySafe` from `@registrystack/client/functions/testing`.
 The command requests unencoded answers and prints only complete bodies up to 4 MiB. For larger, encoded or streamed answers use an HTTP client on the machine route.
-If the command reports an unknown outcome, retry with the same `--key`.
+If the command reports an unknown outcome, keep the original request and its idempotency key.
+Check the handler's receipts and the downstream service for each write.
+If the write succeeded, use the recorded result.
+Retry only if you can confirm that no write occurred or that the downstream service still deduplicates the request by that key.
+Pass the original key with `--key` on retry.
 
 {/* Evidence: clients/typescript/core.ts createFunctionInvoker, runPageAttempt, invokeOnce;
     clients/typescript/generate-service.ts generatePreviewFunctionBinding, installOutboundTracking, answerHeaders, serveCall;
@@ -595,7 +608,8 @@ Coordinator and webhook senders read one whole answer, so `rstack service check`
 
 From a signed-in page, use same-origin `fetch` with `Registry-Client: page` and read `response.body` as chunks arrive.
 `EventSource` cannot send the header, so use it only for public functions. `functions.invoke` reads the whole answer.
-Treat a failed read as an unknown outcome even after a 200. Keep the same idempotency key on retry.
+Treat a failed read as an unknown outcome even after a 200.
+Check whether the operation took effect before retrying with the original idempotency key.
 
 {/* Evidence: crates/registry-platform-config/src/service_compiler.rs StreamDeclaration, CompiledStream,
     DEFAULT_FUNCTION_TIMEOUT_SECONDS, MAXIMUM_FUNCTION_TIMEOUT_SECONDS, MAXIMUM_PAGE_FUNCTION_TIMEOUT_SECONDS,

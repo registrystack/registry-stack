@@ -76,15 +76,14 @@ The project places `dev.yaml` and `service.yaml` beside `messaging.yaml`. The st
 
 ## Start the run
 
-`dev.yaml` lists Messaging as the one product and names two synthetic people: `case-system`, who
-may send, and `operator`, who may read and operate. Its journey file sends one SMS before the run
-reports ready. The plan holds no keys and no addresses:
+`service.yaml` lists Messaging as the only product and defines the roles.
+`dev.yaml` assigns those roles to two test accounts.
+`case-system` can send messages and `operator` can read and manage them.
+The startup journey sends one SMS before the run reports ready.
+The plan contains no keys or recipient addresses.
 
 ```yaml title="dev.yaml" test-excerpt="tutorial-work/notices/dev.yaml"
 issuer: https://identity.starter.example.test
-products:
-  messaging:
-    path: .
 audiences:
   messaging: "urn:example:messaging"
 people:
@@ -137,7 +136,7 @@ headers="$(rstack --format json dev token "$run_id" --as case-system |
 ```
 
 {/* Evidence: crates/registry-rstack-dev/src/lib.rs; crates/registry-rstack-dev/src/messaging.rs, start_sinks;
-    products/messaging/examples/starter/dev.yaml. */}
+    products/messaging/examples/starter/{service.yaml,dev.yaml,dev-journeys.yaml}. */}
 
 ## Send an SMS
 

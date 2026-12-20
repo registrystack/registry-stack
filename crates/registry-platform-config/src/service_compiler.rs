@@ -2453,7 +2453,7 @@ fn development_inventory(
             "rstack.service.projects",
             "/products",
             "The development plan needs product projects.",
-            "Declare the native products to start under products in dev.yaml.",
+            "Declare the native products to start under products in service.yaml and set their audiences in dev.yaml.",
         ));
     };
     let directory = file

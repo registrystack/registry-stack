@@ -7,11 +7,6 @@ kind: RStackDev
 # matching public keys on loopback. Start the read-through helper first, as the
 # README shows: `python3 serve-source.py`.
 issuer: run
-products:
-  evidence:
-    projects:
-      evidence:
-        path: .
 audiences:
   evidence: "urn:example:resource:fhir-record-evidence"
 people:

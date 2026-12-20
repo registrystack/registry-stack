@@ -7,11 +7,6 @@ kind: RStackDev
 # test tokens with a throwaway local key and serves the matching public keys on
 # loopback.
 issuer: run
-products:
-  evidence:
-    projects:
-      evidence:
-        path: .
 audiences:
   evidence: "urn:example:resource:standalone-evidence"
 people:

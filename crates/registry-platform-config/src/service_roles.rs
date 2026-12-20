@@ -166,7 +166,11 @@ impl RoleDocument {
             assigned,
             has_profile,
             |_| false,
-            "List this product in dev.yaml if supported, or change the role in service.yaml.",
+            if self.document.span_of("/products").is_some() {
+                "List this product in service.yaml if supported, or change the role in service.yaml."
+            } else {
+                "List this product in dev.yaml if supported, or change the role in service.yaml."
+            },
             "Use a recognized product key in service.yaml or remove this reference.",
         )
     }

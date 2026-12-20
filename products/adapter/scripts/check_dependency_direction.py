@@ -197,6 +197,10 @@ CLIENT_SUPPORT = {
 # Crates outside the Adapter that may depend on Adapter crates, with the
 # Adapter crates they may reach.
 ALLOWED_DEPENDENTS = {
+    # The development benchmark inherits the engine through BReg and Evidence.
+    "registry-compact-bench": ENGINE_SURFACE,
+    # The single-product entry point reaches these through BReg and Evidence.
+    "registry-service-runtime": ENGINE_SURFACE,
     # Builds the published CLI reference from every binary's command
     # tree, including adapterctl and the offline transformation CLI.
     "registry-cli-docs": ENGINE_SURFACE | {

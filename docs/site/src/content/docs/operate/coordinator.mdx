@@ -373,9 +373,10 @@ Pass only an incident or change ticket ID, never personal data, because `reasonC
 
 ## Recover a run
 
-Coordinator retries only definite retryable refusals automatically (up to 10 attempts with jittered 1s to 256s backoff, respecting `Retry-After` up to 5 minutes and the run deadline).
-An uncertain outcome is never retried automatically.
-Inspect the run first, then choose:
+Coordinator retries eligible calls automatically (up to 10 attempts with jittered 1s to 256s backoff, respecting `Retry-After` up to 5 minutes and the run deadline).
+For [external commands and Functions](#external-reads-and-commands), a 503 can trigger another attempt even when the first call may have written data.
+Before enabling a handler that writes to another service, make sure repeated calls with the original key cannot repeat the effect.
+Inspect the run before choosing a recovery action.
 
 - `reconcile`: queries the receiver's original-key receipt API (Messaging submission, Scheduling booking/confirm, Payment collection/disbursement lookup). Missing or expired receipts never prove absence.
 - `retry-same`: resends the frozen command with its original key, conditions, and binding where allowed and before the run deadline.
@@ -390,7 +391,8 @@ coordinatorctl retry-same --run <run-id> --reason-code receiver-recovered --oper
 
 :::danger[A fresh idempotency key is a fresh operation]
 Starting the same work under a new key can repeat downstream effects.
-Settle uncertain calls with `reconcile` or `retry-same`, which keep the original key, and never infer success or absence from an ordinary record read.
+Use `reconcile` where the receiver supports it. Before using `retry-same`, check that the receiver still recognises the original key and prevents duplicate effects.
+Never infer success or absence from an ordinary record read.
 :::
 
 - Worker lease lapse: a lapsed `read-again` call reschedules automatically within its attempt and deadline bounds (holding `unknown` if spent). Any lapsed mutation, evaluation, same-command call, wait, or local step holds `unknown` in `attention`, and late worker completions are fenced out.

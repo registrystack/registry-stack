@@ -2,9 +2,6 @@
 apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
 kind: RStackDev
 issuer: https://identity.starter.example.test
-products:
-  render:
-    path: .
 audiences:
   render: "urn:example:render"
 people:
