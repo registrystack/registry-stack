@@ -1,0 +1,186 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Local Messaging workload. Send once outside timing, then observe that receipt."""
+
+import json
+import os
+import secrets
+import subprocess
+import time
+from contextlib import closing, contextmanager
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
+from uuid import UUID, uuid4
+
+import yaml
+
+from common import Issuer, free_port
+
+
+STARTER = Path(__file__).resolve().parents[2] / "products/messaging/examples/starter"
+SUBMISSION = json.dumps(
+    {
+        "senderProfile": "reminders-sms",
+        "to": {"phone": "+15555550100"},
+        "template": {"id": "appointment-reminder-sms", "version": "1"},
+        "locale": "en",
+        "data": {"name": "Ada", "day": "2026-10-01", "office": "North"},
+    }
+).encode()
+
+
+class _Sink(BaseHTTPRequestHandler):
+    """Accept only the starter gateway's synthetic SMS. Never forward it."""
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if (
+            self.path != "/v1/messages"
+            or payload.get("channel") != "sms"
+            or payload.get("to") != "+15555550100"
+            or "Ada" not in payload.get("text", "")
+            or not self.headers.get("x-request-id")
+        ):
+            self.send_error(400)
+            return
+        self.server.submissions.append(self.headers["x-request-id"])
+        body = b'{"id":"synthetic-sms"}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class _Messaging:
+    def __init__(self, config, port, token, submissions):
+        self.config = config
+        self.url = f"http://127.0.0.1:{port}"
+        self.ready = self.url + "/ready"
+        self._port = port
+        self._headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "Idempotency-Key": str(uuid4()),
+        }
+        self._submissions = submissions
+        self._receipt = None
+
+    def _http(self, method, route, status):
+        with closing(HTTPConnection("127.0.0.1", self._port, timeout=10)) as client:
+            body = SUBMISSION if method == "POST" else None
+            client.request(method, route, body, self._headers)
+            response = client.getresponse()
+            if response.status != status:
+                raise RuntimeError(
+                    f"Messaging expected HTTP {status}, got {response.status}"
+                )
+            return json.loads(response.read())
+
+    def verify(self):
+        """Prepare one real dispatch per fixture and recheck it after each restart."""
+        if self._receipt is None:
+            receipt = self._http("POST", "/v1/messages", 202)
+            message_id = str(UUID(receipt["id"]))
+            path = f"/v1/messages/{message_id}"
+            if receipt != {
+                "id": message_id,
+                "status": "queued",
+                "links": {"self": path, "cancel": path + "/cancel"},
+            }:
+                raise RuntimeError("Unexpected Messaging acceptance receipt")
+            self._receipt = receipt
+        deadline = time.monotonic() + 15
+        while True:
+            view = self._http("GET", self._receipt["links"]["self"], 200)
+            if view["id"] == self._receipt["id"] and view["status"] == "submitted":
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Messaging did not reach submitted")
+            time.sleep(0.1)
+        if self._submissions != [self._receipt["id"]]:
+            raise RuntimeError("Messaging sink expected exactly one matching SMS")
+        self.request()
+
+    def request(self):
+        if self._receipt is None:
+            raise RuntimeError("Verify Messaging before timing receipt reads")
+        if self._http("POST", "/v1/messages/receipt", 200) != self._receipt:
+            raise RuntimeError("Messaging returned a different receipt")
+
+
+def _private(path, value):
+    with os.fdopen(
+        os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
+    ) as file:
+        file.write(value)
+
+
+def _configure(root, files, database_url, runtime_url, port, sink_port):
+    config = root / "runtime.yaml"
+    runtime = yaml.safe_load((STARTER / "runtime.example.yaml").read_text())
+    runtime["identity"]["databaseId"] = "compact-messaging"
+    runtime["package"]["root"] = str(root / "package")
+    runtime["listener"]["bind"] = f"127.0.0.1:{port}"
+    runtime.pop("metricsListener")
+    runtime["secretProviders"]["file"]["root"] = str(files)
+    runtime["database"]["transport"] = "loopback-plaintext"
+    runtime["audit"]["path"] = str(root / "audit.ndjson")
+    runtime["providers"].pop("mail-relay")
+    gateway = runtime["providers"]["sms-gateway"]
+    gateway["baseUrl"] = f"http://127.0.0.1:{sink_port}/v1/"
+    gateway["authentication"] = {"type": "none"}
+    entry = runtime["authentication"]["oidc"]["issuers"]["main"]
+    entry["jwksSource"] = {"type": "static", "documentRef": "secret:file/jwks.json"}
+    issuer = Issuer(entry["issuer"])
+    token = issuer.token(
+        entry["audience"],
+        "case-system",
+        scope="messaging:send",
+        registry_actor_kind="service",
+    )
+    _private(files / "jwks.json", json.dumps(issuer.jwks))
+    _private(files / "messaging-audit-key", secrets.token_hex(32))
+    _private(files / "sms-gateway-callback-key", secrets.token_hex(32))
+    _private(files / "migration-database-url", database_url)
+    _private(files / "runtime-database-url", runtime_url)
+    _private(config, yaml.safe_dump(runtime))
+    return config, token
+
+
+@contextmanager
+def messaging_fixture(root: Path, binaries: Path, database_url: str, runtime_url: str):
+    """Activate the maintained starter on a dedicated, disposable local database."""
+    root = root.resolve()
+    with (
+        TemporaryDirectory(dir=root) as files,
+        HTTPServer(("127.0.0.1", 0), _Sink) as sink,
+    ):
+        sink.submissions = []
+        port = free_port()
+        config, token = _configure(
+            root, Path(files), database_url, runtime_url, port, sink.server_port
+        )
+        for args in [
+            ["package", STARTER, "--output", root / "package"],
+            ["apply", "--posture", "development", "--runtime-config", config],
+        ]:
+            subprocess.run(
+                [binaries / "messagingctl", *args],
+                capture_output=True,
+                check=True,
+                timeout=60,
+            )
+        (Path(files) / "migration-database-url").unlink()
+        worker = Thread(target=sink.serve_forever, args=(0.05,), daemon=True)
+        worker.start()
+        try:
+            yield _Messaging(config, port, token, sink.submissions)
+        finally:
+            sink.shutdown()
+            worker.join()
