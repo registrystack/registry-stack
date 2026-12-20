@@ -178,7 +178,7 @@ class Run:
         if refusal:
             if output.exists():
                 raise AssertionError("Refused response produced verified output")
-            return
+            return None
         return json.loads(output.read_bytes())
 
 
@@ -245,7 +245,9 @@ class DirectEvidence(unittest.TestCase):
                 (repeat, "north"),
             ]:
                 verified = run.verify(request, request.response)
-                self.assertTrue(verified["requestNonce"] == request.nonce)
+                # Keep nonces and unexpected source values out of failure messages.
+                if verified["requestNonce"] != request.nonce:
+                    self.fail("Request nonce mismatch")
                 now = datetime.now(UTC)
                 self.assertLessEqual(datetime.fromisoformat(verified["issuedAt"]), now)
                 self.assertLess(now, datetime.fromisoformat(verified["validUntil"]))
@@ -262,15 +264,13 @@ class DirectEvidence(unittest.TestCase):
                     verified["supportsRequirement"],
                     "urn:example:requirement:residence-region:v1",
                 )
-                self.assertTrue(
-                    verified["supportedValues"]
-                    == [
-                        {
-                            "providesValueFor": "urn:example:concept:residence-region:v1",
-                            "value": region,
-                        }
-                    ],
-                )
+                if verified["supportedValues"] != [
+                    {
+                        "providesValueFor": "urn:example:concept:residence-region:v1",
+                        "value": region,
+                    }
+                ]:
+                    self.fail("Unexpected residence values")
             # Same subject and claims. Only the fresh request should verify.
             run.verify(repeat, north.response, refusal=True)
             run.verify(north, altered(north.response), refusal=True)

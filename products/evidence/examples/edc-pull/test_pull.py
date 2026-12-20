@@ -117,10 +117,12 @@ def connectors():
                         "@context": fixture("fetch-catalog")["@context"],
                         "@type": "QuerySpec",
                     }
-                    if call(base + "assets/request", "POST", query)[0] == 200:
-                        break
+                    status, _ = call(base + "assets/request", "POST", query)
                 except ConnectionError:
-                    pass
+                    # A live JVM can still be starting its management listener.
+                    status = None
+                if status == 200:
+                    break
                 time.sleep(0.25)
             else:
                 raise RuntimeError(f"Management API did not start on {base}")
@@ -215,7 +217,8 @@ class ConsumerPull(unittest.TestCase):
             self.assertEqual(backend.requests, [])
             status, body = call(endpoint, "GET", token=token)
             self.assertEqual(status, 200)
-            self.assertTrue(body == b"transport-control")
+            if body != b"transport-control":
+                self.fail("Unexpected transport control body")
             self.assertEqual(backend.requests, [("GET", "/v1/evidence/")])
             # Only Java HTTP transport headers should reach this backend.
             self.assertLessEqual(
