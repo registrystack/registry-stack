@@ -3,12 +3,22 @@
 
 import base64
 import json
+import os
 import secrets
 import socket
 import time
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+
+def write_private(path, value):
+    """Create a fixture input once, with owner-only access from the first open."""
+    with os.fdopen(
+        os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
+    ) as file:
+        file.write(value.encode() if isinstance(value, str) else value)
+    return path
 
 
 def free_port():

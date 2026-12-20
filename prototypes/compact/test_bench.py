@@ -8,6 +8,20 @@ from bench import PreparedService, launches, sample, percentile
 
 
 class Layouts(unittest.TestCase):
+    def test_prepared_service_equality_includes_declaration_and_functions(self):
+        path = Path("/one/service.yaml")
+        fixtures = {"breg": object()}
+        service = PreparedService(path, fixtures)
+        self.assertEqual(service, PreparedService(path, fixtures))
+        self.assertNotEqual(
+            service, PreparedService(Path("/two/service.yaml"), fixtures)
+        )
+        self.assertNotEqual(service, PreparedService(path, {}))
+        self.assertNotEqual(
+            service, PreparedService(path, fixtures, external_functions=True)
+        )
+        self.assertNotEqual(service, fixtures)
+
     def test_excluded_listener_must_refuse_connections(self):
         from qualify import closed
         from types import SimpleNamespace

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import hashlib
 import json
+import os
 from pathlib import Path
 import secrets
 import tempfile
@@ -9,10 +10,27 @@ from unittest.mock import Mock, patch
 
 import yaml
 
-from services import Register, Workflow, breg_fixture, coordinator_fixture
+from services import Register, Workflow, breg_fixture, coordinator_fixture, write
 
 
 class Services(unittest.TestCase):
+    def test_fixture_inputs_are_private_from_creation_and_never_replaced(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        target = root / "fixture"
+        previous = os.umask(0o022)
+        self.addCleanup(os.umask, previous)
+
+        # Check the initial mode even when a writer tightens it after opening.
+        def check_mode(path, mode):
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+        with patch.object(Path, "chmod", check_mode):
+            self.assertEqual(write(target, b"first"), target)
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+        with self.assertRaises(FileExistsError):
+            write(target, "replacement")
+        self.assertEqual(target.read_bytes(), b"first")
+
     def test_verified_breg_uses_production_posture_across_rehearsal_and_apply(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         ca = root / "ca.pem"

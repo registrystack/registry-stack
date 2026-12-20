@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+from hmac import compare_digest
 import json
 import tempfile
 import unittest
@@ -134,7 +135,10 @@ class CaseworkFixtureTest(unittest.TestCase):
             self.assertEqual(headers["If-Match"], f'"{revision}"')
             self.assertTrue(headers["Idempotency-Key"])
             self.assertTrue(
-                headers["Authorization"] == inbox.kwargs["headers"]["Authorization"]
+                compare_digest(
+                    headers["Authorization"], inbox.kwargs["headers"]["Authorization"]
+                ),
+                "The claim and decision must use the inbox caller.",
             )
         self.assertEqual(
             json.loads(decide.kwargs["body"])["decision"]["outcome"], "confirmed"
@@ -144,6 +148,9 @@ class CaseworkFixtureTest(unittest.TestCase):
                 read.args[:2], ("GET", "/v1/review-requests/request/result")
             )
             self.assertTrue(
-                read.kwargs["headers"]["Authorization"]
-                == submit.kwargs["headers"]["Authorization"]
+                compare_digest(
+                    read.kwargs["headers"]["Authorization"],
+                    submit.kwargs["headers"]["Authorization"],
+                ),
+                "The result read must use the submitting caller.",
             )

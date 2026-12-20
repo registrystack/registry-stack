@@ -15,7 +15,7 @@ import time
 from urllib.parse import urlsplit
 import yaml
 
-from common import Issuer, free_port
+from common import Issuer, free_port, write_private
 from peer import CLIENT, KEY_ID, PURPOSE, SCOPE, token_service
 
 PRODUCTS = Path(__file__).resolve().parents[2] / "products"
@@ -26,10 +26,7 @@ PERMIT = PRODUCTS / "platform/examples/service-previews/permit-review/coordinato
 def write(path, data):
     if isinstance(data, dict):
         data = yaml.safe_dump(data, sort_keys=False)
-    with path.open("xb") as f:
-        path.chmod(0o600)
-        f.write(data.encode() if isinstance(data, str) else data)
-    return path
+    return write_private(path, data)
 
 
 def tool(program, *args):

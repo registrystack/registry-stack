@@ -37,7 +37,7 @@ def invoke(command, refuse=None):
     if refuse is not None:
         if run.returncode != 1 or refuse.encode() not in run.stderr or run.stdout:
             raise RuntimeError("Expected installation refusal: " + refuse)
-        return
+        return None
     if run.returncode or run.stderr:
         # Native diagnostic payloads and runtime files are private.
         for prefix in (b"Installation refused: ", b"compact benchmark stopped: "):

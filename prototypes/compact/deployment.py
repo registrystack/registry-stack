@@ -83,22 +83,28 @@ def runtimes(arguments):
 
 
 @contextmanager
+def locked_runtime(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Refused("expected regular runtime file")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused("another owner holds the runtime file") from None
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextmanager
 def ownership(paths):
     # Cooperating local supervisors share these immutable runtime files. A
     # child inherits only its own locks, including if its supervisor is lost.
     with ExitStack() as stack:
-        held = {}
-        for path in sorted(paths):
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            stack.callback(os.close, fd)
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise Refused("expected regular runtime file")
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise Refused("another owner holds the runtime file") from None
-            held[path] = fd
-        yield held
+        yield {
+            path: stack.enter_context(locked_runtime(path)) for path in sorted(paths)
+        }
 
 
 def runtime_args(files, members):

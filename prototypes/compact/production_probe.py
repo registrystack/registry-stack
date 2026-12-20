@@ -179,6 +179,7 @@ def test_tls(work, ip):
         )
     )
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(identity)
     return context
 
@@ -215,9 +216,11 @@ def synthetic_source(work, ip, token, review=None):
         def do_GET(self):
             self.server.requests.append(self.path)
             if self.headers.get("Authorization") != "Bearer " + token:
-                return self.send_error(401)
+                self.send_error(401)
+                return
             if self.path not in records:
-                return self.send_error(404)
+                self.send_error(404)
+                return
             payload = records[self.path]
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -277,7 +280,8 @@ def transit(work):
 
         def do_GET(self):
             if self.path != "/v1/transit/keys/evidence-signing":
-                return self.send_error(404)
+                self.send_error(404)
+                return
             self.reply(
                 {
                     "type": "ecdsa-p256",
@@ -293,14 +297,16 @@ def transit(work):
 
         def do_POST(self):
             if self.path != "/v1/transit/sign/evidence-signing/sha2-256":
-                return self.send_error(404)
+                self.send_error(404)
+                return
             try:
                 length = int(self.headers["Content-Length"])
                 if not 0 < length <= 4096:
                     raise ValueError
                 signature = sign(key, json.loads(self.rfile.read(length)))
             except (ValueError, KeyError, TypeError):
-                return self.send_error(400)
+                self.send_error(400)
+                return
             self.reply({"signature": signature})
 
     with UnixStreamServer(str(work / "transit.sock"), Proxy) as server:
@@ -431,6 +437,7 @@ def get(address, path, expected, token=None):
             )
         if expected == 200:
             return json.loads(response.read(262145))
+        return None
 
 
 def expected_binding(work, body):
@@ -624,6 +631,7 @@ def exercise(process, address, issuer, work, binaries, source):
         (work / "secrets/synthetic-source-token").read_text().strip(),
     ]
     denials = [request_answer(address, denied, body, 403)]
+    checks = [(allowed, revision, None, True)]
     if source and source.applications:
         # A grant for the adult question conveys no permit authority.
         restricted = permit_request(next(iter(source.applications)))
@@ -645,27 +653,28 @@ def exercise(process, address, issuer, work, binaries, source):
         permit_revision = check_definitions(
             get(address, DEFINITIONS, 200, permit_token), permit.REQUIREMENT
         )
+        checks.extend(
+            (permit_token, permit_revision, application, outcome == permit.ACCEPTED)
+            for application, outcome in source.applications.items()
+        )
     if any(value in raw.decode() for raw in denials for value in protected):
         raise RuntimeError("The denial contains protected values")
     if source and source.requests:
         raise RuntimeError("Unexpected register access before authorization")
     answers = []
     if source:
-        answers.append(
-            verify_answer(work, binaries, source, address, allowed, revision, protected)
-        )
-        for application, outcome in source.applications.items():
+        for token, revision, application, expected in checks:
             answers.append(
                 verify_answer(
                     work,
                     binaries,
                     source,
                     address,
-                    permit_token,
-                    permit_revision,
+                    token,
+                    revision,
                     protected,
                     application,
-                    outcome == permit.ACCEPTED,
+                    expected,
                 )
             )
     return protected, answers

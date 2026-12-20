@@ -22,6 +22,7 @@ PRIVATE = "PRIVATE_PERMIT_NOTES_CANARY"
 
 def from_receipt(receipt, image):
     """Reduce a trusted local test receipt. It carries no proof of origin."""
+    refusal = "Use a completed reviewed-notice production receipt from this image"
     try:
         journey = receipt["journey"]
         identifiers = [
@@ -56,10 +57,8 @@ def from_receipt(receipt, image):
         ):
             return {"applicationId": journey["applicationId"], "outcome": ACCEPTED}
     except (AttributeError, KeyError, TypeError, ValueError):
-        pass
-    raise ValueError(
-        "Use a completed reviewed-notice production receipt from this image"
-    )
+        raise ValueError(refusal) from None
+    raise ValueError(refusal)
 
 
 def stage_project(source, work, authority):

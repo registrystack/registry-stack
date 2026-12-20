@@ -8,6 +8,7 @@ import unittest
 from contextlib import closing
 from http.client import HTTPSConnection
 from pathlib import Path
+from unittest.mock import patch
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, utils
@@ -16,6 +17,14 @@ import production_probe as probe
 
 
 class ProductionProbeTests(unittest.TestCase):
+    def test_source_explicitly_sets_the_tls_floor_independent_of_python_defaults(self):
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch("production_probe.ssl.SSLContext"),
+        ):
+            context = probe.test_tls(Path(temp), "127.0.0.1")
+            self.assertEqual(context.minimum_version, ssl.TLSVersion.TLSv1_2)
+
     def test_provider_requires_authenticated_https_and_the_fixture_ca(self):
         with tempfile.TemporaryDirectory() as temp:
             work = Path(temp)
