@@ -24,6 +24,8 @@ or carry credentials.
   URL in the origin's `contracts` list. With a URL alone, each build reads
   the current document. To use reviewed bytes, set `contractFile` beside
   `url` to a project-relative file. Check the package before activation.
+  The [Evidence example](examples/evidence-dcat/) shows the two public files
+  and how an independent reader finds the signed operation.
 - `dsp-2025-1`: unauthenticated public Eclipse Dataspace Protocol (DSP) 2025-1
   catalog consumer. Set `catalogUrl` to the connector root, including any
   deployment prefix. The `dsp` block names the advertised `path` and optional

@@ -1,0 +1,39 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Example Evidence signed operation",
+    "version": "1",
+    "description": "Discovery excerpt for the default signed response. Access requires separate authorization."
+  },
+  "servers": [
+    { "url": "https://evidence.example.org" }
+  ],
+  "paths": {
+    "/v1/evidence": {
+      "post": {
+        "operationId": "createEvidence",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": {} }
+        },
+        "responses": {
+          "200": {
+            "description": "Signed Evidence as flattened JWS JSON Serialization",
+            "content": { "application/jose+json": {} }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "bearerFormat": "JWT",
+        "description": "Exactly one Authorization header containing one Bearer token is required.",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  }
+}
