@@ -3508,8 +3508,10 @@ jobs:
             | tee "${RUNNER_TEMP}/publicschema-issued-permission.log"
           grep -q 'test result: ok\. 1 passed' "${RUNNER_TEMP}/publicschema-issued-permission.log"
 
+      # The second shard has the longer tutorial replay. Keep both restart
+      # checks together on the first shard, which builds the same toolset.
       - name: Verify retained BReg development lifecycle
-        if: matrix.shard == '2/2'
+        if: matrix.shard == '1/2'
         shell: bash
         run: |
           set -euo pipefail
@@ -3519,7 +3521,7 @@ jobs:
             --restart breg
 
       - name: Verify retained example recovery after process exit
-        if: matrix.shard == '2/2'
+        if: matrix.shard == '1/2'
         env:
           BREG_EXAMPLE_BIN_DIR: ${{ github.workspace }}/target/debug
         # An inexact name filter that selects nothing still exits 0, so the
