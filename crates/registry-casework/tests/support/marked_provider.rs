@@ -112,7 +112,7 @@ impl Fixture {
                 "issuer": "https://identity.example.test", "audience": "urn:example:casework",
                 "allowedClients": ["casework-test"],
             }}}},
-            "audit": {"path": path.join("audit.ndjson"), "hashKeyRef": "secret:file/audit"},
+            "audit": {"path": path.join("audit.ndjson"), "hashKeyRef": "secret:file/audit", "retentionDays": 90},
             "contextProviders": {"facility-registry": {
                 "humanSourceAuthentication": {"audience": "urn:example:registry"},
                 "baseUrl": url,

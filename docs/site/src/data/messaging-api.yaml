@@ -11,6 +11,7 @@
     - ['`content.too-large`', '422', 'A content part exceeds the size the channel accepts. Shorten the content or the data.']
     - ['`content.too-many-segments`', '422', 'The SMS text needs more segments than the sender profile allows. Shorten the text or the data.']
     - ['`idempotency.expired`', '410', 'The stored response for this idempotency key has expired. Reconcile the original submission before choosing a new key.']
+    - ['`idempotency.key-invalid`', '400', 'Supply one `Idempotency-Key` header of 1 to 256 visible ASCII bytes.']
     - ['`idempotency.key-reused`', '409', 'This idempotency key was used for a different request.']
     - ['`message.dispatch-started`', '409', 'The message is being sent or has been handed to the provider, so it can no longer be cancelled.']
     - ['`message.not-visible`', '404', 'No message with this identifier is visible to the caller.']

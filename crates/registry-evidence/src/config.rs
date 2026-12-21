@@ -11620,7 +11620,8 @@ outboundTls:
         ));
         assert!(validator.is_valid(&bundle_contract_instance(file.as_bytes())));
 
-        let defaulted = with_audit("audit:\n  path: /var/lib/evidence/audit.jsonl\n  retentionDays: 90\n");
+        let defaulted =
+            with_audit("audit:\n  path: /var/lib/evidence/audit.jsonl\n  retentionDays: 90\n");
         let parsed =
             RuntimeConfig::parse_yaml(defaulted.as_bytes()).expect("defaulted destination parses");
         assert_eq!(parsed.audit.destination, AuditDestinationKind::File);
@@ -11640,7 +11641,10 @@ outboundTls:
                 "file-without-retention-days",
                 "audit:\n  path: /var/lib/evidence/audit.jsonl\n",
             ),
-            ("relative-path", "audit:\n  path: audit.jsonl\n  retentionDays: 90\n"),
+            (
+                "relative-path",
+                "audit:\n  path: audit.jsonl\n  retentionDays: 90\n",
+            ),
             (
                 "stdout-with-path",
                 "audit:\n  destination: stdout\n  path: /var/lib/evidence/audit.jsonl\n",

@@ -1251,7 +1251,7 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
             "personAudience": "generated",
             "modules": [], "pages": [], "signIns": {},
             "me": {"claims": ["sub", "rstack_dev_actor"]},
-            "audit": {"hashKeyRef": "secret:file/session-audit-key", "path": "/private/run/audit"}
+            "audit": {"hashKeyRef": "secret:file/session-audit-key", "path": "/private/run/audit", "retentionDays": 90}
         })
     }
 

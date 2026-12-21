@@ -404,7 +404,10 @@ fn set_audit_destination_constraints(schema: &mut Value) {
                 ]}
             }),
         );
-        audit.insert("else".to_owned(), json!({"required": ["path", "retentionDays"]}));
+        audit.insert(
+            "else".to_owned(),
+            json!({"required": ["path", "retentionDays"]}),
+        );
     }
 }
 
@@ -839,7 +842,7 @@ mod tests {
                 "audience": "https://render.example.test",
                 "allowedClients": ["portal", "records-service"]
             }}}},
-            "audit": {"path": "/var/lib/render/audit/render.jsonl"},
+            "audit": {"path": "/var/lib/render/audit/render.jsonl", "retentionDays": 90},
             "assuranceProfile": "local",
             "signing": {"seals": {"ministry": {
                 "signer": {"type": "local-jwk", "privateKeyRef": "secret:file/seal.jwk"},

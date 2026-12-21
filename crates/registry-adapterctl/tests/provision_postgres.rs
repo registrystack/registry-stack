@@ -143,6 +143,7 @@ allowedPrivateCidrs:
 audit:
   hashKeyRef: secret:file/audit-key
   path: {audit}
+  retentionDays: 90
 idempotency:
   responseRetentionSeconds: 86400
 cursorKeyRef: secret:file/cursor-key

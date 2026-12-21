@@ -1628,7 +1628,7 @@ privacyExpectation:
             "secretProviders":{"file":{"root":self.secrets}},
             "signer":{"type":"transit","algorithm":"ES256","publicJwkFile":format!("public-keys/{governed_public_name}"),"unixSocketPath":self.root.join("transit-proxy.sock"),"mount":"transit","keyName":"evidence-signing","keyVersion":1,"attemptTimeoutMilliseconds":2000},
             "listener":{"bind":format!("127.0.0.1:{}",self.evidence_port),"tlsTermination":"operator-controlled-upstream","trustProxyIdentityHeaders":false,"maximumRequestBytes":65536,"maximumConcurrentRequests":64,"requestTimeoutMilliseconds":10000,"shutdownGraceMilliseconds":5000},
-            "audit":{"path":self.audit_path,"hashKeyRef":"secret:file/audit-hmac-key","hashKeyVersion":1},
+            "audit":{"path":self.audit_path,"hashKeyRef":"secret:file/audit-hmac-key","hashKeyVersion":1, "retentionDays": 90},
             "subjectBinding":{"secretRef":"secret:file/subject-binding-hmac-key","keyVersion":1},
             "rateLimits":{"requestsPerPrincipalPerMinute":60,"burstPerPrincipal":16,"failedSelectorAttemptsPerPrincipalAuthorityPerMinute":10},
             "responseFormats":["signed-jws"], "outboundTls":{"systemRoots":true,"trustProfiles":{}}

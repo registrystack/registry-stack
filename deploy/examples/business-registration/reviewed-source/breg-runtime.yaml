@@ -40,6 +40,7 @@ authentication:
 audit:
   hashKeyRef: secret:file/audit-key
   path: /var/lib/breg/audit.jsonl
+  retentionDays: 90
 cursor:
   secretRef: secret:file/cursor-key
 # The project's asked hook has a destination; nothing listens on it, and the

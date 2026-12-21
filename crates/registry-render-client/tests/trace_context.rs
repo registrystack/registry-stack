@@ -87,7 +87,9 @@ async fn trace_context_is_isolated_across_render_and_seal_calls() {
             .next()
             .map(|value| value.to_str().unwrap().to_owned());
         assert!(parents.next().is_none());
-        *seen.entry((uri.path().to_owned(), traceparent)).or_insert(0usize) += 1;
+        *seen
+            .entry((uri.path().to_owned(), traceparent))
+            .or_insert(0usize) += 1;
     }
     assert_eq!(
         seen,

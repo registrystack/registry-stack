@@ -381,7 +381,7 @@ async fn records_apply_replaces_facts_wholesale_and_audits_each_write() {
              \x20 migrationUrlRef: secret:env/SCHEDULING_RECORDS_TEST_DATABASE\n\
              \x20 transport: loopback-plaintext\n\
              taskGrantStatus: unchecked-final-fifteen-minutes\n\
-             audit:\n  path: {audit}\n  hashKeyRef: secret:env/SCHEDULING_RECORDS_TEST_AUDIT\n\
+             audit:\n  path: {audit}\n  retentionDays: 90\n  hashKeyRef: secret:env/SCHEDULING_RECORDS_TEST_AUDIT\n\
              retention:\n  receiptRetentionDays: 2\n",
             project = project.display(),
             audit = root.path().join("audit.ndjson").display(),
@@ -548,7 +548,7 @@ async fn records_apply_rejects_a_different_deployment_identity_without_writing()
              \x20 migrationUrlRef: secret:env/SCHEDULING_RECORDS_IDENTITY_DATABASE\n\
              \x20 transport: loopback-plaintext\n\
              taskGrantStatus: unchecked-final-fifteen-minutes\n\
-             audit:\n  path: {audit}\n  hashKeyRef: secret:env/SCHEDULING_RECORDS_IDENTITY_AUDIT\n\
+             audit:\n  path: {audit}\n  retentionDays: 90\n  hashKeyRef: secret:env/SCHEDULING_RECORDS_IDENTITY_AUDIT\n\
              retention:\n  receiptRetentionDays: 2\n",
             project = project.display(),
             audit = audit.display(),
@@ -742,7 +742,7 @@ async fn records_apply_refuses_a_database_where_this_package_is_not_active() {
              \x20 migrationUrlRef: secret:env/SCHEDULING_RECORDS_INACTIVE_DATABASE\n\
              \x20 transport: loopback-plaintext\n\
              taskGrantStatus: unchecked-final-fifteen-minutes\n\
-             audit:\n  path: {audit}\n  hashKeyRef: secret:env/SCHEDULING_RECORDS_INACTIVE_AUDIT\n\
+             audit:\n  path: {audit}\n  retentionDays: 90\n  hashKeyRef: secret:env/SCHEDULING_RECORDS_INACTIVE_AUDIT\n\
              retention:\n  receiptRetentionDays: 2\n",
         project = project.display(),
         audit = root.path().join("audit.ndjson").display(),

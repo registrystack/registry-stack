@@ -620,7 +620,7 @@ async fn development_runtime_marks_probes_audit_and_task_assertions() {
               "issuer": ISSUER, "audience": "urn:casework:test", "scopeClaim": "scope",
               "allowedClients": ["human-client", "agent-client", "breg-status"],
               "jwksSource": {"type": "static", "documentRef": "secret:file/issuer"}}}}},
-            "audit": {"path": audit, "hashKeyRef": "secret:file/audit"},
+            "audit": {"path": audit, "hashKeyRef": "secret:file/audit", "retentionDays": 90},
             "taskAuthority": {"issuer": "https://authority.test", "exchangeAudience": ISSUER,
                               "signingKeyRef": "secret:file/authority",
                               "statusClients": {"breg-status": "urn:breg:test"}}

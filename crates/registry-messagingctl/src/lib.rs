@@ -2772,6 +2772,7 @@ authentication:
         allowedClients: [operations-console]
 audit:
   path: {root}/audit/messaging.jsonl
+  retentionDays: 90
   hashKeyRef: secret:env/MESSAGING_AUDIT_KEY
 {extra}",
             root = root.display()

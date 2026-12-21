@@ -269,6 +269,7 @@ authentication:
 audit:
   hashKeyRef: secret:file/audit-key
   path: $temporary_root/audit/audit.jsonl
+  retentionDays: 90
 cursor:
   secretRef: secret:file/cursor-key
   maximumAgeSeconds: 300

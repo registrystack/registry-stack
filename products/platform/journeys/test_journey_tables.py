@@ -1609,7 +1609,7 @@ trace=$scratch/trace
 LIVE_RUNS=''
 RSTACK_ATTACHMENTS=loopback
 [[ "$delivered" != sibling-attachments ]] || RSTACK_ATTACHMENTS=compose
-printf '{"authentication":{"oidc":{"issuers":{"fixture":{}}}},"audit":{"path":"%s/audit.jsonl"}}\n' \
+printf '{"authentication":{"oidc":{"issuers":{"fixture":{}}}},"audit":{"path":"%s/audit.jsonl", "retentionDays": 90}}\n' \
     "$scratch" >"$scratch/runtime.json"
 : >"$scratch/audit.jsonl"
 : >"$scratch/audit.schedulingctl.jsonl"

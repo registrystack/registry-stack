@@ -250,6 +250,7 @@ authentication:
 audit:
   hashKeyRef: secret:file/missing-audit-key
   path: {audit_path}
+  retentionDays: 90
 cursor:
   secretRef: secret:file/missing-cursor-key
   maximumAgeSeconds: 300

@@ -395,11 +395,11 @@ pub(crate) mod tests {
     use registry_documents_core::DocumentsProject;
     use registry_platform_config::AccessTokenType;
     use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
-    use registry_platform_oidc::ASSERTION_ISSUER_CLAIM;
     use registry_platform_oidc::call_context::{
         CallContextCall, CallContextFunction, CallContextPerson, CallContextSigner,
         CallContextSigningInput,
     };
+    use registry_platform_oidc::ASSERTION_ISSUER_CLAIM;
     use registry_platform_oidc::{access_token_types, JwksFetcherConfig};
     use serde_json::json;
 

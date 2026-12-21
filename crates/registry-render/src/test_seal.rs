@@ -225,7 +225,7 @@ fn write_runtime(
         "secretProviders":{"file":{"root":home}},
         "authentication":{"oidc":{"issuers":{"main":{"issuer":ISSUER,"audience":AUDIENCE,"allowedClients":[CLIENT],
             "jwksSource":{"type":"static","documentRef":"secret:file/jwks.json"}}}}},
-        "audit":{"path":home.join("audit.jsonl")}, "assuranceProfile":"local", "signing":{"seals":seals}
+        "audit":{"path":home.join("audit.jsonl"), "retentionDays": 90}, "assuranceProfile":"local", "signing":{"seals":seals}
     });
     let path = home.join("runtime.yaml");
     write_private_file(&path, runtime.to_string().as_bytes())?;

@@ -141,6 +141,7 @@ struct Shape {
     /// The kind the operator declares for a `recipe-declared-kind` row,
     /// written per client when the token names one.
     declared: Option<DeclaredKind>,
+    people_exchange: bool,
 }
 
 /// An actor kind the runtime file declares, and the client it is declared
@@ -220,6 +221,7 @@ impl Shape {
             clients,
             required_scopes,
             declared,
+            people_exchange,
         }
     }
 
@@ -235,6 +237,17 @@ impl Shape {
                 format!("        clientActorKinds: {}\n", json!(kinds))
             }
         }
+    }
+
+    fn assertion_issuers_yaml(&self) -> String {
+        if !self.people_exchange {
+            return String::new();
+        }
+        let entries: BTreeMap<_, _> = PEOPLE_EXCHANGE_CLIENTS
+            .iter()
+            .map(|client| (*client, ["https://identity.example.test"]))
+            .collect();
+        format!("        assertionIssuers: {}\n", json!(entries))
     }
 
     fn runtime_yaml(&self, case: &FixtureCase) -> String {
@@ -281,13 +294,14 @@ authentication:
         scopeClaim: {scope_claim}
         scopeSeparator: " "
         allowedClients: {clients}
-{declared}        maximumTokenLifetimeSeconds: 3600
+{declared}{assertion_issuers}        maximumTokenLifetimeSeconds: 3600
         leewayMilliseconds: 60000
   authorityClaims:
     principal: sub
 {purpose_claim}audit:
   hashKeyRef: secret:file/audit-key
   path: /var/lib/breg/audit/audit.jsonl
+  retentionDays: 90
 cursor:
   secretRef: secret:file/cursor-key
   maximumAgeSeconds: 300
@@ -306,6 +320,7 @@ operationalTimeouts:
             access_token_type = self.access_token_type,
             scope_claim = self.scope_claim,
             declared = self.declared_kind_yaml(),
+            assertion_issuers = self.assertion_issuers_yaml(),
             purpose_claim = if case.fixture.id == BREG_GRANT_FIXTURE {
                 "    purpose: registry_purpose\n"
             } else {

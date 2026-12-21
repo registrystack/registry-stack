@@ -292,7 +292,7 @@ impl Breg {
                 "package":{"root":package},
                 "authentication":{"oidc":{"issuers":{"primary":{"issuer":issuer.issuer(), "audience":"urn:example:applications", "allowedAlgorithm":"ES256", "accessTokenType":"at+jwt", "scopeClaim":"scope", "scopeSeparator":" ", "allowedClients":["application-reader"],
                     "maximumTokenLifetimeSeconds":3600, "leewayMilliseconds":0, "jwksSource":{"type":"static", "documentRef":"secret:file/jwks"}}}}, "authorityClaims":{"principal":"sub"}},
-                "audit":{"hashKeyRef":"secret:file/audit-key", "path":service.root.join("audit/breg.jsonl")},
+                "audit":{"hashKeyRef":"secret:file/audit-key", "path":service.root.join("audit/breg.jsonl"), "retentionDays": 90},
                 "cursor":{"secretRef":"secret:file/cursor-key"}
             });
             if citizen {

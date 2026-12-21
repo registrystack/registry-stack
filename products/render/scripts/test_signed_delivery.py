@@ -251,6 +251,7 @@ authentication:
           documentRef: secret:file/jwks.json
 audit:
   path: {json.dumps(str(audit))}
+  retentionDays: 90
 assuranceProfile: {assurance}
 signing:
   seals:

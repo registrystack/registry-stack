@@ -852,6 +852,7 @@ authentication:
 audit:
   hashKeyRef: secret:env/BREG_REHEARSAL_AUDIT_KEY
   path: /tmp/breg-rehearsal-audit/audit.jsonl
+  retentionDays: 90
 cursor:
   secretRef: secret:env/BREG_REHEARSAL_CURSOR_KEY
   maximumAgeSeconds: 300

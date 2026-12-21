@@ -261,7 +261,7 @@ pub(super) fn init(project: &Path, template: &str) -> Result<Value> {
         "secretProviders":{"file":{"root":absolute.join("secrets")}},
         "database":{"runtimeUrlRef":"secret:file/runtime-database-url","migrationUrlRef":"secret:file/migration-database-url"},
         "authentication":{"oidc":{"issuers":{"main":{"issuer":"https://identity.example.test","audience":"urn:example:casework","allowedClients":["casework-client"]}}}},
-        "audit":{"path":absolute.join("state/audit.ndjson"),"hashKeyRef":"secret:file/casework-audit-key"},"contextProviders":{}});
+        "audit":{"path":absolute.join("state/audit.ndjson"),"hashKeyRef":"secret:file/casework-audit-key", "retentionDays": 90},"contextProviders":{}});
     let runtime_path = stage.path().join("runtime.example.yaml");
     write!(
         fs::OpenOptions::new()
@@ -2131,7 +2131,7 @@ mod doctor_tests {
             "secretProviders":{"file":{"root":secrets}},
             "database":{"runtimeUrlRef":"secret:file/runtime-url","migrationUrlRef":"secret:file/absent-migration-url"},
             "authentication":{"oidc":{"issuers":{"main":{"issuer":"https://identity.example.test","audience":"urn:example:casework","allowedClients":["casework-test"]}}}},
-            "audit":{"path":root.path().join("audit.ndjson"),"hashKeyRef":"secret:file/audit-key"},
+            "audit":{"path":root.path().join("audit.ndjson"),"hashKeyRef":"secret:file/audit-key", "retentionDays": 90},
             "destinations":{"hooks":{"receiver":{"url":"https://completion.example.test/reviews","hmacSha256KeyRef":"secret:file/completion-key"}}}
         });
         if let Some(reference) = previous_key_ref {

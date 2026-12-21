@@ -401,6 +401,7 @@ impl ProductRunner<'_> {
         target["package"]["root"] = json!(package);
         target["secretProviders"]["file"]["root"] = json!(secrets);
         target["audit"]["path"] = json!(package.with_file_name("evidence-audit.jsonl"));
+        target["audit"]["retentionDays"] = json!(90);
         let mut mocks = Vec::new();
         for connection in self.input.plan.source_mocks.keys() {
             let token_file = plan::validate_mock_connection(

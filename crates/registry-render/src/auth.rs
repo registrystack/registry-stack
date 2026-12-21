@@ -756,7 +756,7 @@ pub(crate) mod tests {
             siblings: &str,
         ) -> Result<Option<Callers>, RenderProblem> {
             let runtime = format!(
-                "apiVersion: {}\nkind: {}\nlistener:\n  bind: 127.0.0.1:18080\npackage:\n  root: {}\nsecretProviders:\n  file:\n    root: {}\nauthentication:\n  oidc:\n{siblings}    issuers:\n{issuers}audit:\n  path: {}\n",
+                "apiVersion: {}\nkind: {}\nlistener:\n  bind: 127.0.0.1:18080\npackage:\n  root: {}\nsecretProviders:\n  file:\n    root: {}\nauthentication:\n  oidc:\n{siblings}    issuers:\n{issuers}audit:\n  path: {}\n  retentionDays: 90\n",
                 crate::runtime::RUNTIME_API_VERSION,
                 crate::runtime::RUNTIME_KIND,
                 self.home.join("bundle").display(),
@@ -1242,7 +1242,7 @@ pub(crate) mod tests {
         std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600))
             .expect("owner-only key file");
         let runtime = format!(
-            "apiVersion: {}\nkind: {}\nlistener:\n  bind: 127.0.0.1:18080\npackage:\n  root: {}\nsecretProviders:\n  file:\n    root: {}\nauthentication:\n  oidc:\n    issuers:\n      main:\n        issuer: {issuer}\n        audience: urn:render:test\n        allowedClients: [portal]\n        jwksSource: {jwks_source}\naudit:\n  path: {}\n",
+            "apiVersion: {}\nkind: {}\nlistener:\n  bind: 127.0.0.1:18080\npackage:\n  root: {}\nsecretProviders:\n  file:\n    root: {}\nauthentication:\n  oidc:\n    issuers:\n      main:\n        issuer: {issuer}\n        audience: urn:render:test\n        allowedClients: [portal]\n        jwksSource: {jwks_source}\naudit:\n  path: {}\n  retentionDays: 90\n",
             crate::runtime::RUNTIME_API_VERSION,
             crate::runtime::RUNTIME_KIND,
             home.join("bundle").display(),

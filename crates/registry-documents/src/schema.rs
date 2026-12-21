@@ -1149,7 +1149,10 @@ fn install_runtime_constraints(schema: &mut Value) {
                 ]}
             }),
         );
-        audit.insert("else".to_owned(), json!({"required": ["path", "retentionDays"]}));
+        audit.insert(
+            "else".to_owned(),
+            json!({"required": ["path", "retentionDays"]}),
+        );
     }
     // Every access profile resolves its caller from the matched client, so
     // every issuer entry states the clients it admits. The shared block

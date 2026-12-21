@@ -138,7 +138,7 @@ impl Messaging {
             "database":{"runtimeUrlRef":"secret:file/database", "migrationUrlRef":"secret:file/database", "transport": "loopback-plaintext"},
             "authentication":{"oidc":{"issuers":{"main":{"issuer":issuer.issuer(), "audience":"urn:example:messaging",
                 "jwksSource":{"type":"static", "documentRef":"secret:file/jwks"}, "scopeClaim":"scope", "allowedClients":["case-system"]}}}},
-            "audit":{"destination":"file", "path":root.path().join("audit/messaging.ndjson"), "hashKeyRef":"secret:file/audit-key"}
+            "audit":{"destination":"file", "path":root.path().join("audit/messaging.ndjson"), "hashKeyRef":"secret:file/audit-key", "retentionDays": 90}
         })).unwrap()).unwrap();
         drop(listener);
         operator(

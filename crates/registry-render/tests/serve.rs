@@ -87,7 +87,7 @@ fn deployment(limits: &str, bundle_source: &Path) -> (PathBuf, PathBuf, u16) {
     std::fs::create_dir(home.join("audit")).unwrap();
     let port = free_port();
     let runtime = format!(
-        "apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1\nkind: RenderRuntimeConfig\nlistener:\n  bind: 127.0.0.1:{port}\n  shutdownGraceMilliseconds: 5000\npackage:\n  root: {}\nsecretProviders:\n  file:\n    root: {}\nauthentication:\n  apiKeyRef: secret:file/api.key\n{limits}audit:\n  path: {}\n",
+        "apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1\nkind: RenderRuntimeConfig\nlistener:\n  bind: 127.0.0.1:{port}\n  shutdownGraceMilliseconds: 5000\npackage:\n  root: {}\nsecretProviders:\n  file:\n    root: {}\nauthentication:\n  apiKeyRef: secret:file/api.key\n{limits}audit:\n  path: {}\n  retentionDays: 90\n",
         bundle.display(),
         home.display(),
         audit_file(&home).display()
@@ -291,7 +291,10 @@ fn audit_file(home: &Path) -> PathBuf {
 fn audit_to_stdout(home: &Path, runtime_path: &Path) {
     let text = std::fs::read_to_string(runtime_path).unwrap();
     let text = text.replace(
-        &format!("  path: {}\n", audit_file(home).display()),
+        &format!(
+            "  path: {}\n  retentionDays: 90\n",
+            audit_file(home).display()
+        ),
         "  destination: stdout\n",
     );
     assert!(text.contains("destination: stdout"), "{text}");
@@ -702,7 +705,7 @@ fn the_runtime_file_serves_the_same_from_any_working_directory() {
     std::fs::write(
         deploy.join("runtime.yaml"),
         format!(
-            "apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1\nkind: RenderRuntimeConfig\nlistener:\n  bind: 127.0.0.1:{port}\npackage:\n  root: {bundle}\nsecretProviders:\n  file:\n    root: {deploy}\nauthentication:\n  apiKeyRef: secret:file/api.key\naudit:\n  path: {audit}\n",
+            "apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1\nkind: RenderRuntimeConfig\nlistener:\n  bind: 127.0.0.1:{port}\npackage:\n  root: {bundle}\nsecretProviders:\n  file:\n    root: {deploy}\nauthentication:\n  apiKeyRef: secret:file/api.key\naudit:\n  path: {audit}\n  retentionDays: 90\n",
             bundle = bundle.display(),
             deploy = deploy.display(),
             audit = home.join("audit/render.jsonl").display(),

@@ -618,6 +618,7 @@ signIns:
 audit:
   hashKeyRef: secret:file/audit
   path: '{}'
+  retentionDays: 90
 {store_config}",
                 secrets.display(),
                 audit.join("log.jsonl").display()

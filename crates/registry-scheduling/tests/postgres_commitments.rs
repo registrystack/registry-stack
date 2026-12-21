@@ -6929,7 +6929,7 @@ fn sealed_deployment(
             "allowedClients": [CLIENT],
         }}}},
         "taskGrantStatus": "unchecked-final-fifteen-minutes",
-        "audit": {"path": root.join("audit.ndjson"), "hashKeyRef": "secret:env/UNUSED"},
+        "audit": {"path": root.join("audit.ndjson"), "hashKeyRef": "secret:env/UNUSED", "retentionDays": 90},
         "destinations": {},
         "retention": {"receiptRetentionDays": 7},
     });

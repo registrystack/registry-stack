@@ -110,7 +110,7 @@ fn legacy_audit_basename_refusals_are_positioned_and_value_free() {
     ] {
         let text = template.replace(
             "  destination: stdout",
-            &format!("  destination: file\n  path: '/var/lib/{basename}'"),
+            &format!("  destination: file\n  path: '/var/lib/{basename}'\n  retentionDays: 90"),
         );
         let path = stage_runtime(directory.path().join("runtime.yaml"), text.as_bytes());
         let report = registry_mcp::config::RuntimeConfig::check(&path, false);

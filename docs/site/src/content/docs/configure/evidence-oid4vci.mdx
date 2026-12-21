@@ -125,6 +125,7 @@ secretProviders:
 audit:
   destination: file
   path: /var/lib/registry-evidence-oid4vci/audit.jsonl
+  retentionDays: 90
   hashKeyRef: secret:file/audit-hash-key
 evidence:
   baseUrl: https://evidence.example.org

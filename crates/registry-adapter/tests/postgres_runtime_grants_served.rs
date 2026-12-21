@@ -190,6 +190,7 @@ allowedPrivateCidrs:
 audit:
   hashKeyRef: secret:env/TEST_AUDIT_KEY
   path: {audit_path}
+  retentionDays: 90
 idempotency:
   responseRetentionSeconds: 86400
 cursorKeyRef: secret:env/TEST_CURSOR_KEY

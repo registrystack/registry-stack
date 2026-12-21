@@ -432,6 +432,7 @@ database:
 taskGrantStatus: unchecked-final-fifteen-minutes
 audit:
   path: {audit_path}
+  retentionDays: 90
   hashKeyRef: secret:file/audit-key
 retention: {{}}
 destinations:

@@ -124,7 +124,7 @@ fn write_runtime(
              \x20 migrationUrlRef: secret:env/{database_secret}\n\
              \x20 transport: loopback-plaintext\n\
              taskGrantStatus: unchecked-final-fifteen-minutes\n\
-             audit:\n  path: {audit}\n  hashKeyRef: secret:env/{audit_secret}\n\
+             audit:\n  path: {audit}\n  retentionDays: 90\n  hashKeyRef: secret:env/{audit_secret}\n\
              retention:\n  receiptRetentionDays: 2\n",
             project = project.display(),
             audit = root.join("audit.ndjson").display(),

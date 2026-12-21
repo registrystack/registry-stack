@@ -943,6 +943,7 @@ authentication:
 audit:
   hashKeyRef: secret:file/{VALUE_CANARY}
   path: {audit_path}
+  retentionDays: 90
 cursor:
   secretRef: secret:file/{VALUE_CANARY}
   maximumAgeSeconds: 300

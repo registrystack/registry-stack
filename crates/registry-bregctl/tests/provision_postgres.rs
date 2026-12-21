@@ -290,7 +290,7 @@ impl Deployment {
                 }}},
                 "authorityClaims": {"principal": "sub"}
             },
-            "audit": {"hashKeyRef": "secret:file/audit-key", "path": self.path("audit/breg.jsonl")},
+            "audit": {"hashKeyRef": "secret:file/audit-key", "path": self.path("audit/breg.jsonl"), "retentionDays": 90},
             "cursor": {"secretRef": "secret:file/cursor-key"}
         });
         let file = self.path(&format!("{name}.yaml"));

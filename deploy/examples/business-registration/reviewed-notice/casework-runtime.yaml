@@ -25,6 +25,7 @@ authentication:
         allowedClients: [review-desk, review-admin, coordinator-review-producer]
 audit:
   path: /var/lib/casework/audit.jsonl
+  retentionDays: 90
   hashKeyRef: secret:file/audit-key
 # Coordinator shares the private upstream namespace, so the completion wake
 # stays on loopback.

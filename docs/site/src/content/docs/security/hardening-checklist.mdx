@@ -107,7 +107,7 @@ evidence evaluate --runtime-config "<deployment-target>/runtime.yaml" \
 
 ## Audit destination and retention
 
-- Evidence, Render, BReg, and Casework share `audit` (`file` with `path`, `rotateBytes` default 100 MiB, `retentionDays` default 90, or `stdout`). Place file paths on durable storage owned by the service user with group/other write cleared.
+- Evidence, Render, BReg, and Casework share `audit` (`file` with `path`, `rotateBytes` default 100 MiB, required `retentionDays` from 1 to 36,500, or `stdout`). Place file paths on durable storage owned by the service user with group/other write cleared.
 - **Fail-closed**: Evidence accepts attempt audit before source calls and release audit before answering. Render audits before work and before release. Disk failures stop requests and fail readiness until restart (renaming or truncating the active file also revokes readiness).
 - **One process per file**: the writer holds `<path>.lock`. Give each replica its own path or collect `stdout` centrally.
 - **Off-host tamper evidence**: journals are unchained and unsigned. Ship sealed rotated files (`<path>.<sequence>`) or `stdout` to append-only storage before `retentionDays` deletes them. Archive legacy hash-chained logs before switching (the writer refuses an active file starting with a chained entry).

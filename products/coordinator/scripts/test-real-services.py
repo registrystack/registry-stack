@@ -1706,7 +1706,7 @@ class Journey:
                 "allowedClients": ["staff", "supervisor", "administrator", "producer", "task-agent",
                                    "status-client", "scheduling-status"],
                 "jwksSource": {"type": "static", "documentRef": "secret:file/jwks"}}}}},
-            "audit": {"path": str(self.root / "audit/casework.ndjson"), "hashKeyRef": "secret:file/audit-key"},
+            "audit": {"path": str(self.root / "audit/casework.ndjson"), "hashKeyRef": "secret:file/audit-key", "retentionDays": 90},
             "contextProviders": {"applications": {
                 "baseUrl": self.urls["breg"], "statusProfile": "reader",
                 "tokenEndpoint": reader["tokenEndpoint"], "clientAssertionAudience": reader["clientAssertionAudience"],
@@ -2116,7 +2116,7 @@ class Journey:
                 "tokenEndpoint": status["tokenEndpoint"], "clientAssertionAudience": status["clientAssertionAudience"],
                 "clientId": Path(status["clientIdFile"]).read_text().strip(),
                 "privateKeyRef": "secret:file/" + Path(status["assertionKeyFile"]).name, "statusResource": CASEWORK_RESOURCE}],
-            "audit": {"destination": "file", "path": str(self.root / "audit/scheduling.ndjson"), "hashKeyRef": "secret:file/audit-key"},
+            "audit": {"destination": "file", "path": str(self.root / "audit/scheduling.ndjson"), "hashKeyRef": "secret:file/audit-key", "retentionDays": 90},
             "retention": {"receiptRetentionDays": 7},
         })
         self.ctl("schedulingctl", "apply", "--runtime-config", runtime)
@@ -2573,7 +2573,7 @@ class Journey:
             "authentication": {"oidc": {"issuers": {"main": {"issuer": self.urls["issuer"], "audience": resource,
                 "allowedClients": ["review-producer", "staff", "administrator"],
                 "jwksSource": {"type": "static", "documentRef": "secret:file/casework-jwks"}}}}},
-            "audit": {"path": str(self.root / "audit/review-casework.ndjson"), "hashKeyRef": "secret:file/casework-audit-key"},
+            "audit": {"path": str(self.root / "audit/review-casework.ndjson"), "hashKeyRef": "secret:file/casework-audit-key", "retentionDays": 90},
             "contextProviders": {},
             "destinations": {"hooks": {"coordinator": {
                 "url": completion_url, "hmacSha256KeyRef": REVIEW_COMPLETION_KEY_REF,
@@ -2843,7 +2843,7 @@ class Journey:
                 "scopeClaim":"scope","allowedClients":["case-system"],"jwksSource":{"type":"static","documentRef":"secret:file/jwks"}}}}},
             "providers":{"mail-relay":{"type":"smtp","host":"127.0.0.1","port":smtp_port,
                 "tls":"loopback-plaintext"}},
-            "audit":{"destination":"file","path":str(self.root / "audit/messaging.ndjson"),"hashKeyRef":"secret:file/audit-key"}})
+            "audit":{"destination":"file","path":str(self.root / "audit/messaging.ndjson"),"hashKeyRef":"secret:file/audit-key", "retentionDays": 90}})
         self.ctl("messagingctl", "apply", "--runtime-config", runtime)
         child = self.spawn("messaging", runtime, "messaging")
         for _ in range(100):

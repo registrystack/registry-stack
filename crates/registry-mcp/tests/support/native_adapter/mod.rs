@@ -727,6 +727,7 @@ allowedPrivateCidrs: [192.168.0.0/16]
 audit:
   hashKeyRef: secret:env/AUDIT_KEY
   path: {audit}
+  retentionDays: 90
 idempotency:
   responseRetentionSeconds: 86400
 cursorKeyRef: secret:env/TEST_CURSOR_KEY
@@ -796,6 +797,7 @@ audit:
   hashKeyRef: secret:file/audit-key
   destination: file
   path: {audit}
+  retentionDays: 90
 rateLimits:
   perPrincipal:
     requestsPerMinute: 1000

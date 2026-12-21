@@ -171,7 +171,7 @@ async fn observe(package_root: PathBuf, case: FixtureCase, posture: Posture) -> 
                 "explainScope": EXPLAIN_SCOPE
             }},
             "taskGrantStatus": "unchecked-final-fifteen-minutes",
-            "audit": {"path": root.path().join("audit.jsonl"), "hashKeyRef": "secret:file/audit-key"},
+            "audit": {"path": root.path().join("audit.jsonl"), "hashKeyRef": "secret:file/audit-key", "retentionDays": 90},
             "destinations": {},
             "retention": {"receiptRetentionDays": 7}
         }))

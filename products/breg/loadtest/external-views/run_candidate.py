@@ -167,7 +167,7 @@ def runtime_config(work, roles, pack, listener, prefix="", identities=IDENTITIES
             }}},
             "authorityClaims": {"principal": "registry_principal", "purpose": "registry_purpose"},
         },
-        "audit": {"hashKeyRef": "secret:file/audit-key", "path": str(work / "audit" / f"{prefix}audit.jsonl")},
+        "audit": {"hashKeyRef": "secret:file/audit-key", "path": str(work / "audit" / f"{prefix}audit.jsonl"), "retentionDays": 90},
         "cursor": {"secretRef": "secret:file/cursor-key"},
         **source,
     }

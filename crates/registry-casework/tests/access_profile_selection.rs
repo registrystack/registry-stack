@@ -610,7 +610,7 @@ fn issuer_access_profiles_naming_an_unknown_profile_is_refused() {
                 "accessProfiles": ["staff", "does-not-exist"],
             }
         }}},
-        "audit": {"path": root.path().join("audit.ndjson"), "hashKeyRef": "secret:file/audit"},
+        "audit": {"path": root.path().join("audit.ndjson"), "hashKeyRef": "secret:file/audit", "retentionDays": 90},
     });
     let loaded = RuntimeConfig::loader(DeclaredPosture {
         posture: Posture::Development,

@@ -7830,6 +7830,7 @@ signer:
   privateKeyRef: secret:file/signing-key
 audit:
   path: {audit}
+  retentionDays: 90
 outboundTls:
   systemRoots: true
   trustProfiles: {{}}
@@ -7990,7 +7991,10 @@ outboundTls:
     fn write_audit_to_stdout(&self) {
         self.replace(
             "runtime.yaml",
-            &format!("audit:\n  path: {}\n", self.path("audit.jsonl").display()),
+            &format!(
+                "audit:\n  path: {}\n  retentionDays: 90\n",
+                self.path("audit.jsonl").display()
+            ),
             "audit:\n  destination: stdout\n",
         );
     }

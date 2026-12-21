@@ -274,6 +274,7 @@ listener:
 audit:
   hashKeyRef: secret:file/casework-audit-key
   path: $audit_file
+  retentionDays: 90
 authentication:
   oidc:
     issuers:

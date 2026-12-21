@@ -5919,6 +5919,7 @@ audit:
   hashKeyRef: secret:file/audit-key
   destination: file
   path: /var/lib/breg/audit/audit.jsonl
+  retentionDays: 90
 cursor:
   secretRef: secret:file/cursor-key
 destinations:
@@ -6557,6 +6558,7 @@ audit:
   hashKeyRef: secret:file/audit-key
   destination: file
   path: /var/lib/breg/audit/audit.jsonl
+  retentionDays: 90
 cursor:
   secretRef: secret:file/cursor-key
 destinations:

@@ -88,7 +88,7 @@ fn write_runtime(home: &Path, case: &FixtureCase) -> std::path::PathBuf {
         .map(|scope| format!("    renderScope: {scope}\n"))
         .unwrap_or_default();
     let runtime = format!(
-        "apiVersion: {}\nkind: {}\nlistener:\n  bind: 127.0.0.1:18080\npackage:\n  root: {}\nsecretProviders:\n  file:\n    root: {}\nauthentication:\n  oidc:\n{render_scope}    issuers:\n      main:\n        issuer: {}\n        audience: {}\n        allowedClients: {}\n{entry}        jwksSource:\n          type: static\n          documentRef: secret:file/{KEY_FILE}\naudit:\n  path: {}\n",
+        "apiVersion: {}\nkind: {}\nlistener:\n  bind: 127.0.0.1:18080\npackage:\n  root: {}\nsecretProviders:\n  file:\n    root: {}\nauthentication:\n  oidc:\n{render_scope}    issuers:\n      main:\n        issuer: {}\n        audience: {}\n        allowedClients: {}\n{entry}        jwksSource:\n          type: static\n          documentRef: secret:file/{KEY_FILE}\naudit:\n  path: {}\n  retentionDays: 90\n",
         crate::runtime::RUNTIME_API_VERSION,
         crate::runtime::RUNTIME_KIND,
         home.join("bundle").display(),

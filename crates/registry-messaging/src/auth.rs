@@ -353,8 +353,8 @@ pub(crate) mod tests {
     use registry_platform_config::AccessTokenType;
     use registry_platform_httputil::FetchUrlPolicy;
     use registry_platform_oidc::{
-        ASSERTION_ISSUER_CLAIM,
         access_token_types, AccessTokenAlgorithm, DeclaredKinds, IssuerSetError, JwksFetcherConfig,
+        ASSERTION_ISSUER_CLAIM,
     };
     use serde_json::json;
     use wiremock::matchers::{method, path};

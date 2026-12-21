@@ -269,7 +269,7 @@ impl Deployment {
              \x20 migrationUrlRef: secret:env/{migration}\n\
              \x20 transport: loopback-plaintext\n\
              taskGrantStatus: unchecked-final-fifteen-minutes\n\
-             audit:\n  path: {audit}\n  hashKeyRef: secret:env/{audit_key}\n\
+             audit:\n  path: {audit}\n  retentionDays: 90\n  hashKeyRef: secret:env/{audit_key}\n\
              retention:\n  receiptRetentionDays: 2\n",
             package = package.display(),
             database_id = options.database_id,
