@@ -51,3 +51,4 @@ signIns:
 audit:
   hashKeyRef: secret:file/session-audit-key
   path: /var/lib/session/audit.jsonl
+  retentionDays: 90

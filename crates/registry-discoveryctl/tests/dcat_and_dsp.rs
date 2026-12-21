@@ -1111,7 +1111,7 @@ origins:
             format!(
                 r#"apiVersion: id.registrystack.org/formats/discovery/runtime/v1
 kind: DiscoveryRuntimeConfig
-listener: {{ bind: 127.0.0.1:8080, requestTimeoutMilliseconds: 10000 }}
+listener: {{ bind: 127.0.0.1:8080, tlsTermination: loopback-plaintext, requestTimeoutMilliseconds: 10000 }}
 package:
   root: {}
   expectedDigest: {digest}

@@ -648,7 +648,7 @@ authentication:
   authorityClaims:
     principal: registry_principal
     purpose: registry_purpose
-audit: {{hashKeyRef: secret:file/audit-key, path: {}}}
+audit: {{hashKeyRef: secret:file/audit-key, path: {}, retentionDays: 90}}
 cursor: {{secretRef: secret:file/cursor-key, maximumAgeSeconds: 300}}
 operationalTimeouts:
   httpRequestMilliseconds: 5000
