@@ -349,6 +349,24 @@ class ReleaseRehearsalTest(unittest.TestCase):
             for step in canonical["steps"]
             if step.get("name") == "Collect exact advisory review evidence"
         )
+        fixture = next(
+            step
+            for step in canonical["steps"]
+            if step.get("name") == "Stage signed Evidence fixture"
+        )
+        self.assertEqual(
+            "${{ inputs.unit == 'stack' && inputs.advisory_evidence }}",
+            fixture["if"],
+        )
+        self.assertLess(canonical["steps"].index(fixture), canonical["steps"].index(collection))
+        self.assertIn("uv python install --no-bin", fixture["run"])
+        self.assertIn("uv export --project", fixture["run"])
+        self.assertIn("--require-hashes", fixture["run"])
+        self.assertIn("id -u postgres", fixture["run"])
+        self.assertIn("dist/bin/${name}-v", fixture["run"])
+        self.assertIn("--service-fixture-image", collection["run"])
+        self.assertIn("--service-python-root", collection["run"])
+        self.assertIn("--service-binaries", collection["run"])
         self.assertIn("collect-rehearsal-advisory-evidence.py", collection["run"])
         self.assertIn("${{ github.sha }}", collection["env"]["REHEARSAL_REVISION"])
         self.assertNotIn("github.token", str(canonical))
