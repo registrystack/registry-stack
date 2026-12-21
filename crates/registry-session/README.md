@@ -255,11 +255,14 @@ A signed-in page answers `Cache-Control: no-cache`, so the browser asks again
 before it reuses any file. A page whose build names its scripts and styles
 after a hash of their content can declare where they live with
 `hashedAssetPrefix`, for example `/apply/assets/` on the page `/apply/`. The
-gateway then sends `Cache-Control: private, max-age=31536000, immutable` on a
-`200` answer from the page's host under that prefix only, so the browser keeps
-those files and a shared cache never does. A `404`, an HTML fallback, a
-redirect, a sign-in answer and the gateway's own answers under the prefix keep
-`no-cache`, so a missing file during a deploy is never kept. The prefix gets
+gateway then sends `Cache-Control: private, max-age=31536000, immutable` under
+that prefix only on a `200` answer from the page's host whose `Content-Type` is
+present and is not `text/html`, so the browser keeps those files and a shared
+cache never does. A `404`, a `200` HTML fallback page, a `200` answer without a
+content type, a redirect, a sign-in answer and the gateway's own answers under
+the prefix keep `no-cache`. The host must answer a missing file under the
+prefix with `404`, never with a fallback page, so a file a deploy has not
+reached yet is never kept under its name. The prefix gets
 its own route, named `hashed-assets-` and the prefix with each inner slash a
 hyphen, with the page's cluster, sign-in check and stripped credentials.
 Every other answer on the page keeps `no-cache`. Declare only files that never

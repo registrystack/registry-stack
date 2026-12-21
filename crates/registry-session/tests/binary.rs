@@ -1259,12 +1259,13 @@ async fn pinned_envoy_serves_an_exact_root_page_and_functions_on_one_origin() {
 }
 
 /// Through the pinned gateway and real Session, only the page host's 200
-/// answer under a page's hashed asset prefix carries the long-lived header.
-/// A 404 (a file a deploy has not reached yet), a redirect and the sign-in
-/// answer keep a header the browser revalidates.
+/// answer with a content type other than HTML under a page's hashed asset
+/// prefix carries the long-lived header. A 404 (a file a deploy has not
+/// reached yet), an HTML fallback page served with 200 for a missing file, a
+/// redirect and the sign-in answer keep a header the browser revalidates.
 #[tokio::test]
 #[ignore = "requires Docker and the pinned Envoy image"]
-async fn pinned_envoy_keeps_only_a_200_hashed_asset_answer() {
+async fn pinned_envoy_keeps_only_a_200_non_html_hashed_asset_answer() {
     use axum::{extract::Request, http::StatusCode, response::IntoResponse, Router};
     use std::time::Duration;
 
@@ -1279,9 +1280,21 @@ async fn pinned_envoy_keeps_only_a_200_hashed_asset_answer() {
     let stub = Router::new().fallback(|request: Request| async move {
         match request.uri().path() {
             "/apply/" => (StatusCode::OK, "page").into_response(),
-            "/apply/assets/app-3f9a.js" => {
-                (StatusCode::OK, [("cache-control", "no-cache")], "asset").into_response()
-            }
+            "/apply/assets/app-3f9a.js" => (
+                StatusCode::OK,
+                [
+                    ("cache-control", "no-cache"),
+                    ("content-type", "text/javascript"),
+                ],
+                "asset",
+            )
+                .into_response(),
+            "/apply/assets/fallback-9c2e.js" => (
+                StatusCode::OK,
+                [("content-type", "text/html; charset=utf-8")],
+                "<!doctype html>",
+            )
+                .into_response(),
             "/apply/assets/moved.js" => {
                 (StatusCode::FOUND, [("location", "/apply/")], "").into_response()
             }
@@ -1399,6 +1412,7 @@ async fn pinned_envoy_keeps_only_a_200_hashed_asset_answer() {
             StatusCode::NOT_FOUND,
             "no-cache",
         ),
+        ("/apply/assets/fallback-9c2e.js", StatusCode::OK, "no-cache"),
         ("/apply/assets/moved.js", StatusCode::FOUND, "no-cache"),
         ("/apply/", StatusCode::OK, "no-cache"),
     ] {
