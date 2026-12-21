@@ -153,19 +153,6 @@ const MANIFEST: &[DocumentRules] = &[DocumentRules {
             "forms/*/sections/*/fields/*/supportsRequirement",
             "requirement",
         ),
-        NameRule::scoped("forms/*/fields/*/visibleWhen/field", "form-field", 2, "id"),
-        NameRule::scoped(
-            "forms/*/sections/*/visibleWhen/field",
-            "form-field",
-            2,
-            "id",
-        ),
-        NameRule::scoped(
-            "forms/*/sections/*/fields/*/visibleWhen/field",
-            "form-field",
-            4,
-            "id",
-        ),
         NameRule::global("datasets/*/entities/*/fields/*/codelist", "codelist"),
         NameRule {
             path: "datasets/*/entities/*/identifiers/*/name",

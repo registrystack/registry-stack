@@ -456,11 +456,7 @@
           "@type": "registry_manifest:FormSection",
           "dcterms:identifier": "health_linked",
           "dcterms:title": "Health service context",
-          "registry_manifest:repeatable": false,
-          "registry_manifest:visibleWhen": {
-            "registry_manifest:equals": "health_linked",
-            "registry_manifest:field": "supportType"
-          }
+          "registry_manifest:repeatable": false
         }
       ],
       "registry_manifest:validatesWithJsonSchema": {

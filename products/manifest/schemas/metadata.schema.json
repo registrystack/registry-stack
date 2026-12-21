@@ -849,9 +849,6 @@
         "supportsRequirement": {
           "type": "string"
         },
-        "visibleWhen": {
-          "$ref": "#/$defs/FormVisibilityManifest"
-        },
         "widgetType": {
           "type": "string"
         }
@@ -953,9 +950,6 @@
         },
         "title": {
           "$ref": "#/$defs/LocalizedText"
-        },
-        "visibleWhen": {
-          "$ref": "#/$defs/FormVisibilityManifest"
         }
       },
       "required": [
@@ -973,22 +967,6 @@
           "type": "string"
         }
       },
-      "type": "object"
-    },
-    "FormVisibilityManifest": {
-      "additionalProperties": false,
-      "properties": {
-        "equals": {
-          "type": "string"
-        },
-        "field": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "field",
-        "equals"
-      ],
       "type": "object"
     },
     "IdentifierManifest": {
