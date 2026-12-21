@@ -4,17 +4,18 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
 import {
-  checkEvidenceLinks,
+  checkEvidenceLinks as runCheckEvidenceLinks,
   currentReleaseCandidateTag,
   extractEvidenceUrlsFromYaml,
 } from './check-evidence-links.mjs';
@@ -22,8 +23,52 @@ import {
 const here = dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = resolve(here, '../../..');
 
+const ISOLATED_GIT_ENV = {
+  GIT_CONFIG_GLOBAL: devNull,
+  GIT_CONFIG_SYSTEM: devNull,
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_COUNT: '2',
+  GIT_CONFIG_KEY_0: 'core.excludesfile',
+  GIT_CONFIG_VALUE_0: devNull,
+  GIT_CONFIG_KEY_1: 'core.attributesfile',
+  GIT_CONFIG_VALUE_1: devNull,
+  GIT_TERMINAL_PROMPT: '0',
+};
+
+function isolatedGitEnv() {
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && (!key.startsWith('GIT_') || key === 'GIT_EXEC_PATH')) {
+      env[key] = value;
+    }
+  }
+  return Object.assign(env, ISOLATED_GIT_ENV);
+}
+
+function withIsolatedGitEnv(fn) {
+  const saved = new Map();
+  for (const key of new Set([...Object.keys(process.env), ...Object.keys(ISOLATED_GIT_ENV)])) {
+    if (!key.startsWith('GIT_') || key === 'GIT_EXEC_PATH') continue;
+    saved.set(key, process.env[key]);
+    if (Object.hasOwn(ISOLATED_GIT_ENV, key)) process.env[key] = ISOLATED_GIT_ENV[key];
+    else delete process.env[key];
+  }
+  try {
+    return fn();
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
 function git(root, ...args) {
-  return execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+  return execFileSync('git', args, { cwd: root, encoding: 'utf8', env: isolatedGitEnv() }).trim();
+}
+
+function checkEvidenceLinks(options) {
+  return withIsolatedGitEnv(() => runCheckEvidenceLinks(options));
 }
 
 function createRepository(t) {
@@ -492,4 +537,122 @@ test('Pages authenticates an exact release before build and smokes one assembled
   assert.match(workflow, /run: npm run build:dev/);
   assert.match(workflow, /--exclude-docset "\$\{RELEASED_TAG\}"/);
   assert.doesNotMatch(workflow, /--bootstrap|registry-docset-redirect/);
+});
+
+test('isolates fixture and checker Git subprocesses from inherited Git overrides', (t) => {
+  const cleanEnv = { ...process.env };
+  for (const k of Object.keys(cleanEnv)) if (k.startsWith('GIT_') && k !== 'GIT_EXEC_PATH') delete cleanEnv[k];
+  Object.assign(cleanEnv, {
+    GIT_CONFIG_GLOBAL: devNull,
+    GIT_CONFIG_SYSTEM: devNull,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_COUNT: '2',
+    GIT_CONFIG_KEY_0: 'core.excludesfile',
+    GIT_CONFIG_VALUE_0: devNull,
+    GIT_CONFIG_KEY_1: 'core.attributesfile',
+    GIT_CONFIG_VALUE_1: devNull,
+  });
+  const runGit = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', env: cleanEnv }).trim();
+  const outerRoot = mkdtempSync(join(tmpdir(), 'registry-evidence-links-outer-'));
+  const envRoot = mkdtempSync(join(tmpdir(), 'registry-evidence-links-env-'));
+  t.after(() => rmSync(outerRoot, { recursive: true, force: true }));
+  t.after(() => rmSync(envRoot, { recursive: true, force: true }));
+  writeFileSync(resolve(outerRoot, 'outer.md'), '# Outer\n');
+  writeFileSync(resolve(outerRoot, 'staged.txt'), 'staged\n');
+  runGit(outerRoot, 'init', '--quiet');
+  runGit(outerRoot, 'config', 'user.email', 'outer@example.invalid');
+  runGit(outerRoot, 'config', 'user.name', 'Outer');
+  runGit(outerRoot, 'add', 'outer.md');
+  runGit(outerRoot, 'commit', '--quiet', '-m', 'outer commit');
+  runGit(outerRoot, 'tag', 'v0.1.0');
+  runGit(outerRoot, 'add', 'staged.txt');
+  const outerGitDir = resolve(outerRoot, '.git');
+  const outerIndex = resolve(outerGitDir, 'index');
+  const outerConfig = resolve(envRoot, 'override.gitconfig');
+  writeFileSync(outerConfig, '[commit]\n\tgpgsign = true\n[tag]\n\tgpgsign = true\n[gpg]\n\tprogram = /nonexistent/gpg\n');
+  const fakeHome = resolve(envRoot, 'home');
+  const fakeXdg = resolve(envRoot, 'xdg');
+  mkdirSync(resolve(fakeHome, '.config/git'), { recursive: true });
+  mkdirSync(resolve(fakeXdg, 'git'), { recursive: true });
+  writeFileSync(resolve(fakeHome, '.config/git/ignore'), '*.md\n*.txt\n*.mdx\n');
+  writeFileSync(resolve(fakeXdg, 'git/ignore'), '*.md\n*.txt\n*.mdx\n');
+  const outerHead = runGit(outerRoot, 'rev-parse', 'HEAD');
+  const outerWorktree = (dir = outerRoot) =>
+    readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.name !== '.git')
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((entry) => {
+        const full = resolve(dir, entry.name);
+        return entry.isDirectory() ? [entry.name, outerWorktree(full)] : [entry.name, readFileSync(full)];
+      });
+  const outerState = () => [
+    runGit(outerRoot, 'for-each-ref'),
+    readFileSync(resolve(outerGitDir, 'config'), 'utf8'),
+    runGit(outerRoot, 'ls-files', '--stage'),
+    readFileSync(outerIndex),
+    readFileSync(outerConfig, 'utf8'),
+    outerWorktree(),
+  ];
+  const before = outerState();
+  const overrides = {
+    GIT_DIR: outerGitDir,
+    GIT_WORK_TREE: outerRoot,
+    GIT_INDEX_FILE: outerIndex,
+    GIT_COMMON_DIR: outerGitDir,
+    GIT_OBJECT_DIRECTORY: resolve(outerGitDir, 'objects'),
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: resolve(outerGitDir, 'objects'),
+    GIT_CONFIG: outerConfig,
+    GIT_CONFIG_GLOBAL: outerConfig,
+    GIT_CONFIG_SYSTEM: outerConfig,
+    GIT_CONFIG_NOSYSTEM: '0',
+    GIT_CONFIG_PARAMETERS: "'commit.gpgsign=true' 'tag.gpgsign=true' 'core.bare=true'",
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'core.bare',
+    GIT_CONFIG_VALUE_0: 'true',
+    HOME: fakeHome,
+    XDG_CONFIG_HOME: fakeXdg,
+  };
+  const saved = new Map();
+  let fixture;
+  let homeFixture;
+  let result;
+  try {
+    for (const key of new Set([...Object.keys(process.env), ...Object.keys(overrides)])) {
+      if ((!key.startsWith('GIT_') && key !== 'HOME' && key !== 'XDG_CONFIG_HOME') || key === 'GIT_EXEC_PATH') continue;
+      saved.set(key, process.env[key]);
+      if (Object.hasOwn(overrides, key)) process.env[key] = overrides[key];
+      else delete process.env[key];
+    }
+    fixture = createRepository(t);
+    const dataDir = writeEvidenceData(fixture.root, {
+      contractUrls: ['https://github.com/registrystack/registry-stack/blob/v1.2.3/source/file.md'],
+      contractStatus: 'current-source',
+      standardUrls: ['/explanation/current/', 'https://github.com/registrystack/registry-stack/blob/v0.1.0/outer.md'],
+    });
+    result = checkEvidenceLinks({ repoRoot: fixture.root, dataDir, sourceRef: fixture.commit });
+    assert.equal(process.env.GIT_DIR, outerGitDir);
+    assert.equal(process.env.HOME, fakeHome);
+    assert.equal(process.env.XDG_CONFIG_HOME, fakeXdg);
+    delete process.env.XDG_CONFIG_HOME;
+    homeFixture = createRepository(t);
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+  assert.deepEqual(outerState(), before);
+  assert.notEqual(fixture.commit, outerHead);
+  assert.equal(resolve(fixture.root, runGit(fixture.root, 'rev-parse', '--git-dir')), resolve(fixture.root, '.git'));
+  assert.equal(runGit(fixture.root, 'rev-parse', '--verify', 'refs/tags/v1.2.3^{commit}'), fixture.commit);
+  const expectedFiles = [
+    'docs/site/src/content/docs/explanation/current.mdx',
+    'source/file.md',
+    'source/tree/item.txt',
+  ];
+  assert.deepEqual(runGit(fixture.root, 'ls-tree', '-r', '--name-only', 'HEAD').split('\n').sort(), expectedFiles);
+  assert.deepEqual(runGit(homeFixture.root, 'ls-tree', '-r', '--name-only', 'HEAD').split('\n').sort(), expectedFiles);
+  assert.equal(result.checked, 3);
+  assert.equal(result.errors.length, 1);
+  assert.match(result.errors[0], /missing Git commit or tag v0\.1\.0/);
 });
