@@ -57,6 +57,12 @@
   approvals and reviewers, so result erasure at the same moment can no longer
   leave a resumed review without them. If erasure comes first, the request
   starts at the first stage.
+
+- BREAKING: Omitting `authentication.oidc.issuers.<id>.assertionIssuers` now
+  refuses exchanged access tokens carrying `registry_assertion_issuer` instead
+  of accepting any authority. List each exchange client and its permitted
+  assertion authorities under `assertionIssuers`.
+
 - The runtime request pool now opens at most
   `database.pool.maximumConnections` PostgreSQL connections (`2` to `128`,
   default `10`, was a fixed `32`) and its sessions carry a 30-second `statement_timeout` and

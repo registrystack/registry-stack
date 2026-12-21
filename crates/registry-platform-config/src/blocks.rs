@@ -1667,11 +1667,12 @@ pub struct OidcClientsConfig {
     #[cfg_attr(feature = "schema", schemars(with = "OidcAllowedClients"))]
     pub allowed_clients: Vec<String>,
     /// Assertion authorities each client may exchange a subject token from,
-    /// keyed by client identifier. Omitted, no assertion-issuer rule applies;
-    /// written, it lists at least one client, each with at least one
-    /// authority. Once a client is listed, a token it exchanged is accepted
-    /// only for one of that client's declared authorities, and a client that
-    /// is not listed may exchange from no authority.
+    /// keyed by client identifier. Omitted, no assertion-issuer rule applies
+    /// and a token that arrived through an exchange is refused. Written, it
+    /// lists at least one client, each with at least one authority. Once a
+    /// client is listed, a token it exchanged is accepted only for one of that
+    /// client's declared authorities, and a client that is not listed may
+    /// exchange from no authority.
     #[serde(
         default,
         skip_serializing_if = "BTreeMap::is_empty",
@@ -1812,7 +1813,7 @@ pub fn assertion_issuers_schema(generator: &mut schemars::SchemaGenerator) -> sc
     })
 }
 
-/// An empty mapping is not how a file says "no assertion-issuer rule"
+/// An empty mapping is not how a file says "refuse exchanged tokens"
 /// (CFG-EMPTY-2): omitting the member says it. A product that holds
 /// `assertionIssuers` in its own issuer entry reads it with this as
 /// `deserialize_with`, beside `#[serde(default)]`.
@@ -1823,7 +1824,7 @@ pub fn non_empty_assertion_issuers<'de, D: Deserializer<'de>>(
     if issuers.is_empty() {
         return Err(registry_platform_yaml::Invalid::expected(
             "at least one client",
-            "List at least one client with its assertion issuers, or omit assertionIssuers to apply no assertion-issuer rule.",
+            "List at least one client with its assertion issuers, or omit assertionIssuers to refuse exchanged tokens.",
         )
         .into_error());
     }

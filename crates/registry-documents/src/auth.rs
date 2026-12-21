@@ -30,7 +30,6 @@ use registry_platform_oidc::mandate::MandateCheckRegistry;
 use registry_platform_oidc::{
     CallerKind, CallerRefusal, ClaimNames, DeclaredKinds, IssuerEntry, IssuerSet, IssuerSetError,
     JwksFetcher, OidcError, PeerPolicy, TokenVerifier, TokenVerifierConfig, VerifiedCaller,
-    ASSERTION_ISSUER_CLAIM,
 };
 use thiserror::Error;
 
@@ -69,8 +68,6 @@ struct IssuerSettings {
     audiences: Vec<String>,
     /// The claim the entry reads scopes from, as configured.
     scope_claim: String,
-    /// Whether the entry declared any assertion authority at all.
-    binds_assertion_issuers: bool,
 }
 
 #[derive(Clone)]
@@ -98,7 +95,6 @@ impl DocumentsAuthenticator {
                 IssuerSettings {
                     audiences: source.verifier.audiences.clone(),
                     scope_claim: source.verifier.scope_claim.clone(),
-                    binds_assertion_issuers: !source.verifier.assertion_issuers.is_empty(),
                 },
             );
             entries.push(IssuerEntry::new(
@@ -211,16 +207,6 @@ impl DocumentsAuthenticator {
             return Err(AuthenticationError::Unavailable.into());
         };
         let claims = &verified.token.claims;
-        // An exchanged token names the authority whose assertion produced it.
-        // The platform applies no rule while the entry's map is empty, so an
-        // empty map would trust every authority the issuer federates. Refuse
-        // the exchange instead.
-        if !settings.binds_assertion_issuers && claims.extra.contains_key(ASSERTION_ISSUER_CLAIM) {
-            tracing::debug!(
-                "an exchanged credential arrived at an issuer entry that declared no assertion authority"
-            );
-            return Err(AuthenticationError::Profile(FailedCheck::TokenAssertionIssuer).into());
-        }
         let client_id = verified
             .token
             .matched_client_id()
@@ -409,6 +395,7 @@ pub(crate) mod tests {
     use registry_documents_core::DocumentsProject;
     use registry_platform_config::AccessTokenType;
     use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+    use registry_platform_oidc::ASSERTION_ISSUER_CLAIM;
     use registry_platform_oidc::call_context::{
         CallContextCall, CallContextFunction, CallContextPerson, CallContextSigner,
         CallContextSigningInput,
@@ -783,7 +770,7 @@ pub(crate) mod tests {
         exchanged[ASSERTION_ISSUER_CLAIM] = json!("https://partner.example.test");
         assert_eq!(
             authenticator().authenticate(&token(exchanged)).await,
-            Err(AuthenticationError::Profile(
+            Err(AuthenticationError::Refused(
                 FailedCheck::TokenAssertionIssuer
             ))
         );
@@ -1350,7 +1337,7 @@ pub(crate) mod tests {
         exchanged[ASSERTION_ISSUER_CLAIM] = json!(authority);
         assert_eq!(
             auth.authenticate(&partner_token(exchanged)).await,
-            Err(AuthenticationError::Profile(
+            Err(AuthenticationError::Refused(
                 FailedCheck::TokenAssertionIssuer
             ))
         );
