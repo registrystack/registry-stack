@@ -235,6 +235,11 @@ fn write_outside_boundary_problem_is_exact_and_does_not_narrow_located_problems(
         ("left", json!("jurisdiction")),
         ("right", json!("selected-jurisdiction")),
         ("field", json!("jurisdiction")),
+        ("rule", json!("vocabulary")),
+        (
+            "constraint",
+            json!({"recordType": "contact", "constraintId": "row-boundary", "field": "jurisdiction"}),
+        ),
     ] {
         let mut extended = exact.clone();
         extended[member] = value;

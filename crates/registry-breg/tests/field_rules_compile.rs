@@ -1,0 +1,1058 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Compile-time validation, rule derivation, canonical revisioning, and served
+//! JSON Schema tests for conditional field rules (`requiredWhen` /
+//! `allowedWhen`, issue #3523).
+
+use std::collections::BTreeSet;
+
+use registry_breg::compiler::{compile_project, compile_project_with_assets, CompileProfile};
+use registry_breg::contract::{parse_project_json, ModuleAssetSource};
+use registry_breg::diagnostics::CompileFailure;
+use registry_breg::CompiledRegistry;
+use serde_json::{json, Value};
+
+fn compile_value(value: &Value) -> Result<CompiledRegistry, CompileFailure> {
+    let bytes = serde_json::to_vec(value).expect("fixture JSON serializes");
+    let project = parse_project_json(&bytes).expect("fixture project parses");
+    compile_project(&project, &[], CompileProfile::Authoring)
+}
+
+fn compile_value_with_assets(
+    value: &Value,
+    assets: &[ModuleAssetSource],
+) -> Result<CompiledRegistry, CompileFailure> {
+    let bytes = serde_json::to_vec(value).expect("fixture JSON serializes");
+    let project = parse_project_json(&bytes).expect("fixture project parses");
+    compile_project_with_assets(&project, &[], assets, CompileProfile::Authoring)
+}
+
+fn error_codes(failure: &CompileFailure) -> BTreeSet<&str> {
+    failure
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.code.as_str())
+        .collect()
+}
+
+fn base_person_project() -> Value {
+    json!({
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+        "kind": "BRegProject",
+        "project": {
+            "id": "field-rules-compile",
+            "version": "1",
+            "defaultLanguage": "en",
+            "canonicalBaseIri": "https://field-rules.example.test",
+            "timezone": "UTC"
+        },
+        "datasets": {
+            "people": {}
+        },
+        "vocabularies": {
+            "marital-statuses": {
+                "values": ["single", "married", "widowed"]
+            }
+        },
+        "recordTypes": {
+            "person": {
+                "primaryDataset": "people",
+                "route": "people",
+                "mutationMode": "mutable",
+                "classification": "internal",
+                "fields": [
+                    {
+                        "id": "jurisdiction",
+                        "type": "string",
+                        "maximumLength": 32,
+                        "required": true,
+                        "classification": "internal"
+                    },
+                    {
+                        "id": "marital-status",
+                        "type": "vocabulary-code",
+                        "vocabulary": "marital-statuses",
+                        "classification": "internal"
+                    },
+                    {
+                        "id": "spouse-name",
+                        "type": "string",
+                        "maximumLength": 80,
+                        "classification": "internal",
+                        "requiredWhen": { "field": "marital-status", "equals": "married" },
+                        "allowedWhen": { "field": "marital-status", "equals": "married" }
+                    }
+                ]
+            }
+        },
+        "accessProfiles": {
+            "registrar": {
+                "default": true,
+                "principalClaim": "registry_principal",
+                "requiredScopes": ["records:write"],
+                "permissions": {
+                    "records": [{
+                        "recordType": "person",
+                        "operations": ["create", "get", "patch", "list"],
+                        "readableFields": ["jurisdiction", "marital-status", "spouse-name"],
+                        "writableFields": ["jurisdiction", "marital-status", "spouse-name"],
+                        "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+                    }]
+                }
+            }
+        }
+    })
+}
+
+fn find_field_mut<'a>(project: &'a mut Value, field_id: &str) -> &'a mut Value {
+    project["recordTypes"]["person"]["fields"]
+        .as_array_mut()
+        .expect("fields is an array")
+        .iter_mut()
+        .find(|field| field["id"] == field_id)
+        .unwrap_or_else(|| panic!("field `{field_id}` present"))
+}
+
+fn json_artifact(registry: &CompiledRegistry, path: &str) -> Value {
+    let artifact = registry
+        .artifacts()
+        .get(path)
+        .unwrap_or_else(|| panic!("artifact `{path}` exists"));
+    serde_json::from_slice(&artifact.bytes).expect("artifact is valid JSON")
+}
+
+#[test]
+fn required_conflict_on_record_field_and_action_input() {
+    for rule_key in ["requiredWhen", "allowedWhen"] {
+        let mut project = base_person_project();
+        let spouse = find_field_mut(&mut project, "spouse-name");
+        spouse.as_object_mut().unwrap().remove("requiredWhen");
+        spouse.as_object_mut().unwrap().remove("allowedWhen");
+        spouse["required"] = json!(true);
+        spouse[rule_key] = json!({ "field": "marital-status", "equals": "married" });
+
+        let failure = compile_value(&project)
+            .expect_err("required: true with conditional rule on Record field must fail");
+        assert!(
+            error_codes(&failure).contains("breg.field-rule.required-conflict"),
+            "expected breg.field-rule.required-conflict for record {rule_key}, got {:?}",
+            failure.diagnostics()
+        );
+    }
+
+    for rule_key in ["requiredWhen", "allowedWhen"] {
+        let mut project = base_person_project();
+        project["actions"] = json!({
+            "update-marital": {
+                "execution": { "mode": "immediate" },
+                "inputs": [
+                    { "id": "person", "type": "reference", "target": "person", "required": true, "classification": "internal" },
+                    {
+                        "id": "status",
+                        "type": "vocabulary-code",
+                        "vocabulary": "marital-statuses",
+                        "classification": "internal"
+                    },
+                    {
+                        "id": "spouse",
+                        "type": "string",
+                        "maximumLength": 80,
+                        "required": true,
+                        "classification": "internal",
+                        rule_key: { "field": "status", "equals": "married" }
+                    }
+                ],
+                "plan": {
+                    "type": "fixed",
+                    "effects": [{
+                        "id": "patch-person",
+                        "operation": "patch",
+                        "target": { "fromInput": "person" },
+                        "set": {
+                            "marital-status": { "fromInput": "status" },
+                            "spouse-name": { "fromInput": "spouse" }
+                        }
+                    }]
+                }
+            }
+        });
+        project["accessProfiles"]["registrar"]["permissions"]["actions"] = json!([{
+            "action": "update-marital",
+            "operations": ["invoke"],
+            "targets": [{
+                "recordType": "person",
+                "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+            }]
+        }]);
+
+        let failure = compile_value(&project)
+            .expect_err("required: true with conditional rule on Action input must fail");
+        assert!(
+            error_codes(&failure).contains("breg.field-rule.required-conflict"),
+            "expected breg.field-rule.required-conflict for action input {rule_key}, got {:?}",
+            failure.diagnostics()
+        );
+    }
+}
+
+#[test]
+fn self_reference_and_two_field_cycle_are_refused() {
+    let mut self_ref = base_person_project();
+    let spouse = find_field_mut(&mut self_ref, "spouse-name");
+    spouse.as_object_mut().unwrap().remove("allowedWhen");
+    spouse["requiredWhen"] = json!({ "field": "spouse-name", "isNull": false });
+    let failure = compile_value(&self_ref).expect_err("self-reference must fail");
+    assert!(
+        error_codes(&failure).contains("breg.field-rule.self-reference"),
+        "expected breg.field-rule.self-reference, got {:?}",
+        failure.diagnostics()
+    );
+
+    let mut cycle = base_person_project();
+    cycle["recordTypes"]["person"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "note-a",
+            "type": "string",
+            "maximumLength": 64,
+            "classification": "internal",
+            "requiredWhen": { "field": "note-b", "isNull": false }
+        }));
+    cycle["recordTypes"]["person"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "note-b",
+            "type": "string",
+            "maximumLength": 64,
+            "classification": "internal",
+            "allowedWhen": { "field": "note-a", "isNull": false }
+        }));
+    cycle["accessProfiles"]["registrar"]["permissions"]["records"][0]["readableFields"] =
+        json!(["jurisdiction", "marital-status", "spouse-name", "note-a", "note-b"]);
+    cycle["accessProfiles"]["registrar"]["permissions"]["records"][0]["writableFields"] =
+        json!(["jurisdiction", "marital-status", "spouse-name", "note-a", "note-b"]);
+    let failure = compile_value(&cycle).expect_err("two-field cycle must fail");
+    assert!(
+        error_codes(&failure).contains("breg.field-rule.cycle"),
+        "expected breg.field-rule.cycle, got {:?}",
+        failure.diagnostics()
+    );
+}
+
+#[test]
+fn today_and_input_operands_are_refused_on_record_field_rules() {
+    let mut with_today = base_person_project();
+    with_today["recordTypes"]["person"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "event-date",
+            "type": "date",
+            "classification": "internal"
+        }));
+    let spouse = find_field_mut(&mut with_today, "spouse-name");
+    spouse.as_object_mut().unwrap().remove("allowedWhen");
+    spouse["requiredWhen"] = json!({ "field": "event-date", "atMost": { "today": {} } });
+    let failure = compile_value(&with_today).expect_err("{today} on Record field rule must fail");
+    assert!(
+        error_codes(&failure).contains("predicate.operand-not-allowed"),
+        "expected predicate.operand-not-allowed for today, got {:?}",
+        failure.diagnostics()
+    );
+
+    let mut with_input = base_person_project();
+    let spouse = find_field_mut(&mut with_input, "spouse-name");
+    spouse.as_object_mut().unwrap().remove("allowedWhen");
+    spouse["requiredWhen"] = json!({ "field": "marital-status", "equals": { "input": "status" } });
+    let failure = compile_value(&with_input).expect_err("{input} on Record field rule must fail");
+    assert!(
+        error_codes(&failure).contains("predicate.operand-not-allowed"),
+        "expected predicate.operand-not-allowed for input, got {:?}",
+        failure.diagnostics()
+    );
+}
+
+#[test]
+fn encrypted_controlling_field_is_refused_and_encrypted_governed_field_is_accepted() {
+    let mut encrypted_controlling = base_person_project();
+    encrypted_controlling["recordTypes"]["person"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "secret-flag",
+            "type": "string",
+            "maximumLength": 32,
+            "classification": "restricted",
+            "encrypted": true
+        }));
+    let spouse = find_field_mut(&mut encrypted_controlling, "spouse-name");
+    spouse.as_object_mut().unwrap().remove("allowedWhen");
+    spouse["requiredWhen"] = json!({ "field": "secret-flag", "equals": "yes" });
+    let failure =
+        compile_value(&encrypted_controlling).expect_err("encrypted controlling field must fail");
+    assert!(
+        error_codes(&failure).contains("breg.predicate.field-encrypted"),
+        "expected breg.predicate.field-encrypted, got {:?}",
+        failure.diagnostics()
+    );
+
+    let mut encrypted_governed = base_person_project();
+    let spouse = find_field_mut(&mut encrypted_governed, "spouse-name");
+    spouse["classification"] = json!("restricted");
+    spouse["encrypted"] = json!(true);
+    let compiled = compile_value(&encrypted_governed)
+        .expect("encrypted governed field with plaintext controlling field must compile");
+    let field = &compiled.entities()["person"].fields["spouse-name"];
+    assert!(field.encryption.is_some());
+    assert!(field.required_when.is_some());
+    assert!(field.allowed_when.is_some());
+}
+
+#[test]
+fn derived_controlling_field_is_refused() {
+    let mut project = base_person_project();
+    project["recordTypes"]["person"]["derived"] = json!([{
+        "id": "summary",
+        "sql": "sql/summary.sql",
+        "key": "id",
+        "fields": [{
+            "id": "is-married",
+            "type": "boolean",
+            "classification": "internal"
+        }]
+    }]);
+    let spouse = find_field_mut(&mut project, "spouse-name");
+    spouse.as_object_mut().unwrap().remove("allowedWhen");
+    spouse["requiredWhen"] = json!({ "field": "is-married", "equals": true });
+
+    let assets = [ModuleAssetSource {
+        module: None,
+        path: "sql/summary.sql".to_owned(),
+        bytes: br#"SELECT id, (marital_status = 'married') AS is_married FROM registry_data.person"#
+            .to_vec(),
+    }];
+    let failure =
+        compile_value_with_assets(&project, &assets).expect_err("derived controlling field fails");
+    assert!(
+        error_codes(&failure).contains("breg.predicate.field-not-stored"),
+        "expected breg.predicate.field-not-stored, got {:?}",
+        failure.diagnostics()
+    );
+}
+
+#[test]
+fn fixed_and_scripted_plans_must_write_governed_field_when_writing_controlling_field() {
+    let make_fixed = |clear_spouse: bool| {
+        let mut project = base_person_project();
+        let mut effect = json!({
+            "id": "patch-person",
+            "operation": "patch",
+            "target": { "fromInput": "person" },
+            "set": {
+                "marital-status": { "fromInput": "status" }
+            }
+        });
+        if clear_spouse {
+            effect["clear"] = json!(["spouse-name"]);
+        }
+        project["actions"] = json!({
+            "set-status": {
+                "execution": { "mode": "immediate" },
+                "inputs": [
+                    { "id": "person", "type": "reference", "target": "person", "required": true, "classification": "internal" },
+                    {
+                        "id": "status",
+                        "type": "vocabulary-code",
+                        "vocabulary": "marital-statuses",
+                        "required": true,
+                        "classification": "internal"
+                    }
+                ],
+                "plan": {
+                    "type": "fixed",
+                    "effects": [effect]
+                }
+            }
+        });
+        project["accessProfiles"]["registrar"]["permissions"]["actions"] = json!([{
+            "action": "set-status",
+            "operations": ["invoke"],
+            "targets": [{
+                "recordType": "person",
+                "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+            }]
+        }]);
+        project
+    };
+
+    let failure = compile_value(&make_fixed(false))
+        .expect_err("fixed plan writing controlling field without governed field must fail");
+    assert!(
+        error_codes(&failure).contains("breg.field-rule.governed-field-unwritten"),
+        "expected breg.field-rule.governed-field-unwritten, got {:?}",
+        failure.diagnostics()
+    );
+    compile_value(&make_fixed(true))
+        .expect("fixed plan clearing governed field alongside controlling field must compile");
+
+    let make_scripted = |fields: Value| {
+        let mut project = base_person_project();
+        project["actionPlans"] = json!({
+            "status-plan": {
+                "runtime": "rhai",
+                "source": "scripts/status.rhai",
+                "entrypoint": "handle",
+                "abi": "registry.action-plan/v1"
+            }
+        });
+        project["actions"] = json!({
+            "set-status": {
+                "execution": { "mode": "immediate" },
+                "inputs": [
+                    { "id": "person", "type": "reference", "target": "person", "required": true, "classification": "internal" },
+                    { "id": "status", "type": "vocabulary-code", "vocabulary": "marital-statuses", "required": true, "classification": "internal" }
+                ],
+                "plan": {
+                    "type": "scripted",
+                    "actionPlan": "status-plan",
+                    "inputs": ["person", "status"],
+                    "writes": [{
+                        "id": "patch-person",
+                        "target": { "fromInput": "person" },
+                        "operation": "patch",
+                        "fields": fields
+                    }]
+                }
+            }
+        });
+        project["accessProfiles"]["registrar"]["permissions"]["actions"] = json!([{
+            "action": "set-status",
+            "operations": ["invoke"],
+            "targets": [{
+                "recordType": "person",
+                "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+            }]
+        }]);
+        project
+    };
+
+    let script = [ModuleAssetSource {
+        module: None,
+        path: "scripts/status.rhai".to_owned(),
+        bytes: br#"fn handle(ctx) { #{effects:[#{id:"patch-person",set:#{"marital-status":ctx.inputs["status"]}}]} }"#.to_vec(),
+    }];
+    let failure = compile_value_with_assets(&make_scripted(json!(["marital-status"])), &script)
+        .expect_err("scripted plan missing governed field in writes must fail");
+    assert!(
+        error_codes(&failure).contains("breg.field-rule.governed-field-unwritten"),
+        "expected breg.field-rule.governed-field-unwritten for scripted plan, got {:?}",
+        failure.diagnostics()
+    );
+    compile_value_with_assets(&make_scripted(json!(["marital-status", "spouse-name"])), &script)
+        .expect("scripted plan including governed field in writes must compile");
+}
+
+#[test]
+fn direct_record_profile_must_make_governed_field_writable() {
+    let mut project = base_person_project();
+    project["accessProfiles"]["registrar"]["permissions"]["records"][0]["writableFields"] =
+        json!(["jurisdiction", "marital-status"]);
+
+    let failure = compile_value(&project)
+        .expect_err("direct writer missing governed field in writableFields must fail");
+    assert!(
+        error_codes(&failure).contains("breg.field-rule.governed-field-not-writable"),
+        "expected breg.field-rule.governed-field-not-writable, got {:?}",
+        failure.diagnostics()
+    );
+}
+
+#[test]
+fn direct_record_writer_must_read_rule_fields_while_write_only_intake_action_and_proposal_compile()
+{
+    let mut missing_governed = base_person_project();
+    missing_governed["accessProfiles"]["registrar"]["permissions"]["records"][0]["readableFields"] =
+        json!(["jurisdiction", "marital-status"]);
+    let failure = compile_value(&missing_governed)
+        .expect_err("direct writer unable to read governed field must fail");
+    assert!(
+        error_codes(&failure).contains("breg.field-rule.writer-cannot-read"),
+        "expected breg.field-rule.writer-cannot-read for governed field, got {:?}",
+        failure.diagnostics()
+    );
+
+    let mut missing_controlling = base_person_project();
+    missing_controlling["accessProfiles"]["registrar"]["permissions"]["records"][0]
+        ["readableFields"] = json!(["jurisdiction", "spouse-name"]);
+    let failure = compile_value(&missing_controlling)
+        .expect_err("direct writer unable to read controlling field must fail");
+    assert!(
+        error_codes(&failure).contains("breg.field-rule.writer-cannot-read"),
+        "expected breg.field-rule.writer-cannot-read for controlling field, got {:?}",
+        failure.diagnostics()
+    );
+
+    let mut intake = base_person_project();
+    intake["actions"] = json!({
+        "intake-person": {
+            "execution": { "mode": "immediate" },
+            "inputs": [
+                { "id": "jurisdiction", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+                { "id": "status", "type": "vocabulary-code", "vocabulary": "marital-statuses", "classification": "internal" },
+                { "id": "spouse", "type": "string", "maximumLength": 80, "classification": "internal" }
+            ],
+            "plan": {
+                "type": "fixed",
+                "effects": [{
+                    "id": "create-person",
+                    "operation": "create",
+                    "target": { "recordType": "person" },
+                    "set": {
+                        "jurisdiction": { "fromInput": "jurisdiction" },
+                        "marital-status": { "fromInput": "status" },
+                        "spouse-name": { "fromInput": "spouse" }
+                    }
+                }]
+            }
+        },
+        "propose-person": {
+            "execution": {
+                "mode": "proposal",
+                "proposal": {
+                    "review": { "type": "none" },
+                    "application": { "mode": "manual" },
+                    "retention": { "mode": "operator-erase" }
+                }
+            },
+            "inputs": [
+                { "id": "jurisdiction", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+                { "id": "status", "type": "vocabulary-code", "vocabulary": "marital-statuses", "classification": "internal" },
+                { "id": "spouse", "type": "string", "maximumLength": 80, "classification": "internal" }
+            ],
+            "plan": {
+                "type": "fixed",
+                "effects": [{
+                    "id": "create-person",
+                    "operation": "create",
+                    "target": { "recordType": "person" },
+                    "set": {
+                        "jurisdiction": { "fromInput": "jurisdiction" },
+                        "marital-status": { "fromInput": "status" },
+                        "spouse-name": { "fromInput": "spouse" }
+                    }
+                }]
+            }
+        }
+    });
+    intake["accessProfiles"]["intake-action"] = json!({
+        "principalClaim": "registry_principal",
+        "requiredScopes": ["actions:invoke"],
+        "permissions": {
+            "actions": [{
+                "action": "intake-person",
+                "operations": ["invoke"],
+                "targets": [{
+                    "recordType": "person",
+                    "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+                }]
+            }]
+        }
+    });
+    intake["accessProfiles"]["intake-proposal"] = json!({
+        "principalClaim": "registry_principal",
+        "requiredScopes": ["proposals:write"],
+        "permissions": {
+            "actions": [{
+                "action": "propose-person",
+                "operations": ["start"],
+                "targets": [{
+                    "recordType": "person",
+                    "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+                }]
+            }],
+            "proposals": [{
+                "action": "propose-person",
+                "operations": ["get", "edit", "submit", "cancel"],
+                "party": "owner",
+                "readableInputs": ["jurisdiction", "status", "spouse"],
+                "writableInputs": ["jurisdiction", "status", "spouse"],
+                "targets": [{
+                    "recordType": "person",
+                    "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+                }]
+            }]
+        }
+    });
+
+    compile_value(&intake).expect("write-only intake Action and Proposal profiles must compile");
+}
+
+#[test]
+fn disclosure_condition_withholding_rule_field_from_direct_writer_is_refused() {
+    for withheld in ["marital-status", "spouse-name"] {
+        let mut project = base_person_project();
+        project["recordTypes"]["person"]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "protected",
+                "type": "boolean",
+                "classification": "internal"
+            }));
+        project["recordTypes"]["person"]["disclosureConditions"] = json!({
+            "hide-rule-field": {
+                "when": { "field": "protected", "equals": true },
+                "withhold": "fields",
+                "fields": [withheld]
+            }
+        });
+        project["accessProfiles"]["registrar"]["permissions"]["records"][0]["readableFields"] =
+            json!(["jurisdiction", "marital-status", "spouse-name", "protected"]);
+
+        let failure = compile_value(&project)
+            .expect_err("withholding a field participating in a rule must fail");
+        let matching: Vec<_> = failure
+            .diagnostics()
+            .iter()
+            .filter(|d| d.code == "breg.disclosure.withheld-field-exposed")
+            .collect();
+        assert!(
+            !matching.is_empty(),
+            "expected breg.disclosure.withheld-field-exposed for `{withheld}`, got {:?}",
+            failure.diagnostics()
+        );
+        assert!(
+            matching.iter().any(|d| d.message.contains("a field rule")),
+            "expected diagnostic message mentioning \"a field rule\" for `{withheld}`, got {matching:?}"
+        );
+    }
+}
+
+#[test]
+fn fixed_plan_one_to_one_mapping_derives_action_input_rules() {
+    let mut project = base_person_project();
+    project["actions"] = json!({
+        "register-person": {
+            "execution": { "mode": "immediate" },
+            "inputs": [
+                { "id": "jurisdiction", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+                { "id": "status", "type": "vocabulary-code", "vocabulary": "marital-statuses", "classification": "internal" },
+                { "id": "spouse", "type": "string", "maximumLength": 80, "classification": "internal" }
+            ],
+            "plan": {
+                "type": "fixed",
+                "effects": [{
+                    "id": "create-person",
+                    "operation": "create",
+                    "target": { "recordType": "person" },
+                    "set": {
+                        "jurisdiction": { "fromInput": "jurisdiction" },
+                        "marital-status": { "fromInput": "status" },
+                        "spouse-name": { "fromInput": "spouse" }
+                    }
+                }]
+            }
+        }
+    });
+    project["accessProfiles"]["registrar"]["permissions"]["actions"] = json!([{
+        "action": "register-person",
+        "operations": ["invoke"],
+        "targets": [{
+            "recordType": "person",
+            "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+        }]
+    }]);
+
+    let compiled = compile_value(&project).expect("fixed plan compiles");
+    let action = compiled
+        .actions()
+        .actions
+        .iter()
+        .find(|action| action.id == "register-person")
+        .expect("register-person action exists");
+    let spouse_input = action
+        .inputs
+        .iter()
+        .find(|input| input.id == "spouse")
+        .expect("spouse input exists");
+
+    let derived_req = spouse_input
+        .derived_required_when
+        .as_ref()
+        .expect("derived_required_when populated");
+    let derived_allow = spouse_input
+        .derived_allowed_when
+        .as_ref()
+        .expect("derived_allowed_when populated");
+    assert_eq!(derived_req.subjects(), BTreeSet::from(["status".to_owned()]));
+    assert_eq!(
+        derived_allow.subjects(),
+        BTreeSet::from(["status".to_owned()])
+    );
+}
+
+#[test]
+fn record_definition_revision_handles_int64_outside_js_safe_range() {
+    use registry_platform_predicate::{
+        FieldOperator, FieldTest, Operand, PredicateExpr, ScalarValue, SubjectKind,
+    };
+
+    let mut value = base_person_project();
+    value["recordTypes"]["person"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            json!({
+                "id": "big-counter",
+                "type": "int64",
+                "classification": "internal"
+            }),
+            json!({
+                "id": "high-note",
+                "type": "string",
+                "maximumLength": 64,
+                "classification": "internal"
+            }),
+            json!({
+                "id": "low-note",
+                "type": "string",
+                "maximumLength": 64,
+                "classification": "internal"
+            }),
+        ]);
+    value["accessProfiles"]["registrar"]["permissions"]["records"][0]["readableFields"] = json!([
+        "jurisdiction",
+        "marital-status",
+        "spouse-name",
+        "big-counter",
+        "high-note",
+        "low-note"
+    ]);
+    value["accessProfiles"]["registrar"]["permissions"]["records"][0]["writableFields"] = json!([
+        "jurisdiction",
+        "marital-status",
+        "spouse-name",
+        "big-counter",
+        "high-note",
+        "low-note"
+    ]);
+
+    let bytes = serde_json::to_vec(&value).expect("fixture JSON serializes");
+    let mut project = parse_project_json(&bytes).expect("fixture project parses");
+    let person = project
+        .entities
+        .iter_mut()
+        .find(|entity| entity.id == "person")
+        .expect("person entity exists");
+    for field in &mut person.fields {
+        if field.id == "high-note" {
+            field.required_when = Some(PredicateExpr::Test(FieldTest {
+                subject_kind: SubjectKind::Field,
+                subject: "big-counter".to_owned(),
+                operator: FieldOperator::AtLeast(Operand::Literal(ScalarValue::Integer(i64::MAX))),
+            }));
+        } else if field.id == "low-note" {
+            field.allowed_when = Some(PredicateExpr::Test(FieldTest {
+                subject_kind: SubjectKind::Field,
+                subject: "big-counter".to_owned(),
+                operator: FieldOperator::AtMost(Operand::Literal(ScalarValue::Integer(i64::MIN))),
+            }));
+        }
+    }
+
+    // `record_definition_revision` encodes out-of-range i64 values without panicking;
+    // RFC 8785 artifact canonicalization then refuses `i64::MAX`/`i64::MIN` explicitly.
+    let err = compile_project(&project, &[], CompileProfile::Authoring)
+        .expect_err("RFC 8785 artifact canonicalization rejects integers outside binary64 range");
+    assert!(
+        err.diagnostics()
+            .iter()
+            .any(|d| d.code == "breg.artifact.canonicalization-failed"),
+        "unexpected diagnostics: {:?}",
+        err.diagnostics()
+    );
+}
+
+#[test]
+fn served_json_schema_emits_portable_rules_filters_profiles_and_marks_server_checked() {
+    let mut project = base_person_project();
+    project["recordTypes"]["person"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            json!({
+                "id": "event-date",
+                "type": "date",
+                "classification": "internal"
+            }),
+            json!({
+                "id": "recorded-at",
+                "type": "timestamp",
+                "classification": "internal"
+            }),
+            json!({
+                "id": "amount",
+                "type": "decimal",
+                "precision": 12,
+                "scale": 2,
+                "classification": "internal"
+            }),
+            json!({
+                "id": "big-counter",
+                "type": "int64",
+                "classification": "internal"
+            }),
+            json!({
+                "id": "portable-code",
+                "type": "string",
+                "maximumLength": 32,
+                "pattern": "^[A-Z]{2}[0-9]+$",
+                "classification": "internal"
+            }),
+            json!({
+                "id": "non-portable-code",
+                "type": "string",
+                "maximumLength": 32,
+                "pattern": "^[[:digit:]]+$",
+                "classification": "internal"
+            }),
+            json!({
+                "id": "date-note",
+                "type": "string",
+                "maximumLength": 64,
+                "classification": "internal",
+                "requiredWhen": { "field": "event-date", "atLeast": "2026-01-01" }
+            }),
+            json!({
+                "id": "timestamp-note",
+                "type": "string",
+                "maximumLength": 64,
+                "classification": "internal",
+                "requiredWhen": { "field": "recorded-at", "atLeast": "2026-01-01T00:00:00Z" }
+            }),
+            json!({
+                "id": "decimal-note",
+                "type": "string",
+                "maximumLength": 64,
+                "classification": "internal",
+                "requiredWhen": { "field": "amount", "atLeast": "10.00" }
+            }),
+            json!({
+                "id": "big-note",
+                "type": "string",
+                "maximumLength": 64,
+                "classification": "internal"
+            }),
+        ]);
+    let all_fields = json!([
+        "jurisdiction",
+        "marital-status",
+        "spouse-name",
+        "event-date",
+        "recorded-at",
+        "amount",
+        "big-counter",
+        "portable-code",
+        "non-portable-code",
+        "date-note",
+        "timestamp-note",
+        "decimal-note",
+        "big-note"
+    ]);
+    project["accessProfiles"]["registrar"]["permissions"]["records"][0]["readableFields"] =
+        all_fields.clone();
+    project["accessProfiles"]["registrar"]["permissions"]["records"][0]["writableFields"] =
+        all_fields;
+    project["accessProfiles"]["limited-reader"] = json!({
+        "principalClaim": "registry_principal",
+        "requiredScopes": ["records:read"],
+        "permissions": {
+            "records": [{
+                "recordType": "person",
+                "operations": ["get", "list"],
+                "readableFields": ["jurisdiction", "spouse-name"],
+                "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+            }]
+        }
+    });
+    project["actions"] = json!({
+        "today-check": {
+            "execution": { "mode": "immediate" },
+            "inputs": [
+                { "id": "jurisdiction", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+                { "id": "effective-date", "type": "date", "classification": "internal" },
+                {
+                    "id": "retro-reason",
+                    "type": "string",
+                    "maximumLength": 64,
+                    "classification": "internal",
+                    "requiredWhen": { "field": "effective-date", "lessThan": { "today": {} } }
+                }
+            ],
+            "plan": {
+                "type": "fixed",
+                "effects": [{
+                    "id": "create-person",
+                    "operation": "create",
+                    "target": { "recordType": "person" },
+                    "set": {
+                        "jurisdiction": { "fromInput": "jurisdiction" }
+                    }
+                }]
+            }
+        }
+    });
+    project["accessProfiles"]["registrar"]["permissions"]["actions"] = json!([{
+        "action": "today-check",
+        "operations": ["invoke"],
+        "targets": [{
+            "recordType": "person",
+            "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+        }]
+    }]);
+
+    let bytes = serde_json::to_vec(&project).expect("schema test JSON serializes");
+    let mut parsed = parse_project_json(&bytes).expect("schema test project parses");
+    {
+        use registry_platform_predicate::{
+            FieldOperator, FieldTest, Operand, PredicateExpr, ScalarValue, SubjectKind,
+        };
+        let person = parsed
+            .entities
+            .iter_mut()
+            .find(|entity| entity.id == "person")
+            .expect("person entity exists");
+        let big_note = person
+            .fields
+            .iter_mut()
+            .find(|field| field.id == "big-note")
+            .expect("big-note field exists");
+        big_note.required_when = Some(PredicateExpr::Test(FieldTest {
+            subject_kind: SubjectKind::Field,
+            subject: "big-counter".to_owned(),
+            operator: FieldOperator::AtLeast(Operand::Literal(ScalarValue::Integer(
+                9_007_199_254_740_992_i64,
+            ))),
+        }));
+    }
+    let compiled = compile_project(&parsed, &[], CompileProfile::Authoring)
+        .expect("schema test project compiles");
+    let entity_schema = json_artifact(&compiled, "generated/schemas/person.schema.json");
+
+    // Portable regex pattern emitted as `pattern`; non-portable pattern omitted and server-checked.
+    let portable_prop = &entity_schema["properties"]["portableCode"];
+    let portable_has_pattern = portable_prop["pattern"] == "^[A-Z]{2}[0-9]+$"
+        || portable_prop["anyOf"][0]["pattern"] == "^[A-Z]{2}[0-9]+$";
+    assert!(
+        portable_has_pattern,
+        "expected portable pattern keyword on portableCode: {portable_prop}"
+    );
+    let non_portable_prop = &entity_schema["properties"]["nonPortableCode"];
+    assert!(
+        non_portable_prop.get("pattern").is_none()
+            && non_portable_prop["anyOf"][0].get("pattern").is_none(),
+        "non-portable pattern must not be emitted as pattern keyword: {non_portable_prop}"
+    );
+
+    // Portable requiredWhen / allowedWhen emitted under allOf with if/then using required + const.
+    let all_of = entity_schema["allOf"]
+        .as_array()
+        .expect("portable rules emitted under allOf");
+    let has_portable_req = all_of.iter().any(|entry| {
+        entry["if"]["required"] == json!(["maritalStatus"])
+            && entry["if"]["properties"]["maritalStatus"]["const"] == "married"
+            && entry["then"]["required"] == json!(["spouseName"])
+    });
+    let has_portable_allow = all_of.iter().any(|entry| {
+        entry["if"]["not"]["required"] == json!(["maritalStatus"])
+            && entry["if"]["not"]["properties"]["maritalStatus"]["const"] == "married"
+            && entry["then"]["anyOf"].is_array()
+    });
+    assert!(
+        has_portable_req,
+        "expected portable requiredWhen if/then in allOf: {all_of:?}"
+    );
+    assert!(
+        has_portable_allow,
+        "expected portable allowedWhen if/then in allOf: {all_of:?}"
+    );
+
+    // Non-portable checks appear in x-registry-serverChecked and never in allOf.
+    let server_checked: BTreeSet<&str> = entity_schema["x-registry-serverChecked"]
+        .as_array()
+        .expect("x-registry-serverChecked present")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for expected in [
+        "non-portable-code.pattern",
+        "date-note.required-when",
+        "timestamp-note.required-when",
+        "decimal-note.required-when",
+        "big-note.required-when",
+    ] {
+        assert!(
+            server_checked.contains(expected),
+            "expected `{expected}` in entity x-registry-serverChecked: {server_checked:?}"
+        );
+    }
+    assert!(
+        !server_checked.contains("portable-code.pattern"),
+        "portable pattern must not be listed as serverChecked: {server_checked:?}"
+    );
+    let rendered_all_of = serde_json::to_string(all_of).unwrap();
+    for forbidden in ["dateNote", "timestampNote", "decimalNote", "bigNote"] {
+        assert!(
+            !rendered_all_of.contains(forbidden),
+            "non-portable rule for `{forbidden}` must not appear in allOf: {rendered_all_of}"
+        );
+    }
+
+    // Action input schema puts {today} rule in x-registry-serverChecked, not allOf.
+    let action_schema = json_artifact(
+        &compiled,
+        "generated/action-schemas/today-check.invoke.input.schema.json",
+    );
+    let input_schema = &action_schema["properties"]["input"];
+    let action_server_checked: BTreeSet<&str> = input_schema["x-registry-serverChecked"]
+        .as_array()
+        .expect("action input x-registry-serverChecked present")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        action_server_checked.contains("retro-reason.required-when"),
+        "expected {{today}} rule in action input x-registry-serverChecked: {action_server_checked:?}"
+    );
+    assert!(
+        input_schema.get("allOf").is_none(),
+        "{{today}} rule must not emit if/then: {input_schema}"
+    );
+
+    // OpenAPI Patch body lists field rules and non-portable pattern in x-registry-serverChecked.
+    let openapi = json_artifact(&compiled, "generated/openapi.json");
+    let patch_schema = &openapi["paths"]["/v1/records/people/{record_id}"]["patch"]["requestBody"]
+        ["content"]["application/json-patch+json"]["schema"];
+    let patch_server_checked: BTreeSet<&str> = patch_schema["x-registry-serverChecked"]
+        .as_array()
+        .expect("patch x-registry-serverChecked present")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for expected in [
+        "spouse-name.required-when",
+        "spouse-name.allowed-when",
+        "non-portable-code.pattern",
+    ] {
+        assert!(
+            patch_server_checked.contains(expected),
+            "expected `{expected}` in patch x-registry-serverChecked: {patch_server_checked:?}"
+        );
+    }
+    assert!(
+        patch_schema.get("allOf").is_none(),
+        "patch body schema must not emit if/then: {patch_schema}"
+    );
+}

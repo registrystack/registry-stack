@@ -126,6 +126,7 @@ fn plan(activation: PlannedActivation) -> ActivationPlan {
         required_backups: Vec::new(),
         timer_previews: Vec::new(),
         statistical_release_impacts: Vec::new(),
+        field_rule_impacts: Vec::new(),
         open_proposals: Vec::new(),
         active_catalog_finding: None,
         checks: &[],

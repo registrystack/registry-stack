@@ -346,6 +346,151 @@ pub fn map_resolver<'a>(
     move |id| fields.get(id).cloned()
 }
 
+/// Render a predicate expression in the REST `$filter` syntax accepted by
+/// `registry_platform_predicate::parse_filter`.
+///
+/// Maps each field identifier through `field_name` (for example, to its REST
+/// `apiName`). Returns `None` if the expression contains non-literal operands
+/// or reserved operators (`within`).
+pub fn render_filter_expr(
+    expr: &PredicateExpr,
+    field_name: &dyn Fn(&str) -> String,
+) -> Option<String> {
+    render_filter_node(&expr.to_nnf(), field_name, FilterPrecedence::Or)
+}
+
+/// Render the REST `$filter` expression selecting rows that violate a Record
+/// field rule (#3523 D12).
+///
+/// - `requiredWhen`: `<pred> and <field> eq null`
+/// - `allowedWhen`: `<not pred in NNF> and <field> ne null`
+///
+/// Pushing `not` down via NNF keeps `ne` / `not (...)` null-safe so rows with
+/// missing predicate subjects match the two-valued SQL `CHECK` semantics.
+pub fn render_field_rule_violation_filter(
+    expr: &PredicateExpr,
+    governed_field_api_name: &str,
+    required_when: bool,
+    field_name: &dyn Fn(&str) -> String,
+) -> Option<String> {
+    let target = if required_when {
+        expr.to_nnf()
+    } else {
+        PredicateExpr::Not(Box::new(expr.clone())).to_nnf()
+    };
+    let pred_sql = render_filter_node(&target, field_name, FilterPrecedence::And)?;
+    let null_check = if required_when { "eq null" } else { "ne null" };
+    Some(format!("{pred_sql} and {governed_field_api_name} {null_check}"))
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+enum FilterPrecedence {
+    Or,
+    And,
+}
+
+fn render_filter_node(
+    expr: &PredicateExpr,
+    field_name: &dyn Fn(&str) -> String,
+    parent: FilterPrecedence,
+) -> Option<String> {
+    match expr {
+        PredicateExpr::AllOf(items) => {
+            if items.is_empty() {
+                return None;
+            }
+            let mut parts = Vec::with_capacity(items.len());
+            for item in items {
+                parts.push(render_filter_node(item, field_name, FilterPrecedence::And)?);
+            }
+            Some(parts.join(" and "))
+        }
+        PredicateExpr::AnyOf(items) => {
+            if items.is_empty() {
+                return None;
+            }
+            let mut parts = Vec::with_capacity(items.len());
+            for item in items {
+                parts.push(render_filter_node(item, field_name, FilterPrecedence::Or)?);
+            }
+            let joined = parts.join(" or ");
+            if parent > FilterPrecedence::Or {
+                Some(format!("({joined})"))
+            } else {
+                Some(joined)
+            }
+        }
+        PredicateExpr::Not(inner) => match inner.as_ref() {
+            PredicateExpr::Test(test) => match &test.operator {
+                FieldOperator::IsNull(true) => Some(format!("{} ne null", field_name(&test.subject))),
+                FieldOperator::IsNull(false) => Some(format!("{} eq null", field_name(&test.subject))),
+                FieldOperator::Equals(Operand::Literal(scalar)) => Some(format!(
+                    "{} ne {}",
+                    field_name(&test.subject),
+                    render_filter_scalar(scalar)
+                )),
+                _ => Some(format!(
+                    "not ({})",
+                    render_filter_node(inner, field_name, FilterPrecedence::Or)?
+                )),
+            },
+            other => Some(format!(
+                "not ({})",
+                render_filter_node(other, field_name, FilterPrecedence::Or)?
+            )),
+        },
+        PredicateExpr::Test(test) => {
+            let name = field_name(&test.subject);
+            match &test.operator {
+                FieldOperator::IsNull(true) => Some(format!("{name} eq null")),
+                FieldOperator::IsNull(false) => Some(format!("{name} ne null")),
+                FieldOperator::Equals(Operand::Literal(scalar)) => {
+                    Some(format!("{name} eq {}", render_filter_scalar(scalar)))
+                }
+                FieldOperator::AtLeast(Operand::Literal(scalar)) => {
+                    Some(format!("{name} ge {}", render_filter_scalar(scalar)))
+                }
+                FieldOperator::AtMost(Operand::Literal(scalar)) => {
+                    Some(format!("{name} le {}", render_filter_scalar(scalar)))
+                }
+                FieldOperator::LessThan(Operand::Literal(scalar)) => {
+                    Some(format!("{name} lt {}", render_filter_scalar(scalar)))
+                }
+                FieldOperator::GreaterThan(Operand::Literal(scalar)) => {
+                    Some(format!("{name} gt {}", render_filter_scalar(scalar)))
+                }
+                FieldOperator::In(values) if !values.is_empty() => {
+                    let rendered = values
+                        .iter()
+                        .map(render_filter_scalar)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    Some(format!("{name} in ({rendered})"))
+                }
+                FieldOperator::StartsWith(prefix) => {
+                    Some(format!("startswith({name}, {})", quote_filter_string(prefix)))
+                }
+                FieldOperator::Contains(needle) => {
+                    Some(format!("contains({name}, {})", quote_filter_string(needle)))
+                }
+                _ => None,
+            }
+        }
+    }
+}
+
+fn render_filter_scalar(scalar: &ScalarValue) -> String {
+    match scalar {
+        ScalarValue::Boolean(b) => b.to_string(),
+        ScalarValue::Integer(n) => n.to_string(),
+        ScalarValue::String(s) => quote_filter_string(s),
+    }
+}
+
+fn quote_filter_string(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -425,5 +570,65 @@ mod tests {
             render_select_bool_sql(&pos, &bad_map, 0, false),
             Err(SqlRenderError::InvalidOperand)
         );
+    }
+
+    #[test]
+    fn field_rule_violation_filters_round_trip_through_parse_filter() {
+        let identity = |s: &str| s.to_owned();
+
+        let married: PredicateExpr = serde_json::from_value(json!({
+            "field": "marital-status",
+            "in": ["married", "civil-partnership"]
+        }))
+        .expect("married parses");
+        let req_filter =
+            render_field_rule_violation_filter(&married, "spouseName", true, &identity)
+                .expect("requiredWhen filter renders");
+        assert_eq!(
+            req_filter,
+            "marital-status in ('married', 'civil-partnership') and spouseName eq null"
+        );
+        registry_platform_predicate::parse_filter(&req_filter).expect("requiredWhen filter parses");
+
+        let deceased: PredicateExpr = serde_json::from_value(json!({
+            "field": "vital-status",
+            "equals": "deceased"
+        }))
+        .expect("deceased parses");
+        let allow_filter =
+            render_field_rule_violation_filter(&deceased, "dateOfDeath", false, &identity)
+                .expect("allowedWhen filter renders");
+        assert_eq!(
+            allow_filter,
+            "vital-status ne 'deceased' and dateOfDeath ne null"
+        );
+        registry_platform_predicate::parse_filter(&allow_filter).expect("allowedWhen filter parses");
+
+        let or_rule: PredicateExpr = serde_json::from_value(json!({
+            "anyOf": [
+                { "field": "a", "equals": "x" },
+                { "field": "b", "equals": "O'Brien" }
+            ]
+        }))
+        .expect("or rule parses");
+        let or_filter = render_field_rule_violation_filter(&or_rule, "reason", true, &identity)
+            .expect("or filter renders");
+        assert_eq!(
+            or_filter,
+            "(a eq 'x' or b eq 'O''Brien') and reason eq null"
+        );
+        registry_platform_predicate::parse_filter(&or_filter).expect("or filter parses");
+        let parsed = registry_platform_predicate::parse_filter(&or_filter).unwrap();
+        assert!(matches!(parsed, PredicateExpr::AllOf(_)));
+
+        let in_allow_filter =
+            render_field_rule_violation_filter(&married, "spouseName", false, &identity)
+                .expect("negated in filter renders");
+        assert_eq!(
+            in_allow_filter,
+            "not (marital-status in ('married', 'civil-partnership')) and spouseName ne null"
+        );
+        registry_platform_predicate::parse_filter(&in_allow_filter)
+            .expect("negated in filter parses");
     }
 }

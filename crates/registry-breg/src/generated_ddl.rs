@@ -428,6 +428,26 @@ pub(crate) fn generate_ddl_with_locks(
                     ),
                 });
             }
+            for (kind, required_when, rule_expr) in [
+                ("required-when", true, field.required_when.as_ref()),
+                ("allowed-when", false, field.allowed_when.as_ref()),
+            ] {
+                if let Some(expr) = rule_expr {
+                    let check_sql = field_rule_check_sql(entity, field, required_when, expr)
+                        .expect("validated field rule predicate");
+                    let name =
+                        crate::predicate::field_rule_constraint_name(&entity.id, &field.id, kind);
+                    statements.push(DdlStatement {
+                        id: field_rule_statement_id(&entity.id, &field.id, kind),
+                        kind: DdlStatementKind::Constraint,
+                        sql: format!(
+                            "ALTER TABLE registry_data.{table} ADD CONSTRAINT {name} CHECK ({check_sql})",
+                            table = quote_identifier(&entity.physical_table),
+                            name = quote_identifier(&name),
+                        ),
+                    });
+                }
+            }
             if let FieldTypeSource::Reference { target, .. } = &field.field_type {
                 let constraint_name = derived_reference_name(entity_names, &field.id);
                 statements.push(DdlStatement {
@@ -1572,6 +1592,12 @@ fn replace_inline_field_check_statement(
                 .is_some()
                 .then(|| field_pattern_constraint_name(&entity.id, &field.id)),
         )
+        .chain(field.required_when.is_some().then(|| {
+            crate::predicate::field_rule_constraint_name(&entity.id, &field.id, "required-when")
+        }))
+        .chain(field.allowed_when.is_some().then(|| {
+            crate::predicate::field_rule_constraint_name(&entity.id, &field.id, "allowed-when")
+        }))
         .collect::<BTreeSet<_>>()
         .iter()
         .map(|name| quote_literal(name))
@@ -3176,6 +3202,43 @@ pub(crate) fn policy_marker(definition: &str) -> String {
 pub fn field_pattern_constraint_name(entity_id: &str, field_id: &str) -> String {
     let digest = Sha256::digest(format!("breg/field-pattern/v1/{entity_id}/{field_id}").as_bytes());
     format!("breg_pattern_{}", hex_prefix(&digest, 20))
+}
+
+/// Canonical `DdlStatement` identifier for a Record field rule `CHECK` constraint (#3523 D12).
+pub(crate) fn field_rule_statement_id(entity_id: &str, field_id: &str, kind: &str) -> String {
+    format!("entity.{entity_id}.field.{field_id}.rule.{kind}")
+}
+
+/// Render the PostgreSQL `CHECK` expression for a Record field rule
+/// (`requiredWhen` or `allowedWhen`, #3523 D12).
+pub(crate) fn field_rule_check_sql(
+    entity: &CompiledEntity,
+    field: &crate::model::CompiledField,
+    required_when: bool,
+    expr: &registry_platform_predicate::PredicateExpr,
+) -> Result<String, crate::predicate::SqlRenderError> {
+    let columns: BTreeMap<String, (String, FieldTypeSource)> = entity
+        .fields
+        .iter()
+        .map(|(id, col)| {
+            (
+                id.clone(),
+                (quote_identifier(&col.physical_name), col.field_type.clone()),
+            )
+        })
+        .collect();
+    let resolve = crate::predicate::sql::map_resolver(&columns);
+    let resolver = crate::predicate::SqlColumnResolver {
+        resolve: &resolve,
+        inputs: None,
+        today: None,
+    };
+    crate::predicate::render_check_sql(
+        expr,
+        &quote_identifier(&field.physical_name),
+        required_when,
+        &resolver,
+    )
 }
 
 /// Stable managed identity for the unique blind index of an encrypted field.

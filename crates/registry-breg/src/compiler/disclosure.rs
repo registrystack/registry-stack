@@ -159,6 +159,7 @@ pub(super) fn validate(
         .map(|profile| profile.id.as_str())
         .collect();
     validate_read_hooks(entity, &known_profiles, errors);
+    validate_direct_profile_field_rules(entity, errors);
     let mut exemptable = known_profiles;
     exemptable.extend(workflow_writers(entity, project_profiles));
     if entity.disclosure_conditions.len() > MAX_CONDITIONS {
@@ -180,6 +181,79 @@ pub(super) fn validate(
         reach::validate_read_paths(entity, condition, entities, &root, errors);
         reach::validate_timers(entity, condition, &root, errors);
         validate_consent_record(entity, condition, entities, &root, errors);
+    }
+}
+
+fn field_rule_entries(
+    entity: &EntitySource,
+) -> Vec<(&str, &'static str, &registry_platform_predicate::PredicateExpr)> {
+    let mut entries = Vec::new();
+    for field in &entity.fields {
+        if let Some(expr) = &field.required_when {
+            entries.push((field.id.as_str(), "required-when", expr));
+        }
+        if let Some(expr) = &field.allowed_when {
+            entries.push((field.id.as_str(), "allowed-when", expr));
+        }
+    }
+    entries
+}
+
+/// Direct Record profiles that touch a conditional field rule must be able to
+/// write the governed field whenever they write any controlling field (D4),
+/// and must be able to read the governed field and every controlling field
+/// whenever they write any of them (D6).
+fn validate_direct_profile_field_rules(entity: &EntitySource, errors: &mut Vec<Diagnostic>) {
+    let rules = field_rule_entries(entity);
+    if rules.is_empty() {
+        return;
+    }
+    for profile in &entity.access_profiles {
+        for (governed, kind, expr) in &rules {
+            let controlling = expr.subjects();
+            let writes_controlling = controlling
+                .iter()
+                .any(|field_id| profile.writable_fields.contains(field_id));
+            let writes_governed = profile.writable_fields.contains(*governed);
+            if writes_controlling && !writes_governed {
+                let rule_id = crate::predicate::site::field_rule_id(governed, kind);
+                errors.push(Diagnostic::error(
+                    "breg.field-rule.governed-field-not-writable",
+                    format!(
+                        "recordTypes[id={}].accessProfiles[id={}].writableFields",
+                        entity.id, profile.id
+                    ),
+                    &format!(
+                        "access profile `{}` writes a controlling field of rule `{rule_id}` on `{}` without governed field `{governed}`: add `{governed}` to `writableFields`",
+                        profile.id, entity.id
+                    ),
+                ));
+            }
+            if writes_governed || writes_controlling {
+                let mut participating = BTreeSet::new();
+                participating.insert(*governed);
+                participating.extend(controlling.iter().map(String::as_str));
+                let missing: Vec<&str> = participating
+                    .into_iter()
+                    .filter(|field_id| !profile.readable_fields.contains(*field_id))
+                    .collect();
+                if !missing.is_empty() {
+                    let rule_id = crate::predicate::site::field_rule_id(governed, kind);
+                    let list = missing.join(", ");
+                    errors.push(Diagnostic::error(
+                        "breg.field-rule.writer-cannot-read",
+                        format!(
+                            "recordTypes[id={}].accessProfiles[id={}].readableFields",
+                            entity.id, profile.id
+                        ),
+                        &format!(
+                            "access profile `{}` writes a field participating in rule `{rule_id}` on `{}` but cannot read {list}: add {list} to `readableFields`",
+                            profile.id, entity.id
+                        ),
+                    ));
+                }
+            }
+        }
     }
 }
 
@@ -469,6 +543,23 @@ fn validate_exposure(
                     if selects {
                         refuse("a lookup selector", &profile.id, field);
                     }
+                }
+                let rule_exposes = entity.fields.iter().any(|target| {
+                    let check = |expr: &registry_platform_predicate::PredicateExpr| {
+                        let controlling = expr.subjects();
+                        let involves_withheld =
+                            target.id == *field || controlling.contains(field.as_str());
+                        let profile_writes = profile.writable_fields.contains(&target.id)
+                            || controlling
+                                .iter()
+                                .any(|c| profile.writable_fields.contains(c));
+                        involves_withheld && profile_writes
+                    };
+                    target.required_when.as_ref().is_some_and(check)
+                        || target.allowed_when.as_ref().is_some_and(check)
+                });
+                if rule_exposes {
+                    refuse("a field rule", &profile.id, field);
                 }
             }
         }
