@@ -179,6 +179,7 @@ async fn download(
             id: record_id.expect("validated record id").clone(),
         },
         maximum_records: 1,
+        include_actions: None,
         correlation: correlation.clone(),
     };
     match service

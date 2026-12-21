@@ -1461,6 +1461,49 @@ pub(crate) fn openapi_action_availability_response_schema(action: &CompiledActio
         .map(|input| Value::String(input.api_name.clone()))
         .collect::<Vec<_>>();
     let observed_revision = json!({"type": "integer", "format": "int64", "minimum": 1});
+    let availability_checked = json!({
+        "type": "array",
+        "uniqueItems": true,
+        "items": {
+            "type": "string",
+            "enum": [
+                "authority",
+                "guards",
+                "input-rules",
+                "plan",
+                "record-rules",
+                "write-boundary"
+            ]
+        }
+    });
+    let availability_not_checked = json!({
+        "type": "object",
+        "propertyNames": {
+            "type": "string",
+            "enum": [
+                "authority",
+                "guards",
+                "input-rules",
+                "plan",
+                "record-rules",
+                "write-boundary",
+                "uniqueness",
+                "identifiers",
+                "attachments",
+                "evidence"
+            ]
+        },
+        "additionalProperties": {
+            "type": "string",
+            "enum": [
+                "dry-run",
+                "external-call",
+                "earlier-refusal",
+                "not-disclosed",
+                "input-required"
+            ]
+        }
+    });
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": format!("urn:breg:action:{}:availability-response", action.id),
@@ -1473,51 +1516,74 @@ pub(crate) fn openapi_action_availability_response_schema(action: &CompiledActio
                     {
                         "type": "object",
                         "additionalProperties": false,
-                        "required": ["available", "observedRevision"],
+                        "required": ["available", "observedRevision", "checked", "notChecked"],
                         "properties": {
                             "available": {"const": true},
                             "observedRevision": observed_revision,
+                            "checked": availability_checked,
+                            "notChecked": availability_not_checked,
                         },
                     },
                     {
                         "type": "object",
                         "additionalProperties": false,
-                        "required": ["available", "observedRevision", "reason", "recovery"],
+                        "required": ["available", "observedRevision", "reason", "checked", "notChecked"],
                         "properties": {
                             "available": {"const": false},
                             "observedRevision": observed_revision,
-                            "reason": {"const": "guard-not-satisfied"},
-                            "guardReason": {"type":"string","pattern":"^[a-z][a-z0-9_-]{0,63}$"},
-                            "guardLabel": {"type":"string","minLength":1,"maxLength":256},
-                            "recovery": {"const": "none"},
+                            "reason": {"enum": [
+                                "guard-not-satisfied",
+                                "input-rule-failed",
+                                "plan-refused",
+                                "record-rule-failed",
+                                "outside-boundary"
+                            ]},
+                            "code": {"type":"string","pattern":"^[a-z][a-z0-9_-]{0,63}$"},
+                            "label": {"type":"string","minLength":1,"maxLength":256},
+                            "checked": availability_checked,
+                            "notChecked": availability_not_checked,
                         },
                     },
                     {
                         "type": "object",
                         "additionalProperties": false,
-                        "required": ["available", "observedRevision", "reason", "recovery", "missingInputs"],
+                        "required": ["available", "observedRevision", "reason", "missingInputs", "checked", "notChecked"],
                         "properties": {
                             "available": {"type": "null"},
                             "observedRevision": observed_revision,
                             "reason": {"const": "input-required"},
-                            "recovery": {"const": "correct-input"},
                             "missingInputs": {
                                 "type": "array",
                                 "minItems": 1,
                                 "uniqueItems": true,
                                 "items": {"type": "string", "enum": input_names},
                             },
+                            "checked": availability_checked,
+                            "notChecked": availability_not_checked,
                         },
                     },
                     {
                         "type": "object",
                         "additionalProperties": false,
-                        "required": ["available", "observedRevision", "reason", "recovery"],
+                        "required": ["available", "observedRevision", "reason", "checked", "notChecked"],
                         "properties": {
                             "available": {"type": "null"},
-                            "observedRevision": {"type": "null"},
+                            "observedRevision": {"type": ["integer", "null"], "minimum": 1},
                             "reason": {"const": "not-disclosed"},
-                            "recovery": {"const": "none"},
+                            "checked": availability_checked,
+                            "notChecked": availability_not_checked,
+                        },
+                    },
+                    {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["available", "observedRevision", "reason", "checked", "notChecked"],
+                        "properties": {
+                            "available": {"type": "null"},
+                            "observedRevision": observed_revision,
+                            "reason": {"const": "external-call"},
+                            "checked": availability_checked,
+                            "notChecked": availability_not_checked,
                         },
                     },
                 ]

@@ -201,6 +201,12 @@ pub(crate) fn actions(value: &Value, lines: &mut Lines) {
             );
         }
         action_permissions(&action["permissions"], 2, lines);
+        let stages = availability_stages(action)
+            .into_iter()
+            .map(|(stage, mode)| format!("{stage} ({mode})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.pairs_at(2, &[("availability stages", stages)]);
         if action["execution"]["mode"] == "proposal" {
             let proposal = &action["execution"]["proposal"];
             let review = &proposal["review"];
@@ -255,6 +261,62 @@ pub(crate) fn actions(value: &Value, lines: &mut Lines) {
             );
         }
     }
+}
+
+fn availability_stages(action: &Value) -> Vec<(&'static str, &'static str)> {
+    let mut stages = vec![("authority", "dry-run")];
+    if items(&action["commitGuards"]).next().is_some() {
+        stages.push(("guards", "dry-run"));
+    }
+    let has_input_rules = items(&action["inputs"]).any(|input| {
+        [
+            "requiredWhen",
+            "allowedWhen",
+            "derivedRequiredWhen",
+            "derivedAllowedWhen",
+        ]
+        .into_iter()
+        .any(|key| input.get(key).is_some_and(|v| !v.is_null()))
+    });
+    if has_input_rules {
+        stages.push(("input-rules", "dry-run"));
+    }
+    let plan = &action["plan"];
+    let is_scripted = plan["type"] == "scripted";
+    let has_effects = if is_scripted {
+        items(&plan["actionPlan"]["writes"]).next().is_some()
+    } else {
+        items(&plan["effects"]).next().is_some()
+    };
+    if is_scripted {
+        stages.push(("plan", "dry-run"));
+    }
+    if has_effects {
+        stages.push(("record-rules", "dry-run"));
+        stages.push(("write-boundary", "dry-run"));
+        stages.push(("uniqueness", "dry-run"));
+    }
+    let has_create = if is_scripted {
+        items(&plan["actionPlan"]["writes"]).any(|write| text(&write["operation"]) == "create")
+    } else {
+        items(&plan["effects"]).any(|effect| text(&effect["operation"]) == "create")
+    };
+    if has_create {
+        stages.push(("identifiers", "dry-run"));
+    }
+    let has_attachments = action["attachments"]
+        .as_object()
+        .is_some_and(|attachments| !attachments.is_empty())
+        || action["execution"]["proposal"]["attachments"]
+            .as_object()
+            .is_some_and(|attachments| !attachments.is_empty());
+    if has_attachments {
+        stages.push(("attachments", "dry-run"));
+    }
+    if items(&action["dependencies"]["evidence"]).next().is_some() {
+        stages.push(("evidence", "external-call"));
+    }
+    stages
 }
 
 pub(crate) fn json_list_or(value: &Value, empty: &str) -> String {
@@ -1142,5 +1204,71 @@ mod tests {
             rendered.contains("termination-reason must be empty unless status is terminated"),
             "{rendered}"
         );
+    }
+
+    #[test]
+    fn action_summary_lists_applicable_availability_stages() {
+        let value = json!([{
+            "id": "enroll-household",
+            "execution": {
+                "mode": "proposal",
+                "proposal": {
+                    "review": { "type": "none" },
+                    "application": { "mode": "manual" },
+                    "attachments": { "proof": {} },
+                    "permissions": []
+                }
+            },
+            "inputs": [{
+                "id": "reason",
+                "requiredWhen": { "field": "status", "equals": "closed" }
+            }],
+            "plan": {
+                "type": "scripted",
+                "actionPlan": {
+                    "source": "enroll.rhai",
+                    "writes": [{ "operation": "create", "targetRecordType": "household", "fields": [] }]
+                }
+            },
+            "commitGuards": [{ "input": "person", "revisionUnchanged": true }],
+            "dependencies": { "evidence": [{ "id": "residency" }] },
+            "permissions": []
+        }]);
+        let mut lines = Lines::new();
+        actions(&value, &mut lines);
+        let rendered = lines.finish();
+        for expected in [
+            "authority (dry-run)",
+            "guards (dry-run)",
+            "input-rules (dry-run)",
+            "plan (dry-run)",
+            "record-rules (dry-run)",
+            "write-boundary (dry-run)",
+            "uniqueness (dry-run)",
+            "identifiers (dry-run)",
+            "attachments (dry-run)",
+            "evidence (external-call)",
+        ] {
+            assert!(
+                rendered.contains(expected),
+                "missing stage {expected} in:\n{rendered}"
+            );
+        }
+
+        let minimal = json!([{
+            "id": "noop",
+            "execution": { "mode": "immediate" },
+            "inputs": [],
+            "plan": { "effects": [] },
+            "commitGuards": [],
+            "dependencies": { "evidence": [] },
+            "permissions": []
+        }]);
+        let mut lines = Lines::new();
+        actions(&minimal, &mut lines);
+        let rendered = lines.finish();
+        assert!(rendered.contains("authority (dry-run)"), "{rendered}");
+        assert!(!rendered.contains("evidence (external-call)"), "{rendered}");
+        assert!(!rendered.contains("guards (dry-run)"), "{rendered}");
     }
 }

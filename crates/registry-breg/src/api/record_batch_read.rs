@@ -115,6 +115,7 @@ pub(super) fn exact_request(
         geojson_next_link_prefix: None,
         kind: RecordReadKind::Get { id: id.to_owned() },
         maximum_records: 1,
+        include_actions: None,
         correlation: correlation.read_item(),
     }
 }

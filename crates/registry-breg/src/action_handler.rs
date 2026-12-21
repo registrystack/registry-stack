@@ -26,11 +26,13 @@ pub enum ActionHandlerError {
     Resource,
     Deadline,
     Evidence,
+    DryRunExternalCall,
 }
 impl ActionHandlerError {
     pub const fn code(self) -> &'static str {
         match self {
             Self::Evidence => "action.evidence.failed",
+            Self::DryRunExternalCall => "action.dry-run.external-call",
             Self::Input => "action.input.invalid",
             Self::Source => "action.handler.source",
             Self::Entrypoint => "action.handler.entrypoint",
@@ -44,6 +46,7 @@ impl ActionHandlerError {
     pub const fn problem_detail(self) -> &'static str {
         match self {
             Self::Evidence => "The declared Evidence dependency could not be accepted.",
+            Self::DryRunExternalCall => "The action plan requires an external Evidence call.",
             Self::Input => "The action inputs do not match the declared input contract.",
             Self::Source => "The action handler failed: action.handler.source.",
             Self::Entrypoint => "The action handler failed: action.handler.entrypoint.",
@@ -493,6 +496,38 @@ pub(crate) fn evaluate_plan_detailed(
     evaluate_with_engine(action, inputs, evaluation_date, deadline, None, None)
 }
 
+/// Evaluate an Action Plan in dry-run mode without invoking external Evidence.
+/// Fixed plans order their compiled effects directly. Scripted Rhai plans run
+/// with a resolver that returns [`ActionHandlerError::DryRunExternalCall`];
+/// hitting `evidence::resolve` halts evaluation cleanly and returns that error.
+#[cfg(feature = "runtime")]
+pub(crate) fn evaluate_action_plan_dry_run(
+    action: &CompiledAction,
+    inputs: &JsonMap<String, Value>,
+    evaluation_date: Option<time::Date>,
+    deadline: Instant,
+) -> Result<ActionHandlerOutcome, ActionHandlerDiagnostic> {
+    validate_inputs(action, inputs)?;
+    if Instant::now() >= deadline {
+        return Err(ActionHandlerError::Deadline.into());
+    }
+    if action.handler.is_none() {
+        return crate::plan::order_plan_effects(action.effects.clone())
+            .map(ActionHandlerOutcome::Effects)
+            .map_err(|_| ActionHandlerError::Result.into());
+    }
+    let dry_run_resolver: EvidenceResolver =
+        std::sync::Arc::new(|_, _| Err(ActionHandlerError::DryRunExternalCall));
+    evaluate_with_engine(
+        action,
+        inputs,
+        evaluation_date,
+        deadline,
+        Some(dry_run_resolver),
+        None,
+    )
+}
+
 type EvidenceResolver =
     std::sync::Arc<dyn Fn(&str, Value) -> Result<Value, ActionHandlerError> + Send + Sync>;
 
@@ -641,6 +676,7 @@ fn execute_compiled_handler(
     let mut engine =
         rhai_planner::function_engine(deadline, handler.limits.as_ref(), evaluation_date);
     let poisoned = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let dry_run_halted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let failed_capability = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
     let dependency_diagnostic = || {
         let mut diagnostic = ActionHandlerDiagnostic::from(ActionHandlerError::Evidence);
@@ -649,6 +685,7 @@ fn execute_compiled_handler(
     };
     if let Some(resolver) = resolver {
         let failure = poisoned.clone();
+        let dry_run = dry_run_halted.clone();
         let failed_location = failed_capability.clone();
         let cancelled = cancellation.clone();
         let capabilities = action.evidence.clone();
@@ -712,7 +749,10 @@ fn execute_compiled_handler(
             })();
             match result {
                 Ok(value) => Ok(value),
-                Err(_) => {
+                Err(error) => {
+                    if error == ActionHandlerError::DryRunExternalCall {
+                        dry_run.store(true, std::sync::atomic::Ordering::Release);
+                    }
                     if !failure.swap(true, std::sync::atomic::Ordering::AcqRel) {
                         if let Ok(mut location) = failed_location.lock() {
                             *location = known_alias;
@@ -746,6 +786,8 @@ fn execute_compiled_handler(
                     .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
             {
                 ActionHandlerError::Deadline
+            } else if dry_run_halted.load(std::sync::atomic::Ordering::Acquire) {
+                ActionHandlerError::DryRunExternalCall
             } else if poisoned.load(std::sync::atomic::Ordering::Acquire) {
                 ActionHandlerError::Evidence
             } else if platform::classify_failure(&error)
@@ -763,6 +805,9 @@ fn execute_compiled_handler(
         })?;
     if Instant::now() >= deadline {
         return Err(ActionHandlerError::Deadline.into());
+    }
+    if dry_run_halted.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(ActionHandlerError::DryRunExternalCall.into());
     }
     if poisoned.load(std::sync::atomic::Ordering::Acquire) {
         return Err(dependency_diagnostic());

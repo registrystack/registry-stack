@@ -1,0 +1,1981 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Live PostgreSQL 17 integration tests for read-only dry-run Action
+//! availability (`POST /v1/actions/{action}/availability`, #3524) and inline
+//! availability on record `GET` and `List` (#3052 amendment + #3524 D9).
+
+#![cfg(feature = "postgres-test")]
+
+#[path = "support/postgres_harness.rs"]
+#[allow(dead_code)]
+mod postgres_harness;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::{to_bytes, Body};
+use axum::http::{HeaderName, HeaderValue, Method, Request, StatusCode};
+use chrono::Days;
+use postgres_harness::TestDatabase;
+use registry_breg::api::{
+    router, HttpService, ReadRuntimeIdentity, ReadinessProbe, ServiceFuture, VerifiedClaimValue,
+    VerifiedRequestClaims,
+};
+use registry_breg::compiler::{compile_project, compile_project_with_assets, CompileProfile};
+use registry_breg::contract::{parse_project_json, ModuleAssetSource};
+use registry_breg::cursor::CursorCodec;
+use registry_breg::postgres::{
+    initialize_compiled_registry_state_for_test, install_compiled_schema,
+    ExpectedRegistryIdentity, PostgresRecordMutationService, PostgresRecordReadService,
+    RegistryLockKey, RegistryStateTestIdentity, RuntimePool,
+};
+use registry_breg::predicate::registry_local_date;
+use registry_platform_audit::AuditProfile;
+use serde_json::{json, Map, Value};
+use tower::Service as _;
+use zeroize::Zeroizing;
+
+const INSTANCE_ID: &str = "action-availability-instance";
+const DATABASE_ID: &str = "action-availability-database";
+const PRINCIPAL: &str = "action-availability-principal";
+const PURPOSE: &str = "case-management";
+const NOTE_SENTINEL: &str = "SENTINEL-AVAILABILITY-NOTE-991122";
+const SENSITIVE_SENTINEL: &str = "SENTINEL-SENSITIVE-VALUE-445566";
+
+struct AlwaysReady;
+
+impl ReadinessProbe for AlwaysReady {
+    fn is_ready(&self) -> ServiceFuture<'_, bool> {
+        Box::pin(async { true })
+    }
+}
+
+fn test_cursor_codec() -> Arc<CursorCodec> {
+    Arc::new(
+        CursorCodec::new(Zeroizing::new(vec![0x63; 32]), Duration::from_secs(300))
+            .expect("test cursor key is valid"),
+    )
+}
+
+fn claims(zone: &str, scopes: &[&str], purpose: Option<&str>) -> VerifiedRequestClaims {
+    let mut direct_claims = BTreeMap::new();
+    direct_claims.insert(
+        "jurisdiction".to_owned(),
+        VerifiedClaimValue::direct_string(zone).expect("direct claim"),
+    );
+    VerifiedRequestClaims::authenticated(
+        "registry_principal",
+        PRINCIPAL,
+        scopes
+            .iter()
+            .map(|scope| (*scope).to_owned())
+            .collect::<BTreeSet<_>>(),
+        purpose.map(str::to_owned),
+        direct_claims,
+    )
+    .expect("verified claims")
+}
+
+fn clerk_claims(zone: &str) -> VerifiedRequestClaims {
+    claims(
+        zone,
+        &["records:read", "records:write", "actions:invoke"],
+        Some(PURPOSE),
+    )
+}
+
+fn officer_claims(zone: &str) -> VerifiedRequestClaims {
+    claims(zone, &["records:read", "actions:officer"], Some(PURPOSE))
+}
+
+async fn send(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    caller: VerifiedRequestClaims,
+    headers: &[(&str, &str)],
+    body: Vec<u8>,
+) -> axum::response::Response {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .body(Body::from(body))
+        .expect("request builds");
+    for (name, value) in headers {
+        request.headers_mut().append(
+            HeaderName::from_bytes(name.as_bytes()).expect("header name"),
+            HeaderValue::from_str(value).expect("header value"),
+        );
+    }
+    request.extensions_mut().insert(caller);
+    let mut app = app.clone();
+    app.call(request).await.expect("router responds")
+}
+
+struct Resp {
+    status: StatusCode,
+    cache_control: Option<String>,
+    etag: Option<String>,
+    body: Value,
+}
+
+async fn read_resp(response: axum::response::Response) -> Resp {
+    let status = response.status();
+    let cache_control = response
+        .headers()
+        .get("cache-control")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let etag = response
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let bytes = to_bytes(response.into_body(), 2 * 1024 * 1024)
+        .await
+        .expect("body reads");
+    let body = serde_json::from_slice(&bytes).expect("JSON body parses");
+    Resp {
+        status,
+        cache_control,
+        etag,
+        body,
+    }
+}
+
+async fn build_app(
+    database: &TestDatabase,
+    project_json: Value,
+    assets: &[ModuleAssetSource],
+    package_id: &str,
+) -> (
+    axum::Router,
+    RuntimePool,
+    Arc<registry_breg::CompiledRegistry>,
+    ExpectedRegistryIdentity,
+) {
+    let bytes = serde_json::to_vec(&project_json).expect("project JSON serializes");
+    let project = parse_project_json(&bytes).expect("project JSON parses");
+    let compiled = Arc::new(if assets.is_empty() {
+        compile_project(&project, &[], CompileProfile::Authoring).expect("project compiles")
+    } else {
+        compile_project_with_assets(&project, &[], assets, CompileProfile::Authoring)
+            .expect("project with assets compiles")
+    });
+
+    let (migration, migration_task) = database.connect_migration().await;
+    install_compiled_schema(&migration, &compiled, &database.runtime_role)
+        .await
+        .expect("migration installs compiled schema");
+    let identity = initialize_compiled_registry_state_for_test(
+        &migration,
+        &database.runtime_role,
+        &compiled,
+        RegistryStateTestIdentity {
+            package_id,
+            database_id: DATABASE_ID,
+            label: "action-availability-package-1",
+        },
+    )
+    .await
+    .expect("migration initializes state");
+    migration_task.abort();
+
+    let pool = database.runtime_config.build_pool().expect("pool builds");
+    let cursors = test_cursor_codec();
+    let audit = database.audit(
+        AuditProfile::production_from_secret_bytes(vec![0x7d; 32].into())
+            .expect("audit profile builds"),
+    );
+    let lock_key = RegistryLockKey::derive(package_id).expect("lock key derives");
+    let records = PostgresRecordReadService::new(
+        pool.clone(),
+        compiled.clone(),
+        identity.clone(),
+        lock_key,
+        Duration::from_secs(2),
+        audit.clone(),
+        cursors.clone(),
+    );
+    let mutations = PostgresRecordMutationService::new(
+        pool.clone(),
+        compiled.clone(),
+        identity.clone(),
+        INSTANCE_ID,
+        lock_key,
+        Duration::from_secs(2),
+        audit,
+    );
+    let read_identity = ReadRuntimeIdentity {
+        package_revision: identity.activation_id.clone(),
+        schema_fingerprint: identity.schema_fingerprint.clone(),
+    };
+    let http_service = HttpService::new(
+        compiled.clone(),
+        read_identity,
+        Arc::new(records),
+        Arc::new(AlwaysReady),
+        cursors,
+    )
+    .with_postgres_mutations(Arc::new(mutations));
+    let app = router(Arc::new(http_service));
+    (app, pool, compiled, identity)
+}
+
+async fn create_record(
+    app: &axum::Router,
+    route: &str,
+    caller: VerifiedRequestClaims,
+    domain_data: Value,
+    idem_key: &str,
+) -> (String, u64) {
+    let payload = json!({ "data": domain_data });
+    let resp = read_resp(
+        send(
+            app,
+            Method::POST,
+            &format!("/v1/records/{route}"),
+            caller,
+            &[
+                ("content-type", "application/json"),
+                ("idempotency-key", idem_key),
+            ],
+            serde_json::to_vec(&payload).expect("create payload serializes"),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(resp.status, StatusCode::CREATED, "{}", resp.body);
+    let id = resp.body["data"]["recordId"]
+        .as_str()
+        .expect("recordId")
+        .to_owned();
+    let rev = resp.body["data"]["revisionId"]
+        .as_str()
+        .expect("revisionId")
+        .parse::<u64>()
+        .expect("revisionId parses");
+    (id, rev)
+}
+
+async fn post_availability(
+    app: &axum::Router,
+    action_id: &str,
+    caller: VerifiedRequestClaims,
+    access_profile: Option<&str>,
+    target_input: &str,
+    input: Value,
+) -> Resp {
+    let uri = match access_profile {
+        Some(profile) => format!("/v1/actions/{action_id}/availability?accessProfile={profile}"),
+        None => format!("/v1/actions/{action_id}/availability"),
+    };
+    let payload = json!({
+        "targetInput": target_input,
+        "input": input,
+    });
+    read_resp(
+        send(
+            app,
+            Method::POST,
+            &uri,
+            caller,
+            &[("content-type", "application/json")],
+            serde_json::to_vec(&payload).expect("availability payload serializes"),
+        )
+        .await,
+    )
+    .await
+}
+
+fn assert_no_forbidden_guard_keys(availability: &Value) {
+    let obj = availability
+        .as_object()
+        .expect("availability is a JSON object");
+    assert!(!obj.contains_key("guardReason"), "{availability}");
+    assert!(!obj.contains_key("guardLabel"), "{availability}");
+    assert!(!obj.contains_key("recovery"), "{availability}");
+}
+
+fn assert_no_store_no_etag(resp: &Resp) {
+    assert_eq!(resp.cache_control.as_deref(), Some("no-store"));
+    assert!(resp.etag.is_none(), "unexpected ETag: {:?}", resp.etag);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dry_run_authority_and_guards_enforce_ordering_disclosure_inputs_and_timezone() {
+    let project = json!({
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+        "kind": "BRegProject",
+        "project": {
+            "id": "avail-authority-guards",
+            "version": "1",
+            "defaultLanguage": "en",
+            "canonicalBaseIri": "https://avail-guards.example.test",
+            "timezone": "Pacific/Kiritimati"
+        },
+        "datasets": { "cases": {} },
+        "recordTypes": {
+            "case": {
+                "primaryDataset": "cases",
+                "route": "cases",
+                "mutationMode": "mutable",
+                "classification": "internal",
+                "fields": [
+                    { "id": "jurisdiction", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+                    { "id": "status", "type": "string", "maximumLength": 32, "required": false, "classification": "internal" },
+                    { "id": "capacity", "type": "int64", "required": true, "classification": "internal" },
+                    { "id": "protection-level", "apiName": "protectionLevel", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+                    { "id": "eligible-on", "apiName": "eligibleOn", "type": "date", "required": true, "classification": "internal" },
+                    { "id": "sensitive", "type": "string", "maximumLength": 64, "classification": "internal" }
+                ],
+                "disclosureConditions": {
+                    "hide-status": {
+                        "when": { "field": "protection-level", "equals": "protected" },
+                        "withhold": "fields",
+                        "fields": ["status", "sensitive"],
+                        "exemptProfiles": ["officer"]
+                    }
+                }
+            }
+        },
+        "actions": {
+            "approve-case": {
+                "execution": { "mode": "immediate" },
+                "inputs": [
+                    { "id": "target", "type": "reference", "target": "case", "required": true, "classification": "internal" },
+                    { "id": "minimum", "type": "int64", "required": true, "classification": "internal" }
+                ],
+                "commitGuards": {
+                    "targets": [
+                        { "input": "target", "revision": "unchanged" },
+                        {
+                            "input": "target",
+                            "when": { "field": "status", "equals": "open" },
+                            "reason": "case-not-open",
+                            "label": "Only an open case can be approved."
+                        },
+                        {
+                            "input": "target",
+                            "when": { "field": "capacity", "atLeast": { "input": "minimum" } },
+                            "reason": "below-minimum",
+                            "label": "Capacity is below the requested minimum."
+                        },
+                        {
+                            "input": "target",
+                            "when": { "field": "eligible-on", "atLeast": { "today": {} } },
+                            "reason": "past-eligibility",
+                            "label": "Eligibility date has passed."
+                        }
+                    ]
+                },
+                "plan": {
+                    "type": "fixed",
+                    "effects": [{
+                        "id": "approve",
+                        "target": { "fromInput": "target" },
+                        "operation": "patch",
+                        "set": { "status": { "value": "approved" } }
+                    }]
+                }
+            }
+        },
+        "accessProfiles": {
+            "clerk": {
+                "default": true,
+                "principalClaim": "registry_principal",
+                "requiredScopes": ["records:read", "records:write", "actions:invoke"],
+                "requiredPurposes": [PURPOSE],
+                "permissions": {
+                    "records": [{
+                        "recordType": "case",
+                        "operations": ["create", "get", "list"],
+                        "readableFields": ["jurisdiction", "status", "capacity", "protection-level", "eligible-on", "sensitive"],
+                        "writableFields": ["jurisdiction", "status", "capacity", "protection-level", "eligible-on", "sensitive"],
+                        "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+                    }],
+                    "actions": [{
+                        "action": "approve-case",
+                        "operations": ["invoke"],
+                        "targets": [{
+                            "recordType": "case",
+                            "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+                        }],
+                        "results": ["approve"]
+                    }]
+                }
+            },
+            "officer": {
+                "principalClaim": "registry_principal",
+                "requiredScopes": ["records:read", "actions:officer"],
+                "requiredPurposes": [PURPOSE],
+                "permissions": {
+                    "records": [{
+                        "recordType": "case",
+                        "operations": ["get", "list"],
+                        "readableFields": ["jurisdiction", "status", "capacity", "protection-level", "eligible-on", "sensitive"],
+                        "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+                    }],
+                    "actions": [{
+                        "action": "approve-case",
+                        "operations": ["invoke"],
+                        "targets": [{
+                            "recordType": "case",
+                            "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+                        }],
+                        "results": ["approve"]
+                    }]
+                }
+            }
+        }
+    });
+
+    let database = TestDatabase::create(8).await;
+    let (app, _pool, compiled, _identity) =
+        build_app(&database, project, &[], "avail-authority-guards-pkg").await;
+
+    let local_today = registry_local_date(&compiled, time::OffsetDateTime::now_utc())
+        .expect("registry local date resolves in Pacific/Kiritimati");
+    let yesterday = local_today
+        .checked_sub_days(Days::new(1))
+        .expect("yesterday");
+    let today_str = local_today.format("%Y-%m-%d").to_string();
+    let yesterday_str = yesterday.format("%Y-%m-%d").to_string();
+
+    let (open_id, open_rev) = create_record(
+        &app,
+        "cases",
+        clerk_claims("zone-a"),
+        json!({
+            "jurisdiction": "zone-a",
+            "status": "open",
+            "capacity": 10,
+            "protectionLevel": "none",
+            "eligibleOn": today_str,
+            "sensitive": SENSITIVE_SENTINEL
+        }),
+        "case-open",
+    )
+    .await;
+    let (closed_id, _closed_rev) = create_record(
+        &app,
+        "cases",
+        clerk_claims("zone-a"),
+        json!({
+            "jurisdiction": "zone-a",
+            "status": "closed",
+            "capacity": 10,
+            "protectionLevel": "none",
+            "eligibleOn": today_str
+        }),
+        "case-closed",
+    )
+    .await;
+    let (protected_id, protected_rev) = create_record(
+        &app,
+        "cases",
+        clerk_claims("zone-a"),
+        json!({
+            "jurisdiction": "zone-a",
+            "status": "closed",
+            "capacity": 10,
+            "protectionLevel": "protected",
+            "eligibleOn": today_str,
+            "sensitive": SENSITIVE_SENTINEL
+        }),
+        "case-protected",
+    )
+    .await;
+    let (past_id, _past_rev) = create_record(
+        &app,
+        "cases",
+        clerk_claims("zone-a"),
+        json!({
+            "jurisdiction": "zone-a",
+            "status": "open",
+            "capacity": 10,
+            "protectionLevel": "none",
+            "eligibleOn": yesterday_str
+        }),
+        "case-past",
+    )
+    .await;
+
+    // 1. Authority: unauthorized scope -> 403 even when guards fail.
+    let unauth = post_availability(
+        &app,
+        "approve-case",
+        claims("zone-a", &["unrelated:scope"], Some(PURPOSE)),
+        None,
+        "target",
+        json!({ "target": closed_id, "minimum": 5 }),
+    )
+    .await;
+    assert_eq!(unauth.status, StatusCode::FORBIDDEN, "{}", unauth.body);
+
+    // 2. Authority: record outside caller row boundary -> concealed 404 even when guards fail.
+    let out_of_zone = post_availability(
+        &app,
+        "approve-case",
+        clerk_claims("zone-b"),
+        None,
+        "target",
+        json!({ "target": closed_id, "minimum": 5 }),
+    )
+    .await;
+    assert_eq!(
+        out_of_zone.status,
+        StatusCode::NOT_FOUND,
+        "{}",
+        out_of_zone.body
+    );
+
+    // 3. Guards pass (open, capacity 10 >= 5, eligibleOn == Pacific/Kiritimati local today).
+    let pass = post_availability(
+        &app,
+        "approve-case",
+        clerk_claims("zone-a"),
+        None,
+        "target",
+        json!({ "target": open_id, "minimum": 5 }),
+    )
+    .await;
+    assert_eq!(pass.status, StatusCode::OK, "{}", pass.body);
+    assert_no_store_no_etag(&pass);
+    let avail = &pass.body["availability"];
+    assert_no_forbidden_guard_keys(avail);
+    assert_eq!(avail["available"], json!(true), "{avail}");
+    assert_eq!(avail["observedRevision"], json!(open_rev), "{avail}");
+    assert!(avail["checked"]
+        .as_array()
+        .expect("checked array")
+        .contains(&json!("guards")));
+
+    // 4. Guards fail with disclosed code/label and no forbidden keys.
+    let fail = post_availability(
+        &app,
+        "approve-case",
+        clerk_claims("zone-a"),
+        None,
+        "target",
+        json!({ "target": closed_id, "minimum": 5 }),
+    )
+    .await;
+    assert_eq!(fail.status, StatusCode::OK, "{}", fail.body);
+    let avail = &fail.body["availability"];
+    assert_no_forbidden_guard_keys(avail);
+    assert_eq!(avail["available"], json!(false), "{avail}");
+    assert_eq!(avail["reason"], json!("guard-not-satisfied"), "{avail}");
+    assert_eq!(avail["code"], json!("case-not-open"), "{avail}");
+    assert_eq!(
+        avail["label"],
+        json!("Only an open case can be approved."),
+        "{avail}"
+    );
+
+    // 5. Missing `{input}` operand -> available: null, reason: "input-required", missingInputs.
+    let missing_input = post_availability(
+        &app,
+        "approve-case",
+        clerk_claims("zone-a"),
+        None,
+        "target",
+        json!({ "target": open_id }),
+    )
+    .await;
+    assert_eq!(
+        missing_input.status,
+        StatusCode::OK,
+        "{}",
+        missing_input.body
+    );
+    let avail = &missing_input.body["availability"];
+    assert_no_forbidden_guard_keys(avail);
+    assert!(avail["available"].is_null(), "{avail}");
+    assert_eq!(avail["reason"], json!("input-required"), "{avail}");
+    assert_eq!(avail["missingInputs"], json!(["minimum"]), "{avail}");
+    assert_eq!(
+        avail["notChecked"]["guards"],
+        json!("input-required"),
+        "{avail}"
+    );
+
+    // 6. Dynamic `fields` withholding hides `status` for non-exempt clerk -> not-disclosed, no code/label.
+    let withheld = post_availability(
+        &app,
+        "approve-case",
+        clerk_claims("zone-a"),
+        None,
+        "target",
+        json!({ "target": protected_id, "minimum": 5 }),
+    )
+    .await;
+    assert_eq!(withheld.status, StatusCode::OK, "{}", withheld.body);
+    let avail = &withheld.body["availability"];
+    assert_no_forbidden_guard_keys(avail);
+    assert!(avail["available"].is_null(), "{avail}");
+    assert_eq!(avail["reason"], json!("not-disclosed"), "{avail}");
+    assert_eq!(avail["observedRevision"], json!(protected_rev), "{avail}");
+    assert!(avail.get("code").is_none(), "{avail}");
+    assert!(avail.get("label").is_none(), "{avail}");
+
+    // Exempt officer profile evaluates the guard and observes the failure.
+    let exempt = post_availability(
+        &app,
+        "approve-case",
+        officer_claims("zone-a"),
+        Some("officer"),
+        "target",
+        json!({ "target": protected_id, "minimum": 5 }),
+    )
+    .await;
+    assert_eq!(exempt.status, StatusCode::OK, "{}", exempt.body);
+    let avail = &exempt.body["availability"];
+    assert_eq!(avail["available"], json!(false), "{avail}");
+    assert_eq!(avail["reason"], json!("guard-not-satisfied"), "{avail}");
+    assert_eq!(avail["code"], json!("case-not-open"), "{avail}");
+
+    // 7. `{today}` guard evaluated against registry timezone (Pacific/Kiritimati).
+    let past = post_availability(
+        &app,
+        "approve-case",
+        clerk_claims("zone-a"),
+        None,
+        "target",
+        json!({ "target": past_id, "minimum": 5 }),
+    )
+    .await;
+    assert_eq!(past.status, StatusCode::OK, "{}", past.body);
+    let avail = &past.body["availability"];
+    assert_eq!(avail["available"], json!(false), "{avail}");
+    assert_eq!(avail["reason"], json!("guard-not-satisfied"), "{avail}");
+    assert_eq!(avail["code"], json!("past-eligibility"), "{avail}");
+
+    // Audit check: every request answered once, closed vocabulary outcome, zero record field values.
+    database.assert_every_audit_request_answered_once();
+    let entries = database.audit_entries();
+    let serialized = serde_json::to_string(&entries).expect("audit serializes");
+    assert!(
+        !serialized.contains(SENSITIVE_SENTINEL),
+        "sensitive record value leaked into audit log"
+    );
+    let outcomes: BTreeSet<String> = entries
+        .iter()
+        .filter_map(|e| {
+            let rec = &e["record"];
+            (rec["operationId"] == "actions.approve-case.availability"
+                && rec["phase"] == "terminal")
+                .then(|| rec["availabilityOutcome"].as_str().map(str::to_owned))
+                .flatten()
+        })
+        .collect();
+    assert!(outcomes.contains("available"), "{outcomes:?}");
+    assert!(outcomes.contains("guard-not-satisfied"), "{outcomes:?}");
+    assert!(outcomes.contains("input-required"), "{outcomes:?}");
+    assert!(outcomes.contains("not-disclosed"), "{outcomes:?}");
+
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dry_run_input_rules_plan_record_rules_and_write_boundary() {
+    let contracts = json!({
+        "apiVersion": "id.registrystack.org/formats/evidence/client-contracts/v1",
+        "kind": "EvidenceClientContracts",
+        "assuranceProfile": "local",
+        "audience": "urn:example:avail",
+        "issuedBy": "urn:example:avail-authority",
+        "providedBy": "urn:example:avail-provider",
+        "definitions": [{
+            "handle": "check-status",
+            "requirement": "urn:example:avail:status-v1",
+            "configurationRevision": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "kind": "information-requirement",
+            "evidenceType": "urn:example:avail:status-evidence",
+            "purpose": PURPOSE,
+            "responseFormats": ["signed-jws"],
+            "referenceFrameworks": ["urn:example:avail:framework"],
+            "subjects": [{
+                "role": "subject",
+                "cardinality": "one",
+                "selector": {
+                    "profile": "subject-id-v1",
+                    "valueOrigin": "request",
+                    "maximumAggregateBytes": 128,
+                    "fields": [{
+                        "type": "string",
+                        "name": "subject-id",
+                        "minimumBytes": 1,
+                        "maximumBytes": 64
+                    }]
+                }
+            }],
+            "concepts": [{
+                "handle": "active",
+                "concept": "urn:example:avail:active",
+                "required": true,
+                "form": { "type": "boolean" }
+            }]
+        }]
+    });
+
+    let refuse_script = r#"
+fn plan(ctx) {
+    if ctx.inputs["amount"] > 100 {
+        return #{refusal: #{code: "amount-too-high"}};
+    }
+    #{effects: [#{id: "app", set: #{note: "approved"}}]}
+}
+"#;
+
+    let evidence_script = r#"
+fn plan(ctx) {
+    let status = evidence::resolve("check-status", #{subject: #{"subject-id": "SUB-1"}});
+    if !status.active {
+        return #{refusal: #{code: "inactive"}};
+    }
+    #{effects: [#{id: "app", set: #{note: "verified"}}]}
+}
+"#;
+
+    let assets = [
+        ModuleAssetSource {
+            module: None,
+            path: "evidence/contracts.json".into(),
+            bytes: serde_json::to_vec(&contracts).expect("contracts serialize"),
+        },
+        ModuleAssetSource {
+            module: None,
+            path: "scripts/refuse.rhai".into(),
+            bytes: refuse_script.as_bytes().to_vec(),
+        },
+        ModuleAssetSource {
+            module: None,
+            path: "scripts/verify.rhai".into(),
+            bytes: evidence_script.as_bytes().to_vec(),
+        },
+    ];
+
+    let project = json!({
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+        "kind": "BRegProject",
+        "project": {
+            "id": "avail-stages",
+            "version": "1",
+            "defaultLanguage": "en",
+            "canonicalBaseIri": "https://avail-stages.example.test",
+            "timezone": "UTC"
+        },
+        "datasets": { "apps": {} },
+        "evidenceProviders": {
+            "avail-provider": {
+                "contracts": "evidence/contracts.json",
+                "subjectResolution": "trusted-provider-exact-selector"
+            }
+        },
+        "actionPlans": {
+            "refuse-plan": {
+                "runtime": "rhai",
+                "source": "scripts/refuse.rhai",
+                "entrypoint": "plan",
+                "abi": "registry.action-plan/v1"
+            },
+            "verify-plan": {
+                "runtime": "rhai",
+                "source": "scripts/verify.rhai",
+                "entrypoint": "plan",
+                "abi": "registry.action-plan/v1",
+                "capabilities": ["evidence"]
+            }
+        },
+        "recordTypes": {
+            "application": {
+                "primaryDataset": "apps",
+                "route": "applications",
+                "mutationMode": "mutable",
+                "classification": "internal",
+                "fields": [
+                    { "id": "jurisdiction", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+                    { "id": "status", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+                    {
+                        "id": "closure-reason",
+                        "apiName": "closureReason",
+                        "type": "string",
+                        "maximumLength": 80,
+                        "classification": "internal",
+                        "requiredWhen": { "field": "status", "equals": "closed" },
+                        "allowedWhen": { "field": "status", "equals": "closed" }
+                    },
+                    { "id": "note", "type": "string", "maximumLength": 80, "classification": "internal" }
+                ]
+            }
+        },
+        "actions": {
+            "close-app": {
+                "execution": { "mode": "immediate" },
+                "inputs": [
+                    { "id": "app", "type": "reference", "target": "application", "required": true, "classification": "internal" },
+                    { "id": "justification", "type": "string", "maximumLength": 80, "required": true, "classification": "internal" },
+                    { "id": "next-status", "apiName": "nextStatus", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+                    {
+                        "id": "reason",
+                        "type": "string",
+                        "maximumLength": 80,
+                        "classification": "internal",
+                        "requiredWhen": { "field": "next-status", "equals": "closed" },
+                        "allowedWhen": { "field": "next-status", "equals": "closed" }
+                    }
+                ],
+                "plan": {
+                    "type": "fixed",
+                    "effects": [{
+                        "id": "patch-app",
+                        "target": { "fromInput": "app" },
+                        "operation": "patch",
+                        "set": {
+                            "status": { "fromInput": "next-status" },
+                            "closure-reason": { "fromInput": "reason" }
+                        }
+                    }]
+                }
+            },
+            "refuse-app": {
+                "execution": { "mode": "immediate" },
+                "inputs": [
+                    { "id": "app", "type": "reference", "target": "application", "required": true, "classification": "internal" },
+                    { "id": "amount", "type": "int64", "required": true, "classification": "internal" }
+                ],
+                "plan": {
+                    "type": "scripted",
+                    "actionPlan": "refuse-plan",
+                    "inputs": ["app", "amount"],
+                    "writes": [{
+                        "id": "app",
+                        "target": { "fromInput": "app" },
+                        "operation": "patch",
+                        "fields": ["note"]
+                    }],
+                    "refusals": [{
+                        "code": "amount-too-high",
+                        "label": "Amount exceeds limit."
+                    }]
+                }
+            },
+            "verify-app": {
+                "execution": { "mode": "immediate" },
+                "inputs": [
+                    { "id": "app", "type": "reference", "target": "application", "required": true, "classification": "internal" }
+                ],
+                "evidence": [{
+                    "id": "check-status",
+                    "provider": "avail-provider",
+                    "requirement": "urn:example:avail:status-v1",
+                    "subjects": { "subject": { "profile": "subject-id-v1" } },
+                    "outputs": ["active"],
+                    "maximumObservationAgeSeconds": 60
+                }],
+                "plan": {
+                    "type": "scripted",
+                    "actionPlan": "verify-plan",
+                    "inputs": ["app"],
+                    "writes": [{
+                        "id": "app",
+                        "target": { "fromInput": "app" },
+                        "operation": "patch",
+                        "fields": ["note"]
+                    }],
+                    "refusals": [{
+                        "code": "inactive",
+                        "label": "Subject is inactive."
+                    }]
+                }
+            },
+            "break-record-rule": {
+                "execution": { "mode": "immediate" },
+                "inputs": [
+                    { "id": "app", "type": "reference", "target": "application", "required": true, "classification": "internal" }
+                ],
+                "plan": {
+                    "type": "fixed",
+                    "effects": [{
+                        "id": "patch-app",
+                        "target": { "fromInput": "app" },
+                        "operation": "patch",
+                        "set": { "status": { "value": "closed" } },
+                        "clear": ["closure-reason"]
+                    }]
+                }
+            },
+            "break-allowed-rule": {
+                "execution": { "mode": "immediate" },
+                "inputs": [
+                    { "id": "app", "type": "reference", "target": "application", "required": true, "classification": "internal" }
+                ],
+                "plan": {
+                    "type": "fixed",
+                    "effects": [{
+                        "id": "patch-app",
+                        "target": { "fromInput": "app" },
+                        "operation": "patch",
+                        "set": { "closure-reason": { "value": "not-allowed-while-draft" } }
+                    }]
+                }
+            },
+            "transfer-app": {
+                "execution": { "mode": "immediate" },
+                "inputs": [
+                    { "id": "app", "type": "reference", "target": "application", "required": true, "classification": "internal" },
+                    { "id": "new-jurisdiction", "apiName": "newJurisdiction", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" }
+                ],
+                "plan": {
+                    "type": "fixed",
+                    "effects": [{
+                        "id": "patch-app",
+                        "target": { "fromInput": "app" },
+                        "operation": "patch",
+                        "set": { "jurisdiction": { "fromInput": "new-jurisdiction" } }
+                    }]
+                }
+            }
+        },
+        "accessProfiles": {
+            "clerk": {
+                "default": true,
+                "principalClaim": "registry_principal",
+                "requiredScopes": ["records:read", "records:write", "actions:invoke"],
+                "requiredPurposes": [PURPOSE],
+                "permissions": {
+                    "records": [{
+                        "recordType": "application",
+                        "operations": ["create", "get", "list"],
+                        "readableFields": ["jurisdiction", "status", "closure-reason", "note"],
+                        "writableFields": ["jurisdiction", "status", "closure-reason", "note"],
+                        "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+                    }],
+                    "actions": [
+                        {
+                            "action": "close-app",
+                            "operations": ["invoke"],
+                            "targets": [{ "recordType": "application", "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }] }],
+                            "results": ["patch-app"]
+                        },
+                        {
+                            "action": "refuse-app",
+                            "operations": ["invoke"],
+                            "targets": [{ "recordType": "application", "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }] }],
+                            "results": ["app"]
+                        },
+                        {
+                            "action": "verify-app",
+                            "operations": ["invoke"],
+                            "targets": [{ "recordType": "application", "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }] }],
+                            "results": ["app"]
+                        },
+                        {
+                            "action": "break-record-rule",
+                            "operations": ["invoke"],
+                            "targets": [{ "recordType": "application", "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }] }],
+                            "results": ["patch-app"]
+                        },
+                        {
+                            "action": "break-allowed-rule",
+                            "operations": ["invoke"],
+                            "targets": [{ "recordType": "application", "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }] }],
+                            "results": ["patch-app"]
+                        },
+                        {
+                            "action": "transfer-app",
+                            "operations": ["invoke"],
+                            "targets": [{ "recordType": "application", "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }] }],
+                            "results": ["patch-app"]
+                        }
+                    ]
+                }
+            }
+        }
+    });
+
+    let database = TestDatabase::create(8).await;
+    let (app, _pool, _compiled, _identity) =
+        build_app(&database, project, &assets, "avail-stages-pkg").await;
+
+    let (app_id, _rev) = create_record(
+        &app,
+        "applications",
+        clerk_claims("zone-a"),
+        json!({ "jurisdiction": "zone-a", "status": "draft" }),
+        "app-create-1",
+    )
+    .await;
+
+    // 1. Input rules: missing static required: true input -> input-required + missingInputs.
+    let missing = post_availability(
+        &app,
+        "close-app",
+        clerk_claims("zone-a"),
+        None,
+        "app",
+        json!({ "app": app_id, "nextStatus": "closed" }),
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::OK, "{}", missing.body);
+    let avail = &missing.body["availability"];
+    assert!(avail["available"].is_null(), "{avail}");
+    assert_eq!(avail["reason"], json!("input-required"), "{avail}");
+    assert_eq!(avail["missingInputs"], json!(["justification"]), "{avail}");
+
+    // 2. Input rules: conditional requiredWhen violation -> input-rule-failed.
+    let req_when_fail = post_availability(
+        &app,
+        "close-app",
+        clerk_claims("zone-a"),
+        None,
+        "app",
+        json!({ "app": app_id, "justification": "done", "nextStatus": "closed" }),
+    )
+    .await;
+    assert_eq!(
+        req_when_fail.status,
+        StatusCode::OK,
+        "{}",
+        req_when_fail.body
+    );
+    let avail = &req_when_fail.body["availability"];
+    assert_eq!(avail["available"], json!(false), "{avail}");
+    assert_eq!(avail["reason"], json!("input-rule-failed"), "{avail}");
+    assert!(avail["checked"]
+        .as_array()
+        .expect("checked")
+        .contains(&json!("input-rules")));
+
+    // 3. Input rules: conditional allowedWhen violation -> input-rule-failed.
+    let allow_when_fail = post_availability(
+        &app,
+        "close-app",
+        clerk_claims("zone-a"),
+        None,
+        "app",
+        json!({ "app": app_id, "justification": "still draft", "nextStatus": "draft", "reason": "premature" }),
+    )
+    .await;
+    assert_eq!(
+        allow_when_fail.status,
+        StatusCode::OK,
+        "{}",
+        allow_when_fail.body
+    );
+    let avail = &allow_when_fail.body["availability"];
+    assert_eq!(avail["available"], json!(false), "{avail}");
+    assert_eq!(avail["reason"], json!("input-rule-failed"), "{avail}");
+
+    // 4. Plan: Rhai refusal -> plan-refused + code + label.
+    let refused = post_availability(
+        &app,
+        "refuse-app",
+        clerk_claims("zone-a"),
+        None,
+        "app",
+        json!({ "app": app_id, "amount": 200 }),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::OK, "{}", refused.body);
+    let avail = &refused.body["availability"];
+    assert_eq!(avail["available"], json!(false), "{avail}");
+    assert_eq!(avail["reason"], json!("plan-refused"), "{avail}");
+    assert_eq!(avail["code"], json!("amount-too-high"), "{avail}");
+    assert_eq!(avail["label"], json!("Amount exceeds limit."), "{avail}");
+    assert!(avail["checked"]
+        .as_array()
+        .expect("checked")
+        .contains(&json!("plan")));
+
+    // 5. Plan: Rhai calling evidence::resolve halts with external-call.
+    let external = post_availability(
+        &app,
+        "verify-app",
+        clerk_claims("zone-a"),
+        None,
+        "app",
+        json!({ "app": app_id }),
+    )
+    .await;
+    assert_eq!(external.status, StatusCode::OK, "{}", external.body);
+    let avail = &external.body["availability"];
+    assert!(avail["available"].is_null(), "{avail}");
+    assert_eq!(avail["reason"], json!("external-call"), "{avail}");
+    assert_eq!(
+        avail["notChecked"]["plan"],
+        json!("external-call"),
+        "{avail}"
+    );
+    assert_eq!(
+        avail["notChecked"]["evidence"],
+        json!("external-call"),
+        "{avail}"
+    );
+
+    // 6. Record-rules: planned effect violating requiredWhen via jsonb_populate_record.
+    let rec_req_fail = post_availability(
+        &app,
+        "break-record-rule",
+        clerk_claims("zone-a"),
+        None,
+        "app",
+        json!({ "app": app_id }),
+    )
+    .await;
+    assert_eq!(rec_req_fail.status, StatusCode::OK, "{}", rec_req_fail.body);
+    let avail = &rec_req_fail.body["availability"];
+    assert_eq!(avail["available"], json!(false), "{avail}");
+    assert_eq!(avail["reason"], json!("record-rule-failed"), "{avail}");
+    assert!(avail["checked"]
+        .as_array()
+        .expect("checked")
+        .contains(&json!("record-rules")));
+
+    // Record-rules: planned effect violating allowedWhen via jsonb_populate_record.
+    let rec_allow_fail = post_availability(
+        &app,
+        "break-allowed-rule",
+        clerk_claims("zone-a"),
+        None,
+        "app",
+        json!({ "app": app_id }),
+    )
+    .await;
+    assert_eq!(
+        rec_allow_fail.status,
+        StatusCode::OK,
+        "{}",
+        rec_allow_fail.body
+    );
+    let avail = &rec_allow_fail.body["availability"];
+    assert_eq!(avail["available"], json!(false), "{avail}");
+    assert_eq!(avail["reason"], json!("record-rule-failed"), "{avail}");
+
+    // 7. Write-boundary: planned effect moves record outside caller's row boundary.
+    let outside = post_availability(
+        &app,
+        "transfer-app",
+        clerk_claims("zone-a"),
+        None,
+        "app",
+        json!({ "app": app_id, "newJurisdiction": "zone-b" }),
+    )
+    .await;
+    assert_eq!(outside.status, StatusCode::OK, "{}", outside.body);
+    let avail = &outside.body["availability"];
+    assert_eq!(avail["available"], json!(false), "{avail}");
+    assert_eq!(avail["reason"], json!("outside-boundary"), "{avail}");
+    assert!(avail["checked"]
+        .as_array()
+        .expect("checked")
+        .contains(&json!("write-boundary")));
+
+    // 8. Happy path through all stages including record-rules and write-boundary.
+    let ok = post_availability(
+        &app,
+        "close-app",
+        clerk_claims("zone-a"),
+        None,
+        "app",
+        json!({
+            "app": app_id,
+            "justification": "completed",
+            "nextStatus": "closed",
+            "reason": "resolved"
+        }),
+    )
+    .await;
+    assert_eq!(ok.status, StatusCode::OK, "{}", ok.body);
+    let avail = &ok.body["availability"];
+    assert_eq!(avail["available"], json!(true), "{avail}");
+    let checked = avail["checked"].as_array().expect("checked");
+    for stage in [
+        "authority",
+        "input-rules",
+        "plan",
+        "record-rules",
+        "write-boundary",
+    ] {
+        assert!(checked.contains(&json!(stage)), "missing {stage}: {avail}");
+    }
+
+    database.assert_every_audit_request_answered_once();
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dry_run_is_readonly_preserves_identifier_sequences_and_does_not_block_on_row_locks() {
+    let project = json!({
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+        "kind": "BRegProject",
+        "project": {
+            "id": "avail-readonly-locks",
+            "version": "1",
+            "defaultLanguage": "en",
+            "canonicalBaseIri": "https://avail-locks.example.test",
+            "timezone": "UTC"
+        },
+        "datasets": { "tickets": {} },
+        "recordTypes": {
+            "ticket": {
+                "primaryDataset": "tickets",
+                "route": "tickets",
+                "mutationMode": "mutable",
+                "classification": "internal",
+                "fields": [
+                    { "id": "jurisdiction", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+                    { "id": "status", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+                    { "id": "note", "type": "string", "maximumLength": 80, "classification": "internal" },
+                    {
+                        "id": "ticket-number",
+                        "apiName": "ticketNumber",
+                        "type": "string",
+                        "minimumLength": 1,
+                        "maximumLength": 32,
+                        "required": true,
+                        "classification": "internal",
+                        "generate": { "type": "sequence", "prefix": "TKT-", "minimumDigits": 4 }
+                    }
+                ]
+            }
+        },
+        "actions": {
+            "issue-child": {
+                "execution": { "mode": "immediate" },
+                "inputs": [
+                    { "id": "ticket", "type": "reference", "target": "ticket", "required": true, "classification": "internal" }
+                ],
+                "commitGuards": {
+                    "targets": [{
+                        "input": "ticket",
+                        "when": { "field": "status", "equals": "open" },
+                        "reason": "ticket-closed",
+                        "label": "Ticket is closed."
+                    }]
+                },
+                "plan": {
+                    "type": "fixed",
+                    "effects": [
+                        {
+                            "id": "mark-parent",
+                            "target": { "fromInput": "ticket" },
+                            "operation": "patch",
+                            "set": { "status": { "value": "parent" } }
+                        },
+                        {
+                            "id": "create-child",
+                            "target": { "recordType": "ticket" },
+                            "operation": "create",
+                            "set": {
+                                "jurisdiction": { "value": "zone-a" },
+                                "status": { "value": "open" }
+                            }
+                        }
+                    ]
+                }
+            }
+        },
+        "accessProfiles": {
+            "clerk": {
+                "default": true,
+                "principalClaim": "registry_principal",
+                "requiredScopes": ["records:read", "records:write", "actions:invoke"],
+                "requiredPurposes": [PURPOSE],
+                "permissions": {
+                    "records": [{
+                        "recordType": "ticket",
+                        "operations": ["create", "get", "list"],
+                        "readableFields": ["jurisdiction", "status", "note", "ticket-number"],
+                        "writableFields": ["jurisdiction", "status", "note"],
+                        "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+                    }],
+                    "actions": [{
+                        "action": "issue-child",
+                        "operations": ["invoke"],
+                        "targets": [{ "recordType": "ticket", "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }] }],
+                        "results": ["mark-parent", "create-child"]
+                    }]
+                }
+            }
+        }
+    });
+
+    let database = TestDatabase::create(8).await;
+    let (app, _pool, compiled, _identity) =
+        build_app(&database, project, &[], "avail-readonly-locks-pkg").await;
+
+    let (ticket_id, _rev) = create_record(
+        &app,
+        "tickets",
+        clerk_claims("zone-a"),
+        json!({ "jurisdiction": "zone-a", "status": "open", "note": NOTE_SENTINEL }),
+        "ticket-1",
+    )
+    .await;
+
+    let next_before: String = database
+        .admin
+        .query_one(
+            "SELECT next_value::text FROM registry_internal.registry_generated_identifier_counters \
+             WHERE entity_id = 'ticket' AND field_id = 'ticket-number'",
+            &[],
+        )
+        .await
+        .expect("counter row exists after ticket create")
+        .get(0);
+    assert_eq!(next_before, "2");
+
+    // 1. Dry-run leaves sequence counter unchanged and reports notChecked.identifiers == "dry-run".
+    let dry = post_availability(
+        &app,
+        "issue-child",
+        clerk_claims("zone-a"),
+        None,
+        "ticket",
+        json!({ "ticket": ticket_id }),
+    )
+    .await;
+    assert_eq!(dry.status, StatusCode::OK, "{}", dry.body);
+    let avail = &dry.body["availability"];
+    assert_eq!(avail["available"], json!(true), "{avail}");
+    assert_eq!(
+        avail["notChecked"]["identifiers"],
+        json!("dry-run"),
+        "{avail}"
+    );
+
+    let next_after: String = database
+        .admin
+        .query_one(
+            "SELECT next_value::text FROM registry_internal.registry_generated_identifier_counters \
+             WHERE entity_id = 'ticket' AND field_id = 'ticket-number'",
+            &[],
+        )
+        .await
+        .expect("counter row still exists")
+        .get(0);
+    assert_eq!(next_after, next_before, "dry-run must not bump sequence");
+
+    // 2. Concurrent uncommitted UPDATE row lock does NOT block availability (no FOR UPDATE).
+    let entity = &compiled.entities()["ticket"];
+    let status_col = &entity.fields["status"].physical_name;
+    let table = &entity.physical_table;
+    let (locker, locker_task) = database.connect_admin().await;
+    locker
+        .batch_execute("BEGIN")
+        .await
+        .expect("locker begins tx");
+    locker
+        .execute(
+            &format!(
+                "UPDATE registry_data.\"{table}\" SET \"{status_col}\" = 'closed' \
+                 WHERE record_id = $1::text::uuid"
+            ),
+            &[&ticket_id],
+        )
+        .await
+        .expect("locker holds row lock");
+
+    let locked_resp = tokio::time::timeout(
+        Duration::from_secs(3),
+        post_availability(
+            &app,
+            "issue-child",
+            clerk_claims("zone-a"),
+            None,
+            "ticket",
+            json!({ "ticket": ticket_id }),
+        ),
+    )
+    .await
+    .expect("availability must not block on uncommitted UPDATE row lock");
+    assert_eq!(locked_resp.status, StatusCode::OK, "{}", locked_resp.body);
+    assert_eq!(locked_resp.body["availability"]["available"], json!(true));
+
+    locker
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("locker rolls back");
+    locker_task.abort();
+
+    // 3. Audit: paired pre-I/O attempt + terminal entries with availabilityOutcome and no field values.
+    database.assert_every_audit_request_answered_once();
+    let entries = database.audit_entries();
+    let serialized = serde_json::to_string(&entries).expect("audit serializes");
+    assert!(
+        !serialized.contains(NOTE_SENTINEL),
+        "record note value leaked into audit log"
+    );
+    let attempts = entries
+        .iter()
+        .filter(|e| {
+            e["record"]["operationId"] == "actions.issue-child.availability"
+                && e["record"]["phase"] == "attempt"
+        })
+        .count();
+    let terminals = entries
+        .iter()
+        .filter(|e| {
+            e["record"]["operationId"] == "actions.issue-child.availability"
+                && e["record"]["phase"] == "terminal"
+                && e["record"]["availabilityOutcome"] == "available"
+        })
+        .count();
+    assert_eq!(attempts, 2);
+    assert_eq!(terminals, 2);
+
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn inline_availability_get_and_list_contracts_and_validation() {
+    let project = json!({
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+        "kind": "BRegProject",
+        "project": {
+            "id": "avail-inline",
+            "version": "1",
+            "defaultLanguage": "en",
+            "canonicalBaseIri": "https://avail-inline.example.test",
+            "timezone": "UTC"
+        },
+        "datasets": { "items": {} },
+        "recordTypes": {
+            "item": {
+                "primaryDataset": "items",
+                "route": "items",
+                "mutationMode": "mutable",
+                "classification": "internal",
+                "fields": [
+                    { "id": "jurisdiction", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+                    { "id": "status", "type": "string", "maximumLength": 32, "required": false, "classification": "internal" },
+                    { "id": "protection-level", "apiName": "protectionLevel", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+                    { "id": "note", "type": "string", "maximumLength": 80, "classification": "internal" }
+                ],
+                "disclosureConditions": {
+                    "hide-status": {
+                        "when": { "field": "protection-level", "equals": "protected" },
+                        "withhold": "fields",
+                        "fields": ["status"],
+                        "exemptProfiles": ["officer"]
+                    }
+                }
+            },
+            "other": {
+                "primaryDataset": "items",
+                "route": "others",
+                "mutationMode": "mutable",
+                "classification": "internal",
+                "fields": [
+                    { "id": "label", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" }
+                ]
+            }
+        },
+        "actions": {
+            "z-close": {
+                "execution": { "mode": "immediate" },
+                "inputs": [
+                    { "id": "item", "type": "reference", "target": "item", "required": true, "classification": "internal" }
+                ],
+                "commitGuards": {
+                    "targets": [{
+                        "input": "item",
+                        "when": { "field": "status", "equals": "open" },
+                        "reason": "already-closed",
+                        "label": "Already closed."
+                    }]
+                },
+                "plan": {
+                    "type": "fixed",
+                    "effects": [{
+                        "id": "close",
+                        "target": { "fromInput": "item" },
+                        "operation": "patch",
+                        "set": { "status": { "value": "closed" } }
+                    }]
+                }
+            },
+            "m-escalate": {
+                "execution": { "mode": "immediate" },
+                "inputs": [
+                    { "id": "item", "type": "reference", "target": "item", "required": true, "classification": "internal" },
+                    { "id": "expected-note", "apiName": "expectedNote", "type": "string", "maximumLength": 80, "required": true, "classification": "internal" }
+                ],
+                "commitGuards": {
+                    "targets": [{
+                        "input": "item",
+                        "when": { "field": "note", "equals": { "input": "expected-note" } },
+                        "reason": "note-mismatch",
+                        "label": "Note does not match."
+                    }]
+                },
+                "plan": {
+                    "type": "fixed",
+                    "effects": [{
+                        "id": "escalate",
+                        "target": { "fromInput": "item" },
+                        "operation": "patch",
+                        "set": { "status": { "value": "escalated" } }
+                    }]
+                }
+            },
+            "a-review": {
+                "execution": {
+                    "mode": "proposal",
+                    "proposal": {
+                        "review": { "type": "none" },
+                        "application": { "mode": "manual" },
+                        "retention": { "mode": "operator-erase" }
+                    }
+                },
+                "inputs": [
+                    { "id": "item", "type": "reference", "target": "item", "required": true, "classification": "internal" },
+                    { "id": "comment", "type": "string", "maximumLength": 80, "required": true, "classification": "internal" }
+                ],
+                "commitGuards": {
+                    "targets": [{
+                        "input": "item",
+                        "when": { "field": "status", "equals": "open" },
+                        "reason": "not-open",
+                        "label": "Not open."
+                    }]
+                },
+                "plan": {
+                    "type": "fixed",
+                    "effects": [{
+                        "id": "review",
+                        "target": { "fromInput": "item" },
+                        "operation": "patch",
+                        "set": { "note": { "fromInput": "comment" } }
+                    }]
+                }
+            },
+            "unpermitted-action": {
+                "execution": { "mode": "immediate" },
+                "inputs": [
+                    { "id": "item", "type": "reference", "target": "item", "required": true, "classification": "internal" }
+                ],
+                "plan": {
+                    "type": "fixed",
+                    "effects": [{
+                        "id": "override",
+                        "target": { "fromInput": "item" },
+                        "operation": "patch",
+                        "set": { "status": { "value": "overridden" } }
+                    }]
+                }
+            },
+            "other-action": {
+                "execution": { "mode": "immediate" },
+                "inputs": [
+                    { "id": "other", "type": "reference", "target": "other", "required": true, "classification": "internal" }
+                ],
+                "plan": {
+                    "type": "fixed",
+                    "effects": [{
+                        "id": "touch-other",
+                        "target": { "fromInput": "other" },
+                        "operation": "patch",
+                        "set": { "label": { "value": "updated" } }
+                    }]
+                }
+            }
+        },
+        "accessProfiles": {
+            "clerk": {
+                "default": true,
+                "principalClaim": "registry_principal",
+                "requiredScopes": ["records:read", "records:write", "actions:invoke"],
+                "requiredPurposes": [PURPOSE],
+                "permissions": {
+                    "records": [{
+                        "recordType": "item",
+                        "operations": ["create", "get", "list"],
+                        "readableFields": ["jurisdiction", "status", "protection-level", "note"],
+                        "writableFields": ["jurisdiction", "status", "protection-level", "note"],
+                        "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+                    }],
+                    "actions": [
+                        {
+                            "action": "z-close",
+                            "operations": ["invoke"],
+                            "targets": [{ "recordType": "item", "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }] }],
+                            "results": ["close"]
+                        },
+                        {
+                            "action": "m-escalate",
+                            "operations": ["invoke"],
+                            "targets": [{ "recordType": "item", "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }] }],
+                            "results": ["escalate"]
+                        },
+                        {
+                            "action": "a-review",
+                            "operations": ["start"],
+                            "targets": [{ "recordType": "item", "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }] }]
+                        }
+                    ],
+                    "proposals": [{
+                        "action": "a-review",
+                        "operations": ["get", "list", "edit", "submit", "cancel", "apply"],
+                        "party": "owner",
+                        "readableInputs": ["item", "comment"],
+                        "targets": [{ "recordType": "item", "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }] }]
+                    }]
+                }
+            },
+            "officer": {
+                "principalClaim": "registry_principal",
+                "requiredScopes": ["records:read", "actions:officer"],
+                "requiredPurposes": [PURPOSE],
+                "permissions": {
+                    "records": [{
+                        "recordType": "item",
+                        "operations": ["get", "list"],
+                        "readableFields": ["jurisdiction", "status", "protection-level", "note"],
+                        "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+                    }],
+                    "actions": [
+                        {
+                            "action": "unpermitted-action",
+                            "operations": ["invoke"],
+                            "targets": [{ "recordType": "item", "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }] }],
+                            "results": ["override"]
+                        },
+                        {
+                            "action": "other-action",
+                            "operations": ["invoke"],
+                            "targets": [{ "recordType": "other", "rowBoundaries": "unrestricted" }],
+                            "results": ["touch-other"]
+                        }
+                    ]
+                }
+            }
+        }
+    });
+
+    let database = TestDatabase::create(8).await;
+    let (app, _pool, _compiled, _identity) =
+        build_app(&database, project, &[], "avail-inline-pkg").await;
+
+    let (open_id, _) = create_record(
+        &app,
+        "items",
+        clerk_claims("zone-a"),
+        json!({ "jurisdiction": "zone-a", "status": "open", "protectionLevel": "none", "note": "alpha" }),
+        "item-open",
+    )
+    .await;
+    let (closed_id, _) = create_record(
+        &app,
+        "items",
+        clerk_claims("zone-a"),
+        json!({ "jurisdiction": "zone-a", "status": "closed", "protectionLevel": "none", "note": "beta" }),
+        "item-closed",
+    )
+    .await;
+    let (protected_id, _) = create_record(
+        &app,
+        "items",
+        clerk_claims("zone-a"),
+        json!({ "jurisdiction": "zone-a", "status": "closed", "protectionLevel": "protected", "note": "gamma" }),
+        "item-protected",
+    )
+    .await;
+
+    // 1. GET /v1/records/items/{id}?include=actions (open item).
+    let get_open = read_resp(
+        send(
+            &app,
+            Method::GET,
+            &format!("/v1/records/items/{open_id}?include=actions"),
+            clerk_claims("zone-a"),
+            &[],
+            Vec::new(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(get_open.status, StatusCode::OK, "{}", get_open.body);
+    assert_no_store_no_etag(&get_open);
+    let actions = get_open.body["actions"].as_array().expect("actions array");
+    let action_ids: Vec<&str> = actions
+        .iter()
+        .map(|entry| entry["action"].as_str().expect("action id"))
+        .collect();
+    assert_eq!(action_ids, vec!["a-review", "m-escalate", "z-close"]);
+
+    // Proposal runs guard-only (no plan checked, notChecked.plan == "dry-run").
+    assert_eq!(actions[0]["kind"], json!("proposal"));
+    let prop_avail = &actions[0]["availability"];
+    assert_eq!(prop_avail["available"], json!(true), "{prop_avail}");
+    let prop_checked = prop_avail["checked"].as_array().expect("checked");
+    assert!(prop_checked.contains(&json!("guards")), "{prop_avail}");
+    assert!(!prop_checked.contains(&json!("plan")), "{prop_avail}");
+    assert_eq!(
+        prop_avail["notChecked"]["plan"],
+        json!("dry-run"),
+        "{prop_avail}"
+    );
+
+    // Immediate action with {input} guard reports input-required.
+    assert_eq!(actions[1]["kind"], json!("immediate"));
+    assert_eq!(actions[1]["availability"]["reason"], json!("input-required"));
+    assert_eq!(
+        actions[1]["availability"]["missingInputs"],
+        json!(["expectedNote"])
+    );
+
+    // Immediate action runs full dry-run (plan checked).
+    assert_eq!(actions[2]["kind"], json!("immediate"));
+    let imm_avail = &actions[2]["availability"];
+    assert_eq!(imm_avail["available"], json!(true), "{imm_avail}");
+    assert!(imm_avail["checked"]
+        .as_array()
+        .expect("checked")
+        .contains(&json!("plan")));
+
+    // Invalid include query -> 400 query.invalid.
+    let bad_include = read_resp(
+        send(
+            &app,
+            Method::GET,
+            &format!("/v1/records/items/{open_id}?include=invalid"),
+            clerk_claims("zone-a"),
+            &[],
+            Vec::new(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(bad_include.status, StatusCode::BAD_REQUEST);
+    assert_eq!(bad_include.body["code"], json!("query.invalid"));
+
+    // 2. GET /v1/records/items?include=actions&actions=z-close,m-escalate,a-review.
+    let list_resp = read_resp(
+        send(
+            &app,
+            Method::GET,
+            "/v1/records/items?include=actions&actions=z-close,m-escalate,a-review",
+            clerk_claims("zone-a"),
+            &[],
+            Vec::new(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(list_resp.status, StatusCode::OK, "{}", list_resp.body);
+    assert_no_store_no_etag(&list_resp);
+    assert_eq!(list_resp.body["actionsChecked"], json!(["guards"]));
+
+    let items = list_resp.body["items"].as_array().expect("items array");
+    assert_eq!(items.len(), 3);
+    let find_item = |id: &str| {
+        items
+            .iter()
+            .find(|item| item["recordId"].as_str() == Some(id))
+            .expect("item present")
+    };
+    let action_map = |item: &Value| -> BTreeMap<String, Value> {
+        item["actions"]
+            .as_array()
+            .expect("item actions array")
+            .iter()
+            .map(|entry| {
+                (
+                    entry["action"].as_str().expect("action id").to_owned(),
+                    entry["availability"].clone(),
+                )
+            })
+            .collect()
+    };
+
+    let open_actions = action_map(find_item(&open_id));
+    assert_eq!(open_actions["z-close"]["available"], json!(true));
+    assert!(open_actions["m-escalate"]["available"].is_null());
+    assert_eq!(
+        open_actions["m-escalate"]["reason"],
+        json!("input-required")
+    );
+    assert_eq!(open_actions["a-review"]["available"], json!(true));
+
+    let closed_actions = action_map(find_item(&closed_id));
+    assert_eq!(closed_actions["z-close"]["available"], json!(false));
+    assert_eq!(
+        closed_actions["z-close"]["reason"],
+        json!("guard-not-satisfied")
+    );
+    assert_eq!(closed_actions["z-close"]["code"], json!("already-closed"));
+    assert_eq!(closed_actions["z-close"]["label"], json!("Already closed."));
+    assert_eq!(closed_actions["a-review"]["code"], json!("not-open"));
+
+    let protected_actions = action_map(find_item(&protected_id));
+    assert!(protected_actions["z-close"]["available"].is_null());
+    assert_eq!(
+        protected_actions["z-close"]["reason"],
+        json!("not-disclosed")
+    );
+    assert!(protected_actions["z-close"].get("code").is_none());
+    assert!(protected_actions["z-close"].get("label").is_none());
+    assert!(protected_actions["a-review"]["available"].is_null());
+    assert_eq!(
+        protected_actions["a-review"]["reason"],
+        json!("not-disclosed")
+    );
+
+    // 3. Invalid `actions` query variants -> 400 query.invalid.
+    for query in [
+        "include=actions",
+        "actions=z-close",
+        "include=actions&actions=",
+        "include=actions&actions=z-close,z-close",
+        "include=actions&actions=a1,a2,a3,a4,a5,a6,a7,a8,a9",
+        "include=actions&actions=unpermitted-action",
+        "include=actions&actions=other-action",
+    ] {
+        let resp = read_resp(
+            send(
+                &app,
+                Method::GET,
+                &format!("/v1/records/items?{query}"),
+                clerk_claims("zone-a"),
+                &[],
+                Vec::new(),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            resp.status,
+            StatusCode::BAD_REQUEST,
+            "query {query} -> {}",
+            resp.body
+        );
+        assert_eq!(
+            resp.body["code"],
+            json!("query.invalid"),
+            "query {query} -> {}",
+            resp.body
+        );
+    }
+
+    // 4. Read audit records `includedActions`.
+    let has_included_actions = database.audit_records().iter().any(|rec| {
+        rec["operationId"] == "records.item.list"
+            && rec["includedActions"] == json!(["z-close", "m-escalate", "a-review"])
+    });
+    assert!(
+        has_included_actions,
+        "expected read audit with includedActions: {:?}",
+        database.audit_records()
+    );
+
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn inline_availability_get_refuses_more_than_32_matching_actions() {
+    let mut actions = Map::new();
+    let mut action_grants = Vec::new();
+    for i in 0..33 {
+        let id = format!("act-{i:02}");
+        actions.insert(
+            id.clone(),
+            json!({
+                "execution": { "mode": "immediate" },
+                "inputs": [
+                    { "id": "item", "type": "reference", "target": "item", "required": true, "classification": "internal" }
+                ],
+                "plan": {
+                    "type": "fixed",
+                    "effects": [{
+                        "id": "patch",
+                        "target": { "fromInput": "item" },
+                        "operation": "patch",
+                        "set": { "note": { "value": format!("n-{i}") } }
+                    }]
+                }
+            }),
+        );
+        action_grants.push(json!({
+            "action": id,
+            "operations": ["invoke"],
+            "targets": [{ "recordType": "item", "rowBoundaries": "unrestricted" }],
+            "results": ["patch"]
+        }));
+    }
+
+    let project = json!({
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+        "kind": "BRegProject",
+        "project": {
+            "id": "avail-too-many",
+            "version": "1",
+            "defaultLanguage": "en",
+            "canonicalBaseIri": "https://avail-many.example.test",
+            "timezone": "UTC"
+        },
+        "datasets": { "items": {} },
+        "recordTypes": {
+            "item": {
+                "primaryDataset": "items",
+                "route": "items",
+                "mutationMode": "mutable",
+                "classification": "internal",
+                "fields": [
+                    { "id": "note", "type": "string", "maximumLength": 32, "classification": "internal" }
+                ]
+            }
+        },
+        "actions": Value::Object(actions),
+        "accessProfiles": {
+            "clerk": {
+                "default": true,
+                "principalClaim": "registry_principal",
+                "requiredScopes": ["records:read", "records:write", "actions:invoke"],
+                "requiredPurposes": [PURPOSE],
+                "permissions": {
+                    "records": [{
+                        "recordType": "item",
+                        "operations": ["create", "get", "list"],
+                        "readableFields": ["note"],
+                        "writableFields": ["note"],
+                        "rowBoundaries": "unrestricted"
+                    }],
+                    "actions": action_grants
+                }
+            }
+        }
+    });
+
+    let database = TestDatabase::create(4).await;
+    let (app, _pool, _compiled, _identity) =
+        build_app(&database, project, &[], "avail-too-many-pkg").await;
+    let (item_id, _) = create_record(
+        &app,
+        "items",
+        clerk_claims("zone-a"),
+        json!({ "note": "init" }),
+        "item-many-1",
+    )
+    .await;
+
+    let resp = read_resp(
+        send(
+            &app,
+            Method::GET,
+            &format!("/v1/records/items/{item_id}?include=actions"),
+            clerk_claims("zone-a"),
+            &[],
+            Vec::new(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(resp.status, StatusCode::BAD_REQUEST, "{}", resp.body);
+    assert_eq!(resp.body["code"], json!("query.invalid"), "{}", resp.body);
+
+    database.cleanup().await;
+}

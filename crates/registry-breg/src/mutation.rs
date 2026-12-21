@@ -2605,6 +2605,7 @@ pub struct ProposalGuardFailure {
     pub(crate) record_id: Uuid,
     pub(crate) guard: crate::model::CompiledCommitGuard,
     pub(crate) input: Map<String, Value>,
+    pub(crate) evaluated_at: time::OffsetDateTime,
 }
 
 impl std::fmt::Debug for ProposalGuardFailure {
@@ -2613,6 +2614,7 @@ impl std::fmt::Debug for ProposalGuardFailure {
             .debug_struct("ProposalGuardFailure")
             .field("record_id", &self.record_id)
             .field("guard", &self.guard)
+            .field("evaluated_at", &self.evaluated_at)
             .finish_non_exhaustive()
     }
 }

@@ -537,6 +537,21 @@ impl PostgresRecordReadService {
                     .map(|query| query.cursor_binding.row_boundary_reference.clone()),
             },
         )?;
+        let entry = match &request.include_actions {
+            Some(action_ids) if !action_ids.is_empty() => {
+                let mut record = entry.record().clone();
+                if let Some(object) = record.as_object_mut() {
+                    object.insert("includedActions".to_owned(), json!(action_ids));
+                }
+                registry_platform_audit::AuditEntry::new(
+                    entry.schema(),
+                    entry.phase(),
+                    entry.correlation(),
+                    record,
+                )
+            }
+            _ => entry,
+        };
         self.audit.append(entry).await
     }
 
@@ -614,6 +629,15 @@ impl PostgresRecordReadService {
         } else {
             request.selected_fields.iter().cloned().collect::<Vec<_>>()
         };
+        let action_guard_fields = match (plan.operation, request.include_actions.as_deref()) {
+            (Operation::List, Some(action_ids)) => collect_action_guard_fields(
+                &self.registry,
+                &plan.entity,
+                claims.access_profile(),
+                action_ids,
+            ),
+            _ => Vec::new(),
+        };
         let relations = if let Some(path) = &plan.read_path {
             let root_id = match &request.kind {
                 RecordReadKind::Relationship {
@@ -635,19 +659,27 @@ impl PostgresRecordReadService {
                 &selected_fields,
             )?
         } else {
-            ReadRelations::collection(&plan.entity, query, &selected_fields)?
+            ReadRelations::collection_with_extra_fields(
+                &plan.entity,
+                query,
+                &selected_fields,
+                &action_guard_fields,
+            )?
         };
         let mut projection = projection(&plan.entity, &relations, &selected_fields, query)?;
         let disclosure = crate::disclosure::plan(&plan.entity, claims.access_profile());
         let field_conditions = field_withholding_conditions(&disclosure);
+        let mut condition_when_sqls = Vec::with_capacity(field_conditions.len());
         for (index, condition) in field_conditions.iter().enumerate() {
             let when = disclosure_when_sql(&plan.entity, &relations, condition)?;
             let column = disclosure_flag_column(index);
             projection.push_str(&format!(", {when} AS \"{column}\""));
+            condition_when_sqls.push(when);
         }
         let limit =
             i64::try_from(request.maximum_records).map_err(|_| ReadServiceError::Unavailable)?;
         let mut total_count = None;
+        let mut action_columns = Vec::new();
         let rows = match plan.operation {
             Operation::Get => {
                 let sql = format!(
@@ -673,34 +705,68 @@ impl PostgresRecordReadService {
                     .query_operation
                     .as_ref()
                     .ok_or(ReadServiceError::Unavailable)?;
-                let ListStatements {
-                    page_sql: sql,
-                    count_sql,
-                    count_parameters,
-                    values,
-                } = list_sql(&plan.entity, &relations, query, &projection)?;
+                let parts = list_query_parts(&plan.entity, &relations, query)?;
+                let extra_params = if let Some(action_ids) = request.include_actions.as_deref() {
+                    let (columns, extra) = append_action_availability_columns(
+                        &self.registry,
+                        &plan.entity,
+                        &relations,
+                        claims.access_profile(),
+                        action_ids,
+                        &field_conditions,
+                        &condition_when_sqls,
+                        &mut projection,
+                        parts.values.len(),
+                        request.correlation.request_instant(),
+                    )?;
+                    action_columns = columns;
+                    extra
+                } else {
+                    Vec::new()
+                };
                 if query.include_count {
-                    let refs = values
-                        .get(..count_parameters)
+                    let refs = parts
+                        .values
+                        .get(..parts.count_parameters)
                         .ok_or(ReadServiceError::Unavailable)?
                         .iter()
                         .map(|value| (value.as_parameter(), value.postgres_type()))
                         .collect::<Vec<_>>();
                     #[cfg(feature = "postgres-test")]
-                    self.observe_query_plan(transaction, &count_sql, &refs)
+                    self.observe_query_plan(transaction, &parts.count_sql, &refs)
                         .await?;
                     total_count = Some(
                         transaction
-                            .query_typed_one(&count_sql, &refs)
+                            .query_typed_one(&parts.count_sql, &refs)
                             .await
                             .map_err(|_| ReadServiceError::Unavailable)?
                             .get::<_, i64>(0),
                     );
                 }
-                let mut params = values
+                let limit_parameter = parts.values.len() + extra_params.len() + 1;
+                let sql = format!(
+                    "SELECT {projection}
+                     FROM {}
+                     WHERE {}
+                     ORDER BY {}
+                     LIMIT ${limit_parameter}::bigint",
+                    relations.from_sql, parts.where_sql, parts.order_sql,
+                );
+                let mut params = parts
+                    .values
                     .iter()
                     .map(|value| (value.as_parameter(), value.postgres_type()))
                     .collect::<Vec<_>>();
+                for param in &extra_params {
+                    match param {
+                        crate::predicate::SqlBoundValue::Text(value) => {
+                            params.push((value, Type::TEXT));
+                        }
+                        crate::predicate::SqlBoundValue::Date(value) => {
+                            params.push((value, Type::DATE));
+                        }
+                    }
+                }
                 params.push((&limit, Type::INT8));
                 #[cfg(feature = "postgres-test")]
                 self.observe_query_plan(transaction, &sql, &params).await?;
@@ -757,6 +823,9 @@ impl PostgresRecordReadService {
             .map(|row| {
                 let mut record = row_to_record(row, &plan.entity, &selected_fields)?;
                 withhold_disclosed_fields(row, &plan.entity, &field_conditions, &mut record)?;
+                if !action_columns.is_empty() {
+                    record.actions = Some(decode_action_availability(row, &action_columns)?);
+                }
                 Ok(record)
             })
             .collect::<Result<Vec<_>, ReadServiceError>>()?;
@@ -1426,6 +1495,9 @@ impl ReadResult {
                 if let Some(count) = materialized.total_count {
                     extensions.insert("count".to_owned(), json!(count));
                 }
+                if request.include_actions.is_some() {
+                    extensions.insert("actionsChecked".to_owned(), json!(["guards"]));
+                }
                 let mut body = record_profile::collection_response(
                     registry.registry_id(),
                     &plan.entity,
@@ -1453,6 +1525,9 @@ impl ReadResult {
                 let mut extensions = Map::new();
                 if let Some(count) = materialized.total_count {
                     extensions.insert("count".to_owned(), json!(count));
+                }
+                if request.include_actions.is_some() {
+                    extensions.insert("actionsChecked".to_owned(), json!(["guards"]));
                 }
                 let mut body = record_profile::collection_response(
                     registry.registry_id(),
@@ -1711,11 +1786,17 @@ pub(super) struct RecordEnvelope {
     pub(super) id: String,
     pub(super) revision: u64,
     pub(super) data: Map<String, Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) actions: Option<Vec<Value>>,
 }
 
 impl RecordEnvelope {
     fn into_record_member(self) -> Result<Value, ReadServiceError> {
-        record_profile::record_member(self.id, self.revision.to_string(), self.data, Map::new())
+        let mut extensions = Map::new();
+        if let Some(actions) = self.actions {
+            extensions.insert("actions".to_owned(), Value::Array(actions));
+        }
+        record_profile::record_member(self.id, self.revision.to_string(), self.data, extensions)
             .map_err(|_| ReadServiceError::Unavailable)
     }
 }
@@ -2024,6 +2105,7 @@ impl ReadPlan {
                 .selected_fields
                 .iter()
                 .any(|field| compiled_field_type(entity, field).is_none())
+            || !valid_include_actions_request(registry, entity, operation, read_path.is_some(), request)
         {
             return Err(());
         }
@@ -2036,6 +2118,39 @@ impl ReadPlan {
             through_entity,
         })
     }
+}
+
+fn valid_include_actions_request(
+    registry: &CompiledRegistry,
+    entity: &CompiledEntity,
+    operation: Operation,
+    is_relationship: bool,
+    request: &RecordReadRequest,
+) -> bool {
+    let Some(action_ids) = request.include_actions.as_deref() else {
+        return true;
+    };
+    if operation != Operation::List
+        || is_relationship
+        || request.representation == CursorRepresentation::GeoJson
+        || action_ids.is_empty()
+        || action_ids.len() > crate::query::MAX_INCLUDED_ACTIONS
+    {
+        return false;
+    }
+    let mut seen = BTreeSet::new();
+    action_ids.iter().all(|action_id| {
+        seen.insert(action_id.as_str())
+            && registry
+                .actions()
+                .actions
+                .iter()
+                .find(|action| action.id == *action_id)
+                .is_some_and(|action| {
+                    crate::api::action_offered_to_profile(action, request.context.selected_profile())
+                        && crate::api::action_targets_entity(action, &entity.id)
+                })
+    })
 }
 
 fn valid_read_representation_request(request: &RecordReadRequest) -> bool {
@@ -2612,8 +2727,10 @@ fn required_derived_relations<'a>(
     entity: &'a CompiledEntity,
     query: Option<&crate::api::CompiledReadQuery>,
     selected_fields: &[String],
+    extra_fields: &'a [String],
 ) -> BTreeSet<&'a str> {
-    let mut fields = selected_fields.iter().map(String::as_str).collect();
+    let mut fields: BTreeSet<&str> = selected_fields.iter().map(String::as_str).collect();
+    fields.extend(extra_fields.iter().map(String::as_str));
     if let Some(query) = query {
         if let Some(filter) = &query.filter {
             collect_filter_fields(filter, &mut fields);
@@ -2656,9 +2773,10 @@ fn join_derived_relations(
     id_expression: &str,
     query: Option<&crate::api::CompiledReadQuery>,
     selected_fields: &[String],
+    extra_fields: &[String],
 ) -> Result<BTreeMap<String, String>, ReadServiceError> {
     let mut derived_aliases = BTreeMap::new();
-    let required_relations = required_derived_relations(entity, query, selected_fields);
+    let required_relations = required_derived_relations(entity, query, selected_fields, extra_fields);
     for (index, relation) in entity
         .derived_relations
         .values()
@@ -2697,6 +2815,15 @@ impl ReadRelations {
         query: Option<&crate::api::CompiledReadQuery>,
         selected_fields: &[String],
     ) -> Result<Self, ReadServiceError> {
+        Self::collection_with_extra_fields(entity, query, selected_fields, &[])
+    }
+
+    fn collection_with_extra_fields(
+        entity: &CompiledEntity,
+        query: Option<&crate::api::CompiledReadQuery>,
+        selected_fields: &[String],
+        extra_fields: &[String],
+    ) -> Result<Self, ReadServiceError> {
         let spatial_query = query.is_some_and(|query| query.spatial.is_some());
         let base_alias = "base_record";
         let source_alias = "source_record";
@@ -2733,6 +2860,7 @@ impl ReadRelations {
             &id_expression,
             query,
             selected_fields,
+            extra_fields,
         )?;
         Ok(Self {
             base_alias,
@@ -2800,7 +2928,7 @@ impl ReadRelations {
             quote_identifier(&target.physical_table),
         );
         let derived_aliases =
-            join_derived_relations(&mut from_sql, target, &target_id, query, selected_fields)?;
+            join_derived_relations(&mut from_sql, target, &target_id, query, selected_fields, &[])?;
         Ok(Self {
             base_alias,
             source_alias,
@@ -3125,6 +3253,7 @@ fn projection(
 /// it stays the same on every page. Only the page statement carries the
 /// continuation boundary, and `count_parameters` names the leading values the
 /// count statement binds.
+#[cfg_attr(not(test), allow(dead_code))]
 struct ListStatements {
     page_sql: String,
     count_sql: String,
@@ -3179,12 +3308,19 @@ pub(crate) fn read_predicates(
     })
 }
 
-fn list_sql(
+struct ListQueryParts {
+    where_sql: String,
+    order_sql: String,
+    count_sql: String,
+    count_parameters: usize,
+    values: Vec<BoundValue>,
+}
+
+fn list_query_parts(
     entity: &CompiledEntity,
     relations: &ReadRelations,
     query: &crate::api::CompiledReadQuery,
-    projection: &str,
-) -> Result<ListStatements, ReadServiceError> {
+) -> Result<ListQueryParts, ReadServiceError> {
     if query.temporal_instant.is_none()
         && matches!(
             query.kind,
@@ -3259,7 +3395,7 @@ fn list_sql(
         }
     }
     let where_sql = where_clause(&predicates);
-    let order = if let Some(order) = &query.order {
+    let order_sql = if let Some(order) = &query.order {
         let field = relations.field_expression(entity, &order.field_id)?;
         format!(
             "{} ASC NULLS LAST, {} ASC",
@@ -3268,16 +3404,9 @@ fn list_sql(
     } else {
         format!("{} ASC", relations.id_expression)
     };
-    let limit_parameter = values.len() + 1;
-    Ok(ListStatements {
-        page_sql: format!(
-            "SELECT {projection}
-             FROM {}
-             WHERE {where_sql}
-             ORDER BY {order}
-             LIMIT ${limit_parameter}::bigint",
-            relations.from_sql,
-        ),
+    Ok(ListQueryParts {
+        where_sql,
+        order_sql,
         count_sql: format!(
             "SELECT count(*)::bigint
              FROM {}
@@ -3286,6 +3415,30 @@ fn list_sql(
         ),
         count_parameters,
         values,
+    })
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn list_sql(
+    entity: &CompiledEntity,
+    relations: &ReadRelations,
+    query: &crate::api::CompiledReadQuery,
+    projection: &str,
+) -> Result<ListStatements, ReadServiceError> {
+    let parts = list_query_parts(entity, relations, query)?;
+    let limit_parameter = parts.values.len() + 1;
+    Ok(ListStatements {
+        page_sql: format!(
+            "SELECT {projection}
+             FROM {}
+             WHERE {}
+             ORDER BY {}
+             LIMIT ${limit_parameter}::bigint",
+            relations.from_sql, parts.where_sql, parts.order_sql,
+        ),
+        count_sql: parts.count_sql,
+        count_parameters: parts.count_parameters,
+        values: parts.values,
     })
 }
 
@@ -3663,6 +3816,257 @@ fn disclosure_flag_column(index: usize) -> String {
     format!("__breg_disclosure_{index}")
 }
 
+struct ActionAvailabilityColumn {
+    action_id: String,
+    kind: &'static str,
+    source: ActionAvailabilitySource,
+}
+
+enum ActionAvailabilitySource {
+    StaticNotDisclosed,
+    StaticInputRequired,
+    StaticAvailable,
+    Sql {
+        column: String,
+        guards: Vec<ActionGuardOutcome>,
+    },
+}
+
+struct ActionGuardOutcome {
+    reason: Option<String>,
+    label: Option<String>,
+}
+
+fn target_value_guards<'a>(
+    action: &'a crate::model::CompiledAction,
+    entity_id: &str,
+) -> Vec<&'a crate::model::CompiledCommitGuard> {
+    action
+        .requires
+        .iter()
+        .filter(|guard| !guard.revision_unchanged && guard.entity_id == entity_id && guard.when.is_some())
+        .collect()
+}
+
+fn guard_fields_disclosed(
+    entity: &CompiledEntity,
+    selected_profile: &str,
+    guards: &[&crate::model::CompiledCommitGuard],
+) -> bool {
+    let Some(profile) = entity.access_profiles.get(selected_profile) else {
+        return false;
+    };
+    guards.iter().all(|guard| {
+        guard.referenced_fields().iter().all(|field_id| {
+            let encrypted = entity
+                .fields
+                .get(field_id)
+                .is_some_and(|field| field.encryption.is_some());
+            !encrypted
+                && (field_id == &entity.canonical_id.id
+                    || profile.readable_fields.contains(field_id))
+        })
+    })
+}
+
+fn collect_action_guard_fields(
+    registry: &CompiledRegistry,
+    entity: &CompiledEntity,
+    selected_profile: &str,
+    action_ids: &[String],
+) -> Vec<String> {
+    let mut fields = BTreeSet::new();
+    for action_id in action_ids {
+        let Some(action) = registry
+            .actions()
+            .actions
+            .iter()
+            .find(|action| action.id == *action_id)
+        else {
+            continue;
+        };
+        let guards = target_value_guards(action, &entity.id);
+        if guards.is_empty()
+            || !guard_fields_disclosed(entity, selected_profile, &guards)
+            || guards.iter().any(|guard| !guard.referenced_inputs().is_empty())
+        {
+            continue;
+        }
+        for guard in guards {
+            fields.extend(guard.referenced_fields());
+        }
+    }
+    fields.into_iter().collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_action_availability_columns(
+    registry: &CompiledRegistry,
+    entity: &CompiledEntity,
+    relations: &ReadRelations,
+    selected_profile: &str,
+    action_ids: &[String],
+    field_conditions: &[&crate::model::CompiledDisclosureCondition],
+    condition_when_sqls: &[String],
+    projection: &mut String,
+    initial_param_offset: usize,
+    request_instant: time::OffsetDateTime,
+) -> Result<(Vec<ActionAvailabilityColumn>, Vec<crate::predicate::SqlBoundValue>), ReadServiceError>
+{
+    let mut columns = Vec::with_capacity(action_ids.len());
+    let mut extra_params = Vec::new();
+    let today = crate::predicate::registry_local_date(registry, request_instant);
+    for (action_index, action_id) in action_ids.iter().enumerate() {
+        let action = registry
+            .actions()
+            .actions
+            .iter()
+            .find(|action| action.id == *action_id)
+            .ok_or(ReadServiceError::Unavailable)?;
+        let kind = match action.execution {
+            crate::model::CompiledActionExecution::Immediate => "immediate",
+            crate::model::CompiledActionExecution::Proposal { .. } => "proposal",
+        };
+        let guards = target_value_guards(action, &entity.id);
+        if guards.is_empty() {
+            columns.push(ActionAvailabilityColumn {
+                action_id: action.id.clone(),
+                kind,
+                source: ActionAvailabilitySource::StaticAvailable,
+            });
+            continue;
+        }
+        if !guard_fields_disclosed(entity, selected_profile, &guards) {
+            columns.push(ActionAvailabilityColumn {
+                action_id: action.id.clone(),
+                kind,
+                source: ActionAvailabilitySource::StaticNotDisclosed,
+            });
+            continue;
+        }
+        if guards.iter().any(|guard| !guard.referenced_inputs().is_empty()) {
+            columns.push(ActionAvailabilityColumn {
+                action_id: action.id.clone(),
+                kind,
+                source: ActionAvailabilitySource::StaticInputRequired,
+            });
+            continue;
+        }
+        let guard_fields = guards
+            .iter()
+            .flat_map(|guard| guard.referenced_fields())
+            .collect::<BTreeSet<_>>();
+        let mut branches = Vec::new();
+        let withheld_whens = field_conditions
+            .iter()
+            .zip(condition_when_sqls.iter())
+            .filter_map(|(condition, when_sql)| match &condition.withhold {
+                crate::model::DisclosureWithhold::Fields(withheld)
+                    if !guard_fields.is_disjoint(withheld) =>
+                {
+                    Some(when_sql.as_str())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if !withheld_whens.is_empty() {
+            branches.push(format!("WHEN ({}) THEN NULL", withheld_whens.join(" OR ")));
+        }
+        let mut outcomes = Vec::with_capacity(guards.len());
+        let resolve = |field_id: &str| {
+            let expr = relations.field_expression(entity, field_id).ok()?;
+            (!expr.encrypted).then_some((expr.sql, expr.field_type))
+        };
+        let resolver = crate::predicate::SqlColumnResolver {
+            resolve: &resolve,
+            inputs: None,
+            today,
+        };
+        for (guard_index, guard) in guards.iter().enumerate() {
+            let when = guard.when.as_ref().ok_or(ReadServiceError::Unavailable)?;
+            let offset = initial_param_offset + extra_params.len();
+            let rendered = crate::predicate::render_where_sql(when, &resolver, offset, false)
+                .map_err(|_| ReadServiceError::Unavailable)?;
+            extra_params.extend(rendered.params);
+            branches.push(format!(
+                "WHEN ({}) IS NOT TRUE THEN '{guard_index}'",
+                rendered.sql
+            ));
+            outcomes.push(ActionGuardOutcome {
+                reason: guard.reason.clone(),
+                label: guard.label.clone(),
+            });
+        }
+        let column = format!("__breg_act_{action_index}");
+        projection.push_str(&format!(
+            ", CASE {} ELSE '+' END AS \"{column}\"",
+            branches.join(" ")
+        ));
+        columns.push(ActionAvailabilityColumn {
+            action_id: action.id.clone(),
+            kind,
+            source: ActionAvailabilitySource::Sql {
+                column,
+                guards: outcomes,
+            },
+        });
+    }
+    Ok((columns, extra_params))
+}
+
+fn decode_action_availability(
+    row: &tokio_postgres::Row,
+    columns: &[ActionAvailabilityColumn],
+) -> Result<Vec<Value>, ReadServiceError> {
+    let mut results = Vec::with_capacity(columns.len());
+    for entry in columns {
+        let availability = match &entry.source {
+            ActionAvailabilitySource::StaticNotDisclosed => {
+                json!({"available": null, "reason": "not-disclosed"})
+            }
+            ActionAvailabilitySource::StaticInputRequired => {
+                json!({"available": null, "reason": "input-required"})
+            }
+            ActionAvailabilitySource::StaticAvailable => json!({"available": true}),
+            ActionAvailabilitySource::Sql { column, guards } => {
+                match row
+                    .try_get::<_, Option<String>>(column.as_str())
+                    .map_err(|_| ReadServiceError::Unavailable)?
+                    .as_deref()
+                {
+                    None => json!({"available": null, "reason": "not-disclosed"}),
+                    Some("+") => json!({"available": true}),
+                    Some(index) => {
+                        let guard_index = index
+                            .parse::<usize>()
+                            .map_err(|_| ReadServiceError::Unavailable)?;
+                        let outcome = guards
+                            .get(guard_index)
+                            .ok_or(ReadServiceError::Unavailable)?;
+                        let mut value = json!({
+                            "available": false,
+                            "reason": "guard-not-satisfied",
+                        });
+                        if let Some(reason) = &outcome.reason {
+                            value["code"] = json!(reason);
+                            if let Some(label) = &outcome.label {
+                                value["label"] = json!(label);
+                            }
+                        }
+                        value
+                    }
+                }
+            }
+        };
+        results.push(json!({
+            "action": entry.action_id,
+            "kind": entry.kind,
+            "availability": availability,
+        }));
+    }
+    Ok(results)
+}
+
 fn row_to_record(
     row: &tokio_postgres::Row,
     entity: &CompiledEntity,
@@ -3704,7 +4108,12 @@ fn row_to_record(
             return Err(ReadServiceError::Unavailable);
         }
     }
-    Ok(RecordEnvelope { id, revision, data })
+    Ok(RecordEnvelope {
+        id,
+        revision,
+        data,
+        actions: None,
+    })
 }
 
 fn field_set_reference(
@@ -3870,6 +4279,7 @@ mod tests {
                 id: Uuid::new_v4().to_string(),
             },
             maximum_records: 1,
+            include_actions: None,
             correlation: crate::correlation::RequestCorrelation::breg_created(),
         };
         (service, capture, request)
@@ -4073,6 +4483,7 @@ mod tests {
             id: "00000000-0000-4000-8000-000000000001".to_owned(),
             revision: 1,
             data,
+            actions: None,
         };
         assert!(matches!(
             feature_value(entity, record),
@@ -4420,6 +4831,7 @@ mod tests {
             adapter: CursorAdapter::Native,
             adapter_origin: None,
             geojson_next_link_prefix: None,
+            include_actions: None,
             correlation: crate::correlation::RequestCorrelation::breg_created(),
         };
         assert!(ReadPlan::from_request(&registry, &expected, &cursors, &request).is_err());

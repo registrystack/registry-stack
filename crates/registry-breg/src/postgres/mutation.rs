@@ -170,6 +170,26 @@ pub enum IngestionServiceError {
 }
 
 impl PostgresRecordMutationService {
+    pub(crate) fn pool(&self) -> RuntimePool {
+        self.pool.clone()
+    }
+
+    pub(crate) fn expected(&self) -> &ExpectedRegistryIdentity {
+        &self.expected
+    }
+
+    pub(crate) fn lock_key(&self) -> RegistryLockKey {
+        self.lock_key
+    }
+
+    pub(crate) fn lock_timeout(&self) -> Duration {
+        self.lock_timeout
+    }
+
+    pub(crate) fn audit(&self) -> &RegistryAudit {
+        &self.audit
+    }
+
     #[must_use]
     pub fn with_task_status(
         mut self,

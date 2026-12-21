@@ -55,6 +55,7 @@ pub use service::{
     RevisionReadRequest, RevisionReadService, ServiceFuture, SnapshotReadRequest,
     SnapshotReadService,
 };
+pub(crate) use service::{action_offered_to_profile, action_targets_entity};
 
 use crate::auth::{authenticate_request, RegistryAuthenticator};
 use crate::contract::{
@@ -1497,6 +1498,29 @@ async fn read_dispatch(
                 )
                 .await;
             }
+            if options.included_actions().is_some() {
+                return audited_read_refusal(
+                    &service,
+                    &route,
+                    &surface,
+                    path.get("record_id"),
+                    invalid_query_at("actions"),
+                    &correlation,
+                )
+                .await;
+            }
+            let include_actions = options.include_actions();
+            if include_actions && representation == CursorRepresentation::GeoJson {
+                return audited_read_refusal(
+                    &service,
+                    &route,
+                    &surface,
+                    path.get("record_id"),
+                    invalid_query_at("include"),
+                    &correlation,
+                )
+                .await;
+            }
             let Some(record_id) = path.get("record_id") else {
                 return audited_read_refusal(
                     &service,
@@ -1561,6 +1585,7 @@ async fn read_dispatch(
                 )
                 .await;
             }
+            let selected_profile = surface.context.selected_profile().to_owned();
             let request = RecordReadRequest {
                 entity_id: route.entity_id.clone(),
                 operation_id: route.id.clone(),
@@ -1575,9 +1600,45 @@ async fn read_dispatch(
                     id: record_id.clone(),
                 },
                 maximum_records: 1,
+                include_actions: None,
                 correlation: correlation.clone(),
             };
             match service.records.get(request).await {
+                Ok(Some(record)) if include_actions => {
+                    let actions = match actions::availability::observe_for_record_get(
+                        &service,
+                        surface.response_entity,
+                        record_id,
+                        &selected_profile,
+                        &claims,
+                        &headers,
+                        &correlation,
+                    )
+                    .await
+                    {
+                        Ok(actions) => actions,
+                        Err(response) => return response,
+                    };
+                    let Ok(mut body) = serde_json::from_slice::<Value>(record.body()) else {
+                        return unavailable();
+                    };
+                    let Some(object) = body.as_object_mut() else {
+                        return unavailable();
+                    };
+                    object.insert("actions".to_owned(), Value::Array(actions));
+                    let held = match record.content_type() {
+                        "application/ld+json" => HeldReadResponse::from_json_ld(&body),
+                        _ => HeldReadResponse::from_json(&body),
+                    };
+                    match held {
+                        Ok(held) => exact_read_no_store(
+                            held,
+                            surface.response_entity,
+                            public_deployment_prefix(&service),
+                        ),
+                        Err(_) => unavailable(),
+                    }
+                }
                 Ok(Some(record)) => exact_read(
                     record,
                     surface.response_entity,
@@ -1696,6 +1757,60 @@ async fn read_dispatch(
                 )
                 .await;
             }
+            let include_actions = if options.include_actions() {
+                if surface.read_path.is_some() || representation == CursorRepresentation::GeoJson {
+                    return audited_read_refusal(
+                        &service,
+                        &route,
+                        &surface,
+                        path.get("record_id"),
+                        invalid_query_at("include"),
+                        &correlation,
+                    )
+                    .await;
+                }
+                let Some(requested) = options.included_actions() else {
+                    return audited_read_refusal(
+                        &service,
+                        &route,
+                        &surface,
+                        path.get("record_id"),
+                        invalid_query_at("actions"),
+                        &correlation,
+                    )
+                    .await;
+                };
+                let selected_profile = surface.context.selected_profile();
+                let valid = requested.iter().all(|action_id| {
+                    service
+                        .registry
+                        .actions()
+                        .actions
+                        .iter()
+                        .find(|action| action.id == *action_id)
+                        .is_some_and(|action| {
+                            service::action_offered_to_profile(action, selected_profile)
+                                && service::action_targets_entity(
+                                    action,
+                                    &surface.response_entity.id,
+                                )
+                        })
+                });
+                if !valid {
+                    return audited_read_refusal(
+                        &service,
+                        &route,
+                        &surface,
+                        path.get("record_id"),
+                        invalid_query_at("actions"),
+                        &correlation,
+                    )
+                    .await;
+                }
+                Some(requested.to_vec())
+            } else {
+                None
+            };
             let maximum_records = usize::from(query.page_size) + 1;
             let kind = if let Some(read_path) = surface.read_path {
                 RecordReadKind::Relationship {
@@ -1721,6 +1836,7 @@ async fn read_dispatch(
                 geojson_next_link_prefix: None,
                 kind,
                 maximum_records,
+                include_actions,
                 correlation: correlation.clone(),
             };
             match service.records.list(request).await {
@@ -1840,7 +1956,10 @@ async fn lookup_dispatch(
         )
         .await;
     }
-    if surface.read_path.is_some() || options.has_non_projection_query_members() {
+    if surface.read_path.is_some()
+        || options.has_non_projection_query_members()
+        || options.first_include_member().is_some()
+    {
         return audited_read_refusal(
             &service,
             &route,
@@ -1848,6 +1967,7 @@ async fn lookup_dispatch(
             None,
             options
                 .first_non_projection_member()
+                .or_else(|| options.first_include_member())
                 .map_or_else(invalid_query, invalid_query_at),
             &correlation,
         )
@@ -1984,6 +2104,7 @@ async fn lookup_dispatch(
         geojson_next_link_prefix: None,
         kind: RecordReadKind::Lookup { selector },
         maximum_records: 2,
+        include_actions: None,
         correlation: correlation.clone(),
     };
     match service.records.lookup(request).await {
@@ -6349,6 +6470,27 @@ impl QueryOptions {
             })
     }
 
+    fn include_actions(&self) -> bool {
+        self.query_options()
+            .is_some_and(|options| options.include_actions)
+    }
+
+    fn included_actions(&self) -> Option<&[String]> {
+        self.query_options()
+            .and_then(|options| options.actions.as_deref())
+    }
+
+    fn first_include_member(&self) -> Option<&'static str> {
+        let options = self.query_options()?;
+        if options.include_actions {
+            Some("include")
+        } else if options.actions.is_some() {
+            Some("actions")
+        } else {
+            None
+        }
+    }
+
     /// The first read query member a route that takes none refuses, in a
     /// fixed order that never depends on the caller's grants.
     fn first_query_member(&self) -> Option<&'static str> {
@@ -6356,6 +6498,7 @@ impl QueryOptions {
             return Some("$select");
         }
         self.first_non_projection_member()
+            .or_else(|| self.first_include_member())
     }
 }
 

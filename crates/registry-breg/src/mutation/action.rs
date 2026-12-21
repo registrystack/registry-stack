@@ -132,6 +132,7 @@ impl MutationTransaction {
         if !profile_is_keyed(self.audit.profile()) {
             return Err(MutationError::Unavailable);
         }
+        let timer_instant = time::OffsetDateTime::now_utc();
         let authority = execution.authority;
         let action = authority.action(registry)?;
         let claims = authority.claims();
@@ -182,7 +183,7 @@ impl MutationTransaction {
         };
         #[cfg(feature = "postgres-test")]
         authority.wait_after_preflight().await?;
-        let trusted_now = time::OffsetDateTime::now_utc();
+        let trusted_now = timer_instant;
         let normalized_input = match validate_action_input_with_constraints(
             &***client,
             registry,
@@ -595,7 +596,7 @@ impl MutationTransaction {
             ActionRouteKind::Invoke,
         )?;
         validate_action_claims(action, claims, Operation::Invoke)?;
-        let trusted_now = time::OffsetDateTime::now_utc();
+        let trusted_now = input.correlation.request_instant();
         let normalized_input = validate_action_input_with_constraints(
             &***client,
             registry,
@@ -1081,6 +1082,7 @@ impl MutationTransaction {
         application: &HookChangeApplication<'_>,
         idempotency_key: &str,
     ) -> Result<HookChangeOutcome, UncertainApply> {
+        let hook_instant = time::OffsetDateTime::now_utc();
         // The worker may have sent before activation and received its
         // answer afterward. Classify against the live ready activation,
         // held stable by the shared activation lock, not the worker's pin.
@@ -1325,7 +1327,7 @@ impl MutationTransaction {
             registry,
             action,
             input_values,
-            time::OffsetDateTime::now_utc(),
+            hook_instant,
             false,
         )
         .await
@@ -1452,7 +1454,7 @@ impl MutationTransaction {
         let deadline = tokio::time::Instant::now() + HOOK_PROPOSAL_APPLY_BUDGET;
         let fault = FaultControl::Disabled;
         let mut candidate = Some(outcome_effects);
-        let trusted_now = time::OffsetDateTime::now_utc();
+        let trusted_now = hook_instant;
         let mut retryable_attempts = 0;
         let result = loop {
             let result = self
@@ -4562,7 +4564,7 @@ impl MutationTransaction {
             ActionRouteKind::Invoke,
         )?;
         validate_action_claims(action, claims, Operation::Invoke)?;
-        let trusted_now = time::OffsetDateTime::now_utc();
+        let trusted_now = input.correlation.request_instant();
         let normalized = validate_action_input_with_constraints(
             &***client,
             registry,
