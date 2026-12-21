@@ -13,9 +13,15 @@
   and policies. Otherwise the request leaves `changedInputs` out and the
   review starts again at its first stage. A Rhai planner, which may read the
   date or other Records, never names changes. Nor does a resubmission when the
-  authority accepted no earlier version, a version's detail was erased, more
-  than 32 versions followed the one it accepted, or more than 256 names
-  changed.
+  authority accepted no earlier version, a version's detail was erased or can
+  no longer be read, more than 32 versions followed the one it accepted, or
+  more than 256 names changed. An Action that creates a Record names changes
+  too: the new Record identifier each Submit reserves does not count as a
+  change. Identifiers BReg generates at Submit do count, so set
+  `execution.proposal.allocateIdentifiers: apply` on an Action whose
+  corrections should keep earlier approvals. Upgrade Casework before or with
+  BReg: an earlier Casework refuses a review request that names changed
+  inputs.
 
 - Set `execution.proposal.allocateIdentifiers: apply` to issue generated
   identifiers when a Proposal creates its Records. The default remains

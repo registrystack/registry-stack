@@ -3216,6 +3216,101 @@ async fn a_resubmission_names_the_inputs_changed_since_the_reviewed_version() {
     fixture.finish().await;
 }
 
+/// The input a test Proposal `id` holds now, with `value` corrected.
+async fn corrected_input(fixture: &client_http::ClientFixture, id: Uuid, value: &str) -> Value {
+    let (_, _, current) = request(
+        fixture,
+        "GET",
+        &format!("/v1/proposals/{id}"),
+        None,
+        None,
+        Value::Null,
+    )
+    .await;
+    let mut input = current["input"].clone();
+    input["value"] = json!(value);
+    input
+}
+
+#[tokio::test]
+async fn a_resubmission_over_an_unreadable_or_erased_version_names_no_changed_inputs() {
+    let authority = Authority::start(false, true).await;
+    let fixture = answer_fixture(&authority).await;
+    let id = submitted(&fixture, "unreadable-version").await;
+    accepted_by_the_authority(&fixture, id, 1).await;
+    let corrected = corrected_input(&fixture, id, "Corrected").await;
+    let second = resubmit_with(&fixture, id, corrected.clone(), "unreadable-version-2").await;
+    assert_eq!(second["changedInputs"], json!(["value"]));
+    // The accepted version no longer decodes: Submit still succeeds and names
+    // nothing, so the review starts again.
+    fixture
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_submissions
+                SET snapshot=snapshot || '{\"retiredMember\":true}'::jsonb
+              WHERE proposal_id=$1 AND submission_version=1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    let unreadable = resubmit_with(&fixture, id, corrected.clone(), "unreadable-version-3").await;
+    assert!(
+        unreadable.get("changedInputs").is_none(),
+        "an unreadable version narrows nothing: {unreadable}"
+    );
+    accepted_by_the_authority(&fixture, id, 3).await;
+    let fourth = resubmit_with(&fixture, id, corrected.clone(), "unreadable-version-4").await;
+    assert_eq!(fourth["changedInputs"], json!([]));
+    fixture
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_submissions
+                SET snapshot=NULL,erased_at=transaction_timestamp()
+              WHERE proposal_id=$1 AND submission_version=3",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    let erased = resubmit_with(&fixture, id, corrected, "unreadable-version-5").await;
+    assert!(
+        erased.get("changedInputs").is_none(),
+        "an erased version narrows nothing: {erased}"
+    );
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_resubmission_more_than_32_versions_after_the_accepted_one_names_no_changed_inputs() {
+    let authority = Authority::start(false, true).await;
+    let fixture = answer_fixture(&authority).await;
+    let id = submitted(&fixture, "long-chain").await;
+    accepted_by_the_authority(&fixture, id, 1).await;
+    let corrected = corrected_input(&fixture, id, "Corrected").await;
+    let mut last = Value::Null;
+    for version in 2..=33 {
+        last = resubmit_with(
+            &fixture,
+            id,
+            corrected.clone(),
+            &format!("long-chain-{version}"),
+        )
+        .await;
+    }
+    assert_eq!(
+        last["changedInputs"],
+        json!(["value"]),
+        "32 versions after the accepted one are compared"
+    );
+    let beyond = resubmit_with(&fixture, id, corrected, "long-chain-34").await;
+    assert!(
+        beyond.get("changedInputs").is_none(),
+        "a 33rd version is not compared: {beyond}"
+    );
+    fixture.finish().await;
+}
+
 #[tokio::test]
 async fn a_resubmission_over_a_moved_target_names_no_changed_inputs() {
     let authority = Authority::start(false, true).await;

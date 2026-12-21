@@ -10,16 +10,20 @@
   each policy that resumes, or accept a full restart. A resubmission resumes
   only when its producer sends `changedInputs`. BReg sends it from this
   release. Until the producer is upgraded, every resubmission starts at the
-  first stage. `caseworkctl check` warns about a resuming policy without
-  `correctable` and refuses `correctable` without the resume setting.
+  first stage. Upgrade Casework before or with its producers: an earlier
+  Casework refuses a request that names changed inputs. `caseworkctl check`
+  warns about a resuming policy without `correctable` and refuses
+  `correctable` without the resume setting.
 - Each carried approval is recorded with the request it was given on, the
   digest approved and the digest carried to. Migration
   `0205_review_carried_approvals.sql` adds the table that records them. Run
   `caseworkctl apply --runtime-config FILE` to apply it, and confirm schema
   version `205` with `caseworkctl status --runtime-config FILE` before
-  restarting. A round that itself carried approvals resumes only under the
+  restarting. A round that was itself resumed resumes only under the
   same policy revision, so removing an input from `correctable` takes effect
-  at once.
+  at once. An approval is not carried to a request its own approver
+  initiated on a stage that excludes the initiator: that review starts at
+  the first stage.
 - `caseworkctl explain` reports each policy's correctable inputs, what a
   change to each does, and the separation of duties it relaxes.
 - Review requests accept an optional `changedInputs` list of input names,

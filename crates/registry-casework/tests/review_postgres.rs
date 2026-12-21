@@ -14409,7 +14409,22 @@ async fn c2_sod2_round(
     label: &str,
     version: u32,
 ) -> Uuid {
+    c2_round_initiated_by(fixture, service, label, version, "initiator").await
+}
+
+/// A round that changes only the name, initiated by `initiator`.
+async fn c2_round_initiated_by(
+    fixture: &Fixture,
+    service: &CaseworkService,
+    label: &str,
+    version: u32,
+    initiator: &str,
+) -> Uuid {
     let mut next = bind_request(service, request(label, &format!("ref-{label}-{version}")));
+    next.initiator
+        .as_mut()
+        .expect("the test request names an initiator")
+        .subject = initiator.to_owned();
     next.subject.version = version.to_string();
     next.changed_inputs = Some(vec!["name".into()]);
     next.subject.digest = ContentDigest::for_bytes(format!("{label}-{version}").as_bytes());
@@ -15496,10 +15511,24 @@ fn c2_correctable_revision(
 
 #[tokio::test]
 async fn c2_a_revised_policy_restarts_a_round_that_carried_approvals_under_the_old_one() {
-    // Round 1 under v1 (name and address correctable): reviewer_a approves
-    // stage 0 and reviewer_b returns at stage 1. Round 2 changes only the
-    // address, resumes at stage 1 and carries reviewer_a's approval.
-    // reviewer_c approves stage 1 and reviewer_d returns at stage 2.
+    c2_revised_policy_after_a_carrying_round(false).await;
+}
+
+#[tokio::test]
+async fn c2_a_revised_policy_restarts_a_round_resumed_before_carried_approvals_were_recorded() {
+    // A round resumed by an earlier release skipped the stages below the
+    // returning stage but recorded no carried approvals. It still recorded
+    // its earlier-stage reviewers, so it counts as a resumed round.
+    c2_revised_policy_after_a_carrying_round(true).await;
+}
+
+/// Round 1 under v1 (name and address correctable): reviewer_a approves
+/// stage 0 and reviewer_b returns at stage 1. Round 2 changes only the
+/// address, resumes at stage 1 and carries reviewer_a's approval.
+/// reviewer_c approves stage 1 and reviewer_d returns at stage 2. With
+/// `pre_upgrade`, round 2's carried approvals are removed, as a round resumed
+/// before they were recorded would have none.
+async fn c2_revised_policy_after_a_carrying_round(pre_upgrade: bool) {
     let fixture = fixture().await;
     let wide = c2_correctable_revision(&fixture, "narrow-1", &["name", "address"]);
     let reviewer_c = c2_sod2_member(&fixture, "reviewer-c").await;
@@ -15524,6 +15553,16 @@ async fn c2_a_revised_policy_restarts_a_round_that_carried_approvals_under_the_o
             .collect::<Vec<_>>(),
         [("reviewer-a".to_owned(), first)]
     );
+    if pre_upgrade {
+        fixture
+            .database
+            .execute(
+                "DELETE FROM casework_review_carried_approvals WHERE request_id=$1",
+                &[&second],
+            )
+            .await
+            .unwrap();
+    }
     c2_sod2_claim_and_decide(
         &wide,
         &reviewer_c,
@@ -15548,6 +15587,81 @@ async fn c2_a_revised_policy_restarts_a_round_that_carried_approvals_under_the_o
     let narrow = c2_correctable_revision(&fixture, "narrow-2", &["name"]);
     let third = c2_sod2_round(&fixture, &narrow, "narrow", 3).await;
     c2_assert_restarted(&fixture, third, "narrowed correctable").await;
+}
+
+#[tokio::test]
+async fn c2_an_approval_by_the_new_initiator_on_an_initiator_excluding_stage_is_not_carried() {
+    // reviewer_a approves stage 0, which excludes the initiator, and
+    // reviewer_b returns at stage 1. A correctable resubmission that names
+    // reviewer_a as its initiator would carry reviewer_a's approval of
+    // content reviewer_a now initiates, so it starts at the first stage.
+    // Another initiator resumes, and so does reviewer_a where stage 0 does
+    // not exclude the initiator.
+    for (initiator, stage_0_excludes, resumes) in [
+        ("reviewer-a", true, false),
+        ("initiator-2", true, true),
+        ("reviewer-a", false, true),
+    ] {
+        let case = format!("{initiator}, stage 0 excludes the initiator: {stage_0_excludes}");
+        let fixture = fixture().await;
+        let mut project = asks_project(true, true);
+        let policy = &mut project.review_policies[0];
+        policy.resubmission = ReviewResubmissionPolicy::ResumeAtReturningStage;
+        policy.correctable = vec!["name".into()];
+        policy.stages[0].exclude_initiator = stage_0_excludes;
+        let service = CaseworkService::new(fixture.store.clone(), project, Vec::new()).unwrap();
+        c2_returning_stage_round(&fixture, &service, "self-carry").await;
+        let next = c2_round_initiated_by(&fixture, &service, "self-carry", 2, initiator).await;
+        if resumes {
+            assert_eq!(c2_sod2_active_stage(&fixture, next).await, 1, "{case}");
+            assert_eq!(
+                c2_carried_approvals(&fixture, next)
+                    .await
+                    .into_iter()
+                    .map(|row| (row.0, row.1))
+                    .collect::<Vec<_>>(),
+                [(0, "reviewer-a".to_owned())],
+                "{case}"
+            );
+        } else {
+            c2_assert_restarted(&fixture, next, &case).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn c2_an_approval_carried_twice_is_checked_against_the_new_initiator() {
+    // reviewer_a approves stage 0 of round 1. Round 2 carries that approval
+    // and returns at stage 2. Round 3 names reviewer_a as its initiator, so
+    // the twice-carried stage-0 approval would stand for reviewer_a's own
+    // content and round 3 starts at the first stage.
+    let fixture = fixture().await;
+    let service = c2_sod2_service(
+        &fixture,
+        &[("tertiary", ReviewNegativeDecisionMode::Settle)],
+    );
+    let reviewer_c = c2_sod2_member(&fixture, "reviewer-c").await;
+    let reviewer_d = c2_sod2_member(&fixture, "reviewer-d").await;
+    c2_returning_stage_round(&fixture, &service, "self-chain").await;
+    let second = c2_sod2_round(&fixture, &service, "self-chain", 2).await;
+    c2_sod2_claim_and_decide(
+        &service,
+        &reviewer_c,
+        task_id(&fixture, second, 1).await,
+        c2_sod2_approve(),
+        "self-chain-2-secondary",
+    )
+    .await;
+    c2_sod2_claim_and_decide(
+        &service,
+        &reviewer_d,
+        task_id(&fixture, second, 2).await,
+        c2_sod2_return(),
+        "self-chain-2-tertiary",
+    )
+    .await;
+    let third = c2_round_initiated_by(&fixture, &service, "self-chain", 3, "reviewer-a").await;
+    c2_assert_restarted(&fixture, third, "twice-carried approval by the initiator").await;
 }
 
 #[tokio::test]

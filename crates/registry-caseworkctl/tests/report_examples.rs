@@ -428,6 +428,8 @@ fn explain_shows_correctable_inputs_and_what_a_change_to_each_does() {
         "retained",
         "same stage ids",
         "same revision",
+        "no later request of this producer and policy was erased",
+        "approved by the resubmission's initiator on a stage that excludes the initiator",
         "Any other change the producer reports",
         "first stage",
     ] {
