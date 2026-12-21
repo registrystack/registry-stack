@@ -8,6 +8,11 @@ absolute runtime file, for example `casework --runtime-config /etc/registry-serv
 The image has no administrative CLI, Functions host or compact mode.
 Use the existing product tools for migrations and administration.
 
+Keep the process environment and mounts under operator control. The
+[image review](security/registry-service-runtime-advisory-baseline.json)
+assumes the default locale settings and libraries. Review any locale
+overrides, extra locale data or native extensions before deployment.
+
 For Evidence in this image, leave `EVIDENCE_LOG` unset for `info`, or set
 it to `error`, `warn` or `info`. Replace any native tracing directives
 before switching images. The serving executable refuses other values

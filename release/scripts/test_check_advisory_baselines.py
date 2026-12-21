@@ -33,6 +33,7 @@ LIVE_BASELINES = (
     ROOT / "release/security/registry-session-advisory-baseline.json",
     ROOT / "release/security/evidence-oid4vp-advisory-baseline.json",
     ROOT / "release/security/documents-advisory-baseline.json",
+    ROOT / "release/security/registry-service-runtime-advisory-baseline.json",
 )
 LIVE_REFERENCE_IMAGE_DIGESTS = {
     "functions-host": "sha256:eff62ed22c24b46c54634428f70f79934aca45b879f458bd2939131cfa878ca8",
@@ -50,14 +51,17 @@ LIVE_REFERENCE_IMAGE_DIGESTS = {
     "registry-session": "sha256:4a0f5c4945018d1ffc9af1c23193baff41f6823e51eb69920bbc3b9955bbad05",
     "evidence-oid4vp": "sha256:12713a8da4c27a25ff03ad2bb55e88c4992b391e22288bff69f2ca267f7f1765",
     "documents": "sha256:bb03df72e799ea2299cdeaef2dffc11b68506c0381aaa798b2ede2bfa34d84f8",
+    "registry-service-runtime": "sha256:d6de918a8cf44bf0b71198c2422adf79ef8cf7b25a90c74200b275925041d955",
 }
 LIVE_REFERENCE_SOURCE_REVISION = "b9b916557beb200c7df6ccc53977b1f2098c7d25"
-LIVE_RENEWED_SOURCE_REVISIONS: dict[str, str] = {}
+LIVE_RENEWED_SOURCE_REVISIONS: dict[str, str] = {
+    "registry-service-runtime": "878337f720d2922c776a9999e5f94c0f7382e8a2",
+}
 # The date the live exceptions below were reviewed against, stated here rather
 # than derived from the baselines: deriving it from their own reviewed_at values
 # would make the checker's future-dated guard unreachable for the newest
 # exception. Move it forward by hand when the baselines are renewed.
-LIVE_REVIEW_EVALUATION_DATE = "2026-12-17"
+LIVE_REVIEW_EVALUATION_DATE = "2026-12-21"
 LIVE_REFERENCE_PROVENANCE = {
     "functions-host": "local_reproduction",
     "breg": "local_reproduction",
@@ -74,6 +78,7 @@ LIVE_REFERENCE_PROVENANCE = {
     "registry-session": "local_reproduction",
     "evidence-oid4vp": "local_reproduction",
     "documents": "local_reproduction",
+    "registry-service-runtime": "local_reproduction",
 }
 LIVE_EXECUTABLES = {
     "breg": ("/usr/local/bin/breg",),
@@ -90,8 +95,12 @@ LIVE_EXECUTABLES = {
     "registry-session": ("/usr/local/bin/registry-session",),
     "evidence-oid4vp": ("/usr/local/bin/evidence-oid4vp",),
     "documents": ("/usr/local/bin/documents", "/usr/local/bin/documentsctl"),
+    "registry-service-runtime": ("/usr/local/bin/registry-service-runtime",),
 }
-LIVE_BASE_NOSSL_IMAGES = {"coordinator", "registry-session", "evidence-oid4vp", "documents"}
+LIVE_BASE_NOSSL_IMAGES = {
+    "coordinator", "registry-session", "evidence-oid4vp", "documents",
+    "registry-service-runtime",
+}
 
 
 def load_module():
