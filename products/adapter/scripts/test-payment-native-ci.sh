@@ -22,8 +22,8 @@ readonly binary_dir="${CARGO_TARGET_DIR}/debug"
 readonly fixture_pointer="${run_root}/payment-fee-issuance/latest-run"
 readonly acceptance_root="${run_root}/acceptance"
 umask 077
-mkdir -p "$run_root" "$acceptance_root"
-chmod 700 "$run_root" "$acceptance_root"
+mkdir -p "$run_root"
+chmod 700 "$run_root"
 
 # The same helper used by BReg's CI prepares this service for verified TLS.
 export BREG_TEST_TLS_POSTGRES_CONTAINER_ID="$POSTGRES_CONTAINER_ID"
@@ -97,8 +97,7 @@ printf 'postgresql://breg:breg_test@localhost:%s/breg?sslmode=verify-full\n' "$D
 chmod 600 "${run_root}/postgres-admin-url"
 export PAYMENT_FEE_BREGCTL_BIN="${binary_dir}/bregctl"
 export PAYMENT_FEE_BREG_BIN="${binary_dir}/breg"
-read -r PAYMENT_FEE_DATABASE_ADMIN_URL <"${run_root}/postgres-admin-url"
-export PAYMENT_FEE_DATABASE_ADMIN_URL
+read -r payment_admin_url <"${run_root}/postgres-admin-url"
 export PAYMENT_FEE_POSTGRES_CA_FILE="$BREG_TEST_TLS_CA_PEM_PATH"
 export PAYMENT_FEE_ACCEPTANCE_ROOT="$run_root"
 export PAYMENT_FEE_BREG_FEATURE_PROFILE=runtime
@@ -107,16 +106,39 @@ export PAYMENT_FEE_KEEP_RUNNING=1
 
 fixture_pid=
 stop_fixture() {
-	if [[ -n "$fixture_pid" ]] && kill -0 "$fixture_pid" 2>/dev/null; then
+	local status=0
+	local attempt
+	[[ -n "$fixture_pid" ]] || return 0
+	if kill -0 "$fixture_pid" 2>/dev/null; then
 		kill -TERM "$fixture_pid" 2>/dev/null || true
-		wait "$fixture_pid" 2>/dev/null || true
+		for attempt in {1..30}; do
+			if ! kill -0 "$fixture_pid" 2>/dev/null; then
+				break
+			fi
+			sleep 1
+		done
 	fi
+	if kill -0 "$fixture_pid" 2>/dev/null; then
+		printf 'The BReg fixture did not stop after TERM.\n' >&2
+		return 1
+	fi
+	if wait "$fixture_pid"; then
+		status=0
+	else
+		status=$?
+	fi
+	fixture_pid=
+	[[ "$status" -eq 0 || "$status" -eq 143 ]] || {
+		printf 'The BReg fixture exited unsuccessfully.\n' >&2
+		return 1
+	}
 }
-trap stop_fixture EXIT
+trap 'stop_fixture || true' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
-products/breg/examples/payment-fee-issuance/run-native.sh >"${run_root}/breg-fixture.log" 2>&1 &
+PAYMENT_FEE_DATABASE_ADMIN_URL="$payment_admin_url" products/breg/examples/payment-fee-issuance/run-native.sh >"${run_root}/breg-fixture.log" 2>&1 &
 fixture_pid=$!
+unset payment_admin_url
 for attempt in {1..900}; do
 	if [[ -s "$fixture_pointer" ]]; then
 		fixture_root="$(<"$fixture_pointer")"
@@ -151,6 +173,17 @@ node products/adapter/scripts/test-payment-native.mjs \
 	printf 'Native payment acceptance failed after %s of 16 checks. See the run-local report.\n' "$completed" >&2
 	exit 1
 }
+
+read -r breg_pid <"${fixture_root}/breg.pid"
+if [[ ! "$breg_pid" =~ ^[1-9][0-9]*$ ]] || ! kill -0 "$breg_pid" 2>/dev/null; then
+	printf 'The owned BReg service was not running at acceptance completion.\n' >&2
+	exit 1
+fi
+stop_fixture
+if kill -0 "$breg_pid" 2>/dev/null; then
+	printf 'The owned BReg service remained running after fixture shutdown.\n' >&2
+	exit 1
+fi
 
 python3 - "${acceptance_root}/acceptance.json" <<'PY'
 import json

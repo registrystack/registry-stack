@@ -2091,6 +2091,8 @@ class CiChangesTest(unittest.TestCase):
             "products/adapter/scripts/test-source-tls-tunnel.py",
             "products/platform/scripts/test-rstack-dev.py",
             "crates/registry-mcp/tests/native_adapter.rs",
+            "crates/registry-adapter-core/src/lib.rs",
+            "crates/registry-adapter-engine/src/lib.rs",
         ):
             with self.subTest(path=path):
                 selected = classify(self.workspace, (path,))
@@ -2098,6 +2100,8 @@ class CiChangesTest(unittest.TestCase):
         for path in (
             "products/adapter/scripts/test-payment-native.mjs",
             "products/breg/examples/payment-fee-issuance/run-native.sh",
+            "products/breg/scripts/test-postgres-tls.sh",
+            "products/coordinator/examples/payment-collections/workflow.yaml",
             "tools/payment-simulator/src/payment_simulator/api.py",
         ):
             with self.subTest(path=path):
@@ -2120,13 +2124,49 @@ class CiChangesTest(unittest.TestCase):
         self.assertIn(
             "products/adapter/scripts/test-payment-native-ci.sh", combined
         )
+        setup_node = next(
+            step for step in payment["steps"]
+            if step.get("name") == "Setup Node"
+        )
+        self.assertNotIn("cache", setup_node.get("with", {}))
         payment_runner = Path(
             "products/adapter/scripts/test-payment-native-ci.sh"
         ).read_text(encoding="utf-8")
         self.assertIn("test-payment-native.mjs", payment_runner)
+        # The native runner's non-recursive mkdir must own a fresh state path.
+        self.assertNotIn('mkdir -p "$run_root" "$acceptance_root"', payment_runner)
+        self.assertIn('--state-dir "$acceptance_root"', payment_runner)
+        self.assertIn('stop_fixture', payment_runner)
+        self.assertIn('kill -0 "$breg_pid"', payment_runner)
         ci_result = self.workflow_jobs["ci-result"]
         self.assertIn("adapter-native-boundaries", self.normalized_needs(ci_result))
         self.assertIn("adapter-native-payment", self.normalized_needs(ci_result))
+
+    def test_selected_native_skip_fails_both_aggregate_checks(self) -> None:
+        for aggregate, variable in (
+            ("rust-result", "RUST_JOB_RESULTS"),
+            ("ci-result", "CI_JOB_RESULTS"),
+        ):
+            job = self.workflow_jobs[aggregate]
+            run = job["steps"][0]["run"]
+            script = run.removeprefix("python3 - <<'PY'\n").rsplit("\nPY", 1)[0]
+            for skipped in ("adapter-native-boundaries", "adapter-native-payment"):
+                with self.subTest(aggregate=aggregate, skipped=skipped):
+                    results = {
+                        name: {"result": "success"}
+                        for name in self.normalized_needs(job)
+                    }
+                    results["changes"]["outputs"] = self.routing_outputs(
+                        adapter_native_boundaries="true",
+                        adapter_native_payment="true",
+                    )
+                    results[skipped]["result"] = "skipped"
+                    completed = subprocess.run(
+                        (sys.executable, "-c", script),
+                        env=self.aggregate_env(variable, results),
+                        check=False, capture_output=True, text=True,
+                    )
+                    self.assertEqual(1, completed.returncode)
 
     def test_evidence_status_store_and_dependencies_select_the_postgres_job(
         self,

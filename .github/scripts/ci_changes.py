@@ -2047,10 +2047,12 @@ def classify(
     )
     adapter_contracts = bool(affected & (ADAPTER_PACKAGES | RSTACK_DEV_HARNESS_PACKAGES))
     # These real-binary proofs are expensive. Select each only when one of its
-    # direct inputs changes; the scheduled and merge-group sweeps run both.
+    # direct inputs change; the scheduled full sweep runs both.
     adapter_native_boundaries = complete or any(
         matches(path,
             "crates/registry-adapter/**",
+            "crates/registry-adapter-core/**",
+            "crates/registry-adapter-engine/**",
             "crates/registry-adapterctl/**",
             "crates/registry-mcp/**",
             "crates/registry-mcp-edge/**",
@@ -2073,6 +2075,8 @@ def classify(
             "products/adapter/examples/payment-collections/**",
             "products/adapter/packs/payment-simulator/**",
             "products/breg/examples/payment-fee-issuance/**",
+            "products/breg/scripts/test-postgres-tls.sh",
+            "products/coordinator/examples/payment-collections/**",
             "tools/payment-simulator/**",
         ) for path in paths
     )

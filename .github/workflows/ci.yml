@@ -2016,7 +2016,6 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24.11.0
-          cache: false
 
       - name: Install the fixture YAML tool
         run: sudo env DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends yq
@@ -2957,6 +2956,12 @@ jobs:
           }
           if routing["rust"] == "true" and jobs["rust-tests"]["result"] != "success":
               failed["rust-tests"] = jobs["rust-tests"]["result"]
+          for name, output in (
+              ("adapter-native-boundaries", "adapter_native_boundaries"),
+              ("adapter-native-payment", "adapter_native_payment"),
+          ):
+              if routing[output] == "true" and jobs[name]["result"] != "success":
+                  failed[name] = jobs[name]["result"]
           if failed:
               print(f"Rust jobs did not pass: {failed}", file=sys.stderr)
               raise SystemExit(1)
