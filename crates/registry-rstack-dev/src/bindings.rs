@@ -1248,8 +1248,11 @@ const EVENT_TRIGGER_PATH: &str = "/v1/events";
 /// keeps the capture sink. A trigger no destination matches is reported
 /// unbound: Coordinator needs a key for every trigger, so it gets a fresh key
 /// no sender holds, under a source no producer stamps when no bound trigger
-/// shares its alias. A destination the plan's external hooks name keeps that
-/// receiver.
+/// shares its alias. An unbound trigger is also reported with each near miss:
+/// a destination that sends the trigger's event among others, or sends its
+/// `eventType` under another `dataSchema`. A near miss starts nothing, and the
+/// report names the fix. A destination the plan's external hooks name keeps
+/// that receiver.
 ///
 /// Each bound destination keeps the key file the run writes for it, and the
 /// trigger's `eventSources` entry names the same file, so every binding has
@@ -1269,6 +1272,78 @@ pub(super) struct BregEventTriggers {
     captured: BTreeSet<String>,
     /// Triggers no destination feeds, with the `source` alias each names.
     unbound: BTreeMap<String, Option<String>>,
+    /// The destinations that nearly feed each unbound trigger, with the
+    /// reason and its fix.
+    near_misses: BTreeMap<String, Vec<(String, String)>>,
+}
+
+/// One BReg hook a destination receives, as the events inventory lists it.
+struct SentHook<'a> {
+    hook: &'a str,
+    /// The event types the hook sends, one per Proposal transition.
+    types: Vec<String>,
+    schema: &'a str,
+}
+
+/// Each destination that nearly feeds a trigger of `event` and `schema`,
+/// with the reason and its fix. A destination matches only when it sends that
+/// one event, so one that sends it among others is a near miss, and so is one
+/// that sends the event type under another data schema.
+fn near_misses(
+    sends: &BTreeMap<&str, Option<BTreeSet<(String, &str)>>>,
+    hooks: &BTreeMap<&str, Vec<SentHook>>,
+    event: &str,
+    schema: &str,
+) -> Vec<(String, String)> {
+    let mut misses = Vec::new();
+    for (destination, events) in sends {
+        let (Some(events), Some(sent)) = (events, hooks.get(destination)) else {
+            continue;
+        };
+        let sends_event = |hook: &&SentHook| hook.types.iter().any(|sent| sent == event);
+        let reason = if let Some(hook) = sent
+            .iter()
+            .filter(sends_event)
+            .find(|hook| hook.schema == schema)
+        {
+            if hook.types.len() > 1 {
+                let mut types = hook.types.clone();
+                types.sort();
+                format!(
+                    "BReg hook {} on destination {destination} sends {}. Declare only the {} transition on it, or give a hook with that transition alone its own destination.",
+                    hook.hook,
+                    types.join(", "),
+                    event.strip_prefix("proposal.").unwrap_or(event)
+                )
+            } else {
+                let others: Vec<String> = events
+                    .iter()
+                    .filter(|(sent, sent_schema)| (sent.as_str(), *sent_schema) != (event, schema))
+                    .map(|(sent, sent_schema)| {
+                        if sent == event {
+                            format!("{sent} with data schema {sent_schema}")
+                        } else {
+                            sent.clone()
+                        }
+                    })
+                    .collect();
+                format!(
+                    "BReg hook destination {destination} also sends {}. Give hook {} its own destination.",
+                    others.join(", "),
+                    hook.hook
+                )
+            }
+        } else if let Some(hook) = sent.iter().find(sends_event) {
+            format!(
+                "The trigger expects data schema {schema}, and hook {} on destination {destination} sends {}. Set the trigger's dataSchema to the one the hook sends.",
+                hook.hook, hook.schema
+            )
+        } else {
+            continue;
+        };
+        misses.push(((*destination).to_owned(), reason));
+    }
+    misses
 }
 
 /// The run file of a BReg hook destination's delivery key, which the bound
@@ -1280,6 +1355,118 @@ pub(super) fn hook_key_file(breg_name: &str, destination: &str) -> String {
 /// The run file of the key for a Coordinator trigger nothing in the run feeds.
 fn unbound_key_file(trigger: &str) -> String {
     format!("coordinator-trigger-{trigger}")
+}
+
+/// The text of the authored Coordinator `runtime.yaml` that `coordinatorctl
+/// check` reads when the run's BReg feeds the `workflow`'s event triggers, or
+/// None when `runtime` already names a key for every trigger.
+///
+/// The check refuses a trigger without an `eventSources` key entry, and the
+/// run writes those entries itself, so the author writes none. The text adds
+/// an entry for each trigger that lacks one, under the trigger's `source`
+/// alias, with a source URI no producer stamps and a key reference named like
+/// the run's, from a secret provider the file enables. Authored entries win.
+/// With no authored `eventSources` the entries follow the authored text, so
+/// every authored line keeps its number.
+pub(super) fn check_runtime_text(
+    text: &str,
+    runtime: &Value,
+    workflow: &Value,
+) -> Result<Option<String>> {
+    let workflow_id = workflow
+        .pointer("/project/id")
+        .and_then(Value::as_str)
+        .context("coordinator workflow does not name an id")?;
+    let authored = runtime.get("eventSources");
+    let environment_only = runtime.pointer("/secretProviders/file").is_none()
+        && runtime.pointer("/secretProviders/environment").is_some();
+    let mut added = serde_json::Map::new();
+    let triggers = workflow
+        .pointer("/workflow/eventTriggers")
+        .and_then(Value::as_object);
+    for (name, trigger) in triggers.into_iter().flatten() {
+        // Coordinator refuses a trigger without a source on its own.
+        let Some(alias) = trigger["source"].as_str() else {
+            continue;
+        };
+        if authored
+            .and_then(|sources| {
+                sources
+                    .get(alias)?
+                    .get("triggers")?
+                    .get(workflow_id)?
+                    .get(name)
+            })
+            .is_some()
+        {
+            continue;
+        }
+        let key = if environment_only {
+            let name: String = name
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() {
+                        c.to_ascii_uppercase()
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            format!("secret:env/COORDINATOR_TRIGGER_{name}")
+        } else {
+            format!("secret:file/{}", unbound_key_file(name))
+        };
+        let entry = added.entry(alias.to_owned()).or_insert_with(|| {
+            json!({
+                "source": format!("urn:registrystack:rstack-dev:check:{alias}"),
+                "triggers": {workflow_id: {}},
+            })
+        });
+        entry["triggers"][workflow_id][name.as_str()] = json!({"hmacSha256KeyRef": key});
+    }
+    if added.is_empty() {
+        return Ok(None);
+    }
+    let mut sources = match authored {
+        None => {
+            let mut staged = text.to_owned();
+            if !staged.is_empty() && !staged.ends_with('\n') {
+                staged.push('\n');
+            }
+            staged.push_str(&serde_norway::to_string(&json!({"eventSources": added}))?);
+            return Ok(Some(staged));
+        }
+        Some(Value::Object(sources)) => sources.clone(),
+        Some(Value::Null) => serde_json::Map::new(),
+        // The check reports an authored entry of the wrong shape itself.
+        Some(_) => return Ok(None),
+    };
+    for (alias, entry) in added {
+        let Some(existing) = sources.get_mut(&alias) else {
+            sources.insert(alias, entry);
+            continue;
+        };
+        let keys = existing
+            .as_object_mut()
+            .map(|existing| existing.entry("triggers").or_insert_with(|| json!({})))
+            .and_then(Value::as_object_mut)
+            .map(|triggers| triggers.entry(workflow_id).or_insert_with(|| json!({})))
+            .and_then(Value::as_object_mut);
+        // The check reports an authored entry of the wrong shape itself.
+        let Some(keys) = keys else {
+            continue;
+        };
+        for (trigger, key) in entry["triggers"][workflow_id]
+            .as_object()
+            .into_iter()
+            .flatten()
+        {
+            keys.insert(trigger.clone(), key.clone());
+        }
+    }
+    let mut merged = runtime.clone();
+    merged["eventSources"] = Value::Object(sources);
+    Ok(Some(serde_norway::to_string(&merged)?))
 }
 
 impl BregEventTriggers {
@@ -1302,6 +1489,9 @@ impl BregEventTriggers {
         // The events each destination sends, or None when one of them can
         // start no run: a statistical release names no Record or Proposal.
         let mut sends = BTreeMap::<&str, Option<BTreeSet<(String, &str)>>>::new();
+        // Each hook a destination receives, with the events it sends, for
+        // explaining near misses.
+        let mut hooks = BTreeMap::<&str, Vec<SentHook>>::new();
         for delivery in deliveries {
             let Some(destination) = delivery["destinationId"].as_str() else {
                 continue;
@@ -1327,7 +1517,12 @@ impl BregEventTriggers {
                 .or_insert_with(|| Some(BTreeSet::new()));
             match (types, delivery["dataSchema"].as_str(), events.as_mut()) {
                 (Some(types), Some(schema), Some(events)) => {
-                    events.extend(types.into_iter().map(|event| (event, schema)));
+                    events.extend(types.iter().map(|event| (event.clone(), schema)));
+                    hooks.entry(destination).or_default().push(SentHook {
+                        hook: delivery["eventId"].as_str().unwrap_or(destination),
+                        types,
+                        schema,
+                    });
                 }
                 _ => *events = None,
             }
@@ -1335,6 +1530,7 @@ impl BregEventTriggers {
         let mut claims = BTreeMap::<&str, Vec<&str>>::new();
         let mut sources = BTreeMap::<&str, &str>::new();
         let mut unbound = BTreeMap::new();
+        let mut nearly = BTreeMap::new();
         let triggers = workflow
             .pointer("/workflow/eventTriggers")
             .and_then(Value::as_object);
@@ -1360,6 +1556,10 @@ impl BregEventTriggers {
             let destination = match matches.as_slice() {
                 [] => {
                     unbound.insert(name.clone(), trigger["source"].as_str().map(str::to_owned));
+                    let misses = near_misses(&sends, &hooks, event, schema);
+                    if !misses.is_empty() {
+                        nearly.insert(name.clone(), misses);
+                    }
                     continue;
                 }
                 [only] => *only,
@@ -1417,6 +1617,7 @@ impl BregEventTriggers {
                 .collect(),
             bound,
             unbound,
+            near_misses: nearly,
         })
     }
 
@@ -1488,7 +1689,8 @@ impl BregEventTriggers {
         }
     }
 
-    /// Where each destination's events go, and the triggers nothing feeds.
+    /// Where each destination's events go, the triggers nothing feeds, and
+    /// the destinations that nearly feed them.
     pub(super) fn report(&self, sink: Option<&str>) -> Value {
         let mut destinations = serde_json::Map::new();
         for (destination, trigger) in &self.bound {
@@ -1511,6 +1713,21 @@ impl BregEventTriggers {
                 .keys()
                 .map(|trigger| format!("{}/{trigger}", self.workflow))
                 .collect::<Vec<_>>(),
+            "nearMisses": self
+                .near_misses
+                .iter()
+                .map(|(trigger, misses)| {
+                    (
+                        format!("{}/{trigger}", self.workflow),
+                        misses
+                            .iter()
+                            .map(|(destination, reason)| {
+                                json!({"destination": destination, "reason": reason})
+                            })
+                            .collect::<Value>(),
+                    )
+                })
+                .collect::<serde_json::Map<_, _>>(),
         })
     }
 }
@@ -5837,6 +6054,8 @@ mod tests {
                     "releases": {"captured": "http://127.0.0.1:40000/received"},
                 },
                 "unboundTriggers": ["notices/application-submitted", "notices/release"],
+                "nearMisses": {"notices/application-submitted": [{"destination": "audit", "reason":
+                    "BReg hook audit-hook on destination audit sends proposal.applied, proposal.submitted. Declare only the submitted transition on it, or give a hook with that transition alone its own destination."}]},
             })
         );
     }
@@ -5891,6 +6110,145 @@ mod tests {
     }
 
     #[test]
+    fn a_destination_sending_two_record_events_is_a_near_miss_for_each_trigger() {
+        let triggers = plan_triggers(
+            &[
+                record_hook("notifications", "licence-created-v1"),
+                record_hook("notifications", "licence-revoked-v1"),
+            ],
+            &workflow(json!({
+                "licence-created": trigger("licence-created-v1", "urn:breg:event-schema:licence-created-v1"),
+                "licence-revoked": trigger("licence-revoked-v1", "urn:breg:event-schema:licence-revoked-v1"),
+            })),
+        )
+        .unwrap();
+        assert_eq!(triggers.receiver("notifications"), None);
+        let report = triggers.report(None);
+        assert_eq!(
+            report["unboundTriggers"],
+            json!(["notices/licence-created", "notices/licence-revoked"])
+        );
+        assert_eq!(
+            report["nearMisses"],
+            json!({
+                "notices/licence-created": [{"destination": "notifications", "reason":
+                    "BReg hook destination notifications also sends licence-revoked-v1. Give hook licence-created-v1 its own destination."}],
+                "notices/licence-revoked": [{"destination": "notifications", "reason":
+                    "BReg hook destination notifications also sends licence-created-v1. Give hook licence-revoked-v1 its own destination."}],
+            })
+        );
+    }
+
+    #[test]
+    fn a_proposal_hook_sending_several_transitions_is_a_near_miss() {
+        // BReg lists every transition for a Proposal hook that declares none,
+        // so both shapes reach rstack dev as several transitions.
+        for transitions in [
+            &["submitted", "applied"][..],
+            &[
+                "started",
+                "edited",
+                "submitted",
+                "cancelled",
+                "applied",
+                "rejected",
+            ],
+        ] {
+            let triggers = plan_triggers(
+                &[proposal_hook("applications", transitions)],
+                &workflow(json!({"submitted": trigger("proposal.submitted", PROPOSAL_EVENT)})),
+            )
+            .unwrap();
+            assert_eq!(triggers.receiver("applications"), None);
+            let mut sent: Vec<String> = transitions
+                .iter()
+                .map(|transition| format!("proposal.{transition}"))
+                .collect();
+            sent.sort();
+            assert_eq!(
+                triggers.report(None)["nearMisses"],
+                json!({"notices/submitted": [{"destination": "applications", "reason": format!(
+                    "BReg hook applications-hook on destination applications sends {}. Declare only the submitted transition on it, or give a hook with that transition alone its own destination.",
+                    sent.join(", ")
+                )}]}),
+                "{transitions:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hook_sending_the_event_under_another_data_schema_is_a_near_miss() {
+        // The data schema of a Record hook carries its projection fingerprint,
+        // so an edited projection changes it.
+        let triggers = plan_triggers(
+            &[record_hook("licence-events", "licence-created-v1")],
+            &workflow(json!({
+                "licence-created": trigger("licence-created-v1", "urn:breg:event-schema:licence-created-v1:sha256:old"),
+            })),
+        )
+        .unwrap();
+        assert_eq!(triggers.receiver("licence-events"), None);
+        assert_eq!(
+            triggers.report(None)["nearMisses"],
+            json!({"notices/licence-created": [{"destination": "licence-events", "reason":
+                "The trigger expects data schema urn:breg:event-schema:licence-created-v1:sha256:old, and hook licence-created-v1 on destination licence-events sends urn:breg:event-schema:licence-created-v1. Set the trigger's dataSchema to the one the hook sends."}]})
+        );
+    }
+
+    #[test]
+    fn check_keys_use_the_provider_the_authored_runtime_enables() {
+        let workflow = workflow(json!({
+            "licence-created": trigger("licence-created-v1", "urn:breg:event-schema:licence-created-v1"),
+        }));
+        // An empty eventSources key is filled in place, never declared twice.
+        let text = "secretProviders:\n  environment: {}\neventSources:\n";
+        let runtime = json!({"secretProviders": {"environment": {}}, "eventSources": null});
+        let staged = check_runtime_text(text, &runtime, &workflow)
+            .unwrap()
+            .expect("the trigger has no key entry");
+        assert_eq!(staged.matches("eventSources:").count(), 1, "{staged}");
+        assert!(
+            staged.contains("hmacSha256KeyRef: secret:env/COORDINATOR_TRIGGER_LICENCE_CREATED"),
+            "{staged}"
+        );
+        assert!(
+            staged.contains("source: urn:registrystack:rstack-dev:check:registry"),
+            "{staged}"
+        );
+
+        let keyed = json!({"secretProviders": {"environment": {}}, "eventSources": {"registry": {
+            "source": "urn:example:registry",
+            "triggers": {"notices": {"licence-created": {"hmacSha256KeyRef": "secret:env/KEY"}}},
+        }}});
+        assert_eq!(check_runtime_text("", &keyed, &workflow).unwrap(), None);
+    }
+
+    #[test]
+    fn bound_triggers_naming_different_sources_are_refused() {
+        let mut second = trigger("proposal.submitted", PROPOSAL_EVENT);
+        second["source"] = json!("licensing");
+        let error = plan_triggers(
+            &[
+                record_hook("licence-events", "licence-created-v1"),
+                proposal_hook("applications", &["submitted"]),
+            ],
+            &workflow(json!({
+                "licence-created": trigger("licence-created-v1", "urn:breg:event-schema:licence-created-v1"),
+                "applications": second,
+            })),
+        )
+        .err()
+        .expect("one BReg stamps one source")
+        .to_string();
+        assert!(
+            error.contains(
+                "The Coordinator event triggers applications, licence-created receive the run's BReg events under different sources (licensing, registry). Name one source for them."
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn external_hooks_keep_the_destinations_they_name() {
         let triggers = BregEventTriggers::plan(
             &[record_hook("licence-events", "licence-created-v1")],
@@ -5904,7 +6262,7 @@ mod tests {
         assert_eq!(triggers.receiver("licence-events"), None);
         assert_eq!(
             triggers.report(None),
-            json!({"destinations": {}, "unboundTriggers": ["notices/licence-created"]})
+            json!({"destinations": {}, "unboundTriggers": ["notices/licence-created"], "nearMisses": {}})
         );
     }
 

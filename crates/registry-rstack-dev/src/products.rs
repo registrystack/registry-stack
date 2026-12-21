@@ -1074,10 +1074,75 @@ impl<'a> ProductRunner<'a> {
                 )?;
                 continue;
             }
+            let staged = match entry.product {
+                Product::Coordinator => self.coordinator_check_copy(entry, &project)?,
+                _ => None,
+            };
+            let project = staged
+                .as_ref()
+                .map_or(project, |copy| copy.path().join("project"));
             let args = product_check_arguments(entry.product, &project);
             self.tool(entry.product, "check", &args)?;
         }
         Ok(())
+    }
+
+    /// A copy of the Coordinator `project` for its check, when the run's BReg
+    /// feeds its event triggers and the authored runtime.yaml leaves some
+    /// without a key entry. The run writes those entries, so the copy's
+    /// runtime.yaml adds them as [`super::bindings::check_runtime_text`]
+    /// describes. The copy holds what the check reads: the root files,
+    /// `fixtures/` and the directories the workflow names.
+    fn coordinator_check_copy(
+        &self,
+        entry: &plan::ProductPlan,
+        project: &Path,
+    ) -> Result<Option<tempfile::TempDir>> {
+        let input = self.input.clone();
+        // An unreadable workflow is the check's to report, with its position.
+        let Ok(Some((_, coordinator, workflow))) = self.breg_fed_coordinator(&input) else {
+            return Ok(None);
+        };
+        if coordinator.key() != entry.key() {
+            return Ok(None);
+        }
+        let path = project.join("runtime.yaml");
+        if !fs::symlink_metadata(&path).is_ok_and(|info| info.is_file()) {
+            return Ok(None);
+        }
+        let Ok(runtime) = authored_document(&path) else {
+            return Ok(None);
+        };
+        let text = fs::read_to_string(&path)?;
+        let Some(text) = super::bindings::check_runtime_text(&text, &runtime, &workflow)? else {
+            return Ok(None);
+        };
+        let mut named = BTreeSet::new();
+        workflow_path_heads(&workflow, &mut named);
+        let copy = tempfile::Builder::new()
+            .prefix("coordinator-check-")
+            .tempdir_in(self.root)?;
+        copy_tree(
+            project,
+            &copy.path().join("project"),
+            "Coordinator",
+            &|name, info| {
+                let read = name == "fixtures"
+                    || named.contains(name)
+                    || name.ends_with(".yaml")
+                    || name.ends_with(".yml");
+                if info.is_dir() {
+                    return Ok(name == "fixtures" || named.contains(name));
+                }
+                ensure!(
+                    info.is_file() || !read,
+                    "the Coordinator project entry {name} is not a regular file or directory, so the run cannot check a copy of the project. Replace it with a regular file or directory."
+                );
+                Ok(info.is_file())
+            },
+        )?;
+        write_private(&copy.path().join("project/runtime.yaml"), text.as_bytes())?;
+        Ok(Some(copy))
     }
 
     /// Prepare the private project that activation will pair and package.
@@ -5437,16 +5502,54 @@ fn random_secret() -> Result<zeroize::Zeroizing<String>> {
 /// users can read. Copied files are writable so provider pairing can update
 /// them in place.
 fn copy_project(source: &Path, target: &Path) -> Result<()> {
+    copy_tree(source, target, "Casework", &|_, _| Ok(true))
+}
+
+/// The first segment of each relative path the workflow names, as a
+/// Transform source or an `asset:` reference, so a check copy keeps the
+/// directories it reads.
+fn workflow_path_heads(value: &Value, heads: &mut BTreeSet<String>) {
+    match value {
+        Value::String(text) => {
+            let path = Path::new(text.strip_prefix("asset:").unwrap_or(text));
+            if let Some(std::path::Component::Normal(head)) = path.components().next() {
+                if path
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+                {
+                    heads.insert(head.to_string_lossy().into_owned());
+                }
+            }
+        }
+        Value::Array(values) => values
+            .iter()
+            .for_each(|value| workflow_path_heads(value, heads)),
+        Value::Object(members) => members
+            .values()
+            .for_each(|value| workflow_path_heads(value, heads)),
+        _ => {}
+    }
+}
+
+/// Chooses, by name and metadata, whether to copy an entry of a project root.
+type KeepEntry<'a> = &'a dyn Fn(&str, &fs::Metadata) -> Result<bool>;
+
+/// Copies the `product` project at `source` to the new directory `target`
+/// within the limits of a development copy, with owner-only permissions.
+/// `keep` chooses which entries of the project root to copy.
+fn copy_tree(source: &Path, target: &Path, product: &str, keep: KeepEntry) -> Result<()> {
     fn copy_dir(
         source: &Path,
         target: &Path,
+        product: &str,
+        keep: Option<KeepEntry>,
         depth: usize,
         count: &mut usize,
         bytes: &mut u64,
     ) -> Result<()> {
         ensure!(
             depth <= 16,
-            "Casework project directories exceed the depth limit"
+            "{product} project directories exceed the depth limit"
         );
         super::private_directory(target)?;
         for entry in fs::read_dir(source)? {
@@ -5454,24 +5557,37 @@ fn copy_project(source: &Path, target: &Path) -> Result<()> {
             if entry.file_name() == ".git" {
                 continue;
             }
+            let info = fs::symlink_metadata(entry.path())?;
+            if let Some(keep) = keep {
+                if !keep(&entry.file_name().to_string_lossy(), &info)? {
+                    continue;
+                }
+            }
             *count += 1;
             ensure!(
                 *count <= 256,
-                "Casework project exceeds the file count limit"
+                "{product} project exceeds the file count limit"
             );
-            let info = fs::symlink_metadata(entry.path())?;
             let destination = target.join(entry.file_name());
             if info.is_dir() {
-                copy_dir(&entry.path(), &destination, depth + 1, count, bytes)?;
+                copy_dir(
+                    &entry.path(),
+                    &destination,
+                    product,
+                    None,
+                    depth + 1,
+                    count,
+                    bytes,
+                )?;
             } else {
                 ensure!(
                     info.is_file(),
-                    "Casework project contains a symlink or non-file entry"
+                    "{product} project contains a symlink or non-file entry"
                 );
                 *bytes = bytes.saturating_add(info.len());
                 ensure!(
                     *bytes <= 32 * 1024 * 1024,
-                    "Casework project exceeds the copy size limit"
+                    "{product} project exceeds the copy size limit"
                 );
                 fs::copy(entry.path(), &destination)?;
                 let owner_only = 0o600 | (info.permissions().mode() & 0o100);
@@ -5480,7 +5596,7 @@ fn copy_project(source: &Path, target: &Path) -> Result<()> {
         }
         Ok(())
     }
-    copy_dir(source, target, 0, &mut 0, &mut 0)
+    copy_dir(source, target, product, Some(keep), 0, &mut 0, &mut 0)
 }
 
 pub(super) struct ProductInspection {
@@ -12931,6 +13047,12 @@ INVENTORY
                 .unwrap();
             runner.prepare_breg_hooks(root.path()).unwrap();
             let (breg, _) = breg_config(&runner, root.path(), "breg");
+            // BReg stamps its source from this identity, which the trigger's
+            // source names.
+            assert_eq!(
+                breg["identity"]["instanceId"],
+                "dev-0123456789abcdef0123456789abcdef-breg"
+            );
             let binding = &breg["destinations"]["hooks"][&destination];
             assert_eq!(binding["origin"], "http://127.0.0.1:31006", "{destination}");
             assert_eq!(binding["path"], format!("/v1/events/notices/{trigger}"));
@@ -12952,9 +13074,275 @@ INVENTORY
                         "url": format!("http://127.0.0.1:31006/v1/events/notices/{trigger}"),
                     }},
                     "unboundTriggers": [],
+                    "nearMisses": {},
                 })
             );
+            let source = coordinator["eventSources"]["registry"]["source"]
+                .as_str()
+                .unwrap();
+            assert_eq!(
+                source
+                    .rsplit_once(":instance:")
+                    .map(|(_, instance)| instance),
+                breg["identity"]["instanceId"].as_str(),
+                "the trigger's source is the URI BReg stamps"
+            );
         }
+    }
+
+    #[test]
+    fn a_named_breg_or_coordinator_project_takes_no_part_in_hook_matching() {
+        for named in ["breg", "coordinator"] {
+            let root = tempfile::tempdir().unwrap();
+            let mut input = event_trigger_input(
+                root.path(),
+                &json!([{"destinationId": "licence-events", "owner": {"type": "record-type"},
+                    "eventId": "licence-created-v1", "dataSchema": "urn:breg:event-schema:licence-created-v1"}]),
+                &json!({"licence-created": {"source": "registry", "eventType": "licence-created-v1",
+                    "dataSchema": "urn:breg:event-schema:licence-created-v1"}}),
+            );
+            let entry = input
+                .plan
+                .products
+                .iter_mut()
+                .find(|entry| entry.product.name() == named)
+                .unwrap();
+            entry.id = Some(LocalId::new("licensing").unwrap());
+            let terminate = AtomicBool::new(false);
+            let mut runner = runner_with_context(Arc::new(input), root.path(), &terminate);
+            runner
+                .plan_breg_event_triggers(&BTreeMap::from([
+                    ("breg".to_owned(), "http://127.0.0.1:31001".to_owned()),
+                    (
+                        "coordinator".to_owned(),
+                        "http://127.0.0.1:31006".to_owned(),
+                    ),
+                    ("licensing".to_owned(), "http://127.0.0.1:31007".to_owned()),
+                ]))
+                .unwrap();
+            assert_eq!(runner.breg_hook_bindings_report(), None, "named {named}");
+        }
+    }
+
+    /// The authored runtime.yaml of a Coordinator the run's BReg feeds, which
+    /// declares no `eventSources` of its own.
+    const AUTHORED_COORDINATOR_RUNTIME: &str = "\
+apiVersion: id.registrystack.org/formats/coordinator/runtime/v1
+kind: CoordinatorRuntimeConfig
+# Offline check reads references, never their secret values.
+secretProviders:
+  file:
+    root: /run/registry-coordinator/secrets
+database:
+  runtimeUrlRef: secret:file/runtime-database-url
+  migrationUrlRef: secret:file/migration-database-url
+namespace: coordinator_notices
+connections: {}
+";
+
+    /// Records each stage's arguments, and the runtime.yaml and file list of
+    /// the project `check` was given.
+    const RECORDING_CTL: &str = "#!/bin/sh
+stage=\"$1\"
+printf '%s\\n' \"$@\" > \"$0.$stage.args\"
+if [ \"$stage\" = check ] && [ -f \"$2/runtime.yaml\" ]; then
+  cp \"$2/runtime.yaml\" \"$0.checked-runtime.yaml\"
+  (cd \"$2\" && find . -type f | sort) > \"$0.checked-files\"
+fi
+";
+
+    #[test]
+    fn a_coordinator_fed_by_the_run_breg_is_checked_with_a_key_entry_for_every_trigger() {
+        let partner = "eventSources:
+  partner:
+    source: urn:example:partner
+    triggers:
+      notices:
+        partner-notice:
+          hmacSha256KeyRef: secret:file/partner-key
+";
+        for (case, authored) in [
+            ("no eventSources", AUTHORED_COORDINATOR_RUNTIME.to_owned()),
+            (
+                "one authored entry",
+                format!("{AUTHORED_COORDINATOR_RUNTIME}{partner}"),
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let run = root.path().join("run");
+            private_directory(&run).unwrap();
+            let mut input = event_trigger_input(
+                root.path(),
+                &json!([{"destinationId": "licence-events", "owner": {"type": "record-type"},
+                    "eventId": "licence-created-v1", "dataSchema": "urn:breg:event-schema:licence-created-v1"}]),
+                &json!({
+                    "licence-created": {"source": "registry", "eventType": "licence-created-v1",
+                        "dataSchema": "urn:breg:event-schema:licence-created-v1"},
+                    "renewed": {"source": "registry", "eventType": "licence-renewed-v1",
+                        "dataSchema": "urn:breg:event-schema:licence-renewed-v1"},
+                    "partner-notice": {"source": "partner", "eventType": "notice-v1",
+                        "dataSchema": "urn:example:notice-v1"},
+                }),
+            );
+            fs::write(root.path().join("runtime.yaml"), &authored).unwrap();
+            // The check reads the Transform source the workflow names and the
+            // fixtures, and skips other child directories.
+            let mut workflow: Value =
+                serde_json::from_slice(&fs::read(root.path().join("workflow.yaml")).unwrap())
+                    .unwrap();
+            workflow["transforms"] = json!({"route": {"source": "transforms/route.rhai"}});
+            fs::write(
+                root.path().join("workflow.yaml"),
+                serde_json::to_vec(&workflow).unwrap(),
+            )
+            .unwrap();
+            for (path, bytes) in [
+                ("transforms/route.rhai", "fn route() { \"send\" }\n"),
+                ("fixtures/notice.yaml", "kind: CoordinatorFixture\n"),
+                (".coordinator/state", "runtime custody\n"),
+            ] {
+                let path = root.path().join(path);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, bytes).unwrap();
+            }
+            for product in [Product::Breg, Product::Coordinator] {
+                let tool = root.path().join(format!("{}-ctl", product.name()));
+                crate::write_executable_fixture(&tool, RECORDING_CTL).unwrap();
+                input.binaries.insert(
+                    product,
+                    crate::Binaries {
+                        tool: tool.clone(),
+                        runtime: tool,
+                    },
+                );
+            }
+            let terminate = AtomicBool::new(false);
+            let runner = runner_with_context(Arc::new(input), &run, &terminate);
+            runner.check().unwrap();
+
+            let args = fs::read_to_string(root.path().join("coordinator-ctl.check.args")).unwrap();
+            let checked = PathBuf::from(args.lines().nth(1).unwrap());
+            assert_ne!(
+                checked,
+                root.path(),
+                "{case}: the authored project is untouched"
+            );
+            assert!(checked.starts_with(&run), "{case}: {}", checked.display());
+            assert_eq!(
+                fs::read_to_string(root.path().join("runtime.yaml")).unwrap(),
+                authored,
+                "{case}"
+            );
+            let files =
+                fs::read_to_string(root.path().join("coordinator-ctl.checked-files")).unwrap();
+            for file in [
+                "./workflow.yaml",
+                "./runtime.yaml",
+                "./registry.yaml",
+                "./transforms/route.rhai",
+                "./fixtures/notice.yaml",
+            ] {
+                assert!(
+                    files.lines().any(|line| line == file),
+                    "{case}: {file}\n{files}"
+                );
+            }
+            for skipped in ["./.coordinator/", "./package/", "./run/"] {
+                assert!(
+                    !files.lines().any(|line| line.starts_with(skipped)),
+                    "{case}: {skipped}\n{files}"
+                );
+            }
+            assert!(
+                !checked.exists(),
+                "{case}: the copy is removed after its check"
+            );
+            let text = fs::read_to_string(root.path().join("coordinator-ctl.checked-runtime.yaml"))
+                .unwrap();
+            if case == "no eventSources" {
+                assert!(
+                    text.starts_with(&authored),
+                    "{case}: authored lines keep their place\n{text}"
+                );
+            }
+            // The rule `coordinatorctl check` applies: every trigger names a
+            // key under its own source alias, from an enabled provider.
+            let runtime =
+                authored_document(&root.path().join("coordinator-ctl.checked-runtime.yaml"))
+                    .unwrap();
+            for (alias, trigger) in [
+                ("registry", "licence-created"),
+                ("registry", "renewed"),
+                ("partner", "partner-notice"),
+            ] {
+                let key = runtime["eventSources"][alias]["triggers"]["notices"][trigger]
+                    ["hmacSha256KeyRef"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{case}: {trigger} has a key entry\n{text}"));
+                assert!(key.starts_with("secret:file/"), "{case}: {key}");
+            }
+            assert!(
+                runtime["eventSources"]["registry"]["source"]
+                    .as_str()
+                    .is_some_and(|source| source.starts_with("urn:")),
+                "{case}"
+            );
+            let expected_partner = if case == "no eventSources" {
+                json!({"source": "urn:registrystack:rstack-dev:check:partner",
+                    "triggers": {"notices": {"partner-notice": {"hmacSha256KeyRef": "secret:file/coordinator-trigger-partner-notice"}}}})
+            } else {
+                json!({"source": "urn:example:partner",
+                    "triggers": {"notices": {"partner-notice": {"hmacSha256KeyRef": "secret:file/partner-key"}}}})
+            };
+            assert_eq!(
+                runtime["eventSources"]["partner"], expected_partner,
+                "{case}"
+            );
+            assert_eq!(runtime["namespace"], "coordinator_notices", "{case}");
+        }
+    }
+
+    #[test]
+    fn a_coordinator_whose_triggers_all_have_key_entries_is_checked_in_place() {
+        let root = tempfile::tempdir().unwrap();
+        let run = root.path().join("run");
+        private_directory(&run).unwrap();
+        let mut input = event_trigger_input(
+            root.path(),
+            &json!([]),
+            &json!({"partner-notice": {"source": "partner", "eventType": "notice-v1",
+                "dataSchema": "urn:example:notice-v1"}}),
+        );
+        fs::write(
+            root.path().join("runtime.yaml"),
+            format!(
+                "{AUTHORED_COORDINATOR_RUNTIME}eventSources:
+  partner:
+    source: urn:example:partner
+    triggers:
+      notices:
+        partner-notice:
+          hmacSha256KeyRef: secret:file/partner-key
+"
+            ),
+        )
+        .unwrap();
+        for product in [Product::Breg, Product::Coordinator] {
+            let tool = root.path().join(format!("{}-ctl", product.name()));
+            crate::write_executable_fixture(&tool, RECORDING_CTL).unwrap();
+            input.binaries.insert(
+                product,
+                crate::Binaries {
+                    tool: tool.clone(),
+                    runtime: tool,
+                },
+            );
+        }
+        let terminate = AtomicBool::new(false);
+        let runner = runner_with_context(Arc::new(input), &run, &terminate);
+        runner.check().unwrap();
+        let args = fs::read_to_string(root.path().join("coordinator-ctl.check.args")).unwrap();
+        assert_eq!(PathBuf::from(args.lines().nth(1).unwrap()), root.path());
     }
 
     #[test]
@@ -13084,6 +13472,43 @@ INVENTORY
             fs::read_to_string(state.unwrap().join("coordinator-event-port")).unwrap(),
             ports[0].to_string()
         );
+
+        // A run that keeps nothing reserves a port and records none.
+        let root = scratch.path().join("unkept");
+        private_directory(&root).unwrap();
+        let input = event_trigger_input(
+            &root,
+            &json!([{"destinationId": "licence-events", "owner": {"type": "record-type"},
+                "eventId": "licence-created-v1", "dataSchema": "urn:breg:event-schema:licence-created-v1"}]),
+            &json!({"licence-created": {"source": "registry", "eventType": "licence-created-v1",
+                "dataSchema": "urn:breg:event-schema:licence-created-v1"}}),
+        );
+        assert_eq!(input.project_key, None);
+        let terminate = AtomicBool::new(false);
+        let runner = runner_with_context(Arc::new(input), &root, &terminate);
+        assert_eq!(runner.reserve_product_listeners().unwrap().len(), 2);
+        let recorded: Vec<PathBuf> = walk_files(scratch.path())
+            .into_iter()
+            .filter(|path| path.ends_with("coordinator-event-port"))
+            .collect();
+        assert_eq!(
+            recorded.len(),
+            1,
+            "only the kept project records its port: {recorded:?}"
+        );
+    }
+
+    fn walk_files(root: &Path) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        for entry in fs::read_dir(root).unwrap() {
+            let path = entry.unwrap().path();
+            if fs::symlink_metadata(&path).unwrap().is_dir() {
+                files.extend(walk_files(&path));
+            } else {
+                files.push(path);
+            }
+        }
+        files
     }
 
     #[test]

@@ -1203,10 +1203,24 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
     }
     if let Some(unbound) = report["bregHookBindings"]["unboundTriggers"].as_array() {
         for trigger in unbound.iter().filter_map(Value::as_str) {
-            writeln!(
-                output,
-                "  Coordinator trigger {trigger} has no BReg hook in this run"
-            )?;
+            let reasons: Vec<&str> = report["bregHookBindings"]["nearMisses"][trigger]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|miss| miss["reason"].as_str())
+                .collect();
+            if reasons.is_empty() {
+                writeln!(
+                    output,
+                    "  Coordinator trigger {trigger} has no BReg hook in this run"
+                )?;
+            }
+            for reason in reasons {
+                writeln!(
+                    output,
+                    "  Coordinator trigger {trigger} is not bound. {reason}"
+                )?;
+            }
         }
     }
     if let Some(issuer) = report["issuer"].as_str() {
@@ -4773,6 +4787,36 @@ mod tests {
   Evidence connection first calls the source mock in project/mocks/a.yaml at http://{host}:53817
   Evidence connection second calls the source mock in project/mocks/b.yaml at http://{host}:53818
   BReg hook deliveries at http://{host}:9001/received
+"
+            )
+        );
+    }
+
+    #[test]
+    fn human_run_report_explains_a_trigger_a_breg_hook_nearly_starts() {
+        let mut output = Vec::new();
+        emit(
+            &mut output,
+            &json!({
+                "run_id": RUN_ID, "status": "ready",
+                "bregHookBindings": {
+                    "destinations": {"licence-events": {"workflow": "notices", "trigger": "licence-created",
+                        "url": "http://127.0.0.1:31006/v1/events/notices/licence-created"}},
+                    "unboundTriggers": ["notices/renewed", "notices/submitted"],
+                    "nearMisses": {"notices/submitted": [{"destination": "applications",
+                        "reason": "BReg hook applications-hook on destination applications sends proposal.applied, proposal.submitted. Declare only the submitted transition on it, or give a hook with that transition alone its own destination."}]},
+                }
+            }),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            format!(
+                "Run {RUN_ID} ready
+  BReg hook licence-events starts Coordinator trigger notices/licence-created
+  Coordinator trigger notices/renewed has no BReg hook in this run
+  Coordinator trigger notices/submitted is not bound. BReg hook applications-hook on destination applications sends proposal.applied, proposal.submitted. Declare only the submitted transition on it, or give a hook with that transition alone its own destination.
 "
             )
         );
