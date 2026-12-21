@@ -105,7 +105,8 @@ Static and read-only surfaces grant no runtime authority: Registry Manifest publ
 ### Using one image for several products
 
 The reference Helm chart uses separate product images by default.
-You can build the optional `registry-service-runtime` image locally and pin it by digest.
+To share a serving image, [verify the release and pin `registry-service-runtime` by digest](../operate/#choose-a-serving-image).
+You can also verify a local build under your own policy.
 It contains the servers for BReg, Casework, Coordinator, Evidence and Messaging.
 Each container runs one selected server in its own process.
 

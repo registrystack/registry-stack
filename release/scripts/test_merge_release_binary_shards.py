@@ -75,6 +75,52 @@ def digest(data: bytes) -> str:
 
 
 class MergeReleaseBinaryShardsTest(unittest.TestCase):
+    def test_service_runtime_is_a_checked_core_input_only_for_numbered_images(
+        self,
+    ) -> None:
+        version = "0.61.0"
+        name = "registry-service-runtime"
+        asset = f"{name}-v{version}-linux-amd64"
+        nightly = f"v{version}-nightly.20261201.{SOURCE_SHA}"
+        for previous, tag in (("0.60.99", None), (version, nightly)):
+            shards, images = MODULE.rosters(previous, tag)
+            self.assertFalse(any(item.startswith(name) for item in shards["core"]))
+            self.assertNotIn(name, dict(images))
+
+        shards, images = MODULE.rosters(version)
+        self.assertEqual(1, shards["core"].count(asset))
+        self.assertEqual(asset, dict(images)[name])
+        inputs = {
+            group: self.write_shard(group, assets, version)
+            for group, assets in shards.items()
+        }
+        source = inputs["core"] / "bin" / asset
+        expected = source.read_bytes()
+        options = dict(
+            version=version,
+            source_sha=SOURCE_SHA,
+            builder_image=BUILDER,
+            output=self.output,
+            **inputs,
+        )
+        source.write_bytes(b"changed")
+        with self.assertRaisesRegex(
+            MODULE.ShardError, f"checksum mismatch for {asset}"
+        ):
+            MODULE.merge(**options)
+        self.assertFalse(self.output.exists())
+        source.write_bytes(expected)
+        MODULE.merge(**options)
+        binary = self.output / "image-bin" / name
+        self.assertEqual(expected, binary.read_bytes())
+        self.assertEqual(0o755, stat.S_IMODE(binary.stat().st_mode))
+        self.assertIn(
+            f"{digest(expected)}  {name}\n", (binary.parent / "SHA256SUMS").read_text()
+        )
+        public = self.output / "bin"
+        self.assertFalse(any(path.name.startswith(name) for path in public.iterdir()))
+        self.assertNotIn(name, (public / "SHA256SUMS").read_text())
+
     def test_session_is_a_numbered_core_binary_and_has_no_image(self) -> None:
         version = "0.51.0"
         nightly_tag = f"v{version}-nightly.20261201.{SOURCE_SHA}"

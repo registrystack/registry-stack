@@ -356,11 +356,11 @@ def read_manifest(path: Path) -> dict:
 
 
 def image_names(version: str) -> list[str]:
-    # Session, Functions host, Evidence OID4VP and Document Store ship only in numbered
-    # releases. Nightlies keep their frozen roster.
+    # Keep numbered-only images out of the frozen nightly roster.
     names = (
         release_candidate._candidate_image_names(version)
         - release_candidate.SESSION_RUNTIME_IMAGE_NAMES
+        - release_candidate.SERVICE_RUNTIME_IMAGE_NAMES
         - release_candidate.EVIDENCE_OID4VP_RUNTIME_IMAGE_NAMES
         - {"functions-host"}
         - release_candidate.DOCUMENTS_RUNTIME_IMAGE_NAMES

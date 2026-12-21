@@ -100,6 +100,7 @@ EVIDENCE_OID4VP_RUNTIME_IMAGE_NAMES = {"evidence-oid4vp"}
 # release_roster.COORDINATOR_FIRST_RELEASE names.
 COORDINATOR_RUNTIME_IMAGE_NAMES = {"coordinator"}
 SESSION_RUNTIME_IMAGE_NAMES = {"registry-session"}
+SERVICE_RUNTIME_IMAGE_NAMES = {"registry-service-runtime"}
 # The Registry Adapter facade image joins the release set from the release that
 # release_roster.ADAPTER_IMAGE_FIRST_RELEASE names.
 ADAPTER_RUNTIME_IMAGE_NAMES = {"adapter"}
@@ -155,6 +156,7 @@ SECURITY_EVIDENCE_REQUIRED_FILES = SECURITY_EVIDENCE_COMMON_REQUIRED_FILES | {
         | EVIDENCE_OID4VP_RUNTIME_IMAGE_NAMES
         | COORDINATOR_RUNTIME_IMAGE_NAMES
         | SESSION_RUNTIME_IMAGE_NAMES
+        | SERVICE_RUNTIME_IMAGE_NAMES
         | ADAPTER_RUNTIME_IMAGE_NAMES
         | {"functions-host"}
         | DOCUMENTS_RUNTIME_IMAGE_NAMES
@@ -205,6 +207,8 @@ def _candidate_image_names(version: str) -> set[str]:
         image_names = image_names | COORDINATOR_RUNTIME_IMAGE_NAMES
     if release_roster.session_image_in_release(parsed):
         image_names = image_names | SESSION_RUNTIME_IMAGE_NAMES
+    if release_roster.service_runtime_image_in_release(parsed):
+        image_names = image_names | SERVICE_RUNTIME_IMAGE_NAMES
     if release_roster.adapter_image_in_release(parsed):
         image_names = image_names | ADAPTER_RUNTIME_IMAGE_NAMES
     if parsed >= release_roster.FUNCTIONS_HOST_IMAGE_FIRST_RELEASE:

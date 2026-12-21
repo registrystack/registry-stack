@@ -43,7 +43,8 @@ caseworkctl --version
 ```
 
 Check that both versions match your chosen release.
-The container image carries both binaries, defaults to serving `/etc/registry-casework/runtime.yaml`, and runs operator commands with `--entrypoint /usr/local/bin/caseworkctl`.
+The native Casework container image carries both binaries, defaults to serving `/etc/registry-casework/runtime.yaml`, and runs operator commands with `--entrypoint /usr/local/bin/caseworkctl`.
+Keep the native image for `caseworkctl` even if you [choose a different serving image](../#choose-a-serving-image).
 Pin the image digest, mount the package, runtime file, and secret root read-only, and mount durable writable storage for audit.
 
 {/* Evidence: crates/registry-casework/install.sh; release/VERIFY.md; release/docker/Dockerfile.casework, ENTRYPOINT and CMD. */}

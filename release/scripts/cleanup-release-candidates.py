@@ -35,6 +35,7 @@ CANDIDATE_PACKAGES = (
     "messaging-candidate",
     "mint-candidate",
     "registry-render-candidate",
+    "registry-service-runtime-candidate",
     "registry-session-candidate",
     # Retain cleanup access for private historical versions until their
     # lifecycle is closed explicitly. This does not make Relay releasable.
@@ -50,6 +51,7 @@ PUBLIC_PACKAGES = (
     "evidence-oid4vci",
     "evidence-oid4vp",
     "registry-render",
+    "registry-service-runtime",
     "registry-session",
     "functions-host",
     "mint",

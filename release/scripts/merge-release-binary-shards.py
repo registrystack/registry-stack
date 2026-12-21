@@ -196,6 +196,10 @@ def rosters(
     if nightly_tag is None and release_roster.documents_image_in_release(parsed):
         for binary in ("documents", "documentsctl"):
             image_bins.append((binary, f"{binary}-{tag}-linux-amd64"))
+    if nightly_tag is None and release_roster.service_runtime_image_in_release(parsed):
+        runtime = f"registry-service-runtime-{tag}-linux-amd64"
+        core.append(runtime)
+        image_bins.append(("registry-service-runtime", runtime))
     return {
         "core": core,
         "breg": breg,
@@ -411,8 +415,12 @@ def merge(
         or release_roster.scheduling_binary_in_release(release_roster.parse_version(version))
     )
     final_bin_roster.extend(shard_rosters["messaging"])
+    # The core shard carries the service runtime only to build its image.
+    image_only = dict(image_roster).get("registry-service-runtime")
     final_bin_roster.extend(
-        asset for asset in shard_rosters["core"] if asset not in discovery_assets
+        asset
+        for asset in shard_rosters["core"]
+        if asset not in discovery_assets and asset != image_only
     )
 
     output.parent.mkdir(parents=True, exist_ok=True)

@@ -106,3 +106,17 @@ test('a single product can check and generate with the same saved identity facts
   assert.ok(generate[0].includes(`--facts ${check[2]}`));
   assert.equal(generate[0].match(/--facts /gu).length, 1);
 });
+
+test('operators can verify the optional serving image and return to native images', () => {
+  const page = guide('index');
+  const section = page.split(/^## /mu).find((part) => part.includes('registry-service-runtime'));
+  assert.ok(section, 'missing serving image choice');
+  assert.match(section, /Stop if verification fails or the expected image is missing/u);
+  assert.match(section, /VERIFY\.md#verify-release-identity-and-image-bindings/u);
+  assert.match(section, /#one-serving-image-with-separate-processes/u);
+  assert.match(section, /#generate-and-review-a-helm-service-bundle/u);
+  assert.match(section, /without `--service-runtime-image`/u);
+  for (const product of ['breg', 'casework']) {
+    assert.match(guide(product), /\.\.\/#choose-a-serving-image/u);
+  }
+});
