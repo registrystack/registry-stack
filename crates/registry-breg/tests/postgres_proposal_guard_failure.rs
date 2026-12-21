@@ -2982,3 +2982,86 @@ async fn proposal_apply_refuses_retired_or_missing_evaluation_contract() {
         fixture.finish().await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn proposal_apply_refuses_legacy_pre_3522_snapshot_with_410() {
+    for (label, mutate_evidence_only) in [("legacy-guard", false), ("legacy-evidence", true)] {
+        let fixture = client_http::ClientFixture::start(
+            registry(&["name", "status", "capacity", "jurisdiction"]),
+            claims(),
+        )
+        .await;
+        let (draft, _) = draft(&fixture, "open", 10, &format!("legacy-draft-{label}")).await;
+        let submitted = submit(&fixture, &draft, &format!("legacy-submit-{label}"))
+            .await
+            .unwrap();
+        let proposal_id = uuid::Uuid::parse_str(submitted.id()).unwrap();
+        let row = fixture
+            .database
+            .admin
+            .query_one(
+                "SELECT snapshot, effect_digest FROM registry_internal.registry_proposal_submissions \
+                  WHERE proposal_id=$1",
+                &[&proposal_id],
+            )
+            .await
+            .unwrap();
+        let mut snapshot: Value = row.get(0);
+        let digest_str: String = row.get(1);
+        snapshot
+            .as_object_mut()
+            .expect("snapshot is object")
+            .remove("evaluationContract");
+        if mutate_evidence_only {
+            snapshot["applicationPreconditions"]["evidence"] = json!([{
+                "capability": "verify",
+                "subjects": {},
+                "requires": [{ "field": "status", "equals": "open" }]
+            }]);
+        } else {
+            snapshot["applicationPreconditions"]["contract"][0] = json!({
+                "input": "target",
+                "recordType": "target",
+                "revisionUnchanged": false,
+                "reason": "target-not-open",
+                "field": "status",
+                "equals": "open",
+                "currentDate": "on-or-after"
+            });
+            snapshot["applicationPreconditions"]["evidence"] = json!([{
+                "capability": "verify",
+                "subjects": {},
+                "requires": [{ "field": "status", "equals": "open" }]
+            }]);
+        }
+        fixture
+            .database
+            .admin
+            .execute(
+                "UPDATE registry_internal.registry_proposal_submissions \
+                    SET snapshot=$2 WHERE proposal_id=$1",
+                &[&proposal_id, &snapshot],
+            )
+            .await
+            .unwrap();
+
+        let (status, problem) = raw_transition(
+            &fixture,
+            &submitted,
+            "apply",
+            json!({
+                "submissionVersion": submitted.submission_version(),
+                "effectDigest": digest_str,
+            }),
+            &format!("legacy-apply-{label}"),
+        )
+        .await;
+        assert_eq!(status, 410, "{label}: {problem}");
+        assert_eq!(
+            problem["code"].as_str(),
+            Some("proposal.evaluation-contract-retired"),
+            "{label}: {problem}"
+        );
+        fixture.finish().await;
+    }
+}

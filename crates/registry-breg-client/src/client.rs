@@ -392,13 +392,18 @@ impl BaseRegistryClient {
         crate::query::ensure_query_bound(&pairs)
             .map_err(|error| BaseRegistryClientError::invalid_request(error.reason()))?;
         let format = options.format_value();
+        let etag = if options.include_actions_value() {
+            EntityTagExpectation::Forbidden
+        } else {
+            EntityTagExpectation::Required
+        };
         let wire = self
             .get(
                 &["v1", "records", record_route, record_identifier],
                 &pairs,
                 format.media_type(),
                 Credential::Optional,
-                EntityTagExpectation::Required,
+                etag,
             )
             .await?;
         decode_breg_single(wire, format, self.deployment_prefix())

@@ -734,8 +734,10 @@ fn maximum_release_document_bytes(
             "periodKind": period_kind,
             "granularity": granularity,
             "population": String::from_utf8(
-                canonicalize_json(&json!(source.population))
-                    .expect("statistical dataset population canonicalizes"),
+                canonicalize_json(&crate::predicate::site::canonical_predicate_value(
+                    &source.population,
+                ))
+                .expect("statistical dataset population canonicalizes"),
             )
             .expect("canonical statistical dataset population is UTF-8"),
             "definitionDigest": definition_digest,

@@ -751,6 +751,7 @@ fn predicate_to_json_schema(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_field_rule_schema(
     gov_id: &str,
     gov_api_name: &str,
