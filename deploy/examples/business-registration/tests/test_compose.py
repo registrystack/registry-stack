@@ -42,7 +42,12 @@ class HostImageContext(unittest.TestCase):
             for line in lines
             if line.startswith("COPY ") and not line.startswith("COPY --from=")
             for source in line.split()[1:-1]
+            if not source.startswith("--chmod=")
         ]
+
+    def test_copy_sources_keeps_each_file_after_chmod(self):
+        sources = self._copy_sources(["COPY --chmod=0444 host.mjs store.mjs ./"])
+        self.assertEqual(sources, ["host.mjs", "store.mjs"])
 
     def test_host_image_context_includes_every_copy_input(self):
         ignore = (EXAMPLE / ".dockerignore").read_text(encoding="utf-8").splitlines()

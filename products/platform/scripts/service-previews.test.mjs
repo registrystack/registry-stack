@@ -212,10 +212,8 @@ test('reference host staging list includes migrations.mjs and every local host i
     assert.ok(referenceHostFiles.includes(imported), `Missing local host import ${imported} from referenceHostFiles.`)
   }
   const dockerfile = await readFile(join(hostDir, 'Dockerfile'), 'utf8')
-  const copiedFiles = [...dockerfile.matchAll(/^COPY\s+(?!--)(.+)\s+\.\/$/gmu)]
+  const copiedFiles = [...dockerfile.matchAll(/^COPY\s+(?!--from=)(.+)\s+\.\/$/gmu)]
     .flatMap(match => match[1].split(/\s+/u))
-  assert.ok(copiedFiles.includes('migrations.mjs'), 'Expected Dockerfile to COPY migrations.mjs.')
-  for (const copied of copiedFiles) {
-    assert.ok(referenceHostFiles.includes(copied), `Missing Dockerfile host file ${copied} from referenceHostFiles.`)
-  }
+    .filter(name => !name.startsWith('--chmod='))
+  assert.deepEqual(new Set(copiedFiles), new Set(referenceHostFiles))
 })
