@@ -299,6 +299,26 @@
     {
       "properties": {
         "code": {
+          "const": "idempotency.key-invalid"
+        },
+        "detail": {
+          "const": "supply one Idempotency-Key header of 1 to 256 visible ASCII bytes"
+        },
+        "failedCheck": false,
+        "status": {
+          "const": 400
+        },
+        "title": {
+          "const": "Idempotency key is invalid"
+        },
+        "type": {
+          "const": "https://id.registrystack.org/problems/registry-evidence/idempotency/key-invalid"
+        }
+      }
+    },
+    {
+      "properties": {
+        "code": {
           "const": "idempotency.key-reused"
         },
         "detail": {
@@ -354,6 +374,7 @@
         "source.unavailable",
         "service.unavailable",
         "resource.not-found",
+        "idempotency.key-invalid",
         "idempotency.key-reused",
         "credential-status.transition-refused"
       ],
@@ -375,6 +396,7 @@
         "the authoritative source is unavailable",
         "the request could not be served",
         "the requested resource was not found",
+        "supply one Idempotency-Key header of 1 to 256 visible ASCII bytes",
         "the idempotency key names another request",
         "the entry's status does not allow this change; revocation is final"
       ],
@@ -414,6 +436,7 @@
         "Authoritative source is unavailable",
         "Service is unavailable",
         "Requested resource was not found",
+        "Idempotency key is invalid",
         "Idempotency key was reused",
         "Credential status change refused"
       ],
@@ -439,6 +462,7 @@
         "https://id.registrystack.org/problems/registry-evidence/source/unavailable",
         "https://id.registrystack.org/problems/registry-evidence/service/unavailable",
         "https://id.registrystack.org/problems/registry-evidence/resource/not-found",
+        "https://id.registrystack.org/problems/registry-evidence/idempotency/key-invalid",
         "https://id.registrystack.org/problems/registry-evidence/idempotency/key-reused",
         "https://id.registrystack.org/problems/registry-evidence/credential-status/transition-refused"
       ],

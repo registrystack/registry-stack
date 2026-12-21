@@ -83,7 +83,6 @@ async fn one_authenticated_document_and_integrity_refusal() {
             &BearerToken::new("canary-render-token").unwrap(),
             "receipt",
             &request(),
-            None,
         )
         .await
         .unwrap();
@@ -102,8 +101,7 @@ async fn one_authenticated_document_and_integrity_refusal() {
         .render(
             &BearerToken::new("canary-render-token").unwrap(),
             "receipt",
-            &request(),
-            None
+            &request()
         )
         .await
         .is_ok());
@@ -132,8 +130,7 @@ async fn one_authenticated_document_and_integrity_refusal() {
                 .render(
                     &BearerToken::new("canary-render-token").unwrap(),
                     "receipt",
-                    &request(),
-                    None
+                    &request()
                 )
                 .await
                 .unwrap_err()
@@ -153,7 +150,6 @@ async fn bounded_product_problem_matches_status_and_trace() {
             &BearerToken::new("canary-render-token").unwrap(),
             "receipt",
             &request(),
-            None,
         )
         .await
         .unwrap_err();
@@ -168,8 +164,7 @@ async fn bounded_product_problem_matches_status_and_trace() {
             .render(
                 &BearerToken::new("canary-render-token").unwrap(),
                 "receipt",
-                &request(),
-                None
+                &request()
             )
             .await
             .unwrap_err()
@@ -183,7 +178,7 @@ async fn refusal(status: u16, body: Value) -> RenderClientError {
     let token = BearerToken::new("canary-render-token").unwrap();
     let (client, task) = client(status, body).await;
     let error = client
-        .render(&token, "receipt", &request(), None)
+        .render(&token, "receipt", &request())
         .await
         .unwrap_err();
     task.abort();
@@ -323,8 +318,7 @@ async fn document_version_is_bound_to_the_requested_document_and_unsigned_versio
                 .render(
                     &BearerToken::new("canary-render-token").unwrap(),
                     "receipt",
-                    &request(),
-                    None
+                    &request()
                 )
                 .await
                 .unwrap_err()
@@ -346,7 +340,6 @@ async fn refused_connection_exposes_transport_kind_and_no_completed_exchange() {
             &BearerToken::new("canary-render-token").unwrap(),
             "receipt",
             &request(),
-            None,
         )
         .await
         .unwrap_err();
@@ -372,7 +365,6 @@ async fn incomplete_response_exposes_an_uncertain_exchange_without_retry() {
             &BearerToken::new("canary-render-token").unwrap(),
             "receipt",
             &request(),
-            None,
         )
         .await
         .unwrap_err();
@@ -398,7 +390,6 @@ async fn server_pointer_budget_remains_a_typed_problem() {
             &BearerToken::new("canary-render-token").unwrap(),
             "receipt",
             &request(),
-            None,
         )
         .await
         .unwrap_err();

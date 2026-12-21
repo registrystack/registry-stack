@@ -246,6 +246,7 @@
               "content.too-large",
               "content.too-many-segments",
               "idempotency.expired",
+              "idempotency.key-invalid",
               "idempotency.key-reused",
               "message.dispatch-started",
               "message.not-visible",
@@ -296,6 +297,7 @@
               "https://id.registrystack.org/problems/registry-messaging/content/too-large",
               "https://id.registrystack.org/problems/registry-messaging/content/too-many-segments",
               "https://id.registrystack.org/problems/registry-messaging/idempotency/expired",
+              "https://id.registrystack.org/problems/registry-messaging/idempotency/key-invalid",
               "https://id.registrystack.org/problems/registry-messaging/idempotency/key-reused",
               "https://id.registrystack.org/problems/registry-messaging/message/dispatch-started",
               "https://id.registrystack.org/problems/registry-messaging/message/not-visible",
@@ -723,7 +725,7 @@
             "name": "idempotency-key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[\\x21-\\x7e]+$",
               "type": "string"
@@ -764,7 +766,8 @@
                         "code": {
                           "enum": [
                             "request.invalid",
-                            "call-context.invalid"
+                            "call-context.invalid",
+                            "idempotency.key-invalid"
                           ]
                         }
                       }
@@ -773,7 +776,7 @@
                 }
               }
             },
-            "description": "A problem: request.invalid, call-context.invalid."
+            "description": "A problem: request.invalid, call-context.invalid, idempotency.key-invalid."
           },
           "401": {
             "content": {
@@ -1086,7 +1089,7 @@
             "name": "idempotency-key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[\\x21-\\x7e]+$",
               "type": "string"
@@ -1127,6 +1130,7 @@
                         "code": {
                           "enum": [
                             "call-context.invalid",
+                            "idempotency.key-invalid",
                             "request.invalid"
                           ]
                         }
@@ -1136,7 +1140,7 @@
                 }
               }
             },
-            "description": "A problem: call-context.invalid, request.invalid."
+            "description": "A problem: call-context.invalid, idempotency.key-invalid, request.invalid."
           },
           "401": {
             "content": {

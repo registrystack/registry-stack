@@ -41,6 +41,7 @@ pub const SOURCE_BAD_GATEWAY_PROBLEM: &str = "source.bad-gateway";
 pub const SOURCE_PROFILE_NOT_APPLICABLE_PROBLEM: &str = "source-profile.not-applicable";
 pub const SOURCE_PROFILE_REQUIRED_PROBLEM: &str = "source-profile.required";
 pub const REVIEW_POLICY_MISMATCH_PROBLEM: &str = "review.policy-mismatch";
+pub const IDEMPOTENCY_KEY_INVALID_PROBLEM: &str = "idempotency.key-invalid";
 pub const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 pub const IF_MATCH_HEADER: &str = "if-match";
 /// Carries a bounded JSON path only on an entitled request-validation problem.
@@ -51,7 +52,7 @@ pub const VALIDATION_REASON_HEADER: &str = "registry-casework-validation-reason"
 /// `VALIDATION_PATH_HEADER` may take, when the refusal can name them.
 pub const VALIDATION_ALLOWED_HEADER: &str = "registry-casework-validation-allowed";
 pub const MAXIMUM_CASEWORK_PROFILE_BYTES: usize = 128;
-pub const MAXIMUM_CASEWORK_IDEMPOTENCY_KEY_BYTES: usize = 128;
+pub const MAXIMUM_CASEWORK_IDEMPOTENCY_KEY_BYTES: usize = 256;
 pub const MAXIMUM_DIRECTORY_IDENTIFIER_BYTES: usize = 128;
 pub const MAXIMUM_DIRECTORY_PRINCIPALS: usize = 100;
 pub const MAXIMUM_DIRECTORY_PRINCIPAL_COMPONENT_BYTES: usize = 2_048;

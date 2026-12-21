@@ -65,6 +65,7 @@ impl RefusalCode {
             | ProblemCode::HookUnavailable
             | ProblemCode::HorizonOutside
             | ProblemCode::IdempotencyExpired
+            | ProblemCode::IdempotencyKeyInvalid
             | ProblemCode::IdempotencyKeyReused
             | ProblemCode::LocationClosed
             | ProblemCode::PartyCapacityInadequate
@@ -75,6 +76,7 @@ impl RefusalCode {
             | ProblemCode::ReceiptUnresolved
             | ProblemCode::RequestBodyTooLarge
             | ProblemCode::RequestInvalid
+            | ProblemCode::RequestLimitOutOfRange
             | ProblemCode::RequestMethodNotAllowed
             | ProblemCode::RequestNotFound
             | ProblemCode::RequestUnprocessable

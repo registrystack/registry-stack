@@ -123,7 +123,7 @@ const fn join<const A: usize, const B: usize, const C: usize, const N: usize>(
     joined
 }
 
-const RESERVE_PROBLEMS: [ProblemCode; 17] = join(
+const RESERVE_PROBLEMS: [ProblemCode; 18] = join(
     CALLER,
     JSON_BODY,
     [
@@ -133,6 +133,7 @@ const RESERVE_PROBLEMS: [ProblemCode; 17] = join(
         ProblemCode::DocumentPolicyUnknown,
         ProblemCode::DocumentTooLarge,
         ProblemCode::IdempotencyExpired,
+        ProblemCode::IdempotencyKeyInvalid,
         ProblemCode::IdempotencyKeyReused,
     ],
 );
@@ -172,13 +173,14 @@ const UPLOAD_PROBLEMS: [ProblemCode; 15] = join(
         ProblemCode::CustodyQuotaExceeded,
     ],
 );
-const ISSUE_GRANT_PROBLEMS: [ProblemCode; 15] = join(
+const ISSUE_GRANT_PROBLEMS: [ProblemCode; 16] = join(
     CALLER,
     JSON_BODY,
     [
         ProblemCode::DocumentGrantExpiryOutOfRange,
         ProblemCode::DocumentVersionNotReleasable,
         ProblemCode::IdempotencyExpired,
+        ProblemCode::IdempotencyKeyInvalid,
         ProblemCode::IdempotencyKeyReused,
         ProblemCode::ResourceNotFound,
     ],
@@ -193,11 +195,12 @@ const LIST_GRANTS_PROBLEMS: [ProblemCode; 8] = join(
 const OPERATOR_LIST_PROBLEMS: [ProblemCode; 8] = LIST_GRANTS_PROBLEMS;
 
 /// Every problem an operator action on a job can answer.
-const JOB_ACTION_PROBLEMS: [ProblemCode; 15] = join(
+const JOB_ACTION_PROBLEMS: [ProblemCode; 16] = join(
     CALLER,
     JSON_BODY,
     [
         ProblemCode::IdempotencyExpired,
+        ProblemCode::IdempotencyKeyInvalid,
         ProblemCode::IdempotencyKeyReused,
         ProblemCode::OperatorGenerationMismatch,
         ProblemCode::OperatorNotDeadLettered,
@@ -207,7 +210,7 @@ const JOB_ACTION_PROBLEMS: [ProblemCode; 15] = join(
 /// An action that can also find the item no longer recoverable: a
 /// verification of content being removed, or a hook delivery whose payload
 /// is gone.
-const RECOVERABLE_ACTION_PROBLEMS: [ProblemCode; 16] = join(
+const RECOVERABLE_ACTION_PROBLEMS: [ProblemCode; 17] = join(
     JOB_ACTION_PROBLEMS,
     [ProblemCode::OperatorNotRecoverable],
     [],

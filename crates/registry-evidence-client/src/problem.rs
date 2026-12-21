@@ -18,7 +18,7 @@ const EVIDENCE_NOT_AVAILABLE: &str = "evidence.unavailable";
 /// Longest accepted problem body. The closed contract is far smaller.
 pub(crate) const MAXIMUM_PROBLEM_BYTES: usize = 4 * 1024;
 
-const REGISTERED_PROBLEMS: [(u16, &str, &str, &str); 14] = [
+const REGISTERED_PROBLEMS: [(u16, &str, &str, &str); 15] = [
     (
         400,
         "evidence.invalid-request",
@@ -91,6 +91,12 @@ const REGISTERED_PROBLEMS: [(u16, &str, &str, &str); 14] = [
         "Requested resource was not found",
         "the requested resource was not found",
     ),    (
+        400,
+        "idempotency.key-invalid",
+        "Idempotency key is invalid",
+        "supply one Idempotency-Key header of 1 to 256 visible ASCII bytes",
+    ),
+    (
         409,
         "idempotency.key-reused",
         "Idempotency key was reused",

@@ -48,7 +48,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use registry_messaging_core::{
     type_uri, ActsAs, Caller, ContentRefusal, MessageView, Package, ProblemCode, TemplatePreview,
-    TemplatePreviewRequest, HEALTH_PATH, IDEMPOTENCY_KEY_HEADER, MESSAGES_PATH,
+    TemplatePreviewRequest, HEALTH_PATH, MESSAGES_PATH,
     MESSAGE_CANCEL_PATH, MESSAGE_PATH, MESSAGE_RECEIPT_PATH, METRICS_PATH, PROVIDER_CALLBACK_PATH,
     PROVIDER_CALLBACK_TOKEN_PATH, READY_PATH, TEMPLATE_PREVIEW_PATH,
 };
@@ -72,7 +72,7 @@ use crate::auth::{AuthenticationError, MessagingAuthenticator, RequestRefusal};
 use crate::callbacks;
 use crate::limits::{CallbackLimits, CallerLimits, LimitRefusal};
 use crate::messages::{
-    prepare_submission, valid_idempotency_key, MessageService, SubmissionAnswer, SubmissionRefusal,
+    prepare_submission, MessageService, SubmissionAnswer, SubmissionRefusal,
     MESSAGE_REFUSED_EVENT, MESSAGE_REPLAYED_EVENT,
 };
 use crate::metrics::{count_requests, serve_metrics, LimitKind, Metrics, MetricsState};
@@ -239,6 +239,7 @@ pub const OPERATIONS: &[Operation] = &[
             ProblemCode::ProfileNotAuthorized,
             ProblemCode::TemplateNotFound,
             ProblemCode::RequestMethodNotAllowed,
+            ProblemCode::IdempotencyKeyInvalid,
             ProblemCode::IdempotencyKeyReused,
             ProblemCode::IdempotencyExpired,
             ProblemCode::RequestBodyTooLarge,
@@ -269,6 +270,7 @@ pub const OPERATIONS: &[Operation] = &[
             ProblemCode::AuthenticationRefused, ProblemCode::ProfileNotAuthorized,
             ProblemCode::CallContextInvalid, ProblemCode::ActingForUnsupported,
             ProblemCode::ReceiptUnresolved,
+            ProblemCode::IdempotencyKeyInvalid,
             ProblemCode::RequestInvalid, ProblemCode::RequestUnprocessable,
             ProblemCode::RequestBodyTooLarge, ProblemCode::RequestUnsupportedMediaType,
             ProblemCode::RequestMethodNotAllowed, ProblemCode::ServiceUnavailable,
@@ -582,11 +584,8 @@ async fn admit_submission(
     if !is_json(headers) {
         return Err(ProblemCode::RequestUnsupportedMediaType.into());
     }
-    let key = headers
-        .get(IDEMPOTENCY_KEY_HEADER)
-        .filter(|key| valid_idempotency_key(key.as_bytes()))
-        .and_then(|key| key.to_str().ok())
-        .ok_or(ProblemCode::RequestInvalid)?;
+    let key = registry_platform_httpsec::extract_idempotency_key(headers)
+        .map_err(|_| ProblemCode::IdempotencyKeyInvalid)?;
     Ok(key.to_owned())
 }
 
@@ -709,12 +708,8 @@ async fn message_receipt(
     if !is_json(request.headers()) {
         return Err(HttpError::problem(ProblemCode::RequestUnsupportedMediaType));
     }
-    let key = request
-        .headers()
-        .get(IDEMPOTENCY_KEY_HEADER)
-        .filter(|key| valid_idempotency_key(key.as_bytes()))
-        .and_then(|key| key.to_str().ok())
-        .ok_or(HttpError::problem(ProblemCode::RequestInvalid))?
+    let key = registry_platform_httpsec::extract_idempotency_key(request.headers())
+        .map_err(|_| HttpError::problem(ProblemCode::IdempotencyKeyInvalid))?
         .to_owned();
     let body = read_request_body(request).await?;
     let service = state
@@ -1191,6 +1186,7 @@ const fn attribution(problem: ProblemCode) -> Attribution {
         | ProblemCode::ContentTooLarge
         | ProblemCode::ContentTooManySegments
         | ProblemCode::IdempotencyExpired
+        | ProblemCode::IdempotencyKeyInvalid
         | ProblemCode::IdempotencyKeyReused
         | ProblemCode::MessageDispatchStarted
         | ProblemCode::MessageTerminal
@@ -1354,7 +1350,7 @@ mod tests {
     use crate::limits::{CALLBACK_BURST, CALLBACK_REQUESTS_PER_MINUTE};
     use axum::body::{to_bytes, Body};
     use axum::http::Request;
-    use registry_messaging_core::ProblemDocument;
+    use registry_messaging_core::{ProblemDocument, IDEMPOTENCY_KEY_HEADER};
     use registry_platform_httputil::FetchUrlPolicy;
     use registry_platform_oidc::{JwksFetcher, JwksFetcherConfig};
     use serde_json::json;
@@ -3203,31 +3199,31 @@ mod tests {
         wrong_channel["to"] = json!({"phone": "+15551234567"});
         let mut bad_instant = submission();
         bad_instant["expiresAt"] = json!("tomorrow");
-        let long_key = "k".repeat(129);
+        let long_key = "k".repeat(257);
         let cases: Vec<SubmissionCase<'_>> = vec![
             (
                 None,
                 Some("application/json"),
                 body.clone(),
-                ProblemCode::RequestInvalid,
+                ProblemCode::IdempotencyKeyInvalid,
             ),
             (
                 Some(""),
                 Some("application/json"),
                 body.clone(),
-                ProblemCode::RequestInvalid,
+                ProblemCode::IdempotencyKeyInvalid,
             ),
             (
                 Some("has space"),
                 Some("application/json"),
                 body.clone(),
-                ProblemCode::RequestInvalid,
+                ProblemCode::IdempotencyKeyInvalid,
             ),
             (
                 Some(&long_key),
                 Some("application/json"),
                 body.clone(),
-                ProblemCode::RequestInvalid,
+                ProblemCode::IdempotencyKeyInvalid,
             ),
             (
                 Some("key-1"),

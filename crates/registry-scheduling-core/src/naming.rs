@@ -123,7 +123,7 @@ pub const CURSOR_QUERY_PARAMETER: &str = "cursor";
 pub const LIMIT_QUERY_PARAMETER: &str = "limit";
 
 /// The most bytes of one idempotency key, mirroring the stack convention.
-pub const MAXIMUM_IDEMPOTENCY_KEY_BYTES: usize = 128;
+pub const MAXIMUM_IDEMPOTENCY_KEY_BYTES: usize = 256;
 
 #[cfg(test)]
 mod tests {
@@ -211,6 +211,6 @@ mod tests {
         assert_eq!(IDEMPOTENCY_KEY_HEADER, "idempotency-key");
         assert_eq!(CURSOR_QUERY_PARAMETER, "cursor");
         assert_eq!(LIMIT_QUERY_PARAMETER, "limit");
-        assert_eq!(MAXIMUM_IDEMPOTENCY_KEY_BYTES, 128);
+        assert_eq!(MAXIMUM_IDEMPOTENCY_KEY_BYTES, 256);
     }
 }
