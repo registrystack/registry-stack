@@ -218,6 +218,7 @@ pub enum BRegProposalApplicationReason {
     TargetOutsideParty,
     TransferRefused,
     AttemptsExhausted,
+    IdentifierExhausted,
 }
 /// What a caller does about application progress. Review outcomes are
 /// reported by Apply availability, never here.
@@ -2476,8 +2477,7 @@ fn valid_review_projection(
     }
 }
 /// The rules an application status follows whichever document carries it:
-/// a reason always comes with the one recovery BReg pairs it with (only a
-/// dependency outage or an expired lease can be retried), only a blocked
+/// a reason comes with a supported recovery hint, only a blocked
 /// application has one, and automatic retry progress belongs to automatic
 /// mode alone.
 fn valid_application_shape(
@@ -2488,8 +2488,8 @@ fn valid_application_shape(
     automatic_retry: Option<&BRegProposalAutomaticRetry>,
 ) -> bool {
     use BRegProposalApplicationReason::{
-        DependencyOutage, EvidenceNotAccepted, LeaseExpired, PackageChanged, TargetOutsideParty,
-        TransferRefused,
+        DependencyOutage, EvidenceNotAccepted, IdentifierExhausted, LeaseExpired, PackageChanged,
+        TargetOutsideParty, TransferRefused,
     };
     use BRegProposalApplicationState::{
         Applied, Applying, AwaitingReview, Blocked, Cancelled, Pending, Rejected,
@@ -2504,13 +2504,18 @@ fn valid_application_shape(
             && recovery == Some(BRegApplicationRecoveryHint::Revise))
         || recovery
             == reason.map(|reason| match reason {
-                DependencyOutage | EvidenceNotAccepted | LeaseExpired => {
+                DependencyOutage | EvidenceNotAccepted | IdentifierExhausted | LeaseExpired => {
                     BRegApplicationRecoveryHint::Retry
                 }
                 PackageChanged => BRegApplicationRecoveryHint::Rebase,
                 TargetOutsideParty | TransferRefused => BRegApplicationRecoveryHint::Cancel,
                 _ => BRegApplicationRecoveryHint::CorrectInput,
             });
+    if reason == Some(IdentifierExhausted)
+        && (mode != BRegProposalApplicationMode::Automatic || state != Blocked)
+    {
+        return false;
+    }
     let reason = reason.is_some();
     paired
         && (recovery != Some(BRegApplicationRecoveryHint::Cancel) || state == Blocked)
