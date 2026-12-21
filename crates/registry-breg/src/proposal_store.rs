@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use registry_platform_canonical_json::canonicalize_json;
+use serde::Deserialize;
 use serde_json::{Map, Value};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{GenericClient, Transaction};
@@ -962,8 +963,13 @@ pub(crate) async fn load(
             .get::<_, Option<Value>>(1)
             .ok_or(MutationError::PreconditionFailed)?;
         let version = submission_version(proposal.get::<_, i64>(0))?;
-        let snapshot: ProposalSnapshot =
-            serde_json::from_value(snapshot).map_err(|_| MutationError::Unavailable)?;
+        let snapshot: ProposalSnapshot = match ProposalSnapshot::deserialize(&snapshot) {
+            Ok(parsed) => parsed,
+            Err(_) if is_retired_legacy_preconditions_snapshot(&snapshot) => {
+                return Err(MutationError::ProposalEvaluationContractRetired);
+            }
+            Err(_) => return Err(MutationError::Unavailable),
+        };
         proposal_map.insert(version, snapshot);
     }
     let application = if let Some(application) = transaction
@@ -1032,6 +1038,63 @@ pub(crate) async fn load(
         application,
     )
     .map_err(|_| MutationError::Unavailable)
+}
+
+/// Detect a pre-`#3522` Proposal snapshot whose `evaluationContract` is not
+/// `CURRENT_EVALUATION_CONTRACT` and whose `applicationPreconditions` still
+/// uses retired `CompiledCommitGuard` or `CompiledCommitEvidence` keys.
+/// Current-contract snapshots keep strict `deny_unknown_fields` deserialization.
+fn is_retired_legacy_preconditions_snapshot(snapshot: &Value) -> bool {
+    let Some(object) = snapshot.as_object() else {
+        return false;
+    };
+    if object.get("evaluationContract").and_then(Value::as_u64)
+        == Some(u64::from(
+            crate::proposal_workflow::CURRENT_EVALUATION_CONTRACT,
+        ))
+    {
+        return false;
+    }
+    let Some(preconditions) = object
+        .get("applicationPreconditions")
+        .and_then(Value::as_object)
+    else {
+        return false;
+    };
+    let legacy_guard = preconditions
+        .get("contract")
+        .and_then(Value::as_array)
+        .is_some_and(|guards| {
+            guards.iter().any(|guard| {
+                guard.as_object().is_some_and(|map| {
+                    map.get("when").is_none()
+                        && [
+                            "field",
+                            "equals",
+                            "notEquals",
+                            "atLeast",
+                            "atMost",
+                            "in",
+                            "notIn",
+                            "isNull",
+                            "currentDate",
+                            "matches",
+                        ]
+                        .iter()
+                        .any(|key| map.contains_key(*key))
+                })
+            })
+        });
+    let legacy_evidence = preconditions
+        .get("evidence")
+        .and_then(Value::as_array)
+        .is_some_and(|rules| {
+            rules.iter().any(|rule| {
+                rule.as_object()
+                    .is_some_and(|map| map.contains_key("requires"))
+            })
+        });
+    legacy_guard || legacy_evidence
 }
 
 #[allow(dead_code)]

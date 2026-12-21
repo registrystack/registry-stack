@@ -377,9 +377,9 @@ pub(crate) fn field_pattern_response(entity: String, field: String, api_name: St
 }
 
 pub(crate) fn row_local_constraint_response(
-    violation: Box<crate::mutation::RowLocalConstraintViolation>,
+    violation: crate::mutation::RowLocalConstraintViolation,
 ) -> Response {
-    let (field_path, rule, constraint) = match *violation {
+    let (field_path, rule, constraint) = match violation {
         crate::mutation::RowLocalConstraintViolation::Compare {
             record_type,
             constraint_id,

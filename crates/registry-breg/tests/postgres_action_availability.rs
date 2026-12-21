@@ -1982,3 +1982,647 @@ async fn inline_availability_get_refuses_more_than_32_matching_actions() {
 
     database.cleanup().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dry_run_record_rules_do_not_leak_unreadable_or_withheld_fields() {
+    let project = json!({
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+        "kind": "BRegProject",
+        "project": {
+            "id": "avail-rr-disclosure",
+            "version": "1",
+            "defaultLanguage": "en",
+            "canonicalBaseIri": "https://avail-rr.example.test",
+            "timezone": "UTC"
+        },
+        "datasets": { "secrets": {}, "withhelds": {} },
+        "recordTypes": {
+            "secret-item": {
+                "primaryDataset": "secrets",
+                "route": "secret-items",
+                "mutationMode": "mutable",
+                "classification": "internal",
+                "fields": [
+                    { "id": "jurisdiction", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+                    { "id": "hidden-flag", "apiName": "hiddenFlag", "type": "string", "maximumLength": 16, "required": true, "classification": "restricted" },
+                    {
+                        "id": "detail",
+                        "type": "string",
+                        "maximumLength": 64,
+                        "classification": "internal",
+                        "allowedWhen": { "field": "hidden-flag", "equals": "yes" }
+                    }
+                ]
+            },
+            "withheld-item": {
+                "primaryDataset": "withhelds",
+                "route": "withheld-items",
+                "mutationMode": "mutable",
+                "classification": "internal",
+                "fields": [
+                    { "id": "jurisdiction", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+                    { "id": "protection-level", "apiName": "protectionLevel", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+                    { "id": "status", "type": "string", "maximumLength": 32, "required": false, "classification": "internal" },
+                    {
+                        "id": "closure-reason",
+                        "apiName": "closureReason",
+                        "type": "string",
+                        "maximumLength": 64,
+                        "classification": "internal",
+                        "requiredWhen": { "field": "status", "equals": "closed" }
+                    }
+                ],
+                "disclosureConditions": {
+                    "hide-status": {
+                        "when": { "field": "protection-level", "equals": "protected" },
+                        "withhold": "fields",
+                        "fields": ["status"],
+                        "exemptProfiles": ["officer"]
+                    }
+                }
+            }
+        },
+        "actions": {
+            "update-detail": {
+                "execution": { "mode": "immediate" },
+                "inputs": [
+                    { "id": "item", "type": "reference", "target": "secret-item", "required": true, "classification": "internal" }
+                ],
+                "plan": {
+                    "type": "fixed",
+                    "effects": [{
+                        "id": "set-detail",
+                        "target": { "fromInput": "item" },
+                        "operation": "patch",
+                        "set": { "detail": { "value": "probe" } }
+                    }]
+                }
+            },
+            "close-withheld": {
+                "execution": { "mode": "immediate" },
+                "inputs": [
+                    { "id": "item", "type": "reference", "target": "withheld-item", "required": true, "classification": "internal" }
+                ],
+                "plan": {
+                    "type": "fixed",
+                    "effects": [{
+                        "id": "close",
+                        "target": { "fromInput": "item" },
+                        "operation": "patch",
+                        "set": { "status": { "value": "closed" } },
+                        "clear": ["closure-reason"]
+                    }]
+                }
+            }
+        },
+        "accessProfiles": {
+            "clerk": {
+                "default": true,
+                "principalClaim": "registry_principal",
+                "requiredScopes": ["records:read", "records:write", "actions:invoke"],
+                "requiredPurposes": [PURPOSE],
+                "permissions": {
+                    "records": [
+                        {
+                            "recordType": "secret-item",
+                            "operations": ["get", "list"],
+                            "readableFields": ["jurisdiction", "detail"],
+                            "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+                        },
+                        {
+                            "recordType": "withheld-item",
+                            "operations": ["get", "list"],
+                            "readableFields": ["jurisdiction", "protection-level", "status", "closure-reason"],
+                            "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+                        }
+                    ],
+                    "actions": [
+                        {
+                            "action": "update-detail",
+                            "operations": ["invoke"],
+                            "targets": [{ "recordType": "secret-item", "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }] }],
+                            "results": ["set-detail"]
+                        },
+                        {
+                            "action": "close-withheld",
+                            "operations": ["invoke"],
+                            "targets": [{ "recordType": "withheld-item", "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }] }],
+                            "results": ["close"]
+                        }
+                    ]
+                }
+            },
+            "officer": {
+                "principalClaim": "registry_principal",
+                "requiredScopes": ["records:read", "actions:officer"],
+                "requiredPurposes": [PURPOSE],
+                "permissions": {
+                    "records": [
+                        {
+                            "recordType": "secret-item",
+                            "operations": ["create", "get", "list"],
+                            "readableFields": ["jurisdiction", "hidden-flag", "detail"],
+                            "writableFields": ["jurisdiction", "hidden-flag", "detail"],
+                            "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+                        },
+                        {
+                            "recordType": "withheld-item",
+                            "operations": ["create", "get", "list"],
+                            "readableFields": ["jurisdiction", "protection-level", "status", "closure-reason"],
+                            "writableFields": ["jurisdiction", "protection-level", "status", "closure-reason"],
+                            "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+                        }
+                    ],
+                    "actions": [
+                        {
+                            "action": "update-detail",
+                            "operations": ["invoke"],
+                            "targets": [{ "recordType": "secret-item", "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }] }],
+                            "results": ["set-detail"]
+                        },
+                        {
+                            "action": "close-withheld",
+                            "operations": ["invoke"],
+                            "targets": [{ "recordType": "withheld-item", "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }] }],
+                            "results": ["close"]
+                        }
+                    ]
+                }
+            }
+        }
+    });
+
+    let database = TestDatabase::create(8).await;
+    let (app, _pool, _compiled, _identity) =
+        build_app(&database, project, &[], "avail-rr-disclosure-pkg").await;
+
+    let (secret_id, secret_rev) = create_record(
+        &app,
+        "secret-items",
+        claims(
+            "zone-a",
+            &["records:read", "records:write", "actions:officer"],
+            Some(PURPOSE),
+        ),
+        json!({ "jurisdiction": "zone-a", "hiddenFlag": "no" }),
+        "secret-1",
+    )
+    .await;
+    let (withheld_id, withheld_rev) = create_record(
+        &app,
+        "withheld-items",
+        officer_claims("zone-a"),
+        json!({ "jurisdiction": "zone-a", "protectionLevel": "protected", "status": "open" }),
+        "withheld-1",
+    )
+    .await;
+
+    // Unreadable RecordRules controlling field -> not-disclosed for clerk.
+    let clerk_secret = post_availability(
+        &app,
+        "update-detail",
+        clerk_claims("zone-a"),
+        None,
+        "item",
+        json!({ "item": secret_id }),
+    )
+    .await;
+    assert_eq!(clerk_secret.status, StatusCode::OK, "{}", clerk_secret.body);
+    let avail = &clerk_secret.body["availability"];
+    assert_no_forbidden_guard_keys(avail);
+    assert!(avail["available"].is_null(), "{avail}");
+    assert_eq!(avail["reason"], json!("not-disclosed"), "{avail}");
+    assert_eq!(avail["observedRevision"], json!(secret_rev), "{avail}");
+    assert_eq!(
+        avail["notChecked"]["record-rules"],
+        json!("not-disclosed"),
+        "{avail}"
+    );
+    assert!(avail.get("code").is_none(), "{avail}");
+    assert!(avail.get("label").is_none(), "{avail}");
+
+    // Officer who can read hiddenFlag evaluates RecordRules and observes record-rule-failed.
+    let officer_secret = post_availability(
+        &app,
+        "update-detail",
+        officer_claims("zone-a"),
+        Some("officer"),
+        "item",
+        json!({ "item": secret_id }),
+    )
+    .await;
+    assert_eq!(
+        officer_secret.status,
+        StatusCode::OK,
+        "{}",
+        officer_secret.body
+    );
+    let avail = &officer_secret.body["availability"];
+    assert_eq!(avail["available"], json!(false), "{avail}");
+    assert_eq!(avail["reason"], json!("record-rule-failed"), "{avail}");
+
+    // Dynamically withheld RecordRules controlling field -> not-disclosed for clerk.
+    let clerk_withheld = post_availability(
+        &app,
+        "close-withheld",
+        clerk_claims("zone-a"),
+        None,
+        "item",
+        json!({ "item": withheld_id }),
+    )
+    .await;
+    assert_eq!(
+        clerk_withheld.status,
+        StatusCode::OK,
+        "{}",
+        clerk_withheld.body
+    );
+    let avail = &clerk_withheld.body["availability"];
+    assert_no_forbidden_guard_keys(avail);
+    assert!(avail["available"].is_null(), "{avail}");
+    assert_eq!(avail["reason"], json!("not-disclosed"), "{avail}");
+    assert_eq!(avail["observedRevision"], json!(withheld_rev), "{avail}");
+    assert_eq!(
+        avail["notChecked"]["record-rules"],
+        json!("not-disclosed"),
+        "{avail}"
+    );
+    assert!(avail.get("code").is_none(), "{avail}");
+    assert!(avail.get("label").is_none(), "{avail}");
+
+    // Exempt officer evaluates RecordRules and observes record-rule-failed.
+    let officer_withheld = post_availability(
+        &app,
+        "close-withheld",
+        officer_claims("zone-a"),
+        Some("officer"),
+        "item",
+        json!({ "item": withheld_id }),
+    )
+    .await;
+    assert_eq!(
+        officer_withheld.status,
+        StatusCode::OK,
+        "{}",
+        officer_withheld.body
+    );
+    let avail = &officer_withheld.body["availability"];
+    assert_eq!(avail["available"], json!(false), "{avail}");
+    assert_eq!(avail["reason"], json!("record-rule-failed"), "{avail}");
+
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn record_list_inline_actions_enforces_per_action_claim_authorization() {
+    let project = json!({
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+        "kind": "BRegProject",
+        "project": {
+            "id": "avail-list-auth",
+            "version": "1",
+            "defaultLanguage": "en",
+            "canonicalBaseIri": "https://avail-list-auth.example.test",
+            "timezone": "UTC"
+        },
+        "datasets": { "items": {} },
+        "recordTypes": {
+            "item": {
+                "primaryDataset": "items",
+                "route": "items",
+                "mutationMode": "mutable",
+                "classification": "internal",
+                "fields": [
+                    { "id": "jurisdiction", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+                    { "id": "status", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" }
+                ]
+            }
+        },
+        "actions": {
+            "close-item": {
+                "execution": { "mode": "immediate" },
+                "inputs": [
+                    { "id": "item", "type": "reference", "target": "item", "required": true, "classification": "internal" }
+                ],
+                "commitGuards": {
+                    "targets": [{
+                        "input": "item",
+                        "when": { "field": "status", "equals": "open" },
+                        "reason": "already-closed",
+                        "label": "Already closed."
+                    }]
+                },
+                "plan": {
+                    "type": "fixed",
+                    "effects": [{
+                        "id": "close",
+                        "target": { "fromInput": "item" },
+                        "operation": "patch",
+                        "set": { "status": { "value": "closed" } }
+                    }]
+                }
+            }
+        },
+        "accessProfiles": {
+            "clerk": {
+                "default": true,
+                "principalClaim": "registry_principal",
+                "requiredScopes": ["records:read", "records:write", "actions:invoke"],
+                "requiredPurposes": [PURPOSE],
+                "permissions": {
+                    "records": [{
+                        "recordType": "item",
+                        "operations": ["create", "get", "list"],
+                        "readableFields": ["jurisdiction", "status"],
+                        "writableFields": ["jurisdiction", "status"],
+                        "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+                    }],
+                    "actions": [{
+                        "action": "close-item",
+                        "operations": ["invoke"],
+                        "targets": [{ "recordType": "item", "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }] }],
+                        "results": ["close"]
+                    }]
+                }
+            }
+        }
+    });
+
+    let database = TestDatabase::create(4).await;
+    let (app, _pool, _compiled, _identity) =
+        build_app(&database, project, &[], "avail-list-auth-pkg").await;
+    create_record(
+        &app,
+        "items",
+        clerk_claims("zone-a"),
+        json!({ "jurisdiction": "zone-a", "status": "open" }),
+        "item-auth-1",
+    )
+    .await;
+
+    // Agent caller without a task grant holds the profile scopes for list, but
+    // fails per-Action authorization on `close-item` -> 400 query.invalid.
+    let mut direct_claims = BTreeMap::new();
+    direct_claims.insert(
+        "jurisdiction".to_owned(),
+        VerifiedClaimValue::direct_string("zone-a").expect("direct claim"),
+    );
+    let agent_without_grant = VerifiedRequestClaims::authenticated_with_actor_kind(
+        "registry_principal",
+        PRINCIPAL,
+        ["records:read", "records:write", "actions:invoke"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        Some(PURPOSE.to_owned()),
+        direct_claims,
+        registry_platform_oidc::ActorKind::Agent,
+    )
+    .expect("agent claims");
+    let denied = read_resp(
+        send(
+            &app,
+            Method::GET,
+            "/v1/records/items?include=actions&actions=close-item",
+            agent_without_grant,
+            &[],
+            Vec::new(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(denied.status, StatusCode::BAD_REQUEST, "{}", denied.body);
+    assert_eq!(
+        denied.body["code"],
+        json!("query.invalid"),
+        "{}",
+        denied.body
+    );
+
+    // Ordinary human clerk caller succeeds.
+    let allowed = read_resp(
+        send(
+            &app,
+            Method::GET,
+            "/v1/records/items?include=actions&actions=close-item",
+            clerk_claims("zone-a"),
+            &[],
+            Vec::new(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(allowed.status, StatusCode::OK, "{}", allowed.body);
+
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dry_run_marks_secondary_existing_targets_dry_run_and_checks_create_write_boundary() {
+    let project = json!({
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+        "kind": "BRegProject",
+        "project": {
+            "id": "avail-checked-accuracy",
+            "version": "1",
+            "defaultLanguage": "en",
+            "canonicalBaseIri": "https://avail-checked.example.test",
+            "timezone": "UTC"
+        },
+        "datasets": { "parents": {}, "children": {} },
+        "recordTypes": {
+            "parent": {
+                "primaryDataset": "parents",
+                "route": "parents",
+                "mutationMode": "mutable",
+                "classification": "internal",
+                "fields": [
+                    { "id": "jurisdiction", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+                    { "id": "note", "type": "string", "maximumLength": 64, "classification": "internal" }
+                ]
+            },
+            "child": {
+                "primaryDataset": "children",
+                "route": "children",
+                "mutationMode": "mutable",
+                "classification": "internal",
+                "fields": [
+                    { "id": "jurisdiction", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+                    { "id": "status", "type": "string", "maximumLength": 32, "required": true, "classification": "internal" },
+                    {
+                        "id": "closure-reason",
+                        "apiName": "closureReason",
+                        "type": "string",
+                        "maximumLength": 64,
+                        "classification": "internal",
+                        "requiredWhen": { "field": "status", "equals": "closed" }
+                    }
+                ]
+            }
+        },
+        "actions": {
+            "touch-both": {
+                "execution": { "mode": "immediate" },
+                "inputs": [
+                    { "id": "parent", "type": "reference", "target": "parent", "required": true, "classification": "internal" },
+                    { "id": "child", "type": "reference", "target": "child", "required": true, "classification": "internal" }
+                ],
+                "plan": {
+                    "type": "fixed",
+                    "effects": [
+                        {
+                            "id": "note-parent",
+                            "target": { "fromInput": "parent" },
+                            "operation": "patch",
+                            "set": { "note": { "value": "updated" } }
+                        },
+                        {
+                            "id": "close-child",
+                            "target": { "fromInput": "child" },
+                            "operation": "patch",
+                            "set": { "status": { "value": "closed" } },
+                            "clear": ["closure-reason"]
+                        }
+                    ]
+                }
+            },
+            "spawn-outside": {
+                "execution": { "mode": "immediate" },
+                "inputs": [
+                    { "id": "parent", "type": "reference", "target": "parent", "required": true, "classification": "internal" }
+                ],
+                "plan": {
+                    "type": "fixed",
+                    "effects": [{
+                        "id": "create-child",
+                        "target": { "recordType": "child" },
+                        "operation": "create",
+                        "set": {
+                            "jurisdiction": { "value": "zone-b" },
+                            "status": { "value": "open" },
+                            "closure-reason": { "value": "na" }
+                        }
+                    }]
+                }
+            }
+        },
+        "accessProfiles": {
+            "clerk": {
+                "default": true,
+                "principalClaim": "registry_principal",
+                "requiredScopes": ["records:read", "records:write", "actions:invoke"],
+                "requiredPurposes": [PURPOSE],
+                "permissions": {
+                    "records": [
+                        {
+                            "recordType": "parent",
+                            "operations": ["create", "get", "list"],
+                            "readableFields": ["jurisdiction", "note"],
+                            "writableFields": ["jurisdiction", "note"],
+                            "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+                        },
+                        {
+                            "recordType": "child",
+                            "operations": ["create", "get", "list"],
+                            "readableFields": ["jurisdiction", "status", "closure-reason"],
+                            "writableFields": ["jurisdiction", "status", "closure-reason"],
+                            "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+                        }
+                    ],
+                    "actions": [
+                        {
+                            "action": "touch-both",
+                            "operations": ["invoke"],
+                            "targets": [
+                                { "recordType": "parent", "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }] },
+                                { "recordType": "child", "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }] }
+                            ],
+                            "results": ["note-parent", "close-child"]
+                        },
+                        {
+                            "action": "spawn-outside",
+                            "operations": ["invoke"],
+                            "targets": [
+                                { "recordType": "parent", "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }] },
+                                { "recordType": "child", "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }] }
+                            ],
+                            "results": ["create-child"]
+                        }
+                    ]
+                }
+            }
+        }
+    });
+
+    let database = TestDatabase::create(4).await;
+    let (app, _pool, _compiled, _identity) =
+        build_app(&database, project, &[], "avail-checked-accuracy-pkg").await;
+    let (parent_id, _) = create_record(
+        &app,
+        "parents",
+        clerk_claims("zone-a"),
+        json!({ "jurisdiction": "zone-a", "note": "init" }),
+        "parent-1",
+    )
+    .await;
+    let (child_id, _) = create_record(
+        &app,
+        "children",
+        clerk_claims("zone-a"),
+        json!({ "jurisdiction": "zone-a", "status": "open" }),
+        "child-1",
+    )
+    .await;
+
+    // Secondary existing target with record-rules and write-boundary must be
+    // reported as notChecked: dry-run rather than checked.
+    let secondary = post_availability(
+        &app,
+        "touch-both",
+        clerk_claims("zone-a"),
+        None,
+        "parent",
+        json!({ "parent": parent_id, "child": child_id }),
+    )
+    .await;
+    assert_eq!(secondary.status, StatusCode::OK, "{}", secondary.body);
+    let avail = &secondary.body["availability"];
+    assert_eq!(avail["available"], json!(true), "{avail}");
+    assert_eq!(
+        avail["notChecked"]["record-rules"],
+        json!("dry-run"),
+        "{avail}"
+    );
+    assert_eq!(
+        avail["notChecked"]["write-boundary"],
+        json!("dry-run"),
+        "{avail}"
+    );
+    let checked = avail["checked"].as_array().expect("checked");
+    assert!(!checked.contains(&json!("record-rules")), "{avail}");
+    assert!(!checked.contains(&json!("write-boundary")), "{avail}");
+
+    // Create effect outside the caller's row boundary -> outside-boundary.
+    let create_wb = post_availability(
+        &app,
+        "spawn-outside",
+        clerk_claims("zone-a"),
+        None,
+        "parent",
+        json!({ "parent": parent_id }),
+    )
+    .await;
+    assert_eq!(create_wb.status, StatusCode::OK, "{}", create_wb.body);
+    let avail = &create_wb.body["availability"];
+    assert_eq!(avail["available"], json!(false), "{avail}");
+    assert_eq!(avail["reason"], json!("outside-boundary"), "{avail}");
+    assert!(
+        avail["checked"]
+            .as_array()
+            .expect("checked")
+            .contains(&json!("write-boundary")),
+        "{avail}"
+    );
+
+    database.cleanup().await;
+}

@@ -46,6 +46,14 @@ pub(crate) struct TargetGuardObservation {
     /// True when any `fields` disclosure condition matching this row withholds
     /// a field referenced by any guard for the caller's profile.
     pub(crate) guard_fields_withheld: bool,
+    /// True when any `fields` disclosure condition matching this row withholds
+    /// a field referenced by any `requiredWhen`/`allowedWhen` rule or `compare`
+    /// constraint for the caller's profile.
+    pub(crate) record_rule_fields_withheld: bool,
+    /// True when any `fields` disclosure condition matching this row withholds
+    /// a field referenced by any row boundary or `record` disclosure condition
+    /// for the caller's profile.
+    pub(crate) write_boundary_fields_withheld: bool,
     /// Stored values of requested non-encrypted, non-geometry fields, keyed by field ID.
     pub(crate) row_values: Map<String, Value>,
     /// Stored nullness (`IS NOT NULL`) of requested encrypted or geometry fields, keyed by field ID.
@@ -76,13 +84,70 @@ pub(crate) async fn begin_availability_read_transaction<'a>(
     Ok(guarded)
 }
 
+/// All field identifiers referenced by `requiredWhen` / `allowedWhen` record
+/// rules (governed and controlling fields) and `compare` constraints.
+pub(crate) fn record_rule_fields(entity: &CompiledEntity) -> BTreeSet<String> {
+    let mut fields = BTreeSet::new();
+    for field in entity.fields.values() {
+        if field.required_when.is_some() || field.allowed_when.is_some() {
+            fields.insert(field.id.clone());
+        }
+        if let Some(expr) = &field.required_when {
+            fields.extend(expr.subjects());
+        }
+        if let Some(expr) = &field.allowed_when {
+            fields.extend(expr.subjects());
+        }
+    }
+    for constraint in entity.constraints.values() {
+        if let ConstraintSource::Compare { left, right, .. } = constraint {
+            fields.insert(left.clone());
+            fields.insert(right.clone());
+        }
+    }
+    fields
+}
+
+fn withholding_sql(
+    entity: &CompiledEntity,
+    disclosure: &crate::disclosure::DisclosurePlan<'_>,
+    target_fields: &BTreeSet<String>,
+) -> String {
+    if target_fields.is_empty() {
+        return "false".to_owned();
+    }
+    let mut withholds = disclosure
+        .conditions()
+        .iter()
+        .filter_map(|condition| {
+            let DisclosureWithhold::Fields(fields) = &condition.withhold else {
+                return None;
+            };
+            (!fields.is_disjoint(target_fields)).then(|| {
+                crate::disclosure::when_sql(entity, &condition.when, &|field| {
+                    format!(
+                        "r.{}",
+                        quote_identifier(&entity.fields[field].physical_name)
+                    )
+                })
+            })
+        })
+        .collect::<Vec<_>>();
+    if withholds.is_empty() {
+        "false".to_owned()
+    } else {
+        withholds.push("false".to_owned());
+        format!("({}) IS TRUE", withholds.join(" OR "))
+    }
+}
+
 /// Query one target record with NO `FOR UPDATE`, evaluating:
 /// - `r.record_revision`,
 /// - one `(<guard_sql>) IS TRUE` column per supplied guard (callers exclude
 ///   `revision_unchanged` guards and guards with missing `{input}` operands),
-/// - one `(<withholding_sql>) IS TRUE` column covering any `fields` disclosure
-///   condition that withholds a field referenced by any supplied guard for
-///   `access_profile`, and
+/// - three `(<withholding_sql>) IS TRUE` columns covering any `fields`
+///   disclosure condition that withholds a field referenced by any supplied
+///   guard, record rule, or write boundary for `access_profile`, and
 /// - current stored column values (or `r.<col> IS NOT NULL` for encrypted or
 ///   geometry fields) for `row_fields` to build the post-write candidate row.
 ///
@@ -96,6 +161,7 @@ pub(crate) async fn observe_target_guards_and_row(
     access_profile: &str,
     guards: &[&CompiledCommitGuard],
     guard_fields: &BTreeSet<String>,
+    write_boundary_fields: &BTreeSet<String>,
     inputs: &Map<String, Value>,
     now: time::OffsetDateTime,
     row_fields: &BTreeSet<String>,
@@ -133,7 +199,7 @@ pub(crate) async fn observe_target_guards_and_row(
             today,
         };
 
-        let mut select_items = Vec::with_capacity(1 + guards.len() + 1 + requested_fields.len());
+        let mut select_items = Vec::with_capacity(1 + guards.len() + 3 + requested_fields.len());
         select_items.push("r.record_revision".to_owned());
 
         let mut param_offset = 1usize;
@@ -151,30 +217,10 @@ pub(crate) async fn observe_target_guards_and_row(
         }
 
         let disclosure = crate::disclosure::plan(entity, access_profile);
-        let mut withholds = disclosure
-            .conditions()
-            .iter()
-            .filter_map(|condition| {
-                let DisclosureWithhold::Fields(fields) = &condition.withhold else {
-                    return None;
-                };
-                (!fields.is_disjoint(guard_fields)).then(|| {
-                    crate::disclosure::when_sql(entity, &condition.when, &|field| {
-                        format!(
-                            "r.{}",
-                            quote_identifier(&entity.fields[field].physical_name)
-                        )
-                    })
-                })
-            })
-            .collect::<Vec<_>>();
-        let withholding_sql = if withholds.is_empty() {
-            "false".to_owned()
-        } else {
-            withholds.push("false".to_owned());
-            format!("({}) IS TRUE", withholds.join(" OR "))
-        };
-        select_items.push(withholding_sql);
+        let rule_fields = record_rule_fields(entity);
+        select_items.push(withholding_sql(entity, &disclosure, guard_fields));
+        select_items.push(withholding_sql(entity, &disclosure, &rule_fields));
+        select_items.push(withholding_sql(entity, &disclosure, write_boundary_fields));
 
         for field in &requested_fields {
             select_items.push(row_select_expr(field));
@@ -239,6 +285,16 @@ pub(crate) async fn observe_target_guards_and_row(
         .map_err(|_| AvailabilityReadError::Unavailable)?;
     col_idx += 1;
 
+    let record_rule_fields_withheld: bool = row
+        .try_get(col_idx)
+        .map_err(|_| AvailabilityReadError::Unavailable)?;
+    col_idx += 1;
+
+    let write_boundary_fields_withheld: bool = row
+        .try_get(col_idx)
+        .map_err(|_| AvailabilityReadError::Unavailable)?;
+    col_idx += 1;
+
     let mut row_values = Map::new();
     let mut non_jsonb_presence = BTreeMap::new();
     for field in &requested_fields {
@@ -260,6 +316,8 @@ pub(crate) async fn observe_target_guards_and_row(
         revision,
         guard_results,
         guard_fields_withheld,
+        record_rule_fields_withheld,
+        write_boundary_fields_withheld,
         row_values,
         non_jsonb_presence,
     }))
@@ -310,15 +368,7 @@ pub(crate) async fn check_candidate_record_rules_readonly(
         return Ok(Vec::new());
     }
 
-    let mut needed_fields = BTreeSet::new();
-    for (field, _, _, expr) in &rules {
-        needed_fields.insert(field.id.clone());
-        needed_fields.extend(expr.subjects());
-    }
-    for (_, left, _, right) in &compare_constraints {
-        needed_fields.insert((*left).clone());
-        needed_fields.insert((*right).clone());
-    }
+    let needed_fields = record_rule_fields(entity);
 
     let mut candidate_json = Map::new();
     for field_id in &needed_fields {
@@ -338,12 +388,25 @@ pub(crate) async fn check_candidate_record_rules_readonly(
         .map_err(|_| AvailabilityReadError::Unavailable)?;
 
     let sql = {
+        let non_jsonb_col = |field: &CompiledField| {
+            let is_present = non_jsonb_presence
+                .get(&field.id)
+                .copied()
+                .unwrap_or_else(|| after_map.get(&field.id).is_some_and(|v| !v.is_null()));
+            if is_present {
+                "1".to_owned()
+            } else {
+                "NULL".to_owned()
+            }
+        };
         let resolve = |field_id: &str| {
             entity.fields.get(field_id).map(|field| {
-                (
-                    format!("candidate.{}", quote_identifier(&field.physical_name)),
-                    field.field_type.clone(),
-                )
+                let col_sql = if is_non_jsonb_field(field) {
+                    non_jsonb_col(field)
+                } else {
+                    format!("candidate.{}", quote_identifier(&field.physical_name))
+                };
+                (col_sql, field.field_type.clone())
             })
         };
         let resolver = SqlColumnResolver {
@@ -355,15 +418,7 @@ pub(crate) async fn check_candidate_record_rules_readonly(
         let mut cases = Vec::with_capacity(rules.len() + compare_constraints.len());
         for (field, kind, rule_id, expr) in &rules {
             let governed_col = if is_non_jsonb_field(field) {
-                let is_present = non_jsonb_presence
-                    .get(&field.id)
-                    .copied()
-                    .unwrap_or_else(|| after_map.get(&field.id).is_some_and(|v| !v.is_null()));
-                if is_present {
-                    "1".to_owned()
-                } else {
-                    "NULL".to_owned()
-                }
+                non_jsonb_col(field)
             } else {
                 format!("candidate.{}", quote_identifier(&field.physical_name))
             };

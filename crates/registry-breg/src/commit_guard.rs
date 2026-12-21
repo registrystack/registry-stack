@@ -47,6 +47,7 @@ pub(crate) fn guard_matches(
 /// Evaluate a compiled commit guard directly as SQL on the locked target row
 /// (`SELECT (<guard>) IS TRUE AS guard_0 FROM registry_data."<table>" WHERE record_id = $1 FOR UPDATE`).
 #[cfg(feature = "runtime")]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn guard_matches_sql_on_locked_row(
     transaction: &tokio_postgres::Transaction<'_>,
     entity: &CompiledEntity,

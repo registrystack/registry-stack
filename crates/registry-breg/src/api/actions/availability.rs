@@ -17,7 +17,7 @@ use crate::model::{
 };
 use crate::postgres::availability::{
     begin_availability_read_transaction, check_candidate_record_rules_readonly, is_non_jsonb_field,
-    observe_target_guards_and_row, AvailabilityReadError,
+    observe_target_guards_and_row, record_rule_fields, AvailabilityReadError,
 };
 use crate::postgres::{ActionClaimContext, ActionTargetMembershipObservation, ClaimContext};
 
@@ -200,6 +200,53 @@ pub(super) async fn observe(
     .await
 }
 
+/// Placeholder non-null UUID used during dry-run `RecordRules` nullness checks
+/// when a `Create` effect or mutation binds a `Reference`/`Uuid` field via `FromEffect`.
+const DRY_RUN_EFFECT_PLACEHOLDER_UUID: &str = "00000000-0000-4000-8000-000000000000";
+
+fn authorize_availability_route<'a>(
+    service: &'a HttpService,
+    action: &'a CompiledAction,
+    selected_profile: &str,
+    claims: &VerifiedRequestClaims,
+    options: &QueryOptions,
+) -> Option<(&'static str, ObserveMode, AuthorizedActionSurface<'a>)> {
+    let (route, kind, mode) = match &action.execution {
+        CompiledActionExecution::Immediate => {
+            let route = service.registry.actions().routes.iter().find(|route| {
+                route.action_id == action.id && route.kind == ActionRouteKind::Availability
+            })?;
+            (route, "immediate", ObserveMode::Full)
+        }
+        CompiledActionExecution::Proposal { .. } => {
+            let route = service.registry.actions().routes.iter().find(|route| {
+                route.action_id == action.id && route.operation == Operation::Start
+            })?;
+            (route, "proposal", ObserveMode::GuardsOnly)
+        }
+    };
+    let surface =
+        authorize_action_mode(service, route, claims, options, true, ordinary_action_grant).ok()?;
+    if surface.context.selected_profile() != selected_profile {
+        return None;
+    }
+    Some((kind, mode, surface))
+}
+
+/// Returns whether `claims` is authorized to observe inline availability for
+/// `action` under `selected_profile`, enforcing the same claim checks as
+/// `observe_for_record_get`.
+pub(in crate::api) fn action_authorized_for_profile(
+    service: &HttpService,
+    action: &CompiledAction,
+    selected_profile: &str,
+    claims: &VerifiedRequestClaims,
+) -> bool {
+    let mut options = QueryOptions::default();
+    options.parsed.access_profile = Some(selected_profile.to_owned());
+    authorize_availability_route(service, action, selected_profile, claims, &options).is_some()
+}
+
 /// Evaluate inline Action availability for `GET /v1/records/{type}/{id}?include=actions`
 /// (D3 integration entry point).
 ///
@@ -236,62 +283,18 @@ pub(in crate::api) async fn observe_for_record_get(
         let Some(target_input) = find_target_input_for_entity(action, &entity.id) else {
             continue;
         };
-        match &action.execution {
-            CompiledActionExecution::Immediate => {
-                let Some(route) = service.registry.actions().routes.iter().find(|route| {
-                    route.action_id == action.id && route.kind == ActionRouteKind::Availability
-                }) else {
-                    continue;
-                };
-                let Ok(surface) = authorize_action_mode(
-                    service,
-                    route,
-                    claims,
-                    &options,
-                    true,
-                    ordinary_action_grant,
-                ) else {
-                    continue;
-                };
-                if surface.context.selected_profile() != selected_profile {
-                    continue;
-                }
-                candidates.push(Candidate {
-                    action_id: action.id.clone(),
-                    kind: "immediate",
-                    mode: ObserveMode::Full,
-                    surface,
-                    target_input,
-                });
-            }
-            CompiledActionExecution::Proposal { .. } => {
-                let Some(route) = service.registry.actions().routes.iter().find(|route| {
-                    route.action_id == action.id && route.operation == Operation::Start
-                }) else {
-                    continue;
-                };
-                let Ok(surface) = authorize_action_mode(
-                    service,
-                    route,
-                    claims,
-                    &options,
-                    true,
-                    ordinary_action_grant,
-                ) else {
-                    continue;
-                };
-                if surface.context.selected_profile() != selected_profile {
-                    continue;
-                }
-                candidates.push(Candidate {
-                    action_id: action.id.clone(),
-                    kind: "proposal",
-                    mode: ObserveMode::GuardsOnly,
-                    surface,
-                    target_input,
-                });
-            }
-        }
+        let Some((kind, mode, surface)) =
+            authorize_availability_route(service, action, selected_profile, claims, &options)
+        else {
+            continue;
+        };
+        candidates.push(Candidate {
+            action_id: action.id.clone(),
+            kind,
+            mode,
+            surface,
+            target_input,
+        });
     }
 
     candidates.sort_by(|a, b| a.action_id.cmp(&b.action_id));
@@ -763,8 +766,9 @@ async fn observe_inner(
     }
 
     let mutations = service.mutations.as_ref().ok_or_else(unavailable)?;
-    let action_claims = build_action_claims(&action.context)?;
-    let read_claims = build_read_claims(&service.registry, &action.context, entity, &boundaries)?;
+    let action_claims = build_action_claims(&action.context).map_err(|response| *response)?;
+    let read_claims = build_read_claims(&service.registry, &action.context, entity, &boundaries)
+        .map_err(|response| *response)?;
     let pool = mutations.pool();
     let expected = mutations.expected();
     let lock_key = mutations.lock_key();
@@ -904,6 +908,57 @@ async fn run_dry_run_in_readonly_tx(
     result
 }
 
+fn fields_readable_by_profile(
+    entity: &CompiledEntity,
+    profile: &str,
+    fields: &BTreeSet<String>,
+) -> bool {
+    let Some(access_profile) = entity.access_profiles.get(profile) else {
+        return false;
+    };
+    fields
+        .iter()
+        .filter(|field_id| field_id.as_str() != entity.canonical_id.id)
+        .all(|field_id| access_profile.readable_fields.contains(field_id.as_str()))
+}
+
+fn collect_write_boundary_fields(
+    entity: &CompiledEntity,
+    profile: &str,
+    boundaries: &[crate::postgres::RowBoundaryContext],
+) -> BTreeSet<String> {
+    let mut fields = BTreeSet::new();
+    for boundary in boundaries {
+        if boundary.field() != entity.canonical_id.id {
+            fields.insert(boundary.field().to_owned());
+        }
+    }
+    for condition in crate::disclosure::plan(entity, profile).conditions() {
+        if matches!(condition.withhold, DisclosureWithhold::Record) {
+            for subject in condition.when.subjects() {
+                if subject != entity.canonical_id.id {
+                    fields.insert(subject);
+                }
+            }
+        }
+    }
+    fields
+}
+
+fn effect_has_write_boundary(
+    context: &AuthorizedActionContext,
+    registry: &CompiledRegistry,
+    effects: &[CompiledPlanEffect],
+    profile: &str,
+) -> bool {
+    effects.iter().any(|effect| {
+        registry
+            .entities()
+            .get(&effect.target.entity_id)
+            .is_some_and(|target| action_has_write_boundary(context, target, profile))
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn evaluate_stages_readonly(
     service: &HttpService,
@@ -924,6 +979,13 @@ async fn evaluate_stages_readonly(
 ) -> Result<Availability, AvailabilityReadError> {
     let mut checked = vec![AvailabilityStage::Authority];
     let mut not_checked = BTreeMap::new();
+    let selected_profile = action.context.selected_profile();
+    let primary_has_wb = action_has_write_boundary(&action.context, entity, selected_profile);
+    let write_boundary_fields = if primary_has_wb {
+        collect_write_boundary_fields(entity, selected_profile, boundaries)
+    } else {
+        BTreeSet::new()
+    };
 
     // Collect every field needed to evaluate record-rules and write-boundary on
     // the candidate row (excluding canonical id; encrypted/geometry only read nullness).
@@ -937,9 +999,10 @@ async fn evaluate_stages_readonly(
         &service.registry,
         entity,
         record_uuid,
-        action.context.selected_profile(),
+        selected_profile,
         runnable_guards,
         guard_fields,
+        &write_boundary_fields,
         input,
         now,
         &row_fields,
@@ -1279,21 +1342,42 @@ async fn evaluate_stages_readonly(
 
     // 5. Record-rules stage on candidate row(s) from observed row + planned effects.
     let mut checked_any_record_rules = false;
+    let mut skipped_secondary_record_rules = false;
+    let mut skipped_secondary_write_boundary = false;
+    let mut skipped_create_record_rules = false;
     let mut candidate_for_primary: Option<Map<String, Value>> = None;
+    let mut create_wb_candidates: Vec<(&CompiledEntity, Map<String, Value>, &CompiledPlanEffect)> =
+        Vec::new();
+    let any_effect_has_wb = primary_has_wb
+        || effect_has_write_boundary(
+            &action.context,
+            &service.registry,
+            &effects,
+            selected_profile,
+        );
     for effect in &effects {
         let Some(target_entity) = service.registry.entities().get(&effect.target.entity_id) else {
             return Err(AvailabilityReadError::Unavailable);
         };
-        let (mut after_map, mut non_jsonb_presence) = match &effect.target.binding {
-            CompiledPlanTargetBinding::Existing { input: eff_input }
-                if eff_input == target_input =>
-            {
-                (obs.row_values.clone(), obs.non_jsonb_presence.clone())
-            }
-            CompiledPlanTargetBinding::Create => (Map::new(), BTreeMap::new()),
-            CompiledPlanTargetBinding::Existing { .. } => continue,
-        };
-        apply_effect_mutations(
+        let (is_primary_existing, mut after_map, mut non_jsonb_presence) =
+            match &effect.target.binding {
+                CompiledPlanTargetBinding::Existing { input: eff_input }
+                    if eff_input == target_input =>
+                {
+                    (true, obs.row_values.clone(), obs.non_jsonb_presence.clone())
+                }
+                CompiledPlanTargetBinding::Create => (false, Map::new(), BTreeMap::new()),
+                CompiledPlanTargetBinding::Existing { .. } => {
+                    if entity_has_record_rules(target_entity) {
+                        skipped_secondary_record_rules = true;
+                    }
+                    if action_has_write_boundary(&action.context, target_entity, selected_profile) {
+                        skipped_secondary_write_boundary = true;
+                    }
+                    continue;
+                }
+            };
+        let has_unresolved_from_effect = apply_effect_mutations(
             target_entity,
             &effect.mutations,
             input,
@@ -1301,59 +1385,122 @@ async fn evaluate_stages_readonly(
             &mut non_jsonb_presence,
         );
         if entity_has_record_rules(target_entity) {
-            checked_any_record_rules = true;
-            let violated = check_candidate_record_rules_readonly(
-                tx,
-                target_entity,
-                &after_map,
-                &non_jsonb_presence,
-            )
-            .await?;
-            if !violated.is_empty() {
-                checked.push(AvailabilityStage::RecordRules);
-                if action_has_write_boundary(
-                    &action.context,
-                    entity,
-                    action.context.selected_profile(),
-                ) {
+            if is_primary_existing {
+                let rule_fields = record_rule_fields(target_entity);
+                if !fields_readable_by_profile(target_entity, selected_profile, &rule_fields)
+                    || obs.record_rule_fields_withheld
+                {
                     not_checked.insert(
-                        AvailabilityStage::WriteBoundary,
-                        NotCheckedReason::EarlierRefusal,
+                        AvailabilityStage::RecordRules,
+                        NotCheckedReason::NotDisclosed,
                     );
+                    if any_effect_has_wb {
+                        not_checked
+                            .entry(AvailabilityStage::WriteBoundary)
+                            .or_insert(NotCheckedReason::NotDisclosed);
+                    }
+                    populate_never_run_stages(
+                        &service.registry,
+                        action.action,
+                        entity,
+                        Some(&effects),
+                        &mut not_checked,
+                    );
+                    return Ok(Availability {
+                        available: None,
+                        reason: Some(AvailabilityReason::NotDisclosed),
+                        code: None,
+                        label: None,
+                        observed_revision: Some(revision),
+                        checked,
+                        not_checked,
+                        missing_inputs: None,
+                    });
                 }
-                populate_never_run_stages(
-                    &service.registry,
-                    action.action,
-                    entity,
-                    Some(&effects),
-                    &mut not_checked,
-                );
-                return Ok(Availability {
-                    available: Some(false),
-                    reason: Some(AvailabilityReason::RecordRuleFailed),
-                    code: None,
-                    label: None,
-                    observed_revision: Some(revision),
-                    checked,
-                    not_checked,
-                    missing_inputs: None,
-                });
+            }
+            if !is_primary_existing && has_unresolved_from_effect {
+                skipped_create_record_rules = true;
+            } else {
+                checked_any_record_rules = true;
+                let violated = check_candidate_record_rules_readonly(
+                    tx,
+                    target_entity,
+                    &after_map,
+                    &non_jsonb_presence,
+                )
+                .await?;
+                if !violated.is_empty() {
+                    checked.push(AvailabilityStage::RecordRules);
+                    if any_effect_has_wb {
+                        not_checked.insert(
+                            AvailabilityStage::WriteBoundary,
+                            NotCheckedReason::EarlierRefusal,
+                        );
+                    }
+                    populate_never_run_stages(
+                        &service.registry,
+                        action.action,
+                        entity,
+                        Some(&effects),
+                        &mut not_checked,
+                    );
+                    return Ok(Availability {
+                        available: Some(false),
+                        reason: Some(AvailabilityReason::RecordRuleFailed),
+                        code: None,
+                        label: None,
+                        observed_revision: Some(revision),
+                        checked,
+                        not_checked,
+                        missing_inputs: None,
+                    });
+                }
             }
         }
-        if matches!(
-            &effect.target.binding,
-            CompiledPlanTargetBinding::Existing { input: eff_input } if eff_input == target_input
-        ) {
+        if is_primary_existing {
             candidate_for_primary = Some(after_map);
+        } else if matches!(&effect.target.binding, CompiledPlanTargetBinding::Create)
+            && action_has_write_boundary(&action.context, target_entity, selected_profile)
+        {
+            create_wb_candidates.push((target_entity, after_map, effect));
         }
     }
-    if checked_any_record_rules {
+    if skipped_secondary_record_rules || skipped_create_record_rules {
+        not_checked.insert(AvailabilityStage::RecordRules, NotCheckedReason::DryRun);
+    } else if checked_any_record_rules {
         checked.push(AvailabilityStage::RecordRules);
     }
 
-    // 6. Write-boundary stage on the post-write candidate row.
-    if action_has_write_boundary(&action.context, entity, action.context.selected_profile()) {
-        checked.push(AvailabilityStage::WriteBoundary);
+    // 6. Write-boundary stage on the post-write candidate row(s).
+    let mut checked_any_write_boundary = false;
+    let mut create_write_boundary_skipped = false;
+    if primary_has_wb {
+        if !fields_readable_by_profile(entity, selected_profile, &write_boundary_fields)
+            || obs.write_boundary_fields_withheld
+        {
+            not_checked.insert(
+                AvailabilityStage::WriteBoundary,
+                NotCheckedReason::NotDisclosed,
+            );
+            populate_never_run_stages(
+                &service.registry,
+                action.action,
+                entity,
+                Some(&effects),
+                &mut not_checked,
+            );
+            return Ok(Availability {
+                available: None,
+                reason: Some(AvailabilityReason::NotDisclosed),
+                code: None,
+                label: None,
+                observed_revision: Some(revision),
+                checked,
+                not_checked,
+                missing_inputs: None,
+            });
+        }
+        checked_any_write_boundary = true;
         let after_map = candidate_for_primary.as_ref().unwrap_or(&obs.row_values);
         let boundary_ok = crate::postgres::snapshot_matches_boundaries(
             entity,
@@ -1362,11 +1509,11 @@ async fn evaluate_stages_readonly(
             boundaries,
         )
         .map_err(|_| AvailabilityReadError::Unavailable)?;
-        let disclosure_withholds =
-            crate::disclosure::plan(entity, action.context.selected_profile())
-                .withholds_record(after_map)
-                .map_err(|_| AvailabilityReadError::Unavailable)?;
+        let disclosure_withholds = crate::disclosure::plan(entity, selected_profile)
+            .withholds_record(after_map)
+            .map_err(|_| AvailabilityReadError::Unavailable)?;
         if !boundary_ok || disclosure_withholds {
+            checked.push(AvailabilityStage::WriteBoundary);
             populate_never_run_stages(
                 &service.registry,
                 action.action,
@@ -1385,6 +1532,93 @@ async fn evaluate_stages_readonly(
                 missing_inputs: None,
             });
         }
+    }
+    for (create_entity, create_after_map, create_effect) in &create_wb_candidates {
+        let raw_boundaries = action
+            .context
+            .target_authority()
+            .get(&create_entity.id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let disclosure = crate::disclosure::plan(create_entity, selected_profile);
+        let has_from_effect_boundary_field = create_effect.mutations.iter().any(|mutation| {
+            let CompiledPlanMutation::Set {
+                field,
+                value: CompiledPlanValue::FromEffect { .. },
+            } = mutation
+            else {
+                return false;
+            };
+            raw_boundaries.iter().any(|b| b.field() == field.as_str())
+                || disclosure.conditions().iter().any(|condition| {
+                    matches!(condition.withhold, DisclosureWithhold::Record)
+                        && condition.when.subjects().contains(field)
+                })
+        });
+        let has_allocated_boundary = raw_boundaries.iter().any(|boundary| {
+            boundary.field() == create_entity.canonical_id.id
+                || create_entity
+                    .fields
+                    .get(boundary.field())
+                    .is_some_and(|field| field.generate.is_some())
+        });
+        let has_allocated_record_disclosure = disclosure.conditions().iter().any(|condition| {
+            matches!(condition.withhold, DisclosureWithhold::Record)
+                && condition.when.subjects().iter().any(|field_id| {
+                    create_entity
+                        .fields
+                        .get(field_id)
+                        .is_some_and(|field| field.generate.is_some())
+                })
+        });
+        if has_allocated_boundary
+            || has_allocated_record_disclosure
+            || has_from_effect_boundary_field
+        {
+            create_write_boundary_skipped = true;
+            continue;
+        }
+        let create_boundaries = raw_boundaries
+            .iter()
+            .map(crate::postgres::api_boundary)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| AvailabilityReadError::Unavailable)?;
+        checked_any_write_boundary = true;
+        let boundary_ok = crate::postgres::snapshot_matches_boundaries(
+            create_entity,
+            create_after_map,
+            Uuid::nil(),
+            &create_boundaries,
+        )
+        .map_err(|_| AvailabilityReadError::Unavailable)?;
+        let disclosure_withholds = disclosure
+            .withholds_record_before_allocation(create_after_map)
+            .map_err(|_| AvailabilityReadError::Unavailable)?;
+        if !boundary_ok || disclosure_withholds {
+            checked.push(AvailabilityStage::WriteBoundary);
+            populate_never_run_stages(
+                &service.registry,
+                action.action,
+                entity,
+                Some(&effects),
+                &mut not_checked,
+            );
+            return Ok(Availability {
+                available: Some(false),
+                reason: Some(AvailabilityReason::OutsideBoundary),
+                code: None,
+                label: None,
+                observed_revision: Some(revision),
+                checked,
+                not_checked,
+                missing_inputs: None,
+            });
+        }
+    }
+    if skipped_secondary_write_boundary || create_write_boundary_skipped {
+        not_checked.insert(AvailabilityStage::WriteBoundary, NotCheckedReason::DryRun);
+    } else if checked_any_write_boundary {
+        checked.push(AvailabilityStage::WriteBoundary);
     }
 
     // 7. Never-run stages (only when applicable to the Action).
@@ -1414,7 +1648,8 @@ fn apply_effect_mutations(
     inputs: &Map<String, Value>,
     after_map: &mut Map<String, Value>,
     non_jsonb_presence: &mut BTreeMap<String, bool>,
-) {
+) -> bool {
+    let mut has_unresolved_from_effect = false;
     for mutation in mutations {
         match mutation {
             CompiledPlanMutation::Clear { field } => {
@@ -1425,7 +1660,19 @@ fn apply_effect_mutations(
                 let resolved = match value {
                     CompiledPlanValue::Literal { value } => Some(value.clone()),
                     CompiledPlanValue::FromInput { input } => inputs.get(input).cloned(),
-                    CompiledPlanValue::FromEffect { .. } => None,
+                    CompiledPlanValue::FromEffect { .. } => {
+                        if entity.fields.get(field).is_some_and(|f| {
+                            matches!(
+                                f.field_type,
+                                FieldTypeSource::Reference { .. } | FieldTypeSource::Uuid
+                            )
+                        }) {
+                            Some(Value::String(DRY_RUN_EFFECT_PLACEHOLDER_UUID.to_owned()))
+                        } else {
+                            has_unresolved_from_effect = true;
+                            None
+                        }
+                    }
                 };
                 if let Some(val) = resolved {
                     if entity.fields.get(field).is_some_and(is_non_jsonb_field) {
@@ -1437,6 +1684,7 @@ fn apply_effect_mutations(
             }
         }
     }
+    has_unresolved_from_effect
 }
 
 fn naive_date_to_time(date: chrono::NaiveDate) -> Option<time::Date> {
@@ -1445,7 +1693,9 @@ fn naive_date_to_time(date: chrono::NaiveDate) -> Option<time::Date> {
     time::Date::from_calendar_date(date.year(), month, date.day() as u8).ok()
 }
 
-fn build_action_claims(context: &AuthorizedActionContext) -> Result<ActionClaimContext, Response> {
+fn build_action_claims(
+    context: &AuthorizedActionContext,
+) -> Result<ActionClaimContext, Box<Response>> {
     ActionClaimContext::new(
         context.action_id().to_owned(),
         context.principal().to_owned(),
@@ -1464,7 +1714,7 @@ fn build_action_claims(context: &AuthorizedActionContext) -> Result<ActionClaimC
         Some(binding) => claims.with_task_grant(binding.clone()),
         None => Ok(claims),
     })
-    .map_err(|_| unavailable())
+    .map_err(|_| Box::new(unavailable()))
 }
 
 fn build_read_claims(
@@ -1472,7 +1722,7 @@ fn build_read_claims(
     context: &AuthorizedActionContext,
     entity: &CompiledEntity,
     boundaries: &[crate::postgres::RowBoundaryContext],
-) -> Result<ClaimContext, Response> {
+) -> Result<ClaimContext, Box<Response>> {
     ClaimContext::for_compiled(
         registry,
         &entity.id,
@@ -1487,7 +1737,7 @@ fn build_read_claims(
             .with_party_binding(context.party_binding().cloned())
     })
     .and_then(|claims| claims.with_verified_issuer(context.caller_issuer()))
-    .map_err(|_| unavailable())
+    .map_err(|_| Box::new(unavailable()))
 }
 
 /// The guard and boundary facts of one Record, read back through the ordinary

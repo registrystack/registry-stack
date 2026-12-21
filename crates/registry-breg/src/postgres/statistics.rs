@@ -3153,8 +3153,7 @@ fn document_for_tables(
     exact: Option<ExactDocument>,
 ) -> Result<StatisticsDocument, StatisticsServiceError> {
     let domains = dimensions(dataset);
-    let population_value = serde_json::to_value(&dataset.population)
-        .map_err(|_| StatisticsServiceError::Unavailable)?;
+    let population_value = crate::predicate::site::canonical_predicate_value(&dataset.population);
     let population_bytes =
         canonicalize_json(&population_value).map_err(|_| StatisticsServiceError::Unavailable)?;
     let population =

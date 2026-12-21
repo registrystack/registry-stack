@@ -6603,10 +6603,24 @@ async fn check_proposal_candidate_field_rules(
     let sql = {
         let resolve = |field_id: &str| {
             entity.fields.get(field_id).map(|f| {
-                (
-                    format!("candidate.{}", quote_identifier(&f.physical_name)),
-                    f.field_type.clone(),
-                )
+                // Encrypted and geometry controlling fields are omitted from
+                // candidate_json, so resolve them to their nullness in `after`.
+                let is_non_jsonb = f.encryption.is_some()
+                    || matches!(
+                        f.field_type,
+                        crate::contract::FieldTypeSource::Crs84Point { .. }
+                            | crate::contract::FieldTypeSource::Crs84Polygon { .. }
+                    );
+                let col_sql = if is_non_jsonb {
+                    if after.get(field_id).is_some_and(|v| !v.is_null()) {
+                        "1".to_owned()
+                    } else {
+                        "NULL".to_owned()
+                    }
+                } else {
+                    format!("candidate.{}", quote_identifier(&f.physical_name))
+                };
+                (col_sql, f.field_type.clone())
             })
         };
         let resolver = crate::predicate::SqlColumnResolver {
