@@ -951,6 +951,20 @@ impl ProposalRun {
         status.state
     }
 
+    async fn restart(&mut self) {
+        let store = Arc::new(
+            Store::connect(&self.h.url, &self.h.namespace)
+                .await
+                .unwrap(),
+        );
+        let worker = Worker::new(
+            store.clone(),
+            Arc::new(HttpAdapters::new(&self.runtime).unwrap()),
+        );
+        self.worker = worker;
+        self.h.store = store;
+    }
+
     async fn inspect_after_restart(self) -> RunInspection {
         self.issuer.stop().await;
         drop(self.worker);
@@ -1562,13 +1576,7 @@ async fn a_restored_mandate_resumes_a_held_wait_after_retry_same() {
     let held = run.refused_observation().await;
 
     // Rebuild both the store and HTTP adapters without the starter's context.
-    drop(run.worker);
-    drop(run.h.store);
-    run.h.store = Arc::new(Store::connect(&run.h.url, &run.h.namespace).await.unwrap());
-    run.worker = Worker::new(
-        run.h.store.clone(),
-        Arc::new(HttpAdapters::new(&run.runtime).unwrap()),
-    );
+    run.restart().await;
     run.assert_idle(&held).await;
     run.retry_same(&held).await;
     let again = run.refused_observation().await;
@@ -2258,4 +2266,619 @@ async fn doctor_counts_proposal_waits_by_their_last_turn_without_reading_breg() 
         doctor["proposalWaitsByTurn"],
         json!({"party": 2, "official": 1, "nobody": 0, "unobserved": 1})
     );
+}
+
+fn party_get(package_blocked: bool) -> ResponseTemplate {
+    let mut document = submitted_proposal();
+    document["revision"] = json!(3);
+    document["turn"] = json!("party");
+    document["status"] = json!("awaiting-party");
+    let mut progress = json!({
+        "mode": "automatic",
+        "state": "awaiting-review",
+        "automaticRetry": {"scheduled": false, "attempts": 0, "maximumAttempts": 3}
+    });
+    if package_blocked {
+        document["blockedReason"] = json!("package-changed");
+        progress["state"] = json!("blocked");
+        progress["reason"] = json!("package-changed");
+        progress["recovery"] = json!("rebase");
+    }
+    document["applicationStatus"] = progress;
+    response(200, document)
+}
+
+fn app_blocked_get(
+    version: u32,
+    reason: &str,
+    recovery: &str,
+    automatic: bool,
+) -> ResponseTemplate {
+    let mut document = submitted_proposal();
+    document["submissionVersion"] = json!(version);
+    document["revision"] = json!(3);
+    document["turn"] = json!("party");
+    document["status"] = json!("awaiting-party");
+    let mut status = json!({
+        "mode": if automatic { "automatic" } else { "manual" },
+        "state": "blocked",
+        "reason": reason,
+        "recovery": recovery
+    });
+    if automatic {
+        status["automaticRetry"] = json!({
+            "scheduled": false,
+            "attempts": if reason == "attempts-exhausted" { 3 } else { 1 },
+            "maximumAttempts": 3
+        });
+    }
+    document["applicationStatus"] = status;
+    response(200, document)
+}
+
+fn scheduled_retry_get() -> ResponseTemplate {
+    let mut document = submitted_proposal();
+    document["revision"] = json!(3);
+    document["turn"] = json!("nobody");
+    document["status"] = json!("approved");
+    document["decision"] =
+        json!({"status": "approved", "decidedAt": "2026-09-19T00:01:00.000001Z"});
+    document["applicationStatus"] = json!({
+        "mode": "automatic",
+        "state": "pending",
+        "reason": "dependency-outage",
+        "recovery": "retry",
+        "automaticRetry": {"scheduled": true, "attempts": 1, "maximumAttempts": 3}
+    });
+    response(200, document)
+}
+
+fn terminal_or_rebased(version: u32, state: &str) -> ResponseTemplate {
+    let mut document = submitted_proposal();
+    document["submissionVersion"] = json!(version);
+    document["state"] = json!(state);
+    document["revision"] = json!(if state == "applied" { 7 } else { 6 });
+    document["turn"] = json!(if state == "submitted" {
+        "official"
+    } else {
+        "nobody"
+    });
+    if state == "applied" {
+        document["application"] = json!({
+            "applicationId": Uuid::new_v4(),
+            "submissionVersion": version,
+            "effectDigest": document["effectDigest"],
+            "resultLinks": []
+        });
+    }
+    response(200, document)
+}
+
+fn receipt_for_version(proposal: &str, version: u32, state: &str) -> Value {
+    json!({
+        "proposalId": proposal,
+        "actionId": ACTION,
+        "actionRevision": REVISION,
+        "submissionVersion": version,
+        "state": state
+    })
+}
+
+async fn accepted_service_follow(operation: Operation) -> ProposalRun {
+    let run = match operation {
+        Operation::ReadProposal => {
+            let run = ProposalRun::admit(project(), json!({"proposalId": PROPOSAL}), None).await;
+            run.read("call", 1, metadata(), Some(submitted())).await;
+            run
+        }
+        Operation::StartProposal => {
+            let mut workflow = project();
+            workflow["operations"]["follow"]["uses"] = json!(operation.as_str());
+            let input = json!({"input": {
+                "facilityId": Uuid::new_v4(),
+                "addressLine": "Synthetic street",
+                "city": CITY,
+                "postalCode": "12345"
+            }});
+            ProposalRun::admit(workflow, input, None).await
+        }
+        Operation::SubmitProposal => submit_run(project(), None).await,
+        _ => unreachable!("only Proposal follows"),
+    };
+    if operation != Operation::ReadProposal {
+        let submit = operation == Operation::SubmitProposal;
+        run.refuse_write(submit, if submit { submitted() } else { draft() })
+            .await;
+        assert!(run.worker.tick().await.expect("call tick"));
+        let keys = run.assert_submit_writes(submit).await;
+        assert_eq!(keys.len(), if submit { 2 } else { 1 });
+        if submit {
+            assert_ne!(keys[0], keys[1], "Start and Submit use distinct keys");
+        }
+        run.server.reset().await;
+    }
+    let accepted = run.inspect().await;
+    assert!(accepted.run.run_id == run.id && accepted.run.step == "await");
+    assert_eq!(accepted.waits[0].observations, 0);
+    let state = if operation == Operation::StartProposal {
+        "draft"
+    } else {
+        "submitted"
+    };
+    run.assert_step_outputs(json!({"call": receipt_for_version(PROPOSAL, 1, state)}))
+        .await;
+    run
+}
+
+async fn assert_returned_finish(run: ProposalRun, version: u32, expected_decision: Option<Value>) {
+    let id = run.id;
+    let mut returned = json!({
+        "outcome": "returned",
+        "proposalId": PROPOSAL,
+        "submissionVersion": version,
+        "actionRevision": REVISION,
+        "input": {"city": CITY}
+    });
+    if let Some(decision) = expected_decision {
+        returned["decision"] = decision;
+    }
+    run.assert_step_outputs(json!({"call": receipt_for(PROPOSAL), "await": returned}))
+        .await;
+    assert!(run.h.kept(id).await.is_none());
+    run.h.drain(&run.worker).await;
+    assert!(run.server.received_requests().await.unwrap().is_empty());
+    let done = run.inspect_after_restart().await;
+    assert!(done.run.run_id == id && done.run.state == "finished");
+    assert_eq!(done.run.outcome.as_deref(), Some("returned"));
+    assert!(done.run.failure_code.is_none() && done.waits.is_empty());
+}
+
+enum BlockedRecovery {
+    CancelInBreg,
+    RebaseAndResubmit,
+    CancelRun,
+}
+
+async fn assert_blocked_wait_lifecycle(
+    mut run: ProposalRun,
+    operation: Operation,
+    blocked: ResponseTemplate,
+    expected_code: &str,
+    recovery: BlockedRecovery,
+) {
+    let id = run.id;
+    run.restart().await;
+    let before = run.inspect().await;
+    let record = run.wait_record().await;
+    let expected_observations = before.waits[0].observations + 1;
+
+    run.h.make_due(id).await;
+    let held = run.observe(blocked.clone(), 1).await;
+    run.assert_wait_held(&before, &held, record, expected_code)
+        .await;
+    assert!(held.recovery.retry_allowed && held.recovery.reason.is_none());
+    let wait = &held.waits[0];
+    assert_eq!(wait.observations, expected_observations);
+    assert!(wait.next_observation_at.is_none());
+    assert_eq!(wait.timeout_at, before.waits[0].timeout_at);
+    let last = wait.last_observation.as_ref().expect("blocked observation");
+    assert_eq!(last.proposal, seen("submitted", "party", None));
+    let kept = run.h.kept(id).await.expect("persisted held wait");
+    assert_eq!(
+        kept.observation,
+        Some(json!({"state": "submitted", "turn": "party", "submissionVersion": 1}))
+    );
+    assert_eq!(kept.observed_at, Some(last.observed_at));
+    assert_eq!(kept.state_since, Some(last.state_since));
+
+    let error = run
+        .h
+        .store
+        .check_now_owned(id, "await", &operator())
+        .await
+        .expect_err("Check now cannot resume a held wait");
+    assert_eq!(error.code, "check-not-waiting");
+    run.assert_idle(&held).await;
+
+    run.restart().await;
+    run.assert_idle(&held).await;
+
+    // Retrying before the BReg block is cleared holds again cleanly. Sample
+    // wait_record and generation after retry_same drains its floor pause.
+    run.retry_same(&held).await;
+    let before_again = run.inspect().await;
+    let record_again = run.wait_record().await;
+    let gen_again = job_at(&before_again, "await").generation;
+    run.h.make_due(id).await;
+    let again = run.observe(blocked, 1).await;
+    run.assert_wait_held(&before_again, &again, record_again, expected_code)
+        .await;
+    assert_eq!(again.waits[0].observations, expected_observations + 1);
+    assert_eq!(job_at(&again, "await").generation, gen_again);
+    run.assert_idle(&again).await;
+
+    match recovery {
+        BlockedRecovery::CancelInBreg => {
+            run.retry_same(&again).await;
+            run.h.make_due(id).await;
+            let settled = run.observe(terminal_or_rebased(1, "cancelled"), 1).await;
+            assert!(settled.run.step == "decide" && settled.waits.is_empty());
+            run.h.drain(&run.worker).await;
+            let done = run.inspect_after_restart().await;
+            assert_eq!(done.run.outcome.as_deref(), Some("cancelled"));
+            assert!(done.waits.is_empty());
+        }
+        BlockedRecovery::RebaseAndResubmit => {
+            run.retry_same(&again).await;
+            run.h.make_due(id).await;
+            let resumed = run.observe(terminal_or_rebased(2, "submitted"), 1).await;
+            if operation == Operation::SubmitProposal {
+                assert!(resumed.run.step == "decide" && resumed.waits.is_empty());
+                assert_returned_finish(run, 2, None).await;
+            } else {
+                assert_eq!(resumed.run.state, "running");
+                assert_eq!(
+                    resumed.waits[0]
+                        .last_observation
+                        .as_ref()
+                        .unwrap()
+                        .proposal
+                        .submission_version,
+                    2
+                );
+                run.h.make_due(id).await;
+                let settled = run.observe(terminal_or_rebased(2, "applied"), 1).await;
+                assert!(settled.run.step == "decide" && settled.waits.is_empty());
+                run.h.drain(&run.worker).await;
+                let done = run.inspect_after_restart().await;
+                assert_eq!(done.run.outcome.as_deref(), Some("applied"));
+                assert!(done.waits.is_empty());
+            }
+        }
+        BlockedRecovery::CancelRun => {
+            // Both calls succeeded before the wait. Cancelling stops the wait
+            // and leaves the delivered effect visible after restart.
+            assert_eq!(run.cancel().await, "cancelled");
+            assert!(!run.worker.tick().await.unwrap());
+            assert!(run.h.kept(id).await.is_none());
+            assert!(run.server.received_requests().await.unwrap().is_empty());
+            let done = run.inspect_after_restart().await;
+            assert_eq!(done.run.state, "cancelled");
+            assert_draft_effect(&done, true);
+            assert!(done.run.cancel_requested && !done.recovery.retry_allowed);
+            assert_eq!(done.recovery.reason, Some(RetryBlockReason::Cancelled));
+            assert!(done.waits.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn blocked_proposal_waits_persist_holds_and_recover_or_cancel() {
+    // Exercise each distinct recovery and cancellation path across operations
+    // and both block signals, starting SubmitProposal from a pending retry so
+    // non-blocked scheduled retries are proven to keep waiting first.
+    for (operation, first_reply, first_turn, blocked, code, recovery) in [
+        (
+            Operation::SubmitProposal,
+            scheduled_retry_get(),
+            "nobody",
+            party_get(true),
+            "proposal-package-changed",
+            BlockedRecovery::RebaseAndResubmit,
+        ),
+        (
+            Operation::StartProposal,
+            submitted(),
+            "official",
+            party_get(true),
+            "proposal-package-changed",
+            BlockedRecovery::RebaseAndResubmit,
+        ),
+        (
+            Operation::ReadProposal,
+            submitted(),
+            "official",
+            app_blocked_get(1, "application-refused", "revise", false),
+            "proposal-application-blocked",
+            BlockedRecovery::CancelInBreg,
+        ),
+        (
+            Operation::StartProposal,
+            submitted(),
+            "official",
+            app_blocked_get(1, "attempts-exhausted", "correct-input", true),
+            "proposal-application-blocked",
+            BlockedRecovery::CancelRun,
+        ),
+        (
+            Operation::SubmitProposal,
+            submitted(),
+            "official",
+            app_blocked_get(1, "application-refused", "revise", false),
+            "proposal-application-blocked",
+            BlockedRecovery::CancelRun,
+        ),
+    ] {
+        let run = accepted_service_follow(operation).await;
+        let first = run.observe(first_reply, 1).await;
+        assert_eq!(first.run.state, "running");
+        assert_eq!(first.waits[0].observations, 1);
+        assert_eq!(
+            first.waits[0].last_observation.as_ref().unwrap().proposal,
+            seen("submitted", first_turn, None)
+        );
+        assert_blocked_wait_lifecycle(run, operation, blocked, code, recovery).await;
+    }
+
+    // Real human changes-requested return still settles SubmitProposal with its decision.
+    let changes_decision = json!({
+        "status": "changes-requested",
+        "decidedAt": "2026-09-19T00:01:00.000001Z",
+        "publicReason": "Synthetic public reason."
+    });
+    let mut changes_requested = submitted_proposal();
+    changes_requested["revision"] = json!(3);
+    changes_requested["turn"] = json!("party");
+    changes_requested["status"] = json!("awaiting-party");
+    changes_requested["decision"] = changes_decision.clone();
+    let run = accepted_service_follow(Operation::SubmitProposal).await;
+    let _ = run.observe(submitted(), 1).await;
+    run.h.make_due(run.id).await;
+    let settled = run.observe(response(200, changes_requested), 1).await;
+    assert!(settled.run.step == "decide" && settled.waits.is_empty());
+    assert_returned_finish(run, 1, Some(changes_decision)).await;
+}
+
+fn read_only_project() -> Value {
+    let mut workflow = project();
+    let flow = &mut workflow["workflow"];
+    flow["steps"] = json!({
+        "call": {
+            "type": "call",
+            "operation": "follow",
+            "input": {"type": "input"},
+            "next": "done"
+        },
+        "done": {"type": "finish", "outcome": "read"}
+    });
+    flow["outcomes"] = json!({"read": {"type": "null"}});
+    workflow
+}
+
+async fn assert_initial_read_held(run: &ProposalRun, held: &RunInspection, code: &str) {
+    assert_eq!(held.run.state, "attention");
+    assert_eq!(held.run.step, "call");
+    assert_eq!(held.run.failure_code.as_deref(), Some(code));
+    assert!(!held.run.uncertain && held.run.next_due_at.is_none());
+    assert_eq!(job_at(held, "call").state, "dead-lettered");
+    assert!(held.waits.is_empty() && held.effects.is_empty());
+    assert!(held.recovery.retry_allowed && held.recovery.reason.is_none());
+    run.assert_step_outputs(json!({})).await;
+    run.assert_idle(held).await;
+}
+
+async fn assert_text_absent(run: &ProposalRun, forbidden: &str) {
+    let leaked: bool = run
+        .h
+        .client()
+        .await
+        .query_one(
+            &format!(
+                "SELECT EXISTS(
+                     SELECT 1 FROM {0}.runs r
+                     JOIN {0}.jobs j USING (run_id)
+                     LEFT JOIN {0}.completion_waits w USING (run_id)
+                     WHERE r.run_id=$1 AND strpos(jsonb_build_array(r,j,w)::text,$2)>0
+                 )",
+                run.h.namespace
+            ),
+            &[&run.id, &forbidden],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(!leaked, "raw remote text must not be persisted");
+}
+
+#[tokio::test]
+async fn initial_read_of_blocked_proposal_holds_immediately_with_or_without_wait() {
+    for (with_wait, blocked, expected_code) in [
+        (true, party_get(true), "proposal-package-changed"),
+        (
+            false,
+            app_blocked_get(1, "application-refused", "revise", false),
+            "proposal-application-blocked",
+        ),
+    ] {
+        let workflow = if with_wait {
+            project()
+        } else {
+            read_only_project()
+        };
+        let mut run = ProposalRun::admit(workflow, json!({"proposalId": PROPOSAL}), None).await;
+        let id = run.id;
+        let held = run.read("call", 1, metadata(), Some(blocked.clone())).await;
+        assert_initial_read_held(&run, &held, expected_code).await;
+
+        run.restart().await;
+        run.assert_idle(&held).await;
+
+        run.retry_same_owned(&held).await;
+        let again = run.read("call", 1, metadata(), Some(blocked)).await;
+        assert_initial_read_held(&run, &again, expected_code).await;
+        assert_eq!(job_at(&again, "call").generation, 2);
+
+        run.retry_same_owned(&again).await;
+        if with_wait {
+            let accepted = run
+                .read(
+                    "call",
+                    1,
+                    metadata(),
+                    Some(terminal_or_rebased(2, "submitted")),
+                )
+                .await;
+            assert_eq!(accepted.run.step, "await");
+            run.assert_step_outputs(json!({"call": receipt_for_version(PROPOSAL, 2, "submitted")}))
+                .await;
+            let settled = run.observe(terminal_or_rebased(2, "applied"), 1).await;
+            assert!(settled.run.step == "decide" && settled.waits.is_empty());
+        } else {
+            let advanced = run
+                .read(
+                    "call",
+                    1,
+                    metadata(),
+                    Some(terminal_or_rebased(1, "cancelled")),
+                )
+                .await;
+            assert_eq!(advanced.run.step, "done");
+            run.assert_step_outputs(json!({"call": receipt_for_version(PROPOSAL, 1, "cancelled")}))
+                .await;
+        }
+        run.h.drain(&run.worker).await;
+        let done = run.inspect_after_restart().await;
+        assert!(done.run.run_id == id && done.run.state == "finished");
+        assert_eq!(
+            done.run.outcome.as_deref(),
+            Some(if with_wait { "applied" } else { "read" })
+        );
+    }
+
+    // Party initial read holds immediately and cancels cleanly; active retry succeeds.
+    let party = Uuid::new_v4();
+    let party_run = ProposalRun::admit(
+        party_project(),
+        json!({"partyId": party, "proposalId": PROPOSAL}),
+        Some(party),
+    )
+    .await;
+    let held = party_run
+        .read("call", 1, metadata(), Some(party_get(true)))
+        .await;
+    assert_initial_read_held(&party_run, &held, "proposal-package-changed").await;
+    assert_eq!(party_run.cancel().await, "cancelled");
+    let cancelled = party_run.inspect_after_restart().await;
+    assert_eq!(cancelled.run.state, "cancelled");
+    assert_eq!(cancelled.recovery.reason, Some(RetryBlockReason::Cancelled));
+
+    let retry_read =
+        ProposalRun::admit(read_only_project(), json!({"proposalId": PROPOSAL}), None).await;
+    let advanced = retry_read
+        .read("call", 1, metadata(), Some(scheduled_retry_get()))
+        .await;
+    assert_eq!(advanced.run.step, "done");
+    retry_read.h.drain(&retry_read.worker).await;
+    assert_eq!(
+        retry_read
+            .inspect_after_restart()
+            .await
+            .run
+            .outcome
+            .as_deref(),
+        Some("read")
+    );
+}
+
+#[tokio::test]
+async fn unknown_blocked_reason_holds_wait_and_fails_read_without_persisting_text() {
+    let mut unknown = submitted_proposal();
+    unknown["revision"] = json!(3);
+    unknown["turn"] = json!("party");
+    unknown["status"] = json!("awaiting-party");
+    unknown["blockedReason"] = json!("unknown-block");
+
+    let run = accepted_service_follow(Operation::SubmitProposal).await;
+    let _ = run.observe(submitted(), 1).await;
+    let before = run.inspect().await;
+    let record = run.wait_record().await;
+    run.h.make_due(run.id).await;
+    let held = run.observe(response(200, unknown.clone()), 1).await;
+    run.assert_wait_held(&before, &held, record, "invalid-response")
+        .await;
+    assert_eq!(
+        held.waits[0].last_observation.as_ref().unwrap().proposal,
+        seen("submitted", "official", None)
+    );
+    assert_text_absent(&run, "unknown-block").await;
+    run.issuer.stop().await;
+
+    let initial =
+        ProposalRun::admit(read_only_project(), json!({"proposalId": PROPOSAL}), None).await;
+    let failed = initial
+        .read("call", 1, metadata(), Some(response(200, unknown)))
+        .await;
+    assert_eq!(failed.run.state, "failed");
+    assert_eq!(failed.run.failure_code.as_deref(), Some("invalid-response"));
+    assert_text_absent(&initial, "unknown-block").await;
+    initial.issuer.stop().await;
+}
+
+struct RefusingAdapter {
+    fail_prepare: bool,
+    code: &'static str,
+}
+
+#[async_trait]
+impl AdapterSet for RefusingAdapter {
+    fn binding_digest(&self) -> &str {
+        "binding-a"
+    }
+
+    async fn prepare(&self, request: &CallRequest) -> Result<Option<Vec<u8>>, CallOutcome> {
+        assert_eq!(request.operation, Operation::StartProposal);
+        if self.fail_prepare {
+            Err(CallOutcome::Refused {
+                code: self.code.into(),
+            })
+        } else {
+            Ok(Some(vec![1]))
+        }
+    }
+
+    async fn call(&self, request: &CallRequest) -> CallOutcome {
+        assert_eq!(request.operation, Operation::StartProposal);
+        assert!(!self.fail_prepare, "failed preparation must not dispatch");
+        CallOutcome::Refused {
+            code: self.code.into(),
+        }
+    }
+}
+
+#[tokio::test]
+async fn unrelated_refusals_carrying_blocked_proposal_codes_fail_instead_of_holding() {
+    let mut workflow = project();
+    workflow["operations"]["follow"]["uses"] = json!("breg.start-proposal/v1");
+    let h = harness_for(workflow).await;
+    for code in ["proposal-package-changed", "proposal-application-blocked"] {
+        for fail_prepare in [true, false] {
+            let worker = Worker::new(
+                h.store.clone(),
+                Arc::new(RefusingAdapter { fail_prepare, code }),
+            );
+            let input = json!({"input": {
+                "facilityId": Uuid::new_v4(),
+                "addressLine": "Synthetic street",
+                "city": CITY,
+                "postalCode": "12345"
+            }});
+            let run = h
+                .store
+                .admit(
+                    &h.definition,
+                    input,
+                    "synthetic-producer",
+                    &Uuid::new_v4().to_string(),
+                    "binding-a",
+                )
+                .await
+                .expect("admit");
+            h.drain(&worker).await;
+            let inspected = h.store.inspect(run, "binding-a").await.expect("inspect");
+            assert_eq!(inspected.run.state, "failed");
+            assert_eq!(inspected.run.failure_code.as_deref(), Some(code));
+            assert!(!inspected.run.uncertain && inspected.waits.is_empty());
+            assert!(inspected.effects.is_empty());
+        }
+    }
 }

@@ -240,6 +240,29 @@ fn call_result_with_failure(
     sent
 }
 
+/// A blocked submitted Proposal read holds immediately in attention rather than
+/// failing or advancing to a wait. Scoped strictly to `breg.read-proposal/v1`
+/// dispatch so preparation or unrelated operations carrying a refusal cannot
+/// enter a blocked-Proposal hold.
+fn read_proposal_blocked_hold(
+    operation: crate::protocol::Operation,
+    result: &CallOutcome,
+    uncertain: bool,
+) -> Option<Sent<Detail>> {
+    if operation != crate::protocol::Operation::ReadProposal {
+        return None;
+    }
+    let CallOutcome::Refused { code } = result else {
+        return None;
+    };
+    let hold = crate::breg_proposal::blocked_hold_code(code)?;
+    Some(if uncertain {
+        failed(hold, true)
+    } else {
+        held(hold)
+    })
+}
+
 /// Definite, effect-free availability categories that an authored failure
 /// edge may handle after the ordinary retry policy is exhausted. Credential,
 /// configuration, authorization, preparation, binding and protocol failures
@@ -884,8 +907,14 @@ impl Worker {
                                 *retry_after,
                             )
                     );
+                let result = retry_or_hold(result, job);
+                if let Some(sent) =
+                    read_proposal_blocked_hold(request.operation, &result, job.job.uncertain)
+                {
+                    return Ok(sent);
+                }
                 Ok(call_result_with_failure(
-                    retry_or_hold(result, job),
+                    result,
                     call.call_as,
                     next,
                     on_failure.as_deref(),
@@ -935,8 +964,8 @@ mod leased_wait_deadline_tests;
 #[cfg(test)]
 mod tests {
     use super::{
-        attempt_class, call_result, call_result_with_failure, preparation_failure, retry_fits,
-        safe_code, wait_result,
+        attempt_class, call_result, call_result_with_failure, preparation_failure,
+        read_proposal_blocked_hold, retry_fits, safe_code, wait_result,
     };
     use crate::{
         contracts::CompletionContract,
@@ -1762,5 +1791,107 @@ mod tests {
             safe_code("403-canary-secret", "remote-refused"),
             "remote-refused"
         );
+    }
+
+    #[test]
+    fn blocked_proposal_reads_and_waits_hold_with_allowlisted_codes() {
+        use crate::protocol::Operation;
+
+        let contract = CompletionContract::new(&crate::breg_proposal::completion_schema(
+            Operation::SubmitProposal,
+            json!({"type": "object"}),
+        ))
+        .unwrap();
+        for code in ["proposal-package-changed", "proposal-application-blocked"] {
+            let refused = CallOutcome::Refused { code: code.into() };
+            let sent = read_proposal_blocked_hold(Operation::ReadProposal, &refused, false)
+                .expect("ReadProposal dispatch holds on blocked Proposal");
+            assert_eq!(permanent(&sent), Some(code));
+            assert!(sent.detail.recovery_hold);
+            assert!(!sent.detail.uncertain);
+            assert_eq!(sent.detail.next, None);
+            assert_eq!(sent.detail.output, None);
+
+            let uncertain = read_proposal_blocked_hold(Operation::ReadProposal, &refused, true)
+                .expect("prior uncertainty stays uncertain");
+            assert_eq!(uncertain.outcome, SendOutcome::MaybeSent);
+            assert_eq!(uncertain.detail.failure_code, Some(code));
+            assert!(!uncertain.detail.recovery_hold && uncertain.detail.uncertain);
+
+            for other in [
+                Operation::StartProposal,
+                Operation::SubmitProposal,
+                Operation::CancelProposal,
+                Operation::ReadRecord,
+                Operation::InvokeBregAction,
+            ] {
+                assert!(
+                    read_proposal_blocked_hold(other, &refused, false).is_none(),
+                    "{other:?} must not trigger a blocked-Proposal hold"
+                );
+            }
+
+            for unrelated in [
+                call_result_with_failure(
+                    CallOutcome::Refused { code: code.into() },
+                    CallAs::Party,
+                    "await",
+                    Some("unavailable"),
+                    Some("refused"),
+                    false,
+                    true,
+                ),
+                preparation_failure(
+                    CallOutcome::Refused { code: code.into() },
+                    CallAs::Party,
+                    "await",
+                    Some("refused"),
+                    false,
+                ),
+            ] {
+                assert_eq!(permanent(&unrelated), Some(code));
+                assert!(!unrelated.detail.recovery_hold);
+                assert!(!unrelated.detail.uncertain);
+            }
+
+            for timed_out in [false, true] {
+                let waited = wait_result(
+                    &contract,
+                    Some(CompletionObservation::Hold { code: code.into() }),
+                    "decide",
+                    Some("late"),
+                    Some("escalate"),
+                    timed_out,
+                    900,
+                );
+                assert_eq!(permanent(&waited), Some(code));
+                assert!(waited.detail.recovery_hold);
+                assert!(!waited.detail.uncertain);
+                assert_eq!(waited.detail.next, None);
+                assert_eq!(waited.detail.output, None);
+            }
+        }
+        assert_eq!(
+            safe_code("proposal-blocked", "remote-refused"),
+            "remote-refused"
+        );
+        assert!(read_proposal_blocked_hold(
+            Operation::ReadProposal,
+            &CallOutcome::Refused {
+                code: "proposal-blocked".into(),
+            },
+            false,
+        )
+        .is_none());
+        let invalid = call_result(
+            CallOutcome::Refused {
+                code: "invalid-response".into(),
+            },
+            "await",
+            None,
+            false,
+        );
+        assert_eq!(permanent(&invalid), Some("invalid-response"));
+        assert!(!invalid.detail.recovery_hold);
     }
 }

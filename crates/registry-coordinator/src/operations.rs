@@ -437,6 +437,8 @@ pub fn failure_code(code: &str) -> Option<&'static str> {
         MANDATE_NOT_HELD => Some(MANDATE_NOT_HELD),
         "proposal-unreadable" => Some("proposal-unreadable"),
         "proposal-handoff-refused" => Some("proposal-handoff-refused"),
+        "proposal-package-changed" => Some("proposal-package-changed"),
+        "proposal-application-blocked" => Some("proposal-application-blocked"),
         "payment-invalid-response" => Some("payment-invalid-response"),
         "payment-correlation-mismatch" => Some("payment-correlation-mismatch"),
         "payment-unknown" => Some("payment-unknown"),

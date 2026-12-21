@@ -9,8 +9,8 @@
 
 use registry_breg_client::{
     BRegActionBinding, BRegActionInvocationRequest, BRegIdempotencyKey, BRegPreparedProposal,
-    BRegProblemCode, BRegProposal, BRegProposalState, BRegProposalTurn, BaseRegistryClient,
-    BaseRegistryClientError,
+    BRegProblemCode, BRegProposal, BRegProposalApplicationReason, BRegProposalApplicationState,
+    BRegProposalState, BRegProposalTurn, BaseRegistryClient, BaseRegistryClientError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -25,6 +25,42 @@ use crate::{
         SubmitFailure,
     },
 };
+
+/// Hold code for a submitted Proposal blocked by a BReg package activation.
+pub(crate) const PROPOSAL_PACKAGE_CHANGED: &str = "proposal-package-changed";
+/// Hold code for a submitted Proposal whose BReg application is blocked.
+pub(crate) const PROPOSAL_APPLICATION_BLOCKED: &str = "proposal-application-blocked";
+
+/// Maps an allowlisted blocked-Proposal hold code back to its static constant.
+pub(crate) fn blocked_hold_code(code: &str) -> Option<&'static str> {
+    match code {
+        PROPOSAL_PACKAGE_CHANGED => Some(PROPOSAL_PACKAGE_CHANGED),
+        PROPOSAL_APPLICATION_BLOCKED => Some(PROPOSAL_APPLICATION_BLOCKED),
+        _ => None,
+    }
+}
+
+/// Classifies the two BReg block signals on a `submitted` Proposal:
+/// `blockedReason: package-changed` and `applicationStatus.state: blocked`.
+/// Active `pending` or `applying` automatic retries are not blocked even when
+/// carrying a retry reason.
+fn blocked_submission_hold_code(proposal: &BRegProposal) -> Option<&'static str> {
+    if proposal.state() != BRegProposalState::Submitted {
+        return None;
+    }
+    if proposal.blocked_reason() == Some("package-changed") {
+        return Some(PROPOSAL_PACKAGE_CHANGED);
+    }
+    let status = proposal.application_status()?;
+    if status.state != BRegProposalApplicationState::Blocked {
+        return None;
+    }
+    if status.reason == Some(BRegProposalApplicationReason::PackageChanged) {
+        Some(PROPOSAL_PACKAGE_CHANGED)
+    } else {
+        Some(PROPOSAL_APPLICATION_BLOCKED)
+    }
+}
 
 /// The input of `breg.read-proposal/v1` and `breg.cancel-proposal/v1`.
 #[derive(Deserialize)]
@@ -242,7 +278,12 @@ pub(crate) async fn read(
         Err(outcome) => return outcome,
     };
     match current(client, profile, expected, id).await {
-        Ok(proposal) => receipt(&proposal),
+        Ok(proposal) => {
+            if let Some(code) = blocked_submission_hold_code(&proposal) {
+                return refused(code);
+            }
+            receipt(&proposal)
+        }
         Err(reading) => reading.call_outcome(call_as),
     }
 }
@@ -410,7 +451,8 @@ fn unreadable() -> CompletionObservation {
 }
 
 /// The observation table of the product contract. Only a terminal state
-/// settles; a follow of a submitted Proposal also ends when the run's own
+/// settles; a blocked submitted Proposal holds before any return check, and an
+/// unblocked follow of a submitted Proposal also ends when the run's own
 /// submission comes back to its holder.
 fn classify(
     operation: Operation,
@@ -422,18 +464,27 @@ fn classify(
         BRegProposalState::Applied => "applied",
         BRegProposalState::Rejected => "rejected",
         BRegProposalState::Cancelled => "cancelled",
-        _ if !submitted_by_run => return pending(),
-        _ if proposal.submission_version() > accepted.submission_version => "returned",
+        BRegProposalState::Submitted => {
+            if let Some(code) = blocked_submission_hold_code(proposal) {
+                return CompletionObservation::Hold { code: code.into() };
+            }
+            if !submitted_by_run {
+                return pending();
+            }
+            if proposal.submission_version() > accepted.submission_version {
+                "returned"
+            } else if proposal.handoff_refusal().is_some() {
+                return CompletionObservation::Hold {
+                    code: "proposal-handoff-refused".into(),
+                };
+            } else if proposal.turn() == Some(BRegProposalTurn::Party) {
+                "returned"
+            } else {
+                return pending();
+            }
+        }
+        BRegProposalState::Draft if !submitted_by_run => return pending(),
         BRegProposalState::Draft => "returned",
-        BRegProposalState::Submitted if proposal.handoff_refusal().is_some() => {
-            return CompletionObservation::Hold {
-                code: "proposal-handoff-refused".into(),
-            };
-        }
-        BRegProposalState::Submitted if proposal.turn() == Some(BRegProposalTurn::Party) => {
-            "returned"
-        }
-        BRegProposalState::Submitted => return pending(),
     };
     let mut settled = Map::new();
     settled.insert("outcome".into(), outcome.into());
@@ -657,6 +708,154 @@ mod tests {
                     CallOutcome::Refused { code } if code == "product-refused"
                 ));
             }
+        }
+    }
+
+    #[test]
+    fn blocked_submission_classifier_covers_package_and_application_blocks() {
+        let base = |state: &str, turn: &str| {
+            let mut document = json!({
+                "id": "00000000-0000-4000-8000-000000000001",
+                "actionId": "update-item",
+                "actionRevision": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "submissionVersion": 1,
+                "revision": 2,
+                "state": state,
+                "turn": turn,
+                "links": {
+                    "self": {
+                        "method": "GET",
+                        "path": "/v1/proposals/00000000-0000-4000-8000-000000000001",
+                        "accessProfile": "reader",
+                        "operation": "get"
+                    }
+                }
+            });
+            if state != "draft" {
+                document["effectDigest"] = json!(
+                    "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                );
+            }
+            if state == "applied" {
+                document["application"] = json!({
+                    "applicationId": "00000000-0000-4000-8000-000000000002",
+                    "submissionVersion": 1,
+                    "effectDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                    "resultLinks": []
+                });
+            }
+            document
+        };
+        let parse = |document: &serde_json::Value| {
+            let bytes = serde_json::to_vec(document).unwrap();
+            registry_breg_client::BRegProposal::from_slice(&bytes).expect("valid fixture")
+        };
+
+        let mut package_marker = base("submitted", "party");
+        package_marker["blockedReason"] = json!("package-changed");
+        assert_eq!(
+            super::blocked_submission_hold_code(&parse(&package_marker)),
+            Some(super::PROPOSAL_PACKAGE_CHANGED)
+        );
+
+        let mut package_status_only = base("submitted", "party");
+        package_status_only["applicationStatus"] = json!({
+            "mode": "manual",
+            "state": "blocked",
+            "reason": "package-changed",
+            "recovery": "rebase"
+        });
+        assert_eq!(
+            super::blocked_submission_hold_code(&parse(&package_status_only)),
+            Some(super::PROPOSAL_PACKAGE_CHANGED)
+        );
+
+        for (reason, recovery, automatic) in [
+            ("application-refused", "revise", false),
+            ("application-refused", "correct-input", true),
+            ("attempts-exhausted", "correct-input", true),
+            ("target-outside-party", "cancel", true),
+            ("transfer-refused", "cancel", true),
+            ("dependency-outage", "retry", true),
+            ("evidence-not-accepted", "revise", true),
+            ("lease-expired", "retry", true),
+        ] {
+            let mut document = base("submitted", "party");
+            let mut status = json!({
+                "mode": if automatic { "automatic" } else { "manual" },
+                "state": "blocked",
+                "reason": reason,
+                "recovery": recovery
+            });
+            if automatic {
+                status["automaticRetry"] = json!({
+                    "scheduled": false,
+                    "attempts": if reason == "attempts-exhausted" { 3 } else { 1 },
+                    "maximumAttempts": 3
+                });
+            }
+            document["applicationStatus"] = status;
+            assert_eq!(
+                super::blocked_submission_hold_code(&parse(&document)),
+                Some(super::PROPOSAL_APPLICATION_BLOCKED),
+                "blocked reason {reason}"
+            );
+        }
+
+        for (state, reason) in [
+            ("pending", "dependency-outage"),
+            ("applying", "lease-expired"),
+        ] {
+            let mut document = base("submitted", "nobody");
+            document["applicationStatus"] = json!({
+                "mode": "automatic",
+                "state": state,
+                "reason": reason,
+                "recovery": "retry",
+                "automaticRetry": {"scheduled": true, "attempts": 1, "maximumAttempts": 3}
+            });
+            assert_eq!(
+                super::blocked_submission_hold_code(&parse(&document)),
+                None,
+                "active {state} retry is not blocked"
+            );
+        }
+
+        for (state, turn) in [
+            ("submitted", "party"),
+            ("draft", "party"),
+            ("applied", "nobody"),
+            ("rejected", "nobody"),
+            ("cancelled", "nobody"),
+        ] {
+            assert_eq!(
+                super::blocked_submission_hold_code(&parse(&base(state, turn))),
+                None
+            );
+        }
+
+        let mut unknown = package_marker;
+        unknown["blockedReason"] = json!("unknown-block");
+        assert!(registry_breg_client::BRegProposal::from_slice(
+            &serde_json::to_vec(&unknown).unwrap()
+        )
+        .is_err());
+
+        assert_eq!(
+            super::blocked_hold_code(super::PROPOSAL_PACKAGE_CHANGED),
+            Some(super::PROPOSAL_PACKAGE_CHANGED)
+        );
+        assert_eq!(
+            super::blocked_hold_code(super::PROPOSAL_APPLICATION_BLOCKED),
+            Some(super::PROPOSAL_APPLICATION_BLOCKED)
+        );
+        for other in [
+            "proposal-blocked",
+            "invalid-response",
+            "proposal-handoff-refused",
+            "Bearer secret-canary",
+        ] {
+            assert_eq!(super::blocked_hold_code(other), None);
         }
     }
 }
