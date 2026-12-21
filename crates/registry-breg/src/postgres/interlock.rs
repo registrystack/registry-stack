@@ -264,12 +264,20 @@ pub struct RegistryLockKey {
 
 impl RegistryLockKey {
     pub fn derive(registry_id: &str) -> Result<Self> {
+        Self::derive_with_domain(b"breg/advisory-lock/v1/", registry_id)
+    }
+
+    pub(crate) fn derive_index_preparation(registry_id: &str) -> Result<Self> {
+        Self::derive_with_domain(b"breg/index-prep-lock/v1/", registry_id)
+    }
+
+    fn derive_with_domain(domain: &[u8], registry_id: &str) -> Result<Self> {
         if registry_id.is_empty() || registry_id.len() > 255 {
             return Err(PostgresKernelError::Configuration(
                 "Registry id is missing or outside its bound",
             ));
         }
-        let digest = Sha256::digest([b"breg/advisory-lock/v1/", registry_id.as_bytes()].concat());
+        let digest = Sha256::digest([domain, registry_id.as_bytes()].concat());
         let mut bytes = [0_u8; 8];
         bytes.copy_from_slice(&digest[..8]);
         Ok(Self {
@@ -463,6 +471,17 @@ impl DedicatedApplyConnection {
         }
         for statement in statements {
             validate_statement_checksum(statement)?;
+            if statement.kind == DdlStatementKind::Index
+                && super::prepared_indexes::try_adopt_prepared_index(
+                    &transaction,
+                    statement.sql,
+                    statement.checksum,
+                )
+                .await
+                .inspect_err(|_| {})?
+            {
+                continue;
+            }
             if let Err(error) = execute_compiled_ddl_statement(
                 &transaction,
                 statement.sql,
@@ -924,6 +943,16 @@ impl DedicatedApplyConnection {
                 crate::generated_identifiers::install(&transaction, runtime_role)
                     .await
                     .map_err(|_| PostgresKernelError::Connection)?;
+            }
+            if statement.kind == DdlStatementKind::Index
+                && super::prepared_indexes::try_adopt_prepared_index(
+                    &transaction,
+                    statement.sql,
+                    statement.checksum,
+                )
+                .await?
+            {
+                continue;
             }
             execute_compiled_ddl_statement(
                 &transaction,
@@ -3416,7 +3445,7 @@ async fn begin_successor_in(
         // On resume the live fingerprint selects the predecessor check.
         // Both catalogs still require full verification, including runtime grants.
         if changed == 1
-            || fingerprint_catalog(transaction, upgrade.runtime_role).await?
+            || fingerprint_catalog(transaction, upgrade.runtime_role, &BTreeSet::new()).await?
                 == current.schema_fingerprint
         {
             verify_managed_catalog(
@@ -3429,6 +3458,11 @@ async fn begin_successor_in(
             .await?;
             crate::proposal_store::upgrade_v051_party_storage(transaction, upgrade.runtime_role)
                 .await?;
+            super::prepared_indexes::install_prepared_indexes_table(
+                transaction,
+                upgrade.runtime_role,
+            )
+            .await?;
         }
         verify_managed_catalog(
             transaction,

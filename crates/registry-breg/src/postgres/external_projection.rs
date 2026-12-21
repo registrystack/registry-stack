@@ -33,12 +33,44 @@ pub(crate) const MANAGED_FUNCTIONS: &[(&str,&str,bool,bool,bool)] = &[
     ("registry_internal.maintain_external_projection_scope(p_action text, p_projection text, p_epoch uuid, p_package text, p_activation uuid)","jsonb",false,false,false),
 ];
 
-pub(crate) const INDEXES: &[&str] = &[
-    "registry_internal.registry_external_projection_expiry_idx",
-    "registry_internal.registry_external_projection_refresh_expiry_idx",
-    "registry_internal.registry_external_projection_refresh_subject_idx",
-    "registry_internal.registry_external_projection_allocated_idx",
-    "registry_internal.registry_external_projection_values_fields_idx",
+pub(crate) const INDEX_SPECS: &[super::prepared_indexes::StaticInternalIndexSpec] = &[
+    super::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_external_projection_expiry_idx",
+        "registry_internal.registry_external_projection_snapshots",
+        "CREATE INDEX registry_external_projection_expiry_idx
+             ON registry_internal.registry_external_projection_snapshots(expires_at,projection_id,epoch,subject_key)",
+    ),
+    super::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_external_projection_refresh_expiry_idx",
+        "registry_internal.registry_external_projection_refreshes",
+        "CREATE INDEX registry_external_projection_refresh_expiry_idx
+             ON registry_internal.registry_external_projection_refreshes(lease_expires_at,projection_id,sequence)",
+    ),
+    super::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_external_projection_refresh_subject_idx",
+        "registry_internal.registry_external_projection_refreshes",
+        "CREATE INDEX registry_external_projection_refresh_subject_idx
+             ON registry_internal.registry_external_projection_refreshes(projection_id,epoch,subject_key,sequence)
+             INCLUDE (state,lease_expires_at)",
+    ),
+    super::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_external_projection_allocated_idx",
+        "registry_internal.registry_external_projection_refreshes",
+        "CREATE INDEX registry_external_projection_allocated_idx
+             ON registry_internal.registry_external_projection_refreshes(projection_id,lease_expires_at)
+             WHERE state='allocated'",
+    ),
+    super::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_external_projection_values_fields_idx",
+        "registry_internal.registry_external_projection_values",
+        "CREATE INDEX registry_external_projection_values_fields_idx
+             ON registry_internal.registry_external_projection_values USING gin(fields jsonb_path_ops)",
+    ),
 ];
 
 pub(crate) fn enabled(registry: &crate::model::CompiledRegistry) -> bool {
@@ -635,6 +667,9 @@ pub(crate) async fn install(
         .batch_execute(INSTALL_SQL)
         .await
         .map_err(|_| ProjectionError::Unavailable)?;
+    super::prepared_indexes::ensure_static_internal_indexes(migration, INDEX_SPECS)
+        .await
+        .map_err(|_| ProjectionError::Unavailable)?;
     migration
         .batch_execute(&format!(
             "GRANT USAGE ON SCHEMA registry_internal TO {};",
@@ -1192,18 +1227,6 @@ CREATE TABLE IF NOT EXISTS registry_internal.registry_external_projection_values
     FOREIGN KEY (projection_id,epoch,subject_key)
         REFERENCES registry_internal.registry_external_projection_snapshots(projection_id,epoch,subject_key) ON DELETE CASCADE
 );
-CREATE INDEX IF NOT EXISTS registry_external_projection_expiry_idx
-    ON registry_internal.registry_external_projection_snapshots(expires_at,projection_id,epoch,subject_key);
-CREATE INDEX IF NOT EXISTS registry_external_projection_refresh_expiry_idx
-    ON registry_internal.registry_external_projection_refreshes(lease_expires_at,projection_id,sequence);
-CREATE INDEX IF NOT EXISTS registry_external_projection_refresh_subject_idx
-    ON registry_internal.registry_external_projection_refreshes(projection_id,epoch,subject_key,sequence)
-    INCLUDE (state,lease_expires_at);
-CREATE INDEX IF NOT EXISTS registry_external_projection_allocated_idx
-    ON registry_internal.registry_external_projection_refreshes(projection_id,lease_expires_at)
-    WHERE state='allocated';
-CREATE INDEX IF NOT EXISTS registry_external_projection_values_fields_idx
-    ON registry_internal.registry_external_projection_values USING gin(fields jsonb_path_ops);
 
 CREATE OR REPLACE FUNCTION registry_internal.allocate_external_projection_refresh(
     p_projection text,p_epoch uuid,p_binding text,p_grant text,p_subject text,p_lease bigint

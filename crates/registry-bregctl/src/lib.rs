@@ -2819,6 +2819,7 @@ struct PlanSuccessReport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     field_rule_impacts: Vec<registry_breg::migration::FieldRuleImpact>,
     open_proposals: Vec<OpenProposalImpact>,
+    prepared_indexes: Vec<registry_breg::migration::PlannedIndexPreparation>,
 }
 
 /// The activation `bregctl apply` would report, or `none` when the package is
@@ -7781,6 +7782,7 @@ fn plan(posture: DeclaredPosture, args: &PlanArgs) -> Result<PlanSuccessReport, 
         statistical_release_impacts: outcome.plan.statistical_release_impacts,
         field_rule_impacts: outcome.plan.field_rule_impacts,
         open_proposals: outcome.plan.open_proposals,
+        prepared_indexes: outcome.plan.prepared_indexes,
     })
 }
 
@@ -8639,6 +8641,63 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
             SuggestedAction::VerifyMigrationAuthority,
         ),
         ApplyLifecycleError::Apply(error) => match error {
+            registry_breg::migration::MigrationError::IndexInvalid { index } => {
+                return source_failure(
+                    command,
+                    diagnostic(
+                        "catalog.index-invalid",
+                        "database.indexes",
+                        &format!(
+                            "managed index `{index}` is invalid, unready, or not live. Rerun `bregctl apply` to drop and rebuild a prepared index, or inspect and repair the invalid index before activating."
+                        ),
+                    ),
+                    DiagnosticArtifact::DatabaseMigration,
+                    SuggestedAction::VerifyMigrationAuthority,
+                );
+            }
+            registry_breg::migration::MigrationError::PreparedIndexMismatch { index } => {
+                return source_failure(
+                    command,
+                    diagnostic(
+                        "migration.prepared-index-mismatch",
+                        "database.indexes",
+                        &format!(
+                            "prepared index `{index}` exists with a different definition or statement checksum than this package requires. Drop the conflicting prepared index or verify the package before retrying `bregctl apply`."
+                        ),
+                    ),
+                    DiagnosticArtifact::DatabaseMigration,
+                    SuggestedAction::VerifyMigrationAuthority,
+                );
+            }
+            registry_breg::migration::MigrationError::PreparationInProgress => {
+                return source_failure(
+                    command,
+                    diagnostic(
+                        "migration.preparation-in-progress",
+                        "database.indexes",
+                        "another session is already preparing indexes for this registry; wait for it to finish and retry `bregctl apply`",
+                    ),
+                    DiagnosticArtifact::DatabaseMigration,
+                    SuggestedAction::VerifyMigrationAuthority,
+                );
+            }
+            registry_breg::migration::MigrationError::IndexPreparationFailed {
+                index,
+                failure,
+            } => {
+                return source_failure(
+                    command,
+                    diagnostic(
+                        "migration.index-preparation-failed",
+                        "database.indexes",
+                        &format!(
+                            "building or dropping prepared index `{index}` failed before activation began ({failure}); nothing entered maintenance. Fix the cause and rerun `bregctl apply`, which drops any invalid index and rebuilds it."
+                        ),
+                    ),
+                    DiagnosticArtifact::DatabaseMigration,
+                    SuggestedAction::VerifyMigrationAuthority,
+                );
+            }
             registry_breg::migration::MigrationError::FieldPatternSyntax {
                 entity_id,
                 field_id,
@@ -16041,6 +16100,7 @@ fn write_plan_success(
             }
         }
         push_open_proposals(&report.open_proposals, &mut lines);
+        push_prepared_indexes(&report.prepared_indexes, &mut lines);
         if !report.required_backups.is_empty() {
             lines.blank();
             lines.item("apply requires --backup for");
@@ -16062,6 +16122,44 @@ fn write_plan_success(
         stdout.write_all(lines.finish().as_bytes())
     };
     write_result(result, stderr)
+}
+
+fn push_prepared_indexes(
+    indexes: &[registry_breg::migration::PlannedIndexPreparation],
+    lines: &mut report::Lines,
+) {
+    if indexes.is_empty() {
+        return;
+    }
+    lines.blank();
+    lines.item("index preparation");
+    let mut builds_concurrently = false;
+    for entry in indexes {
+        if matches!(
+            entry.status,
+            registry_breg::migration::IndexPreparationStatus::ToBuild
+                | registry_breg::migration::IndexPreparationStatus::InvalidWillRebuild
+        ) {
+            builds_concurrently = true;
+        }
+        let detail = match &entry.reason {
+            Some(reason) => format!("{} ({reason})", entry.status.as_str()),
+            None => entry.status.as_str().to_owned(),
+        };
+        lines.item_at(
+            1,
+            &format!(
+                "{} on {} (~{} rows): {detail}",
+                entry.index_name, entry.table_name, entry.estimated_rows
+            ),
+        );
+    }
+    if builds_concurrently {
+        lines.item_at(
+            1,
+            "note: a concurrent index build waits for transactions holding older snapshots",
+        );
+    }
 }
 
 fn push_timer_activation_previews(previews: &[TimerActivationPreview], lines: &mut report::Lines) {

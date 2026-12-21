@@ -228,6 +228,16 @@ in [operator references across BReg commands](../breg/#operator-references-acros
 (`operatorReference` in `breg-activation-audit/v1` and `operator_reference_hash` in the ledger), so
 read the original reference from your external change or ticket record.
 
+`bregctl apply` prepares added indexes concurrently before taking the registry's exclusive
+activation lock, one at a time, with progress printed to standard error. Tables continue serving
+reads and writes during index preparation. If a build fails (for example, a partial unique index
+hits duplicate rows) or is cancelled, the database stays `ready` and the next `apply` drops the
+invalid index and rebuilds it. Any prepared index that the successor no longer needs is dropped by
+the next `apply`. Indexes on tables created or rewritten by the activation stay inside activation,
+and `bregctl plan` reports each index's state under `preparedIndexes` (when the database already
+holds the prepared-index ledger). Catalog checks reject any index in a managed schema that is not
+valid, ready, and live, and refuse a prepared index whose definition differs from the package.
+
 Operational checks before and after `apply`:
 
 - Destructive migrations require `--backup <backupBindingPath>=<binding-file>` pointing to a fresh

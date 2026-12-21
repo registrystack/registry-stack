@@ -287,6 +287,70 @@ pub async fn install(
     Ok(())
 }
 
+/// One delivery-state index declared as data, without `IF NOT EXISTS`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeliveryIndexSpec {
+    pub schema: String,
+    pub name: String,
+    pub table: String,
+    pub statement: String,
+}
+
+const DELIVERY_INDEXES: &[(&str, &str, &str)] = &[
+    (
+        "registry_webhook_delivery_state_due_idx",
+        "{schema}.registry_webhook_delivery_state",
+        "CREATE INDEX registry_webhook_delivery_state_due_idx
+             ON {schema}.registry_webhook_delivery_state
+                 (next_attempt_at, event_id, compiled_delivery_id)
+             WHERE state = 'pending'",
+    ),
+    (
+        "registry_webhook_delivery_state_expired_idx",
+        "{schema}.registry_webhook_delivery_state",
+        "CREATE INDEX registry_webhook_delivery_state_expired_idx
+             ON {schema}.registry_webhook_delivery_state
+                 (lease_expires_at, event_id, compiled_delivery_id)
+             WHERE state = 'leased'",
+    ),
+];
+
+/// The ordered table creation statements for the delivery schema, without
+/// its indexes. Consumers that manage indexes separately pair this with
+/// [`index_specs`].
+///
+/// # Panics
+///
+/// Panics when `schema` is not a plain lowercase SQL identifier of at most 63
+/// bytes.
+pub fn table_statements(schema: &str) -> Vec<String> {
+    let schema = require_plain_identifier(schema);
+    DELIVERY_STATEMENTS
+        .iter()
+        .take(DELIVERY_STATEMENTS.len() - DELIVERY_INDEXES.len())
+        .map(|template| render(schema, template))
+        .collect()
+}
+
+/// The delivery-state indexes declared as data, without `IF NOT EXISTS`.
+///
+/// # Panics
+///
+/// Panics when `schema` is not a plain lowercase SQL identifier of at most 63
+/// bytes.
+pub fn index_specs(schema: &str) -> Vec<DeliveryIndexSpec> {
+    let schema = require_plain_identifier(schema);
+    DELIVERY_INDEXES
+        .iter()
+        .map(|(name, table, statement)| DeliveryIndexSpec {
+            schema: schema.to_owned(),
+            name: (*name).to_owned(),
+            table: render(schema, table),
+            statement: render(schema, statement),
+        })
+        .collect()
+}
+
 /// The ordered, complete statement list for the delivery tables: creation
 /// and indexes, each schema-qualified.
 ///

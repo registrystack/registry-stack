@@ -48,6 +48,30 @@ pub(crate) const VERIFICATION_JOB_TABLE: (&str, &[&str]) = (
     &["INSERT", "SELECT", "UPDATE", "DELETE"],
 );
 
+pub(crate) const INDEXES: &[crate::postgres::prepared_indexes::StaticInternalIndexSpec] = &[
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_attachment_live_references",
+        "registry_internal.registry_proposal_attachments",
+        "CREATE INDEX registry_attachment_live_references
+             ON registry_internal.registry_proposal_attachments (sha256) WHERE erased_at IS NULL",
+    ),
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_addition_live_references",
+        "registry_internal.registry_proposal_additions",
+        "CREATE INDEX registry_addition_live_references
+             ON registry_internal.registry_proposal_additions (sha256) WHERE erased_at IS NULL",
+    ),
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_record_attachment_live_references",
+        "registry_internal.registry_record_attachments",
+        "CREATE INDEX registry_record_attachment_live_references
+             ON registry_internal.registry_record_attachments (sha256) WHERE erased_at IS NULL",
+    ),
+];
+
 pub(crate) async fn install(
     client: &impl GenericClient,
     role: &SqlIdentifier,
@@ -99,8 +123,6 @@ pub(crate) async fn install(
         ALTER TABLE registry_internal.registry_proposal_attachments
             ADD COLUMN IF NOT EXISTS uploaded_by_stated_actor text
             CHECK (uploaded_by_stated_actor IS NULL OR uploaded_by IS NOT NULL);
-        CREATE INDEX IF NOT EXISTS registry_attachment_live_references
-            ON registry_internal.registry_proposal_attachments (sha256) WHERE erased_at IS NULL;
         CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_additions (
             action_id text NOT NULL,
             proposal_id uuid NOT NULL,
@@ -123,8 +145,6 @@ pub(crate) async fn install(
         ALTER TABLE registry_internal.registry_proposal_additions
             ADD COLUMN IF NOT EXISTS added_by_stated_actor text
             CHECK (added_by_stated_actor IS NULL OR added_by IS NOT NULL);
-        CREATE INDEX IF NOT EXISTS registry_addition_live_references
-            ON registry_internal.registry_proposal_additions (sha256) WHERE erased_at IS NULL;
         CREATE TABLE IF NOT EXISTS registry_internal.registry_record_attachments (
             entity_id text NOT NULL CHECK (entity_id <> ''),
             record_id uuid NOT NULL,
@@ -144,21 +164,28 @@ pub(crate) async fn install(
                 OR (erased_at IS NOT NULL AND sha256 IS NULL AND content_type IS NULL
                     AND byte_size IS NULL AND attached_revision IS NULL
                     AND attached_at IS NULL AND attached_by IS NULL))
-        );
-        CREATE INDEX IF NOT EXISTS registry_record_attachment_live_references
-            ON registry_internal.registry_record_attachments (sha256) WHERE erased_at IS NULL;"
+        );"
     ).await.map_err(unavailable)?;
+    crate::postgres::prepared_indexes::ensure_static_internal_indexes(client, INDEXES)
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
     let revoke_grantees = crate::postgres::RuntimeRevoke::detect(client, role)
         .await
         .map_err(unavailable)?
         .with_public();
     let job_table = crate::attachment_verification_worker::job_table();
-    for statement in job_table.create_statements() {
-        client
-            .batch_execute(&statement)
-            .await
-            .map_err(unavailable)?;
-    }
+    client
+        .batch_execute(&job_table.table_statement())
+        .await
+        .map_err(unavailable)?;
+    let job_indexes: Vec<crate::postgres::prepared_indexes::InternalIndexSpec> = job_table
+        .index_specs()
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    crate::postgres::prepared_indexes::ensure_internal_indexes(client, &job_indexes)
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
     let (table, grants) = VERIFICATION_JOB_TABLE;
     client
         .batch_execute(&format!(

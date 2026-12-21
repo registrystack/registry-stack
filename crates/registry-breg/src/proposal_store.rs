@@ -36,6 +36,55 @@ pub(crate) const PROPOSAL_TABLES: &[(&str, &[&str])] = &[
     ("registry_proposal_messages", &["INSERT", "SELECT"]),
 ];
 
+pub(crate) const INDEXES: &[crate::postgres::prepared_indexes::StaticInternalIndexSpec] = &[
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_proposal_input_targets",
+        "registry_internal.registry_proposal_state",
+        "CREATE INDEX registry_proposal_input_targets
+             ON registry_internal.registry_proposal_state
+             USING gin (jsonb_path_query_array(input_targets, '$[*][1]') jsonb_path_ops)",
+    ),
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_proposal_pending_targets",
+        "registry_internal.registry_proposal_targets",
+        "CREATE INDEX registry_proposal_pending_targets
+             ON registry_internal.registry_proposal_targets (target_entity_id, target_record_id)",
+    ),
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_proposal_queue",
+        "registry_internal.registry_proposal_state",
+        "CREATE INDEX registry_proposal_queue
+             ON registry_internal.registry_proposal_state (action_id, state, proposal_id)",
+    ),
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_proposal_results_by_target",
+        "registry_internal.registry_proposal_results",
+        "CREATE INDEX registry_proposal_results_by_target
+             ON registry_internal.registry_proposal_results
+                 (target_entity_id, target_record_id, target_revision)",
+    ),
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_proposal_idempotency_by_request",
+        "registry_internal.registry_proposal_idempotency_links",
+        "CREATE INDEX registry_proposal_idempotency_by_request
+             ON registry_internal.registry_proposal_idempotency_links
+                 (action_id, proposal_id, submission_version)",
+    ),
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_proposal_subject",
+        "registry_internal.registry_proposal_state",
+        "CREATE INDEX registry_proposal_subject
+             ON registry_internal.registry_proposal_state (subject_reference, proposal_id)
+             WHERE subject_reference IS NOT NULL",
+    ),
+];
+
 pub(crate) async fn install(
     client: &impl GenericClient,
     runtime_role: &SqlIdentifier,
@@ -65,9 +114,6 @@ pub(crate) async fn install(
                  detail_erased_at IS NULL OR state IN ('cancelled','applied','rejected')
              )
          );
-         CREATE INDEX IF NOT EXISTS registry_proposal_input_targets
-             ON registry_internal.registry_proposal_state
-             USING gin (jsonb_path_query_array(input_targets, '$[*][1]') jsonb_path_ops);
          DO $proposal_state_blocked_reason$
          BEGIN
              IF EXISTS (
@@ -203,10 +249,6 @@ pub(crate) async fn install(
              CHECK (after_snapshot IS NULL OR jsonb_typeof(after_snapshot) = 'object'),
              CHECK (erased_at IS NULL OR (base_snapshot IS NULL AND after_snapshot IS NULL))
          );
-         CREATE INDEX IF NOT EXISTS registry_proposal_pending_targets
-             ON registry_internal.registry_proposal_targets (target_entity_id, target_record_id);
-         CREATE INDEX IF NOT EXISTS registry_proposal_queue
-             ON registry_internal.registry_proposal_state (action_id, state, proposal_id);
          CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_applications (
              action_id text NOT NULL,
              proposal_id uuid NOT NULL,
@@ -250,9 +292,6 @@ pub(crate) async fn install(
                  REFERENCES registry_internal.registry_revisions
                      (entity_id, record_id, record_revision)
          );
-         CREATE INDEX IF NOT EXISTS registry_proposal_results_by_target
-             ON registry_internal.registry_proposal_results
-                 (target_entity_id, target_record_id, target_revision);
          CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_idempotency_links (
              key_reference text NOT NULL,
              action_revision text NOT NULL CHECK (action_revision ~ '^sha256:[0-9a-f]{64}$'),
@@ -265,13 +304,13 @@ pub(crate) async fn install(
                  REFERENCES registry_internal.registry_idempotency (key_reference),
              FOREIGN KEY (action_id, proposal_id)
                  REFERENCES registry_internal.registry_proposal_state
-         );
-         CREATE INDEX IF NOT EXISTS registry_proposal_idempotency_by_request
-             ON registry_internal.registry_proposal_idempotency_links
-                 (action_id, proposal_id, submission_version);"
+         );"
     ).await.map_err(|_| MutationError::Unavailable)?;
     install_party_storage(client).await?;
     install_block_detail(client).await?;
+    crate::postgres::prepared_indexes::ensure_static_internal_indexes(client, INDEXES)
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
     crate::attachment_store::install(client, runtime_role).await?;
     crate::review_store::install(client, runtime_role).await?;
     let revoke_grantees = crate::postgres::RuntimeRevoke::detect(client, runtime_role)
@@ -374,9 +413,6 @@ async fn install_party_storage(client: &impl GenericClient) -> Result<(), Mutati
             "ALTER TABLE registry_internal.registry_proposal_state
              ADD COLUMN IF NOT EXISTS subject_reference text
                  CHECK (subject_reference IS NULL OR subject_reference <> '');
-         CREATE INDEX IF NOT EXISTS registry_proposal_subject
-             ON registry_internal.registry_proposal_state (subject_reference, proposal_id)
-             WHERE subject_reference IS NOT NULL;
          ALTER TABLE registry_internal.registry_proposal_state
              ADD COLUMN IF NOT EXISTS party_read_position bigint NOT NULL DEFAULT 0
                  CHECK (party_read_position >= 0),
@@ -441,6 +477,12 @@ pub(crate) async fn upgrade_v051_party_storage(
     crate::review_store::asks::install_form_entries(transaction)
         .await
         .map_err(|_| PostgresKernelError::Connection)?;
+    crate::postgres::prepared_indexes::ensure_static_internal_indexes(transaction, INDEXES).await?;
+    crate::postgres::prepared_indexes::ensure_static_internal_indexes(
+        transaction,
+        crate::review_store::asks::INDEXES,
+    )
+    .await?;
 
     let revoke_grantees = crate::postgres::RuntimeRevoke::detect(transaction, runtime_role)
         .await?

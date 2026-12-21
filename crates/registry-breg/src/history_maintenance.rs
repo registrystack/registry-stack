@@ -80,8 +80,13 @@ impl From<PostgresKernelError> for HistoryMaintenanceError {
             | PostgresKernelError::HistoryCoverageIncomplete
             | PostgresKernelError::RetainedLocalHooks(_)
             | PostgresKernelError::RetainedHookBindings
-            | PostgresKernelError::ConflictingImportRuns => Self::Unavailable,
-            PostgresKernelError::MigrationLockHeld => Self::MigrationLockHeld,
+            | PostgresKernelError::ConflictingImportRuns
+            | PostgresKernelError::IndexInvalid { .. }
+            | PostgresKernelError::PreparedIndexMismatch { .. }
+            | PostgresKernelError::IndexPreparationFailed { .. } => Self::Unavailable,
+            PostgresKernelError::MigrationLockHeld | PostgresKernelError::PreparationInProgress => {
+                Self::MigrationLockHeld
+            }
         }
     }
 }

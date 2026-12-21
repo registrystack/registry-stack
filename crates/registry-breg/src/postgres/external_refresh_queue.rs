@@ -53,11 +53,6 @@ pub(crate) const WORK_SEQUENCE: &str =
 #[cfg(test)]
 pub(crate) const BACKUP_EXCLUDED_TABLES: &[&str] = TABLES;
 
-pub(crate) const INDEXES: &[&str] = &[
-    "registry_internal.registry_external_refresh_work_due_idx",
-    "registry_internal.registry_external_refresh_plan_capture_idx",
-];
-
 /// Entries are (identity, result type, returns set, security definer, runtime execute).
 pub(crate) const MANAGED_FUNCTIONS: &[(&str, &str, bool, bool, bool)] = &[
     (
@@ -286,6 +281,23 @@ pub(crate) struct PlanStatus {
     pub(crate) last_attempt_outcome: Option<String>,
 }
 
+pub(crate) const INDEX_SPECS: &[super::prepared_indexes::StaticInternalIndexSpec] = &[
+    super::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_external_refresh_work_due_idx",
+        "registry_internal.registry_external_refresh_work",
+        "CREATE INDEX registry_external_refresh_work_due_idx
+             ON registry_internal.registry_external_refresh_work(plan_id,ready_at,work_id)",
+    ),
+    super::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_external_refresh_plan_capture_idx",
+        "registry_internal.registry_external_refresh_plans",
+        "CREATE INDEX registry_external_refresh_plan_capture_idx
+             ON registry_internal.registry_external_refresh_plans(root_entity_id,active,plan_id)",
+    ),
+];
+
 pub(crate) async fn install(
     migration: &impl GenericClient,
     runtime_role: &SqlIdentifier,
@@ -300,6 +312,9 @@ pub(crate) async fn install(
     }
     migration
         .batch_execute(INSTALL_SQL)
+        .await
+        .map_err(|_| QueueError::Unavailable)?;
+    super::prepared_indexes::ensure_static_internal_indexes(migration, INDEX_SPECS)
         .await
         .map_err(|_| QueueError::Unavailable)?;
     let revoke = RuntimeRevoke::detect(migration, runtime_role)
@@ -1470,10 +1485,6 @@ CREATE TABLE IF NOT EXISTS registry_internal.registry_external_refresh_work (
         OR (kind='source' AND record_id IS NULL AND projection_epoch IS NOT NULL AND selector_scheme IS NOT NULL AND selector IS NOT NULL AND continuation IS NULL)),
     UNIQUE (plan_id,target_digest)
 );
-CREATE INDEX IF NOT EXISTS registry_external_refresh_work_due_idx
-    ON registry_internal.registry_external_refresh_work(plan_id,ready_at,work_id);
-CREATE INDEX IF NOT EXISTS registry_external_refresh_plan_capture_idx
-    ON registry_internal.registry_external_refresh_plans(root_entity_id,active,plan_id);
 
 CREATE OR REPLACE FUNCTION registry_internal.capture_external_refresh_records(
     p_records jsonb
@@ -1673,7 +1684,9 @@ mod tests {
             .iter()
             .all(|table| INSTALL_SQL.contains(table)));
         assert!(!INSTALL_SQL.contains("receipt"));
-        assert!(!INDEXES.iter().any(|index| index.contains("receipt")));
+        assert!(!INDEX_SPECS
+            .iter()
+            .any(|spec| spec.name.contains("receipt") || spec.statement.contains("receipt")));
     }
 
     #[test]

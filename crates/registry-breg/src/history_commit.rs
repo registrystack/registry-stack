@@ -79,6 +79,33 @@ impl From<ChangeContextError> for HistoryCommitError {
 }
 
 #[cfg(feature = "runtime")]
+pub(crate) const INDEXES: &[crate::postgres::prepared_indexes::StaticInternalIndexSpec] = &[
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_revision_commit_members_lookup_idx",
+        "registry_internal.registry_revision_commit_members",
+        "CREATE INDEX registry_revision_commit_members_lookup_idx
+             ON registry_internal.registry_revision_commit_members
+                 (entity_id, record_id, commit_position DESC, record_revision DESC)",
+    ),
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_revision_commit_members_position_idx",
+        "registry_internal.registry_revision_commit_members",
+        "CREATE INDEX registry_revision_commit_members_position_idx
+             ON registry_internal.registry_revision_commit_members
+                 (commit_position, entity_id, record_id)",
+    ),
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_field_encryption_lifecycle_progress_idx",
+        "registry_internal.registry_field_encryption_lifecycle_progress",
+        "CREATE INDEX registry_field_encryption_lifecycle_progress_idx
+             ON registry_internal.registry_field_encryption_lifecycle_progress
+                 (lifecycle_reference, progress_kind)",
+    ),
+];
+
 pub(crate) async fn install_history_commit_schema(
     migration: &impl GenericClient,
     runtime_role: &SqlIdentifier,
@@ -189,12 +216,6 @@ pub(crate) async fn install_history_commit_schema(
                      REFERENCES registry_internal.registry_revision_commits (commit_position)
                      ON DELETE RESTRICT
              );
-             CREATE INDEX IF NOT EXISTS registry_revision_commit_members_lookup_idx
-                 ON registry_internal.registry_revision_commit_members
-                     (entity_id, record_id, commit_position DESC, record_revision DESC);
-             CREATE INDEX IF NOT EXISTS registry_revision_commit_members_position_idx
-                 ON registry_internal.registry_revision_commit_members
-                     (commit_position, entity_id, record_id);
              CREATE TABLE IF NOT EXISTS registry_internal.registry_history_erasure_coverage (
                  unavailable_after_position bigint PRIMARY KEY
                      CHECK (unavailable_after_position >= 0),
@@ -238,15 +259,15 @@ pub(crate) async fn install_history_commit_schema(
                      (progress_kind = 'record-erasure') = (target_record_reference IS NOT NULL)
                  )
              );
-             CREATE INDEX IF NOT EXISTS registry_field_encryption_lifecycle_progress_idx
-                 ON registry_internal.registry_field_encryption_lifecycle_progress
-                     (lifecycle_reference, progress_kind);
              REVOKE ALL ON registry_internal.registry_commit_head,
                  registry_internal.registry_revision_commits,
                  registry_internal.registry_revision_commit_members,
                  registry_internal.registry_history_erasure_coverage,
                  registry_internal.registry_field_encryption_lifecycle_progress FROM PUBLIC;",
         )
+        .await
+        .map_err(|_| HistoryCommitError::Unavailable)?;
+    crate::postgres::prepared_indexes::ensure_static_internal_indexes(migration, INDEXES)
         .await
         .map_err(|_| HistoryCommitError::Unavailable)?;
     let role = quoted_identifier(runtime_role.as_str());

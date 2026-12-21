@@ -8,10 +8,27 @@ use super::{GuardedTransaction, PostgresKernelError, Result, RuntimeRevoke, SqlI
 
 pub(super) const TIMER_RETENTION_FUNCTION: &str =
     "registry_internal.prune_record_timer_retention(integer)";
-pub(super) const TIMER_TERMINAL_RETENTION_INDEX: &str =
-    "registry_internal.registry_record_timer_generations_retention_idx";
-pub(super) const TIMER_ATTEMPT_RETENTION_INDEX: &str =
-    "registry_internal.registry_record_timer_attempts_retention_idx";
+pub(crate) const INDEXES: &[super::prepared_indexes::StaticInternalIndexSpec] = &[
+    super::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_record_timer_generations_retention_idx",
+        "registry_internal.registry_record_timer_generations",
+        "CREATE INDEX registry_record_timer_generations_retention_idx
+             ON registry_internal.registry_record_timer_generations
+                (detail_expires_at,occurrence_id)
+             WHERE detail_expires_at IS NOT NULL
+               AND state IN ('completed','refused','cancelled','superseded','missed')",
+    ),
+    super::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_record_timer_attempts_retention_idx",
+        "registry_internal.registry_record_timer_attempts",
+        "CREATE INDEX registry_record_timer_attempts_retention_idx
+             ON registry_internal.registry_record_timer_attempts
+                (detail_expires_at,occurrence_id,attempt_number)
+             WHERE detail_expires_at IS NOT NULL",
+    ),
+];
 pub(super) const TIMER_RETENTION_BATCH_MAXIMUM: u32 = 1_000;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -41,18 +58,10 @@ async fn install_with_clock(
     let revoke = RuntimeRevoke::detect(migration, runtime_role)
         .await?
         .with_public();
+    super::prepared_indexes::ensure_static_internal_indexes(migration, INDEXES).await?;
     migration
         .batch_execute(&format!(
-            "CREATE INDEX IF NOT EXISTS registry_record_timer_generations_retention_idx
-                 ON registry_internal.registry_record_timer_generations
-                    (detail_expires_at,occurrence_id)
-                 WHERE detail_expires_at IS NOT NULL
-                   AND state IN ('completed','refused','cancelled','superseded','missed');
-             CREATE INDEX IF NOT EXISTS registry_record_timer_attempts_retention_idx
-                 ON registry_internal.registry_record_timer_attempts
-                    (detail_expires_at,occurrence_id,attempt_number)
-                 WHERE detail_expires_at IS NOT NULL;
-             CREATE OR REPLACE FUNCTION {function_name}
+            "CREATE OR REPLACE FUNCTION {function_name}
                  RETURNS TABLE (attempts_pruned bigint,generations_pruned bigint)
                  LANGUAGE plpgsql SECURITY DEFINER
                  SET search_path = pg_catalog, registry_internal AS $body$

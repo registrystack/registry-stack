@@ -1976,6 +1976,26 @@ pub(crate) const REVIEW_TABLES: &[(&str, &[&str])] = &[
     ),
 ];
 
+pub(crate) const INDEXES: &[crate::postgres::prepared_indexes::StaticInternalIndexSpec] = &[
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_proposal_review_submission_jobs",
+        "registry_internal.registry_proposal_review_submissions",
+        "CREATE INDEX registry_proposal_review_submission_jobs
+             ON registry_internal.registry_proposal_review_submissions
+             (next_attempt_at, created_at)
+             WHERE state IN ('pending','submitting','uncertain')",
+    ),
+    crate::postgres::prepared_indexes::InternalIndexSpec::static_ref(
+        "registry_internal",
+        "registry_proposal_review_completion_reconcile",
+        "registry_internal.registry_proposal_review_completions",
+        "CREATE INDEX registry_proposal_review_completion_reconcile
+             ON registry_internal.registry_proposal_review_completions
+             (state, received_at) WHERE state IN ('pending','unmatched')",
+    ),
+];
+
 pub(crate) async fn install(
     client: &impl GenericClient,
     runtime_role: &SqlIdentifier,
@@ -2034,10 +2054,6 @@ pub(crate) async fn install(
                  CHECK ((state IN ('accepted','cancelling') AND accepted_binding IS NOT NULL)
                      OR state NOT IN ('accepted','cancelling'))
              );
-             CREATE INDEX IF NOT EXISTS registry_proposal_review_submission_jobs
-                 ON registry_internal.registry_proposal_review_submissions
-                 (next_attempt_at, created_at)
-                 WHERE state IN ('pending','submitting','uncertain');
              -- The public reason a remote-refused hand-off reads on the
              -- Proposal: one allowlisted authority code, never its text.
              ALTER TABLE registry_internal.registry_proposal_review_submissions
@@ -2057,9 +2073,6 @@ pub(crate) async fn install(
                  PRIMARY KEY (authority, event_id),
                  CHECK (expires_at > received_at)
              );
-             CREATE INDEX IF NOT EXISTS registry_proposal_review_completion_reconcile
-                 ON registry_internal.registry_proposal_review_completions
-                 (state, received_at) WHERE state IN ('pending','unmatched');
              CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_review_results (
                  action_id text NOT NULL,
                  proposal_id uuid NOT NULL,
@@ -2128,6 +2141,9 @@ pub(crate) async fn install(
                      CHECK ((action_href IS NULL) = (action_if_match IS NULL))
              );",
         )
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
+    crate::postgres::prepared_indexes::ensure_static_internal_indexes(client, INDEXES)
         .await
         .map_err(|_| MutationError::Unavailable)?;
     asks::install(client).await?;
