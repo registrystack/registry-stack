@@ -379,11 +379,20 @@ with `Registry-Casework-Validation-Allowed`.
 - Stage outcomes and resubmission: set `outcomes` on a stage to offer a subset of policy outcomes
   (every stage must offer an advancing/settling approval or answer outcome). Setting
   `resubmission: resume-at-returning-stage` resumes a producer's new request at the stage that
-  returned `changes-requested` when the subject (`source`, `type`, `id`), policy ID, and stage IDs
-  through the returning stage all match, within result retention, and no later request for that
-  producer and policy was erased. Earlier approvals do not carry over, earlier stages do not see
-  changed resubmitted inputs (so use the default first-stage start whenever two-person control
-  requires every stage to review final content), the subject clock starts fresh, and
+  returned `changes-requested` only when every input the producer names as changed
+  (`changedInputs`, names without values) is in the policy's `correctable` list, for example
+  `correctable: [child-name, place-of-birth]`. Name each input once by its identifier, up to 256
+  inputs. An empty `changedInputs` says nothing changed and also resumes. For a BReg source, list
+  the Action's input IDs. BReg names changed inputs only when the Action's plan is declarative and
+  nothing else in the reviewed effect moved. The subject (`source`, `type`, `id`), policy ID, and
+  stage IDs through the returning stage must also match, within result retention, with no later
+  request for that producer and policy erased. The earlier stages' approvals then carry to the
+  corrected version, each recorded with the request it was given on, the digest approved and the
+  digest it was carried to. A change to any other input, a request without `changedInputs`, or a
+  policy without `correctable` starts at the first stage, so every stage reviews the change.
+  `correctable` relaxes separation of duties for the inputs it names, and `caseworkctl explain`
+  shows it as such. `caseworkctl check` warns about a resuming policy with no correctable input
+  and refuses `correctable` without the resume setting. The subject clock starts fresh, and
   `excludePreviousStageReviewers` still excludes reviewers from earlier rounds up to the returning
   stage even after erasure (tested via HTTP 403 `operation.not-authorized` on claim).
 
@@ -395,8 +404,24 @@ with `Registry-Casework-Validation-Allowed`.
     crates/registry-casework/src/problem.rs, distinct-approver-required;
     crates/registry-casework/src/review.rs, insufficient-distinct-approvers, claim_review_task,
     assign_review_task; crates/registry-casework/tests/review_postgres.rs,
-    c2_sod2_returning_stage_reviewers_stay_out_of_later_stages_across_rounds;
-    products/casework/contracts/security-invariant-matrix.yaml, CASEWORK-SEC-44. */}
+    c2_sod2_returning_stage_reviewers_stay_out_of_later_stages_across_rounds,
+    c2_correctable_change_resumes_with_earlier_approvals_carried_and_recorded,
+    c2_a_mixed_change_restarts_at_the_first_stage,
+    c2_a_resubmission_without_changed_inputs_from_an_older_sender_restarts,
+    c2_carried_approvals_keep_the_request_and_digest_they_were_given_on;
+    crates/registry-casework-core/src/config.rs, resume-without-correctable;
+    crates/registry-casework-core/src/review.rs, MAXIMUM_CORRECTABLE_INPUTS,
+    correctable-without-resume, duplicate-correctable-input;
+    crates/registry-casework-core/tests/context_policy_strict.rs,
+    correctable_inputs_without_a_resuming_resubmission_are_refused,
+    a_resuming_policy_without_correctable_inputs_is_warned_that_it_always_restarts;
+    crates/registry-caseworkctl/tests/report_examples.rs,
+    explain_shows_correctable_inputs_and_what_a_change_to_each_does;
+    crates/registry-breg/src/review_store.rs, changed_inputs_since_accepted_review,
+    frozen_beyond_inputs; crates/registry-breg/tests/support/proposal_review_asks.rs,
+    a_resubmission_names_the_inputs_changed_since_the_reviewed_version,
+    a_resubmission_over_a_moved_target_names_no_changed_inputs;
+    products/casework/contracts/security-invariant-matrix.yaml, CASEWORK-SEC-44, CASEWORK-SEC-45. */}
 
 ### Ask the applicant
 

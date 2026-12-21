@@ -245,6 +245,8 @@ export interface ReviewCreateRequest {
   requesterReference: string
   title?: string
   initiator?: HumanIdentity
+  /** On a resubmission, the names (never the values) of the inputs that changed. */
+  changedInputs?: ReadonlyArray<string>
   context: ReviewContext
   resultConstraints?: JsonObject | null
 }
@@ -479,9 +481,10 @@ export interface ReviewContextContract { id: string; revision: ContentDigest; sc
 export type ReviewContextPolicy = { mode: 'submitted' } | { mode: 'current-source'; provider: string; contract: ReviewContextContract }
 export type ReviewContextCapability = 'human-display' | 'service-status' | 'task-grant-context' | 'routing-context'
 export interface ReviewContextProviderPolicy { id: string; capabilities: ReadonlyArray<ReviewContextCapability>; sourceNamespace: string; deploymentRef: string; serviceProfiles?: Partial<Record<ReviewContextCapability, string>> }
-export interface ReviewPolicy { id: string; label?: string; version: string; purpose: 'approval' | 'answer'; resubmission?: 'first-stage' | 'resume-at-returning-stage'; context: ReviewContextPolicy; routing?: ReadonlyArray<RoutingRule>; stages: ReadonlyArray<ReviewStagePolicy>; clocks?: ReadonlyArray<string>; retention: ReviewRetentionPolicy; displaySchema: JsonValue; resultSchema?: JsonValue; outcomes?: ReadonlyArray<{ id: string; label: string; settlement: 'approved' | 'rejected' | 'changes-requested' | 'answered'; reasonRequired: boolean; publicReason: 'required' | 'optional' | 'none'; resultRequired?: boolean }> }
+export interface ReviewPolicy { id: string; label?: string; version: string; purpose: 'approval' | 'answer'; resubmission?: 'first-stage' | 'resume-at-returning-stage'; correctable?: ReadonlyArray<string>; context: ReviewContextPolicy; routing?: ReadonlyArray<RoutingRule>; stages: ReadonlyArray<ReviewStagePolicy>; clocks?: ReadonlyArray<string>; retention: ReviewRetentionPolicy; displaySchema: JsonValue; resultSchema?: JsonValue; outcomes?: ReadonlyArray<{ id: string; label: string; settlement: 'approved' | 'rejected' | 'changes-requested' | 'answered'; reasonRequired: boolean; publicReason: 'required' | 'optional' | 'none'; resultRequired?: boolean }> }
 export interface ReviewPolicyClosure {
   resubmission?: 'first-stage' | 'resume-at-returning-stage'
+  correctable?: ReadonlyArray<string>
   identity: PolicyBinding
   label?: string
   purpose: 'approval' | 'answer'

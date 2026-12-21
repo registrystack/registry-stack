@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- A Proposal resubmitted for review now names, in its review request, the
+  inputs whose values changed since the latest version the same review
+  authority accepted for the same policy (`changedInputs`, names only).
+  Casework can then keep earlier stages' approvals when only inputs in the
+  policy's `correctable` list changed. List the Action's input IDs there.
+  BReg names changed inputs only when the plan is declarative and nothing else
+  in the reviewed effect moved: the targets and their base revisions, the
+  values each change replaces, attachments, the Action's contract, bindings
+  and policies. Otherwise the request leaves `changedInputs` out and the
+  review starts again at its first stage. A Rhai planner, which may read the
+  date or other Records, never names changes. Nor does a resubmission when the
+  authority accepted no earlier version, a version's detail was erased, more
+  than 32 versions followed the one it accepted, or more than 256 names
+  changed.
+
 - Set `execution.proposal.allocateIdentifiers: apply` to issue generated
   identifiers when a Proposal creates its Records. The default remains
   `submit`. Changing the timing requires resubmission and any required

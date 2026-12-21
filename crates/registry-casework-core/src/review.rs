@@ -312,6 +312,10 @@ impl ReviewAskOnDue {
     }
 }
 
+/// The most inputs one review policy may name as correctable: one per input
+/// name a resubmission may report as changed.
+pub const MAXIMUM_CORRECTABLE_INPUTS: usize = registry_review_protocol::MAXIMUM_CHANGED_INPUTS;
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
@@ -506,6 +510,18 @@ impl ReviewStagePolicy {
 pub struct ReviewPolicy {
     #[serde(default, skip_serializing_if = "ReviewResubmissionPolicy::is_default")]
     pub resubmission: ReviewResubmissionPolicy,
+    /// Inputs whose correction alone lets a resumed review carry the earlier
+    /// stages' approvals. Absent or empty means no input is correctable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            with = "Vec<registry_platform_yaml::LocalId>",
+            length(max = MAXIMUM_CORRECTABLE_INPUTS),
+            extend("uniqueItems" = true)
+        )
+    )]
+    pub correctable: Vec<String>,
     #[serde(deserialize_with = "crate::typed::local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub id: String,
@@ -709,6 +725,46 @@ impl ReviewPolicy {
             }
         }
         tag(ReviewPolicyError::ClockIdentity, clocks);
+
+        let mut correctable = Findings::default();
+        if !self.correctable.is_empty()
+            && self.resubmission != ReviewResubmissionPolicy::ResumeAtReturningStage
+        {
+            correctable.push(
+                "casework.review-policy.correctable-without-resume",
+                "/correctable",
+                "correctable inputs apply only when a resubmission resumes at the returning stage",
+                "Set resubmission: resume-at-returning-stage, or remove correctable.",
+            );
+        }
+        if self.correctable.len() > MAXIMUM_CORRECTABLE_INPUTS {
+            correctable.push(
+                "casework.review-policy.too-many-correctable-inputs",
+                "/correctable",
+                format!("at most {MAXIMUM_CORRECTABLE_INPUTS} correctable inputs may be named"),
+                "Remove correctable inputs until no more than the bound remain.",
+            );
+        }
+        correctable.repeated(
+            self.correctable
+                .iter()
+                .enumerate()
+                .map(|(index, input)| (format!("/correctable/{index}"), input.as_str())),
+            "casework.review-policy.duplicate-correctable-input",
+            "this input is already named",
+            "Name each correctable input once.",
+        );
+        for (index, input) in self.correctable.iter().enumerate() {
+            if !valid_identifier(input) {
+                correctable.push(
+                    "casework.review-policy.invalid-correctable-input",
+                    format!("/correctable/{index}"),
+                    IDENTIFIER_MESSAGE,
+                    "Name an input of the reviewed subject by its identifier.",
+                );
+            }
+        }
+        tag(ReviewPolicyError::Resubmission, correctable);
 
         for (index, stage) in self.stages.iter().enumerate() {
             let (identity, threshold) = stage.findings(&format!("/stages/{index}"));
@@ -1008,6 +1064,7 @@ impl ReviewPolicy {
     ) -> Result<ReviewPolicyClosure, ReviewPolicyError> {
         let snapshot = ReviewPolicyClosure {
             resubmission: self.resubmission,
+            correctable: self.correctable.clone(),
             identity: ReviewPolicyIdentity {
                 id: self.id.clone(),
                 version: self.version.clone(),
@@ -1047,6 +1104,18 @@ pub struct ReviewPolicyIdentity {
 pub struct ReviewPolicyClosure {
     #[serde(default, skip_serializing_if = "ReviewResubmissionPolicy::is_default")]
     pub resubmission: ReviewResubmissionPolicy,
+    /// Inputs whose correction alone lets a resumed review carry the earlier
+    /// stages' approvals. Absent or empty means no input is correctable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            with = "Vec<registry_platform_yaml::LocalId>",
+            length(max = MAXIMUM_CORRECTABLE_INPUTS),
+            extend("uniqueItems" = true)
+        )
+    )]
+    pub correctable: Vec<String>,
     pub dependencies: crate::ReviewPolicyDependencies,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -1207,6 +1276,7 @@ impl ReviewPolicyClosure {
     fn as_policy(&self) -> ReviewPolicy {
         ReviewPolicy {
             resubmission: self.resubmission,
+            correctable: self.correctable.clone(),
             id: self.identity.id.clone(),
             label: self.label.clone(),
             version: self.identity.version.clone(),
@@ -2341,6 +2411,10 @@ pub enum ReviewPolicyError {
     StageIdentity,
     #[error("review clock identifiers must be unique and bounded")]
     ClockIdentity,
+    #[error(
+        "correctable inputs must be unique, bounded identifiers under a resuming resubmission"
+    )]
+    Resubmission,
     #[error("review stage approval counts must be positive and bounded")]
     StageThreshold,
     #[error("approval policies declare an approved outcome and cannot settle with answered")]
@@ -3320,6 +3394,7 @@ mod tests {
     fn approval_policy(stages: Vec<ReviewStagePolicy>) -> ReviewPolicy {
         ReviewPolicy {
             resubmission: ReviewResubmissionPolicy::default(),
+            correctable: Vec::new(),
             id: "registry-correction".to_owned(),
             label: None,
             version: "1".to_owned(),
@@ -3371,6 +3446,7 @@ mod tests {
     fn answer_policy() -> ReviewPolicy {
         ReviewPolicy {
             resubmission: ReviewResubmissionPolicy::default(),
+            correctable: Vec::new(),
             id: "standalone-question".to_owned(),
             label: None,
             version: "1".to_owned(),
@@ -4854,6 +4930,111 @@ mod tests {
             "requiredApprovals": 1, "asks": {"dueDays": 3}
         }));
         assert!(refused.is_err());
+    }
+
+    #[test]
+    fn a_policy_without_optional_keys_keeps_its_digest() {
+        // Pinned before `correctable` existed: an absent optional key must
+        // leave every existing policy digest unchanged.
+        let policy = approval_policy(vec![stage("review", 1)]);
+        let dependencies = crate::ReviewPolicyDependencies::default();
+        assert_eq!(
+            policy.digest_with(&dependencies).unwrap().as_str(),
+            "sha256:bfe441357262bb1bc769a1cfbe2048b2410042e721e2d41cfc4332a8aa1cad78"
+        );
+    }
+
+    #[test]
+    fn correctable_inputs_bind_the_policy_and_reach_the_closure() {
+        let original = approval_policy(vec![stage("technical", 1), stage("authority", 1)]);
+        let dependencies = crate::ReviewPolicyDependencies::default();
+        let original_digest = original.digest_with(&dependencies).unwrap();
+        let mut configured = serde_json::to_value(&original).unwrap();
+        assert!(configured.get("correctable").is_none());
+        configured["resubmission"] = json!("resume-at-returning-stage");
+        configured["correctable"] = json!(["place-of-birth", "child-name"]);
+        let policy: ReviewPolicy = serde_json::from_value(configured.clone()).unwrap();
+        policy.check().unwrap();
+        assert_eq!(serde_json::to_value(&policy).unwrap(), configured);
+        let mut resume_only = policy.clone();
+        resume_only.correctable.clear();
+        assert_ne!(
+            policy.digest_with(&dependencies).unwrap(),
+            resume_only.digest_with(&dependencies).unwrap(),
+            "the correctable list is part of the reviewed policy"
+        );
+        assert_ne!(policy.digest_with(&dependencies).unwrap(), original_digest);
+        let closure = policy.closure_with(dependencies.clone()).unwrap();
+        assert_eq!(closure.correctable, ["place-of-birth", "child-name"]);
+        assert_eq!(closure.as_policy(), policy);
+        let mut empty = configured.clone();
+        empty["correctable"] = json!([]);
+        let empty: ReviewPolicy = serde_json::from_value(empty).unwrap();
+        assert_eq!(
+            empty.digest_with(&dependencies).unwrap(),
+            resume_only.digest_with(&dependencies).unwrap(),
+            "an empty list is the same policy as an absent one"
+        );
+    }
+
+    #[test]
+    fn correctable_inputs_are_bounded_distinct_identifiers_under_resume() {
+        let resume = |correctable: Vec<String>| {
+            let mut policy = approval_policy(vec![stage("technical", 1), stage("authority", 1)]);
+            policy.resubmission = ReviewResubmissionPolicy::ResumeAtReturningStage;
+            policy.correctable = correctable;
+            policy
+        };
+        let finding = |policy: &ReviewPolicy, code: &str| {
+            policy
+                .findings()
+                .into_iter()
+                .find(|finding| finding.code == code)
+                .map(|finding| finding.pointer)
+        };
+        assert_eq!(
+            finding(
+                &resume(vec!["Child Name".into()]),
+                "casework.review-policy.invalid-correctable-input"
+            )
+            .as_deref(),
+            Some("/correctable/0")
+        );
+        assert_eq!(
+            finding(
+                &resume(vec!["child-name".into(), "child-name".into()]),
+                "casework.review-policy.duplicate-correctable-input"
+            )
+            .as_deref(),
+            Some("/correctable/1")
+        );
+        let too_many = (0..=MAXIMUM_CORRECTABLE_INPUTS)
+            .map(|index| format!("input-{index}"))
+            .collect();
+        assert_eq!(
+            finding(
+                &resume(too_many),
+                "casework.review-policy.too-many-correctable-inputs"
+            )
+            .as_deref(),
+            Some("/correctable")
+        );
+        assert_eq!(
+            resume(vec!["child-name".into()]).check(),
+            Ok(()),
+            "a resume policy may name correctable inputs"
+        );
+        let mut first_stage = resume(vec!["child-name".into()]);
+        first_stage.resubmission = ReviewResubmissionPolicy::FirstStage;
+        assert_eq!(first_stage.check(), Err(ReviewPolicyError::Resubmission));
+        assert_eq!(
+            finding(
+                &first_stage,
+                "casework.review-policy.correctable-without-resume"
+            )
+            .as_deref(),
+            Some("/correctable")
+        );
     }
 
     #[test]

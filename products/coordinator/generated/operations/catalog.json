@@ -1792,6 +1792,15 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
+        "changedInputs": {
+          "description": "On a resubmission, the names of the inputs whose values differ from\nthe version reviewed before, never the values. Absent when the\nproducer does not report them; an empty list says no input changed.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 256,
+          "type": "array",
+          "uniqueItems": true
+        },
         "context": {
           "$ref": "#/$defs/ReviewContext"
         },

@@ -1983,6 +1983,17 @@ fn project_integrity_diagnostics(decoded: &mut Decoded<CaseworkProject>) -> Vec<
             "routing rules",
             &routing_labels,
         ));
+        if policy.resubmission == crate::ReviewResubmissionPolicy::ResumeAtReturningStage
+            && policy.correctable.is_empty()
+        {
+            warnings.push(document.diagnostic_at_value(
+                registry_platform_yaml::Severity::Warning,
+                "casework.review-policy.resume-without-correctable",
+                &format!("{policy_base}/resubmission"),
+                "no input is correctable, so every resubmission restarts at the first stage",
+                "List under correctable the inputs whose correction alone may keep the earlier stages' approvals, or remove resubmission.",
+            ));
+        }
         let base = format!(
             "/reviewPolicies/{}/outcomes",
             registry_platform_yaml::escape_pointer_segment(&policy.id)

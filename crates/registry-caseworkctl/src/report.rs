@@ -337,6 +337,68 @@ impl ExplainStage {
     }
 }
 
+/// What a resubmission's changed inputs do to a resumed review.
+#[derive(Clone, Copy, Debug, Deserialize, DeriveSerialize, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ExplainChangeEffect {
+    /// Resume at the returning stage, carrying the earlier stages' approvals,
+    /// when the producer's latest round for the subject under this policy was
+    /// settled as changes requested, its result is retained, this policy
+    /// revision has that round's stage ids up to the returning stage, and a
+    /// round that itself carried approvals was under this same revision.
+    /// Otherwise start at the first stage.
+    ResumeCarryingApprovals,
+    /// Start again at the first stage.
+    RestartAtFirstStage,
+}
+payload!(ExplainInputChange {
+    #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
+    input: String,
+    effect: ExplainChangeEffect
+});
+payload!(ExplainResubmission {
+    start: registry_casework_core::ReviewResubmissionPolicy,
+    correctable: Vec<String>,
+    /// A resubmission whose reported changes are all listed inputs has this
+    /// effect, under the conditions of `resume-carrying-approvals`.
+    on_change: Vec<ExplainInputChange>,
+    /// Any other change the producer reports: a change to an input that is not
+    /// listed, or a change outside the inputs, which a producer reports by
+    /// sending no list of changed inputs.
+    otherwise: ExplainChangeEffect,
+    /// Present when a correctable input relaxes separation of duties.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    separation_of_duties: Option<String>
+});
+impl ExplainResubmission {
+    pub(crate) fn of(policy: &registry_casework_core::ReviewPolicy) -> Self {
+        let resumes = policy.resubmission
+            == registry_casework_core::ReviewResubmissionPolicy::ResumeAtReturningStage;
+        let on_change = if resumes {
+            policy
+                .correctable
+                .iter()
+                .map(|input| ExplainInputChange {
+                    input: input.clone(),
+                    effect: ExplainChangeEffect::ResumeCarryingApprovals,
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let separation_of_duties = (!on_change.is_empty()).then(|| {
+            "relaxed: a resubmission whose only reported changes are to correctable inputs resumes at the returning stage, and earlier stages do not review it: their approvals carry to the corrected version. It resumes only when the producer's latest round for the subject under this policy was settled as changes requested, its result is retained, this revision has the same stage ids up to the returning stage, and a round that itself carried approvals was under this same revision. Any other change the producer reports starts again at the first stage".to_owned()
+        });
+        Self {
+            start: policy.resubmission,
+            correctable: policy.correctable.clone(),
+            on_change,
+            otherwise: ExplainChangeEffect::RestartAtFirstStage,
+            separation_of_duties,
+        }
+    }
+}
 payload!(ExplainPolicy {
     binding: ReviewPolicyIdentity,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -365,6 +427,7 @@ payload!(ExplainPolicy {
     dependency_scope: String,
     dependencies: ReviewPolicyDependencies,
     retention: ReviewRetentionPolicy,
+    resubmission: ExplainResubmission,
     recovery: Vec<String>,
     refusals: Vec<String>
 });

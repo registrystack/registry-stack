@@ -37,6 +37,7 @@ fn create_request() -> ReviewCreateRequest {
         requester_reference: "proposal-7".to_owned(),
         title: Some("Review licence correction".to_owned()),
         initiator: None,
+        changed_inputs: None,
         context: ReviewContext::CurrentSource {
             binding: SourceContextBinding {
                 reference: "proposal-7".to_owned(),

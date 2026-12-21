@@ -799,6 +799,7 @@ pub(super) fn explain(project: &Path) -> Result<Value> {
             "clocks": review.clocks,
             "dependencies": compiled.dependencies,
             "retention": review.retention,
+            "resubmission": crate::report::ExplainResubmission::of(review),
             "recovery": ["request idempotency receipt", "revision-fenced decision receipt", "authenticated result fetch and resumable feed"],
             "refusals": ["untrusted producer", "policy binding mismatch", "concealed source", "changed subject or contract", "stale task revision", "ineligible reviewer"],
         }))

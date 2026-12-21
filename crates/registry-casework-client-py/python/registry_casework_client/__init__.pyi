@@ -477,6 +477,7 @@ ReviewContext: TypeAlias = ReviewSubmittedCreateContext | ReviewSourceCreateCont
 class _ReviewCreateRequestOptional(TypedDict, total=False):
     title: str
     initiator: HumanIdentity
+    changedInputs: list[str]
     resultConstraints: JsonObject | None
 
 class ReviewCreateRequest(_ReviewCreateRequestOptional):
@@ -896,6 +897,7 @@ class ReviewOutcomePolicy(TypedDict):
     resultRequired: NotRequired[bool]
 class _ReviewPolicyOptional(TypedDict, total=False):
     resubmission: Literal["first-stage", "resume-at-returning-stage"]
+    correctable: list[str]
     label: str
     routing: list[RoutingRule]
     clocks: list[str]

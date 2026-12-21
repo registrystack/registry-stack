@@ -27,6 +27,19 @@ When a request names a human initiator, `HumanIdentity` carries the issuer,
 the principal claim name, and that claim's value. A provider uses the claim
 name only to verify its configured identity agreement. It never reads another
 claim from the producer's token.
+
+On a resubmission, the optional `changedInputs` names the inputs whose values
+differ from the version the provider received before: at most 256 distinct
+names, never values. An empty list says no input changed. A producer that
+cannot narrow the change leaves the member out, and the provider then treats
+the whole subject as changed. Name inputs only when nothing else in the
+reviewed effect changed. BReg leaves the member out for a Rhai planner or when
+anything beyond the inputs moved, such as a target's revision or a value a
+change replaces. Casework carries earlier approvals only when every named
+input is correctable under its policy. The list is part of the submission
+digest, so a retry sends the same list. A request without it has the same
+digest as before the member existed.
+
 The default selector is `{"id":"review-policy"}` and delegates version choice
 to the trusted provider at first acceptance. Strict mode adds both `version`
 and `digest`; partial pins are invalid. The provider atomically persists the

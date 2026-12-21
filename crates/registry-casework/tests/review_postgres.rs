@@ -297,6 +297,7 @@ fn project(version: &str) -> CaseworkProject {
         }],
         review_policies: vec![ReviewPolicy {
             resubmission: ReviewResubmissionPolicy::default(),
+            correctable: Vec::new(),
             id: "registry-correction".to_owned(),
             label: None,
             version: version.to_owned(),
@@ -526,6 +527,7 @@ fn request(subject_id: &str, requester_reference: &str) -> ReviewCreateRequest {
             principal_claim: "sub".to_owned(),
             subject: "initiator".to_owned(),
         }),
+        changed_inputs: None,
         context: ReviewContext::Submitted {
             snapshot: json!({"summary": format!("Review {subject_id}")}),
         },
@@ -13908,6 +13910,7 @@ async fn c2_resubmission_resumes_at_the_returning_stage_with_a_fresh_clock() {
     let fixture = fixture().await;
     let mut project = asks_project(true, true);
     project.review_policies[0].resubmission = ReviewResubmissionPolicy::ResumeAtReturningStage;
+    project.review_policies[0].correctable = vec!["name".into()];
     let service = CaseworkService::new(fixture.store.clone(), project, Vec::new()).unwrap();
     let first = service
         .create_review_request(
@@ -13976,6 +13979,7 @@ async fn c2_resubmission_resumes_at_the_returning_stage_with_a_fresh_clock() {
         .unwrap();
     let mut next = bind_request(&service, request("resume", "ref-resume-2"));
     next.subject.version = "2".into();
+    next.changed_inputs = Some(vec!["name".into()]);
     next.subject.digest = ContentDigest::for_bytes(b"resume-2");
     let second = service
         .create_review_request(&fixture.producer, next, "create-2")
@@ -14015,6 +14019,7 @@ async fn c2_resubmission_resumes_at_the_returning_stage_with_a_fresh_clock() {
     assert_eq!(decisions, 0);
     let mut foreign = bind_request(&service, request("resume", "ref-resume-other"));
     foreign.subject.version = "3".into();
+    foreign.changed_inputs = Some(vec!["name".into()]);
     foreign.subject.digest = ContentDigest::for_bytes(b"other-producer-round");
     let foreign = service
         .create_review_request(&other_producer(), foreign, "create-other")
@@ -14037,10 +14042,12 @@ async fn c2_resubmission_resumes_at_the_returning_stage_with_a_fresh_clock() {
     let mut revised = asks_project(true, true);
     revised.review_policies[0].version = "asks-2".into();
     revised.review_policies[0].resubmission = ReviewResubmissionPolicy::ResumeAtReturningStage;
+    revised.review_policies[0].correctable = vec!["name".into()];
     revised.review_policies[0].stages.truncate(1);
     let revised = CaseworkService::new(fixture.store.clone(), revised, Vec::new()).unwrap();
     let mut fallback = bind_request(&revised, request("resume", "ref-resume-fallback"));
     fallback.subject.version = "4".into();
+    fallback.changed_inputs = Some(vec!["name".into()]);
     fallback.subject.digest = ContentDigest::for_bytes(b"missing-stage-round");
     let fallback = revised
         .create_review_request(&fixture.producer, fallback, "create-fallback")
@@ -14121,12 +14128,14 @@ async fn c2_returning_stage_round(
 fn c2_resumption_service(fixture: &Fixture) -> CaseworkService {
     let mut project = asks_project(true, true);
     project.review_policies[0].resubmission = ReviewResubmissionPolicy::ResumeAtReturningStage;
+    project.review_policies[0].correctable = vec!["name".into()];
     CaseworkService::new(fixture.store.clone(), project, Vec::new()).unwrap()
 }
 
 async fn c2_next_round_stage(fixture: &Fixture, service: &CaseworkService, label: &str) -> i32 {
     let mut next = bind_request(service, request(label, &format!("ref-{label}-2")));
     next.subject.version = "2".into();
+    next.changed_inputs = Some(vec!["name".into()]);
     next.subject.digest = ContentDigest::for_bytes(format!("{label}-2").as_bytes());
     let accepted = service
         .create_review_request(&fixture.producer, next, "create-next")
@@ -14188,11 +14197,13 @@ async fn c2_sod_resumed_round_keeps_earlier_stage_reviewers_out_of_the_returning
         let fixture = fixture().await;
         let mut project = asks_project(true, true);
         project.review_policies[0].resubmission = ReviewResubmissionPolicy::ResumeAtReturningStage;
+        project.review_policies[0].correctable = vec!["name".into()];
         project.review_policies[0].stages[1].exclude_previous_stage_reviewers = exclude;
         let service = CaseworkService::new(fixture.store.clone(), project, Vec::new()).unwrap();
         let earlier = c2_returning_stage_round(&fixture, &service, "sod").await;
         let mut next = bind_request(&service, request("sod", "ref-sod-2"));
         next.subject.version = "2".into();
+        next.changed_inputs = Some(vec!["name".into()]);
         next.subject.digest = ContentDigest::for_bytes(b"sod-2");
         let resumed = service
             .create_review_request(&fixture.producer, next, "create-sod-2")
@@ -14312,6 +14323,7 @@ async fn c2_sod_resumed_round_keeps_earlier_stage_reviewers_out_of_the_returning
         // A third round inherits the second round's prior-stage reviewers.
         let mut third = bind_request(&service, request("sod", "ref-sod-3"));
         third.subject.version = "3".into();
+        third.changed_inputs = Some(vec!["name".into()]);
         third.subject.digest = ContentDigest::for_bytes(b"sod-3");
         let third = service
             .create_review_request(&fixture.producer, third, "create-sod-3")
@@ -14368,6 +14380,7 @@ fn c2_sod2_service(
     let mut project = asks_project(true, true);
     let policy = &mut project.review_policies[0];
     policy.resubmission = ReviewResubmissionPolicy::ResumeAtReturningStage;
+    policy.correctable = vec!["name".into()];
     for (id, negative_decisions) in later_stages {
         let mut stage = policy.stages[1].clone();
         stage.id = (*id).to_owned();
@@ -14398,6 +14411,7 @@ async fn c2_sod2_round(
 ) -> Uuid {
     let mut next = bind_request(service, request(label, &format!("ref-{label}-{version}")));
     next.subject.version = version.to_string();
+    next.changed_inputs = Some(vec!["name".into()]);
     next.subject.digest = ContentDigest::for_bytes(format!("{label}-{version}").as_bytes());
     service
         .create_review_request(
@@ -14607,6 +14621,7 @@ async fn c2_sod2_staffing_shortfall_counts_earlier_round_reviewers_out() {
         let fixture = fixture().await;
         let mut project = asks_project(true, true);
         project.review_policies[0].resubmission = ReviewResubmissionPolicy::ResumeAtReturningStage;
+        project.review_policies[0].correctable = vec!["name".into()];
         project.review_policies[0].stages[1].required_approvals = required;
         project.review_policies[0].stages[1].exclude_previous_stage_reviewers = exclude;
         let service = CaseworkService::new(fixture.store.clone(), project, Vec::new()).unwrap();
@@ -14705,6 +14720,7 @@ async fn c2_sod2_an_erased_later_round_stops_an_older_round_resuming() {
     let policy = &mut project.review_policies[0];
     policy.version = "asks-2".to_owned();
     policy.resubmission = ReviewResubmissionPolicy::ResumeAtReturningStage;
+    policy.correctable = vec!["name".into()];
     policy.retention.terminal_retention_days = 30;
     let shorter = CaseworkService::new(fixture.store.clone(), project, Vec::new()).unwrap();
 
@@ -14768,6 +14784,7 @@ fn c2_sod3_revision(fixture: &Fixture, version: &str, stage_ids: &[&str]) -> Cas
     let policy = &mut project.review_policies[0];
     policy.version = version.to_owned();
     policy.resubmission = ReviewResubmissionPolicy::ResumeAtReturningStage;
+    policy.correctable = vec!["name".into()];
     let (primary, later) = (policy.stages[0].clone(), policy.stages[1].clone());
     policy.stages = stage_ids
         .iter()
@@ -15128,6 +15145,7 @@ async fn c2_later_round_fallback(lifecycle: &str) {
     c2_returning_stage_round(&fixture, &service, "latest-round").await;
     let mut next = bind_request(&service, request("latest-round", "ref-latest-round-2"));
     next.subject.version = "2".into();
+    next.changed_inputs = Some(vec!["name".into()]);
     next.subject.digest = ContentDigest::for_bytes(b"latest-round-2");
     let second = service
         .create_review_request(&fixture.producer, next.clone(), "create-second")
@@ -15180,6 +15198,7 @@ async fn c2_later_round_fallback(lifecycle: &str) {
     }
     let mut third = bind_request(&service, request("latest-round", "ref-latest-round-3"));
     third.subject.version = "3".into();
+    third.changed_inputs = Some(vec!["name".into()]);
     third.subject.digest = ContentDigest::for_bytes(b"latest-round-3");
     let third = service
         .create_review_request(&fixture.producer, third, "create-third")
@@ -15232,9 +15251,12 @@ async fn c2_fix_resumption_isolates_subject_and_policy() {
         producer.review_policies = vec!["other-policy".into()];
     }
     project.review_policies[0].resubmission = ReviewResubmissionPolicy::ResumeAtReturningStage;
+    project.review_policies[0].correctable = vec!["name".into()];
     let other = CaseworkService::new(fixture.store.clone(), project, Vec::new()).unwrap();
+    // A correctable change, so only the policy isolation restarts it.
     let mut next = request("isolated-return", "ref-other-policy");
     next.policy.id = "other-policy".into();
+    next.changed_inputs = Some(vec!["name".into()]);
     let next = bind_request(&other, next);
     let next = other
         .create_review_request(&fixture.producer, next, "other-policy")
@@ -15250,6 +15272,317 @@ async fn c2_fix_resumption_isolates_subject_and_policy() {
         .unwrap()
         .get(0);
     assert_eq!(stage, 0);
+}
+
+/// Two rounds under a resuming policy that names `correctable`: round 1
+/// returns at stage 1 after reviewer_a approved stage 0, and round 2 reports
+/// `changed` inputs. Returns the service, round 1 and round 2.
+async fn c2_carry_rounds(
+    fixture: &Fixture,
+    label: &str,
+    correctable: &[&str],
+    changed: Option<&[&str]>,
+) -> (CaseworkService, Uuid, Uuid) {
+    let mut project = asks_project(true, true);
+    project.review_policies[0].resubmission = ReviewResubmissionPolicy::ResumeAtReturningStage;
+    project.review_policies[0].correctable =
+        correctable.iter().map(|name| (*name).to_owned()).collect();
+    let service = CaseworkService::new(fixture.store.clone(), project, Vec::new()).unwrap();
+    let earlier = c2_returning_stage_round(fixture, &service, label).await;
+    let mut next = bind_request(&service, request(label, &format!("ref-{label}-2")));
+    next.subject.version = "2".into();
+    next.subject.digest = ContentDigest::for_bytes(format!("{label}-2").as_bytes());
+    next.changed_inputs =
+        changed.map(|names| names.iter().map(|name| (*name).to_owned()).collect());
+    let resumed = service
+        .create_review_request(&fixture.producer, next, &format!("create-{label}-2"))
+        .await
+        .unwrap()
+        .accepted
+        .request_id;
+    (service, earlier, resumed)
+}
+
+/// Each carried approval of a request: stage, person, the request it was
+/// given on, the digest approved and the digest carried to.
+async fn c2_carried_approvals(
+    fixture: &Fixture,
+    request_id: Uuid,
+) -> Vec<(i32, String, Uuid, String, String)> {
+    fixture
+        .database
+        .query(
+            "SELECT stage_index,actor_subject,from_request_id,approved_digest,carried_digest
+             FROM casework_review_carried_approvals WHERE request_id=$1
+             ORDER BY stage_index,actor_subject",
+            &[&request_id],
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4)))
+        .collect()
+}
+
+async fn c2_subject_digest(fixture: &Fixture, request_id: Uuid) -> String {
+    fixture
+        .database
+        .query_one(
+            "SELECT subject_digest FROM casework_review_requests WHERE request_id=$1",
+            &[&request_id],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// The request started at the first stage as a fresh review: one stage-0
+/// task, nothing carried, no resumption and no earlier reviewers excluded.
+async fn c2_assert_restarted(fixture: &Fixture, request_id: Uuid, case: &str) {
+    assert_eq!(c2_sod2_active_stage(fixture, request_id).await, 0, "{case}");
+    let stages = fixture
+        .database
+        .query(
+            "SELECT stage_index FROM casework_review_tasks WHERE request_id=$1",
+            &[&request_id],
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.get::<_, i32>(0))
+        .collect::<Vec<_>>();
+    assert_eq!(stages, [0], "{case}");
+    assert!(
+        c2_carried_approvals(fixture, request_id).await.is_empty(),
+        "{case}"
+    );
+    let resumed: i64 = fixture
+        .database
+        .query_one(
+            "SELECT (SELECT count(*) FROM casework_review_history
+                     WHERE request_id=$1 AND kind='review-resumed-at-stage')
+                  + (SELECT count(*) FROM casework_review_prior_stage_reviewers
+                     WHERE request_id=$1)",
+            &[&request_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(resumed, 0, "{case}");
+}
+
+#[tokio::test]
+async fn c2_correctable_change_resumes_with_earlier_approvals_carried_and_recorded() {
+    let fixture = fixture().await;
+    let (_, earlier, resumed) =
+        c2_carry_rounds(&fixture, "carry", &["name", "address"], Some(&["name"])).await;
+    assert_eq!(c2_sod2_active_stage(&fixture, resumed).await, 1);
+    let approved = c2_subject_digest(&fixture, earlier).await;
+    let carried = c2_subject_digest(&fixture, resumed).await;
+    assert_ne!(approved, carried);
+    assert_eq!(
+        c2_carried_approvals(&fixture, resumed).await,
+        [(0, "reviewer-a".to_owned(), earlier, approved, carried)],
+        "reviewer_a's stage-0 approval is carried; the returning stage's own decisions are not"
+    );
+    let decisions: i64 = fixture
+        .database
+        .query_one(
+            "SELECT count(*) FROM casework_review_decisions WHERE request_id=$1",
+            &[&resumed],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(decisions, 0, "a carried approval is not a new decision");
+
+    // An empty list says no input changed, so the approvals carry too.
+    let same = self::fixture().await;
+    let (_, _, unchanged) = c2_carry_rounds(&same, "carry-same", &["name"], Some(&[])).await;
+    assert_eq!(c2_sod2_active_stage(&same, unchanged).await, 1);
+    assert_eq!(c2_carried_approvals(&same, unchanged).await.len(), 1);
+
+    // The carried approvals are erased with the resumed request's decisions.
+    // A later round supersedes the resumed request; once its result expires,
+    // its carried approvals are erased with its decisions.
+    let erased = self::fixture().await;
+    let (service, _, resumed) =
+        c2_carry_rounds(&erased, "carry-erased", &["name"], Some(&["name"])).await;
+    let mut third = bind_request(&service, request("carry-erased", "ref-carry-erased-3"));
+    third.subject.version = "3".into();
+    third.subject.digest = ContentDigest::for_bytes(b"carry-erased-3");
+    service
+        .create_review_request(&erased.producer, third, "create-carry-erased-3")
+        .await
+        .unwrap();
+    assert_eq!(c2_carried_approvals(&erased, resumed).await.len(), 1);
+    expire_review_results(&erased, &[resumed]).await;
+    service.erase_expired_reviews().await.unwrap();
+    assert!(c2_carried_approvals(&erased, resumed).await.is_empty());
+}
+
+#[tokio::test]
+async fn c2_carried_approvals_keep_the_request_and_digest_they_were_given_on() {
+    let fixture = fixture().await;
+    let service = c2_sod2_service(
+        &fixture,
+        &[("tertiary", ReviewNegativeDecisionMode::Settle)],
+    );
+    let reviewer_c = c2_sod2_member(&fixture, "reviewer-c").await;
+    let reviewer_d = c2_sod2_member(&fixture, "reviewer-d").await;
+    let first = c2_returning_stage_round(&fixture, &service, "chain").await;
+    let second = c2_sod2_round(&fixture, &service, "chain", 2).await;
+    c2_sod2_claim_and_decide(
+        &service,
+        &reviewer_c,
+        task_id(&fixture, second, 1).await,
+        c2_sod2_approve(),
+        "chain-2-secondary",
+    )
+    .await;
+    c2_sod2_claim_and_decide(
+        &service,
+        &reviewer_d,
+        task_id(&fixture, second, 2).await,
+        c2_sod2_return(),
+        "chain-2-tertiary",
+    )
+    .await;
+    let third = c2_sod2_round(&fixture, &service, "chain", 3).await;
+    assert_eq!(c2_sod2_active_stage(&fixture, third).await, 2);
+    let first_digest = c2_subject_digest(&fixture, first).await;
+    let second_digest = c2_subject_digest(&fixture, second).await;
+    let third_digest = c2_subject_digest(&fixture, third).await;
+    assert_eq!(
+        c2_carried_approvals(&fixture, third).await,
+        [
+            (
+                0,
+                "reviewer-a".to_owned(),
+                first,
+                first_digest,
+                third_digest.clone()
+            ),
+            (
+                1,
+                "reviewer-c".to_owned(),
+                second,
+                second_digest,
+                third_digest
+            ),
+        ]
+    );
+}
+
+/// A resuming revision of the three-stage policy with its own `correctable`
+/// list, so each list has its own policy digest.
+fn c2_correctable_revision(
+    fixture: &Fixture,
+    version: &str,
+    correctable: &[&str],
+) -> CaseworkService {
+    let mut project = asks_project(true, true);
+    project.project = ProjectIdentity::new("review-test".parse().unwrap(), version.to_owned());
+    let policy = &mut project.review_policies[0];
+    policy.version = version.to_owned();
+    policy.resubmission = ReviewResubmissionPolicy::ResumeAtReturningStage;
+    policy.correctable = correctable.iter().map(|name| (*name).to_owned()).collect();
+    let mut tertiary = policy.stages[1].clone();
+    tertiary.id = "tertiary".into();
+    tertiary.negative_decisions = ReviewNegativeDecisionMode::Settle;
+    policy.stages.push(tertiary);
+    CaseworkService::new(fixture.store.clone(), project, Vec::new()).unwrap()
+}
+
+#[tokio::test]
+async fn c2_a_revised_policy_restarts_a_round_that_carried_approvals_under_the_old_one() {
+    // Round 1 under v1 (name and address correctable): reviewer_a approves
+    // stage 0 and reviewer_b returns at stage 1. Round 2 changes only the
+    // address, resumes at stage 1 and carries reviewer_a's approval.
+    // reviewer_c approves stage 1 and reviewer_d returns at stage 2.
+    let fixture = fixture().await;
+    let wide = c2_correctable_revision(&fixture, "narrow-1", &["name", "address"]);
+    let reviewer_c = c2_sod2_member(&fixture, "reviewer-c").await;
+    let reviewer_d = c2_sod2_member(&fixture, "reviewer-d").await;
+    let first = c2_returning_stage_round(&fixture, &wide, "narrow").await;
+    let mut next = bind_request(&wide, request("narrow", "ref-narrow-2"));
+    next.subject.version = "2".into();
+    next.subject.digest = ContentDigest::for_bytes(b"narrow-2");
+    next.changed_inputs = Some(vec!["address".into()]);
+    let second = wide
+        .create_review_request(&fixture.producer, next, "create-narrow-2")
+        .await
+        .unwrap()
+        .accepted
+        .request_id;
+    assert_eq!(c2_sod2_active_stage(&fixture, second).await, 1);
+    assert_eq!(
+        c2_carried_approvals(&fixture, second)
+            .await
+            .into_iter()
+            .map(|row| (row.1, row.2))
+            .collect::<Vec<_>>(),
+        [("reviewer-a".to_owned(), first)]
+    );
+    c2_sod2_claim_and_decide(
+        &wide,
+        &reviewer_c,
+        task_id(&fixture, second, 1).await,
+        c2_sod2_approve(),
+        "narrow-2-secondary",
+    )
+    .await;
+    c2_sod2_claim_and_decide(
+        &wide,
+        &reviewer_d,
+        task_id(&fixture, second, 2).await,
+        c2_sod2_return(),
+        "narrow-2-tertiary",
+    )
+    .await;
+
+    // v2 no longer lists the address. Round 3 changes only the name, which
+    // v2 still lists, but reviewer_a approved round 1 before the address
+    // change that v2 says needs review. Round 3 therefore starts at the
+    // first stage.
+    let narrow = c2_correctable_revision(&fixture, "narrow-2", &["name"]);
+    let third = c2_sod2_round(&fixture, &narrow, "narrow", 3).await;
+    c2_assert_restarted(&fixture, third, "narrowed correctable").await;
+}
+
+#[tokio::test]
+async fn c2_a_change_to_an_input_that_is_not_correctable_restarts_at_the_first_stage() {
+    let fixture = fixture().await;
+    let (_, _, request_id) =
+        c2_carry_rounds(&fixture, "not-correctable", &["name"], Some(&["address"])).await;
+    c2_assert_restarted(&fixture, request_id, "not correctable").await;
+}
+
+#[tokio::test]
+async fn c2_a_mixed_change_restarts_at_the_first_stage() {
+    let fixture = fixture().await;
+    let (_, _, request_id) =
+        c2_carry_rounds(&fixture, "mixed", &["name"], Some(&["name", "address"])).await;
+    c2_assert_restarted(&fixture, request_id, "mixed").await;
+}
+
+#[tokio::test]
+async fn c2_a_resuming_policy_without_correctable_inputs_restarts_on_any_change() {
+    for (label, changed) in [
+        ("no-correctable", Some(&["name"][..])),
+        ("no-correctable-unchanged", Some(&[][..])),
+    ] {
+        let fixture = fixture().await;
+        let (_, _, request_id) = c2_carry_rounds(&fixture, label, &[], changed).await;
+        c2_assert_restarted(&fixture, request_id, label).await;
+    }
+}
+
+#[tokio::test]
+async fn c2_a_resubmission_without_changed_inputs_from_an_older_sender_restarts() {
+    let fixture = fixture().await;
+    let (_, _, request_id) = c2_carry_rounds(&fixture, "older-sender", &["name"], None).await;
+    c2_assert_restarted(&fixture, request_id, "older sender").await;
 }
 
 #[tokio::test]

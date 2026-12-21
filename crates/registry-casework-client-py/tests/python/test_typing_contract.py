@@ -40,6 +40,8 @@ class TypingContractTests(unittest.TestCase):
             "requireAnswerBeforeApproval": "bool",
         })
         self.assertEqual(fields("_ReviewPolicyOptional")["resubmission"], "Literal['first-stage', 'resume-at-returning-stage']")
+        self.assertEqual(fields("_ReviewPolicyOptional")["correctable"], "list[str]")
+        self.assertEqual(fields("_ReviewCreateRequestOptional")["changedInputs"], "list[str]")
         self.assertEqual(fields("_ReviewContextAskOptional")["dueAt"], "str")
         self.assertEqual(fields("_ReviewContextAskOptional")["answer"], "ReviewContextAnswer")
         self.assertEqual(fields("ReviewContextAnswer")["documents"], "list[ReviewAnswerDocument]")
@@ -321,7 +323,7 @@ class TypingContractTests(unittest.TestCase):
 
         self.assertEqual(
             {node.target.id for node in optional.body if isinstance(node, ast.AnnAssign)},
-            {"initiator", "resultConstraints", "title"},
+            {"changedInputs", "initiator", "resultConstraints", "title"},
         )
         self.assertTrue(
             any(

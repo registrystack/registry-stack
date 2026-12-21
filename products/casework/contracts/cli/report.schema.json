@@ -779,6 +779,37 @@
       ],
       "type": "object"
     },
+    "ExplainChangeEffect": {
+      "description": "What a resubmission's changed inputs do to a resumed review.",
+      "oneOf": [
+        {
+          "const": "resume-carrying-approvals",
+          "description": "Resume at the returning stage, carrying the earlier stages' approvals,\nwhen the producer's latest round for the subject under this policy was\nsettled as changes requested, its result is retained, this policy\nrevision has that round's stage ids up to the returning stage, and a\nround that itself carried approvals was under this same revision.\nOtherwise start at the first stage.",
+          "type": "string"
+        },
+        {
+          "const": "restart-at-first-stage",
+          "description": "Start again at the first stage.",
+          "type": "string"
+        }
+      ]
+    },
+    "ExplainInputChange": {
+      "additionalProperties": false,
+      "properties": {
+        "effect": {
+          "$ref": "#/$defs/ExplainChangeEffect"
+        },
+        "input": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "input",
+        "effect"
+      ],
+      "type": "object"
+    },
     "ExplainPolicy": {
       "additionalProperties": false,
       "properties": {
@@ -845,6 +876,9 @@
           },
           "type": "array"
         },
+        "resubmission": {
+          "$ref": "#/$defs/ExplainResubmission"
+        },
         "resultSchema": {
           "x-registry-foreign": "json-schema-2020-12"
         },
@@ -894,8 +928,48 @@
         "dependencyScope",
         "dependencies",
         "retention",
+        "resubmission",
         "recovery",
         "refusals"
+      ],
+      "type": "object"
+    },
+    "ExplainResubmission": {
+      "additionalProperties": false,
+      "properties": {
+        "correctable": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "onChange": {
+          "description": "A resubmission whose reported changes are all listed inputs has this\neffect, under the conditions of `resume-carrying-approvals`.",
+          "items": {
+            "$ref": "#/$defs/ExplainInputChange"
+          },
+          "type": "array"
+        },
+        "otherwise": {
+          "$ref": "#/$defs/ExplainChangeEffect",
+          "description": "Any other change the producer reports: a change to an input that is not\nlisted, or a change outside the inputs, which a producer reports by\nsending no list of changed inputs."
+        },
+        "separationOfDuties": {
+          "description": "Present when a correctable input relaxes separation of duties.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start": {
+          "$ref": "#/$defs/ReviewResubmissionPolicy"
+        }
+      },
+      "required": [
+        "start",
+        "correctable",
+        "onChange",
+        "otherwise"
       ],
       "type": "object"
     },
@@ -1873,6 +1947,13 @@
       "enum": [
         "approval",
         "answer"
+      ],
+      "type": "string"
+    },
+    "ReviewResubmissionPolicy": {
+      "enum": [
+        "first-stage",
+        "resume-at-returning-stage"
       ],
       "type": "string"
     },

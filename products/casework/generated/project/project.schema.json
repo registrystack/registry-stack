@@ -1087,6 +1087,15 @@
           "context": {
             "$ref": "#/$defs/ReviewContextPolicy"
           },
+          "correctable": {
+            "description": "Inputs whose correction alone lets a resumed review carry the earlier\nstages' approvals. Absent or empty means no input is correctable.",
+            "items": {
+              "$ref": "#/$defs/LocalId"
+            },
+            "maxItems": 256,
+            "type": "array",
+            "uniqueItems": true
+          },
           "displaySchema": {
             "x-registry-foreign": "json-schema-2020-12"
           },

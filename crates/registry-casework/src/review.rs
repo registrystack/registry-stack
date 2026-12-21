@@ -3149,8 +3149,19 @@ impl PostgresStore {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let policy = snapshot;
+        // A resubmission resumes, carrying the earlier stages' approvals, only
+        // when the producer names the inputs it changed and every one is
+        // correctable under this policy. A policy with no correctable input, a
+        // change to any other input and a producer that names no changed
+        // inputs all start at the first stage.
+        let correctable_change = !policy.correctable.is_empty()
+            && request.changed_inputs.as_ref().is_some_and(|changed| {
+                changed
+                    .iter()
+                    .all(|input| policy.correctable.contains(input))
+            });
         // The subject lock already serializes submissions. Only this producer's
-        // earlier round can select a stage, and its approvals are never copied.
+        // earlier round can select a stage, and only its approvals are carried.
         // Stages only advance, so the highest-stage changes-requested decision
         // is the one that settled a changes-requested request. The reviewers of
         // the stages up to and including it stay excluded from the stages above
@@ -3162,7 +3173,12 @@ impl PostgresStore {
         // The request resumes only when this revision has the earlier round's
         // stage ids, in the same order, up to and including the returning
         // stage, so earlier stage indices mean the same stages in both rounds.
-        let returning = if policy.resubmission == ReviewResubmissionPolicy::ResumeAtReturningStage {
+        // An earlier round that itself carried approvals resumes only under its
+        // own policy revision: those approvals were admitted under that
+        // revision's correctable inputs, which a later revision may narrow.
+        let returning = if policy.resubmission == ReviewResubmissionPolicy::ResumeAtReturningStage
+            && correctable_change
+        {
             let row = transaction
                 .query_opt(
                     "SELECT settling.stage_id,r.request_id,settling.stage_index,
@@ -3178,6 +3194,9 @@ impl PostgresStore {
                          WHERE later.producer_id=r.producer_id AND later.policy_id=r.policy_id
                            AND later.result_erased_at IS NOT NULL
                            AND (later.created_at,later.request_id)>(r.created_at,r.request_id))
+                       AND (r.policy_digest=$9 OR NOT EXISTS(
+                         SELECT 1 FROM casework_review_carried_approvals c
+                         WHERE c.request_id=r.request_id))
                      ORDER BY d.stage_index DESC,d.decided_at DESC,d.decision_id DESC LIMIT 1
                  ) settling ON true
                  WHERE r.producer_id=$1 AND r.producer_issuer=$2 AND r.producer_subject=$3
@@ -3194,6 +3213,7 @@ impl PostgresStore {
                         &request.subject.id,
                         &request.policy.id,
                         &now,
+                        &policy.identity.digest.as_str(),
                     ],
                 )
                 .await?;
@@ -3398,6 +3418,33 @@ impl PostgresStore {
                          FROM casework_review_prior_stage_reviewers WHERE request_id=$2
                      ) earlier GROUP BY actor_issuer,actor_subject",
                     &[&request_id, &earlier_request_id, &settling_stage_index],
+                )
+                .await?;
+            // Carry each approval of a stage below the returning stage. One
+            // given on the earlier round names that round and its digest; one
+            // the earlier round carried keeps the round and digest it was given
+            // on. Every carried approval names the digest it is carried to.
+            transaction
+                .execute(
+                    "INSERT INTO casework_review_carried_approvals(
+                        request_id,stage_index,actor_issuer,actor_subject,
+                        from_request_id,approved_digest,carried_digest)
+                     SELECT $1::uuid,d.stage_index,d.actor_issuer,d.actor_subject,
+                            d.request_id,r.subject_digest,$4
+                     FROM casework_review_decisions d
+                     JOIN casework_review_requests r ON r.request_id=d.request_id
+                     WHERE d.request_id=$2 AND d.stage_index<$3 AND d.decision='approve'
+                     UNION ALL
+                     SELECT $1::uuid,c.stage_index,c.actor_issuer,c.actor_subject,
+                            c.from_request_id,c.approved_digest,$4
+                     FROM casework_review_carried_approvals c
+                     WHERE c.request_id=$2 AND c.stage_index<$3",
+                    &[
+                        &request_id,
+                        &earlier_request_id,
+                        &settling_stage_index,
+                        &request.subject.digest.as_str(),
+                    ],
                 )
                 .await?;
         }
