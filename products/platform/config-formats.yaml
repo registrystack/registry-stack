@@ -531,7 +531,7 @@ formats:
       - pointer: /authentication/oidc/issuers/*/allowInsecureHttp
         whenOmitted: closed
       - pointer: /authentication/oidc/issuers/*/assertionIssuers
-        whenOmitted: open
+        whenOmitted: closed
       # An access profile granting mandateChecks requires callContext.
       - pointer: /authentication/callContext
         whenOmitted: closed
@@ -1856,7 +1856,7 @@ formats:
       - pointer: /authentication/oidc/issuers/*/maximumTokenLifetimeSeconds
         whenOmitted: open
       - pointer: /authentication/oidc/issuers/*/assertionIssuers
-        whenOmitted: open
+        whenOmitted: closed
       - pointer: /authentication/oidc/issuers/*/actorKind
         whenOmitted: closed
       - pointer: /authentication/oidc/issuers/*/clientActorKinds
@@ -2143,7 +2143,7 @@ formats:
       - pointer: /authentication/oidc/issuers/*/allowInsecureHttp
         whenOmitted: closed
       - pointer: /authentication/oidc/issuers/*/assertionIssuers
-        whenOmitted: open
+        whenOmitted: closed
       - pointer: /authentication/oidc/availabilityScope
         whenOmitted: closed
       - pointer: /authentication/callContext
@@ -2358,7 +2358,7 @@ formats:
       - pointer: /authentication/oidc/issuers/*/allowInsecureHttp
         whenOmitted: closed
       - pointer: /authentication/oidc/issuers/*/assertionIssuers
-        whenOmitted: open
+        whenOmitted: closed
       - pointer: /package/expectedDigest
         whenOmitted: open
     restrictingMembers: [/authentication/oidc/issuers/*/allowedClients, /authentication/oidc/issuers/*/assertionIssuers]
@@ -2758,7 +2758,7 @@ formats:
       - pointer: /authentication/oidc/issuers/*/allowInsecureHttp
         whenOmitted: closed
       - pointer: /authentication/oidc/issuers/*/assertionIssuers
-        whenOmitted: open
+        whenOmitted: closed
       - pointer: /package/expectedDigest
         whenOmitted: open
       - pointer: /signing/seals/*/allowedClients
@@ -2885,7 +2885,7 @@ formats:
       - pointer: /authentication/oidc/requiredScopes
         whenOmitted: refused
       - pointer: /authentication/oidc/issuers/*/assertionIssuers
-        whenOmitted: open
+        whenOmitted: closed
       - pointer: /requirements/*/acquisition/holderPresented/comparedClaim
         whenOmitted: closed
       - pointer: /requirements/*/acquisition/holderPresented/comparedSelector
@@ -4580,7 +4580,7 @@ formats:
       - pointer: /authentication/oidc/issuers/*/allowInsecureHttp
         whenOmitted: closed
       - pointer: /authentication/oidc/issuers/*/assertionIssuers
-        whenOmitted: open
+        whenOmitted: closed
       # For each policy declaring representation, the combined project and
       # runtime check and startup require callContext and a mandateChecks
       # binding for the policy's register.

@@ -440,7 +440,7 @@ fn an_unknown_issuer_is_refused_without_repeating_the_value_given() {
 }
 
 #[test]
-fn only_the_selected_issuers_assertion_issuers_block_identity_facts() {
+fn assertion_issuers_allow_identity_facts_generation() {
     let temporary = tempfile::tempdir().unwrap();
     let (project, runtime) = starter(temporary.path());
     two_issuers(&runtime);
@@ -457,7 +457,7 @@ fn only_the_selected_issuers_assertion_issuers_block_identity_facts() {
     .unwrap();
     assert_eq!(facts_of(&project, &runtime, "main"), GOLDEN_MAIN);
 
-    let output = runtime.parent().unwrap().join("refused.yaml");
+    let output = runtime.parent().unwrap().join("partner-facts.yaml");
     let run = documentsctl(&[
         "generate",
         "identity-facts",
@@ -469,11 +469,14 @@ fn only_the_selected_issuers_assertion_issuers_block_identity_facts() {
         "--issuer",
         "partner",
     ]);
-    assert_eq!(run.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(stderr.contains("assertion issuers"), "{stderr}");
-    assert!(stderr.contains("the server runs"), "{stderr}");
-    assert!(!output.exists());
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(output.exists());
 }
 
 #[test]

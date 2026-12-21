@@ -167,8 +167,9 @@ The launcher merges the facts and uses your deployment file to generate the issu
   products that state different issuers under one id. Casework admits a profile only for a person
   when the profile does not act as a requester, or when it initiates reviews; its facts require a
   human for those profiles, so a machine client granted one is refused.
-  The Document Store and BReg refuse to generate facts for an issuer entry that declares `assertionIssuers`.
-  Generate their facts from the runtime file the server runs.
+  The Document Store, BReg, and Casework accept runtime files declaring `assertionIssuers` when
+  generating identity facts; the facts file carries upstream authority metadata rather than the
+  per-client runtime exchange map.
   The Document Store requires each access profile to have its own scope and apply the scope token grammar.
   Its project reader also reserves standard scope names. These rules apply to service profiles too.
 - **Actor kinds a product pins** are stated in its facts with `actorKind`. All roles assigned to

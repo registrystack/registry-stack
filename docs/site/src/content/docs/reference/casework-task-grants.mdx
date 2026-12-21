@@ -40,7 +40,7 @@ In Casework's `runtime.yaml`, configure `taskAuthority` (`issuer`, `exchangeAudi
 
 Development Casework stamps `registry_posture: "development"` on every task assertion (production omits it). Production verifiers refuse development assertions: BReg, Scheduling, Evidence, `registry-mcp`, and `breg-mcp` return `401 platform.task-grant.development-assertion` with a `Bearer` challenge, while other products return their standard `401` refusal (and Casework single-target current-source routes conceal it as `404 request.not-found`). See [Deployment posture](../../operate/deployment-posture/#what-production-refuses).
 
-Admit agent and status clients in OIDC `allowedClients` (optional `assertionIssuers` binds each client to permitted `registry_assertion_issuer` authorities without affecting bootstrap tokens). Register the agent's `private_key_jwt` client for Casework bootstrap (`casework:grants:assert`) and separately for RFC 8693 token exchange on the target resource and scopes.
+Admit agent and status clients in OIDC `allowedClients` (`assertionIssuers` binds each client to permitted `registry_assertion_issuer` authorities; omitting it refuses exchanged tokens carrying that claim while leaving bootstrap tokens unaffected). Register the agent's `private_key_jwt` client for Casework bootstrap (`casework:grants:assert`) and separately for RFC 8693 token exchange on the target resource and scopes.
 
 {/* Evidence: crates/registry-casework/src/config.rs TaskAuthorityConfig, exchange_audience, signing_key_ref, status_clients;
     crates/registry-casework/src/task_grants.rs registry_grant_source_issuer, source_issuer, POSTURE_CLAIM;

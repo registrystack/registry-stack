@@ -45,7 +45,7 @@ use registry_platform_oidc::call_context::{
 use registry_platform_oidc::{
     grant_claims, refuses_development_assertion, ClaimNames, DeclaredKinds, GrantContextError,
     IssuerEntry, IssuerSet, IssuerSetError, JwksFetcher, OidcError, TokenVerifier,
-    TokenVerifierConfig, VerifiedCaller, ASSERTION_ISSUER_CLAIM,
+    TokenVerifierConfig, VerifiedCaller,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -135,8 +135,6 @@ struct IssuerSettings {
     audience: String,
     /// The claim the entry reads scopes from, as configured.
     scope_claim: String,
-    /// Whether the entry declared any assertion authority at all.
-    binds_assertion_issuers: bool,
 }
 
 /// A credential the issuer set verified, resolved to its caller.
@@ -202,7 +200,6 @@ impl SchedulingAuthenticator {
                 IssuerSettings {
                     audience: source.audience,
                     scope_claim: source.verifier.scope_claim.clone(),
-                    binds_assertion_issuers: !source.verifier.assertion_issuers.is_empty(),
                 },
             );
             // A repeated id would let the second entry's audience, scope
@@ -567,14 +564,6 @@ impl SchedulingAuthenticator {
             .get(&*verified.issuer_id)
             .ok_or(AuthenticationError::Refused(FailedCheck::TokenIssuer))?;
         let claims = &verified.token.claims;
-        // An exchanged token names the authority whose assertion produced it.
-        // The platform applies no rule while the entry's map is empty, so an
-        // empty map would trust every authority the issuer federates. Refuse
-        // the exchange instead: a deployment that means to accept one says
-        // which authorities, and which client may present them.
-        if !settings.binds_assertion_issuers && claims.extra.contains_key(ASSERTION_ISSUER_CLAIM) {
-            return Err(AuthenticationError::Profile(FailedCheck::TokenAssertionIssuer).into());
-        }
         let actor_kind = verified
             .kind
             .kind()
@@ -1316,7 +1305,7 @@ mod tests {
             matches!(
                 authenticator().authenticate_read(&credential).await,
                 Err(AuthenticationFailure {
-                    error: AuthenticationError::Profile(FailedCheck::TokenAssertionIssuer),
+                    error: AuthenticationError::Refused(FailedCheck::TokenAssertionIssuer),
                     ..
                 })
             ),

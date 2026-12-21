@@ -28,6 +28,12 @@
   change to each does, and the separation of duties it relaxes.
 - Review requests accept an optional `changedInputs` list of input names,
   never values. Leaving it out keeps existing submission digests unchanged.
+
+- BREAKING: Omitting `authentication.oidc.issuers.<id>.assertionIssuers` now
+  refuses exchanged access tokens carrying `registry_assertion_issuer` instead
+  of accepting any authority. List each exchange client and its permitted
+  assertion authorities under `assertionIssuers`.
+
 - The runtime request pool now opens at most
   `database.pool.maximumConnections` PostgreSQL connections (`2` to `128`,
   default `10`, was a fixed `32`) and its sessions carry a 30-second `statement_timeout` and
