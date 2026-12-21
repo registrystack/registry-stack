@@ -7291,7 +7291,7 @@
       },
       "artifact": {
         "path": "products/casework/generated/project/project.schema.json",
-        "sha256": "5365b5329f6fcae612232fa8666775f26bcbd8a48ddfbeda60c690d5c17da836",
+        "sha256": "141d7c65038d0a5f1a76ff5238f64e9ccae9d9bf628f68f62b79fedf05249c9a",
         "mediaType": "application/schema+json"
       }
     },
@@ -7309,7 +7309,7 @@
       },
       "artifact": {
         "path": "products/casework/contracts/cli/report.schema.json",
-        "sha256": "26d478060e03e50cf866e34ede95df47085933b3770cfe738041b0ac4a0fda43",
+        "sha256": "ac1a865d4ac028e951517be59ee4d0f6811d64f9ed8bc857730c26ea6d80d332",
         "mediaType": "application/schema+json"
       }
     },
