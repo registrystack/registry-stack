@@ -759,6 +759,9 @@ pub(super) struct ProductRunner<'a> {
     hook_sink: Option<GatewayServer>,
     signed_hook_sinks: BTreeMap<String, GatewayServer>,
     project_breg_hooks: BTreeMap<String, GatewayServer>,
+    /// The run's BReg hook destinations matched to the Coordinator's event
+    /// triggers, decided before any product starts.
+    breg_event_triggers: Option<super::bindings::BregEventTriggers>,
     /// Where each Messaging provider's sent messages can be read, by provider
     /// ID.
     sinks: BTreeMap<String, Value>,
@@ -945,6 +948,7 @@ impl<'a> ProductRunner<'a> {
             hook_sink: None,
             signed_hook_sinks: BTreeMap::new(),
             project_breg_hooks: BTreeMap::new(),
+            breg_event_triggers: None,
             sinks: BTreeMap::new(),
             messaging_providers: None,
             runtime_configs: BTreeMap::new(),
@@ -1279,6 +1283,7 @@ impl<'a> ProductRunner<'a> {
                 ))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
+        self.plan_breg_event_triggers(&urls)?;
         self.bindings = Some(RuntimeBindings::prepare(
             self.root,
             self.input.clone(),
@@ -3217,23 +3222,9 @@ impl<'a> ProductRunner<'a> {
         project: &Path,
     ) -> Result<()> {
         let name = entry.resource_name();
-        let (status, report) = tool_report(
-            &self.input.binaries[&Product::Breg].tool,
-            "bregctl",
-            "explain",
-            &["events".as_ref(), project.as_os_str()],
-            self.terminate,
-        )?;
-        ensure!(
-            status.success() && report["ok"] == true,
-            "bregctl explain events failed"
-        );
-        let deliveries = report
-            .pointer("/explanation/deliveries")
-            .and_then(Value::as_array)
-            .context("bregctl explain events did not return an event inventory")?;
+        let deliveries = self.breg_event_inventory(project)?;
         let mut destinations = BTreeMap::<String, (u8, u64, u64)>::new();
-        for delivery in deliveries {
+        for delivery in &deliveries {
             let Some(id) = delivery["destinationId"].as_str() else {
                 continue;
             };
@@ -3276,7 +3267,15 @@ impl<'a> ProductRunner<'a> {
         if destinations.is_empty() {
             return Ok(());
         }
-        let sink = if external_hooks.is_none() {
+        let triggers = self
+            .breg_event_triggers
+            .as_ref()
+            .filter(|_| entry.id.is_none());
+        let sink = if external_hooks.is_none()
+            && destinations
+                .keys()
+                .any(|id| triggers.is_none_or(|triggers| triggers.receiver(id).is_none()))
+        {
             Some(GatewayServer::start_hooks()?)
         } else {
             None
@@ -3288,17 +3287,26 @@ impl<'a> ProductRunner<'a> {
                 let hook = &hooks[&id];
                 let key = crate::external_breg::ExternalBreg::hook_key(&self.input.project, hook)?;
                 (
-                    hook.origin.as_str(),
-                    hook.path.as_str(),
+                    hook.origin.as_str().to_owned(),
+                    hook.path.clone(),
                     self.secret(&file, &key)?,
                 )
             } else {
+                // A bound destination signs with its own key, which the
+                // Coordinator trigger it feeds verifies.
+                let (origin, path) = match triggers.and_then(|triggers| triggers.receiver(&id)) {
+                    Some((origin, path)) => (origin.to_owned(), path),
+                    None => (
+                        sink.as_ref()
+                            .expect("internal hook receiver")
+                            .origin
+                            .clone(),
+                        "/events".to_owned(),
+                    ),
+                };
                 (
-                    sink.as_ref()
-                        .expect("internal hook receiver")
-                        .origin
-                        .as_str(),
-                    "/events",
+                    origin,
+                    path,
                     self.retained_secret(&name, &file, random_secret()?.as_bytes())?,
                 )
             };
@@ -3361,6 +3369,92 @@ impl<'a> ProductRunner<'a> {
 
     pub(super) fn breg_client_declaration_report(&self) -> Option<Value> {
         (!self.breg_client_declarations.is_empty()).then(|| json!(self.breg_client_declarations))
+    }
+
+    /// Matches the hooks of the run's BReg to the event triggers of its
+    /// Coordinator, so an ambiguous match is refused before any product
+    /// starts. Only the unnamed BReg and Coordinator projects take part.
+    fn plan_breg_event_triggers(&mut self, origins: &BTreeMap<String, String>) -> Result<()> {
+        self.breg_event_triggers = None;
+        let input = self.input.clone();
+        let unnamed = |product| {
+            input
+                .plan
+                .products
+                .iter()
+                .find(|entry| entry.product == product && entry.id.is_none())
+        };
+        let (Some(breg), Some(coordinator)) =
+            (unnamed(Product::Breg), unnamed(Product::Coordinator))
+        else {
+            return Ok(());
+        };
+        let workflow = authored_document(&self.product_project(coordinator).join("workflow.yaml"))?;
+        if workflow
+            .pointer("/workflow/eventTriggers")
+            .and_then(Value::as_object)
+            .is_none_or(serde_json::Map::is_empty)
+        {
+            return Ok(());
+        }
+        let project = self.product_project(breg);
+        let deliveries = self.breg_event_inventory(&project)?;
+        let registry = authored_document(&project.join("registry.yaml"))?;
+        let registry_id = registry
+            .pointer("/project/id")
+            .and_then(Value::as_str)
+            .context("the BReg project does not name an id")?;
+        let name = breg.resource_name();
+        // BReg stamps this source on every delivery from the identity the
+        // run writes into its runtime file.
+        let source = format!(
+            "urn:registrystack:registry:{registry_id}:instance:{}",
+            bounded_breg_identity(self.database_identity(&name))
+        );
+        let external = input
+            .plan
+            .external_breg
+            .as_ref()
+            .map(|bindings| bindings.hooks.keys().cloned().collect())
+            .unwrap_or_default();
+        self.breg_event_triggers = Some(super::bindings::BregEventTriggers::plan(
+            &deliveries,
+            &workflow,
+            &external,
+            origins
+                .get(coordinator.key())
+                .context("missing Coordinator origin")?,
+            &source,
+            &name,
+        )?);
+        Ok(())
+    }
+
+    /// Where each BReg hook destination delivers: its Coordinator trigger or
+    /// the capture sink.
+    pub(super) fn breg_hook_bindings_report(&self) -> Option<Value> {
+        self.breg_event_triggers.as_ref().map(|triggers| {
+            triggers.report(self.hook_sink.as_ref().map(|sink| sink.origin.as_str()))
+        })
+    }
+
+    fn breg_event_inventory(&self, project: &Path) -> Result<Vec<Value>> {
+        let (status, report) = tool_report(
+            &self.input.binaries[&Product::Breg].tool,
+            "bregctl",
+            "explain",
+            &["events".as_ref(), project.as_os_str()],
+            self.terminate,
+        )?;
+        ensure!(
+            status.success() && report["ok"] == true,
+            "bregctl explain events failed"
+        );
+        report
+            .pointer("/explanation/deliveries")
+            .and_then(Value::as_array)
+            .cloned()
+            .context("bregctl explain events did not return an event inventory")
     }
 
     pub(super) fn breg_hook_report(&self) -> Option<Value> {
@@ -3830,6 +3924,13 @@ impl<'a> ProductRunner<'a> {
                 });
                 if let Some(bindings) = &self.bindings {
                     bindings.configure(Product::Coordinator, &mut coordinator);
+                }
+                if let Some(triggers) = self
+                    .breg_event_triggers
+                    .as_ref()
+                    .filter(|_| entry.id.is_none())
+                {
+                    triggers.configure_coordinator(&mut coordinator);
                 }
                 return Ok(coordinator);
             }
@@ -4560,6 +4661,7 @@ impl<'a> ProductRunner<'a> {
         drop(self.hook_sink.take());
         self.signed_hook_sinks.clear();
         self.project_breg_hooks.clear();
+        self.breg_event_triggers = None;
         Ok(())
     }
 
@@ -12694,6 +12796,212 @@ INVENTORY
             );
             assert_eq!(fs::metadata(runner.root.join(file)).unwrap().len(), 32);
         }
+    }
+
+    const PROPOSAL_EVENT: &str = "https://id.registrystack.org/contracts/breg/proposal-event/v1";
+
+    /// A BReg and a Coordinator project in `root`, whose bregctl reports the
+    /// `deliveries` and whose workflow declares the event `triggers`.
+    fn event_trigger_input(root: &Path, deliveries: &Value, triggers: &Value) -> RunInput {
+        let tool = root.join("bregctl");
+        crate::write_executable_fixture(
+            &tool,
+            &format!(
+                "#!/bin/sh\n[ \"$1 $2 $3 $4\" = \"--format json explain events\" ] || exit 9\ncat <<'INVENTORY'\n{}\nINVENTORY\n",
+                json!({"ok": true, "explanation": {"deliveries": deliveries}})
+            ),
+        )
+        .unwrap();
+        fs::write(root.join("registry.yaml"), "project: {id: licences}\n").unwrap();
+        fs::write(
+            root.join("workflow.yaml"),
+            serde_json::to_vec(
+                &json!({"project": {"id": "notices"}, "workflow": {"eventTriggers": triggers}}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(root.join("runtime.yaml"), "connections: {}\n").unwrap();
+        let package = root.join("package");
+        fs::create_dir_all(&package).unwrap();
+        fs::write(package.join("SHA256SUMS"), b"test checksum file").unwrap();
+        let mut input = breg_input(false);
+        input.project = root.to_owned();
+        input.plan.products = serde_json::from_value(json!([
+            {"product": "breg", "project": ".", "audience": "registry"},
+            {"product": "coordinator", "project": ".", "audience": "urn:example:local"}
+        ]))
+        .unwrap();
+        input.binaries.insert(
+            Product::Breg,
+            crate::Binaries {
+                tool: tool.clone(),
+                runtime: tool,
+            },
+        );
+        input
+    }
+
+    fn event_trigger_origins() -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("breg".to_owned(), "http://127.0.0.1:31001".to_owned()),
+            (
+                "coordinator".to_owned(),
+                "http://127.0.0.1:31006".to_owned(),
+            ),
+        ])
+    }
+
+    #[test]
+    fn a_record_event_and_a_proposal_transition_each_reach_their_coordinator_trigger() {
+        for (hook, trigger, event, schema) in [
+            (
+                json!({"destinationId": "licence-events", "owner": {"type": "record-type", "recordType": "licence", "trigger": "created"},
+                    "eventId": "licence-created-v1", "dataSchema": "urn:breg:event-schema:licence-created-v1"}),
+                "licence-created",
+                "licence-created-v1",
+                "urn:breg:event-schema:licence-created-v1",
+            ),
+            (
+                json!({"destinationId": "applications", "owner": {"type": "proposal-action", "action": "apply"},
+                    "eventId": "application-submitted", "dataSchema": PROPOSAL_EVENT, "transitions": ["submitted"]}),
+                "application-submitted",
+                "proposal.submitted",
+                PROPOSAL_EVENT,
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mut hook = hook;
+            hook["classificationCeiling"] = json!("internal");
+            hook["attemptTimeoutMs"] = json!(2000);
+            hook["maximumAttempts"] = json!(4);
+            let destination = hook["destinationId"].as_str().unwrap().to_owned();
+            let input = event_trigger_input(
+                root.path(),
+                &json!([hook]),
+                &json!({trigger: {"source": "registry", "eventType": event, "dataSchema": schema}}),
+            );
+            let terminate = AtomicBool::new(false);
+            let mut runner = runner_with_context(Arc::new(input), root.path(), &terminate);
+            runner
+                .plan_breg_event_triggers(&event_trigger_origins())
+                .unwrap();
+            runner.prepare_breg_hooks(root.path()).unwrap();
+            let (breg, _) = breg_config(&runner, root.path(), "breg");
+            let binding = &breg["destinations"]["hooks"][&destination];
+            assert_eq!(binding["origin"], "http://127.0.0.1:31006", "{destination}");
+            assert_eq!(binding["path"], format!("/v1/events/notices/{trigger}"));
+            assert!(runner.breg_hook_report().is_none(), "nothing is captured");
+            let coordinator =
+                coordinator_config(&runner, root.path(), &root.path().join("package")).unwrap();
+            assert_eq!(
+                coordinator["eventSources"],
+                json!({"registry": {
+                    "source": "urn:registrystack:registry:licences:instance:dev-0123456789abcdef0123456789abcdef-breg",
+                    "triggers": {"notices": {trigger: {"hmacSha256KeyRef": binding["hmacSha256KeyRef"]}}},
+                }})
+            );
+            assert_eq!(
+                runner.breg_hook_bindings_report().unwrap(),
+                json!({
+                    "destinations": {destination.as_str(): {
+                        "workflow": "notices", "trigger": trigger,
+                        "url": format!("http://127.0.0.1:31006/v1/events/notices/{trigger}"),
+                    }},
+                    "unboundTriggers": [],
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn unmatched_hooks_stay_captured_and_two_bindings_get_distinct_keys() {
+        let root = tempfile::tempdir().unwrap();
+        let limits = |mut hook: Value| {
+            hook["classificationCeiling"] = json!("internal");
+            hook["attemptTimeoutMs"] = json!(2000);
+            hook["maximumAttempts"] = json!(4);
+            hook
+        };
+        let input = event_trigger_input(
+            root.path(),
+            &json!([
+                limits(
+                    json!({"destinationId": "licence-events", "owner": {"type": "record-type"},
+                    "eventId": "licence-created-v1", "dataSchema": "urn:breg:event-schema:licence-created-v1"})
+                ),
+                limits(
+                    json!({"destinationId": "applications", "owner": {"type": "proposal-action"},
+                    "eventId": "application-submitted", "dataSchema": PROPOSAL_EVENT, "transitions": ["submitted"]})
+                ),
+                limits(
+                    json!({"destinationId": "audit", "owner": {"type": "record-type"},
+                    "eventId": "licence-revoked-v1", "dataSchema": "urn:breg:event-schema:licence-revoked-v1"})
+                ),
+            ]),
+            &json!({
+                "licence-created": {"source": "registry", "eventType": "licence-created-v1", "dataSchema": "urn:breg:event-schema:licence-created-v1"},
+                "applications": {"source": "registry", "eventType": "proposal.submitted", "dataSchema": PROPOSAL_EVENT},
+                "renewed": {"source": "registry", "eventType": "licence-renewed-v1", "dataSchema": "urn:breg:event-schema:licence-renewed-v1"},
+            }),
+        );
+        let terminate = AtomicBool::new(false);
+        let mut runner = runner_with_context(Arc::new(input), root.path(), &terminate);
+        runner
+            .plan_breg_event_triggers(&event_trigger_origins())
+            .unwrap();
+        runner.prepare_breg_hooks(root.path()).unwrap();
+        let (breg, _) = breg_config(&runner, root.path(), "breg");
+        let hooks = &breg["destinations"]["hooks"];
+        let sink = runner
+            .breg_hook_report()
+            .expect("the unmatched hook is captured");
+        assert_eq!(hooks["audit"]["origin"], sink["origin"]);
+        assert_eq!(hooks["audit"]["path"], "/events");
+        let first = fs::read(root.path().join("breg-hook-licence-events")).unwrap();
+        let second = fs::read(root.path().join("breg-hook-applications")).unwrap();
+        assert!(first.len() >= 32 && second.len() >= 32);
+        assert_ne!(first, second, "each binding has its own key");
+        let report = runner.breg_hook_bindings_report().unwrap();
+        assert_eq!(
+            report["destinations"]["audit"],
+            json!({"captured": sink["receivedUrl"]})
+        );
+        assert_eq!(report["unboundTriggers"], json!(["notices/renewed"]));
+    }
+
+    #[test]
+    fn an_ambiguous_hook_match_is_refused_before_any_product_starts() {
+        let root = tempfile::tempdir().unwrap();
+        let input = event_trigger_input(
+            root.path(),
+            &json!([
+                {"destinationId": "applications", "owner": {"type": "proposal-action"}, "eventId": "a",
+                    "dataSchema": PROPOSAL_EVENT, "transitions": ["submitted"], "classificationCeiling": "internal",
+                    "attemptTimeoutMs": 2000, "maximumAttempts": 4},
+                {"destinationId": "renewals", "owner": {"type": "proposal-action"}, "eventId": "r",
+                    "dataSchema": PROPOSAL_EVENT, "transitions": ["submitted"], "classificationCeiling": "internal",
+                    "attemptTimeoutMs": 2000, "maximumAttempts": 4},
+            ]),
+            &json!({"submitted": {"source": "registry", "eventType": "proposal.submitted", "dataSchema": PROPOSAL_EVENT}}),
+        );
+        let terminate = AtomicBool::new(false);
+        let mut runner = runner_with_context(Arc::new(input), root.path(), &terminate);
+        let issuer = Arc::new(Issuer::create(root.path()).unwrap());
+        // Without a database the first product to start would fail on it, so
+        // the refusal proves the match is decided before any product starts.
+        let error = runner
+            .start(None, &mut None, issuer)
+            .expect_err("an ambiguous match starts nothing")
+            .to_string();
+        assert!(
+            error.contains(
+                "notices/submitted matches the BReg hook destinations applications, renewals"
+            ),
+            "{error}"
+        );
+        assert!(!root.path().join("breg-hook-bindings.json").exists());
+        assert_eq!(runner.runtime_configs(), json!({}));
     }
 
     #[test]
