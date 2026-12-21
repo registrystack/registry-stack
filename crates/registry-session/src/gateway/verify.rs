@@ -4288,14 +4288,32 @@ end
     #[test]
     fn an_assembly_with_a_hashed_asset_route_verifies_and_keeps_its_header() {
         let runtime = with_hashed_assets(FIXTURE, "/apply/", "/apply/assets/");
-        let mut document = assembled_from(&runtime);
+        let document = assembled_from(&runtime);
         for posture in [TEST_PRODUCTION, DEVELOPMENT] {
             verify_with_posture(&runtime, &document, posture).expect("the generated asset route");
         }
-        // A host cannot widen the asset route's cache header to shared caches.
-        route(&mut document, "hashed-assets-apply-assets")["response_headers_to_add"][0]
-            ["header"]["value"] = json!("public, max-age=31536000, immutable");
-        verified_against(&runtime, &document).expect_err("a changed asset header is refused");
+        // A host cannot set the long-lived header on every answer, widen it
+        // to shared caches, or drop the metadata that limits it to a 200.
+        for (member, value) in [
+            (
+                "/response_headers_to_add/0/header/value",
+                json!("private, max-age=31536000, immutable"),
+            ),
+            (
+                "/response_headers_to_add/0/header/value",
+                json!("public, max-age=31536000, immutable"),
+            ),
+            (
+                "/metadata/filter_metadata/registry-session.strip-source-authorization/hashed_assets",
+                json!(false),
+            ),
+        ] {
+            let mut changed = document.clone();
+            *route(&mut changed, "hashed-assets-apply-assets")
+                .pointer_mut(member)
+                .unwrap_or_else(|| panic!("{member}")) = value;
+            verified_against(&runtime, &changed).expect_err("a changed asset route is refused");
+        }
     }
 
     #[test]

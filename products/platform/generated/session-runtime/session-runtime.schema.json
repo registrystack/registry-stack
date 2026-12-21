@@ -977,7 +977,7 @@
       },
       "properties": {
         "hashedAssetPrefix": {
-          "description": "A path prefix strictly below `prefix`, ending with `/`, whose files\ncarry a hash of their content in their names and so never change. The\ngateway lets the browser keep them (`private, max-age=31536000,\nimmutable`); every other answer on the page route keeps `no-cache`.\nSigned-in pages only: the files must be the same bytes for every\nperson.",
+          "description": "A path prefix strictly below `prefix`, ending with `/`, whose files\ncarry a hash of their content in their names and so never change. The\ngateway lets the browser keep a 200 answer from the host under it\n(`private, max-age=31536000, immutable`). Every other answer, errors,\nredirects and the gateway's own answers included, keeps `no-cache`.\nSigned-in pages only: the files must be the same bytes for every\nperson.",
           "type": "string"
         },
         "match": {
