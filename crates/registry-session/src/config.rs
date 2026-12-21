@@ -520,6 +520,18 @@ pub struct PageConfig {
     /// Serve this page without a session.
     #[serde(default)]
     pub public: bool,
+    /// A path prefix strictly below `prefix`, ending with `/`, whose files
+    /// carry a hash of their content in their names and so never change. The
+    /// gateway lets the browser keep them (`private, max-age=31536000,
+    /// immutable`); every other answer on the page route keeps `no-cache`.
+    /// Signed-in pages only: the files must be the same bytes for every
+    /// person.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "String", skip_serializing_if = "Option::is_none")
+    )]
+    pub hashed_asset_prefix: Option<String>,
     /// The host's cluster the gateway forwards the pages to. Required when the
     /// file has a `gateway` block.
     #[serde(default)]
@@ -2239,6 +2251,96 @@ fn route_findings(
         }
         names.push((name, &page.prefix));
     }
+    hashed_asset_findings(config, defers, findings);
+}
+
+/// A page's hashed asset prefix sits strictly below the page, so the long
+/// browser cache never covers the page itself, and only on a signed-in page,
+/// whose answers a public route would otherwise keep from every cache. Its
+/// route forwards to the page's host, so the check must resolve the prefix to
+/// the page: no module, other page, function or Session namespace may hold it
+/// between the page and the prefix.
+fn hashed_asset_findings(
+    config: &RuntimeConfig,
+    defers: &dyn Fn(&str) -> bool,
+    findings: &mut Vec<Finding>,
+) {
+    let mut names: Vec<(String, &str)> = Vec::new();
+    for (index, page) in config.pages.iter().enumerate() {
+        let Some(assets) = &page.hashed_asset_prefix else {
+            continue;
+        };
+        let pointer = format!("/pages/{index}/hashedAssetPrefix");
+        if defers(&pointer) || defers(&format!("/pages/{index}/prefix")) {
+            continue;
+        }
+        if page.public {
+            findings.push(Finding::new(
+                "platform.session-runtime.hashed-assets-on-public-page",
+                &pointer,
+                "a public page answers no-store, so hashed assets are declared on signed-in pages only",
+                "Remove hashedAssetPrefix from the public page.",
+            ));
+        } else if page.match_mode == PageMatch::Exact
+            || !clean_prefix(assets)
+            || !assets.ends_with('/')
+            || !prefix_holds(&page.prefix, assets)
+            || assets.trim_end_matches('/') == page.prefix.trim_end_matches('/')
+        {
+            findings.push(Finding::new(
+                "platform.session-runtime.hashed-assets-outside-page",
+                &pointer,
+                "the hashed asset prefix is not a path strictly below the page's prefix that ends \
+                 with /, so the browser could keep the page itself",
+                &format!(
+                    "Write a prefix below {}, such as {}/assets/, on a page that matches by prefix.",
+                    page.prefix,
+                    page.prefix.trim_end_matches('/')
+                ),
+            ));
+        } else if [
+            SESSION_PREFIX,
+            FUNCTIONS_PREFIX,
+            MACHINE_FUNCTIONS_PREFIX,
+            WEBHOOK_FUNCTIONS_PREFIX,
+        ]
+        .iter()
+        .any(|namespace| PageMatch::Prefix.overlaps_namespace(assets, namespace))
+            || prefix_holds(assets, RELEASE_PATH)
+            || !matches!(config.route(assets), Some(Route::Page(owner)) if std::ptr::eq(owner, page))
+        {
+            findings.push(Finding::new(
+                "platform.session-runtime.hashed-assets-take-another-route",
+                &pointer,
+                "a module, another page, a function or a Session route serves paths at or above \
+                 the hashed asset prefix, below the page, and the asset route would send them \
+                 to the page's host",
+                "Choose a hashed asset prefix that only this page serves.",
+            ));
+        } else {
+            let name = hashed_asset_route_name(assets);
+            if let Some((_, earlier)) = names.iter().find(|(seen, _)| *seen == name) {
+                findings.push(Finding::new(
+                    "platform.session-runtime.route-name-collision",
+                    &pointer,
+                    &format!(
+                        "the hashed asset prefixes {earlier:?} and {assets:?} would give two routes \
+                         the name {name:?}"
+                    ),
+                    "Change one prefix so the generated gateway route names differ.",
+                ));
+            }
+            names.push((name, assets));
+        }
+    }
+}
+
+/// The generated gateway route name of a page's hashed asset prefix.
+pub(crate) fn hashed_asset_route_name(prefix: &str) -> String {
+    format!(
+        "hashed-assets-{}",
+        prefix.trim_matches('/').replace('/', "-")
+    )
 }
 
 fn module_findings(
@@ -4200,6 +4302,128 @@ audit:
             finding.message.contains("/a/b/") && finding.message.contains("/a-b/"),
             "{}",
             finding.message
+        );
+    }
+
+    #[test]
+    fn a_hashed_asset_prefix_sits_strictly_below_its_page() {
+        let fixture = include_str!("../tests/gateway/runtime.yaml");
+        let page = "  - prefix: /apply/\n    signIn: citizen\n";
+        let declare = |assets: &str| {
+            fixture.replacen(page, &format!("{page}    hashedAssetPrefix: {assets}\n"), 1)
+        };
+        assert_eq!(findings_of(&declare("/apply/assets/")), []);
+        assert_eq!(findings_of(&declare("/apply/static/js/")), []);
+        // The page itself, a parent, a sibling, another page's path, a path
+        // without its closing / and one the service would not accept.
+        for assets in [
+            "/apply/",
+            "/",
+            "/applyx/",
+            "/staff/assets/",
+            "/apply/assets",
+            "/apply/../staff/",
+        ] {
+            refused(
+                &declare(assets),
+                &code("hashed-assets-outside-page"),
+                "/pages/0/hashedAssetPrefix",
+            );
+        }
+        // An exact page serves only /, so nothing sits below it.
+        refused(
+            &fixture.replacen(
+                page,
+                "  - prefix: /\n    match: exact\n    signIn: citizen\n    hashedAssetPrefix: /assets/\n",
+                1,
+            ),
+            &code("hashed-assets-outside-page"),
+            "/pages/0/hashedAssetPrefix",
+        );
+    }
+
+    /// The asset route forwards to the page's host, so every path it takes
+    /// must be one the check resolves to the page: otherwise a module call
+    /// and its product token, or another page's paths, would reach this
+    /// page's host.
+    #[test]
+    fn a_hashed_asset_prefix_takes_no_path_another_route_owns() {
+        let fixture = include_str!("../tests/gateway/runtime.yaml");
+        let page = "  - prefix: /apply/\n    signIn: citizen\n";
+        let wide = |assets: &str| {
+            fixture.replacen(
+                page,
+                &format!(
+                    "  - prefix: /api/\n    signIn: citizen\n    hashedAssetPrefix: {assets}\n"
+                ),
+                1,
+            )
+        };
+        assert_eq!(findings_of(&wide("/api/assets/")), []);
+        for assets in [
+            // At or below a module, whose calls carry a product token.
+            "/api/registry/",
+            "/api/registry/v1/",
+            "/api/extension/renew/",
+            // Session's own namespaces.
+            "/api/functions/",
+            "/api/functions/find/",
+            "/api/machine/",
+            "/api/webhooks/functions/",
+        ] {
+            refused(
+                &wide(assets),
+                &code("hashed-assets-take-another-route"),
+                "/pages/0/hashedAssetPrefix",
+            );
+        }
+        // At or below another page, which may admit another sign-in kind.
+        let nested = fixture
+            .replacen(
+                page,
+                &format!("{page}    hashedAssetPrefix: /apply/staff/js/\n"),
+                1,
+            )
+            .replacen("  - prefix: /staff/\n", "  - prefix: /apply/staff/\n", 1);
+        refused(
+            &nested,
+            &code("hashed-assets-take-another-route"),
+            "/pages/0/hashedAssetPrefix",
+        );
+        // A route below the asset prefix keeps its own paths, as it would
+        // below the page: its longer prefix wins in the gateway and the check.
+        assert_eq!(
+            findings_of(
+                &fixture
+                    .replacen(
+                        page,
+                        &format!("{page}    hashedAssetPrefix: /apply/static/\n"),
+                        1,
+                    )
+                    .replacen(
+                        "  - prefix: /staff/\n",
+                        "  - prefix: /apply/static/staff/\n",
+                        1
+                    )
+            ),
+            []
+        );
+        // Two asset routes whose names would be the same.
+        let colliding = fixture
+            .replacen(
+                page,
+                &format!("{page}    hashedAssetPrefix: /apply/a-b/\n"),
+                1,
+            )
+            .replacen(
+                "  - prefix: /staff/\n    signIn: staff\n",
+                "  - prefix: /apply/a/\n    signIn: staff\n    hashedAssetPrefix: /apply/a/b/\n",
+                1,
+            );
+        refused(
+            &colliding,
+            &code("route-name-collision"),
+            "/pages/1/hashedAssetPrefix",
         );
     }
 

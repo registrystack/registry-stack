@@ -593,7 +593,35 @@ fn envoy_validates_the_generated_standalone_configuration() {
     std::fs::write(&runtime, standalone_runtime()).expect("runtime");
     let config = root.path().join("envoy.json");
     generate_standalone(&runtime, &config);
+    envoy_validates(&config);
+}
 
+#[test]
+#[ignore = "requires Docker and the pinned Envoy image"]
+fn envoy_validates_a_page_route_with_hashed_assets() {
+    let root = tempfile::tempdir().expect("directory");
+    let runtime = root.path().join("runtime.yaml");
+    let page = "    signIn: citizen\n    upstream: {cluster: pages}\n";
+    let text = standalone_runtime().replacen(
+        page,
+        "    signIn: citizen\n    hashedAssetPrefix: /apply/assets/\n    upstream: {cluster: pages}\n",
+        1,
+    );
+    assert!(text.contains("hashedAssetPrefix"));
+    std::fs::write(&runtime, text).expect("runtime");
+    let config = root.path().join("envoy.json");
+    generate_standalone(&runtime, &config);
+    let generated = std::fs::read_to_string(&config).expect("configuration");
+    assert!(
+        generated.contains("\"hashed-assets-apply-assets\"")
+            && generated.contains("private, max-age=31536000, immutable"),
+        "the asset route is in the configuration"
+    );
+    envoy_validates(&config);
+}
+
+/// Run the pinned Envoy's validator on the configuration at `config`.
+fn envoy_validates(config: &std::path::Path) {
     let image = "envoyproxy/envoy:v1.39.6@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed";
     let mount = format!(
         "type=bind,source={},target=/envoy.json,readonly",
