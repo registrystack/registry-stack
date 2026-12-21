@@ -430,6 +430,12 @@ jobs:
             test "$(dist/image-bin/registry-session --version)" = \
               "registry-session ${REHEARSAL_VERSION}"
           fi
+          service_runtime_image_in_release="$(python3 release/scripts/release_roster.py \
+            service-runtime-image-in-release "${REHEARSAL_VERSION}")"
+          if [[ "${service_runtime_image_in_release}" == true ]]; then
+            test "$(dist/image-bin/registry-service-runtime --version)" = \
+              "registry-service-runtime ${REHEARSAL_VERSION}"
+          fi
           coordinator_in_release="$(python3 release/scripts/release_roster.py \
             coordinator-in-release "${REHEARSAL_VERSION}")"
           if [[ "${coordinator_in_release}" == true ]]; then

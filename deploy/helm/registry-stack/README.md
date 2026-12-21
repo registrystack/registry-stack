@@ -292,15 +292,18 @@ which the rule also accepts.
 
 ### One serving image with separate processes
 
-For a source deployment you can use one digest for BReg, Casework, Coordinator,
+You can use one serving image digest for BReg, Casework, Coordinator,
 Messaging and Evidence. Each runs in its own Deployment. This changes how
 many serving images you maintain. The number of Pods, database roles,
 listeners and audit destinations stays the same. A fix to one product can
 require rebuilding and rolling out the shared image to every product.
 Keep the native images for administration, migrations, activation and rollback.
-The [source build](../../../release/SERVICE-RUNTIME.md) is outside the published
-release inventory. Use it only after verifying the build and its exact digest
-under your own deployment policy.
+[Verify the release](../../../release/VERIFY.md#verify-release-identity-and-image-bindings)
+and look for `registry-service-runtime` in its authenticated manifest.
+Use [the repository from `final_ref` and the recorded digest](../../../release/SERVICE-RUNTIME.md#use-a-numbered-release).
+Keep native images on earlier releases and nightlies. Stop if an expected
+image is missing. For a [source build](../../../release/SERVICE-RUNTIME.md#build-locally),
+verify the build and its exact digest under your own deployment policy.
 
 With a UI or Functions, use the
 [reviewed service bundle](../../README.md#generate-and-review-a-helm-service-bundle)

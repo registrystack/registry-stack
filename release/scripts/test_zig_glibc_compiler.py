@@ -297,12 +297,12 @@ class CanonicalCompilerIdentityTest(unittest.TestCase):
             "target.mkdir(parents=True, exist_ok=True)\n"
             "for binary in ('registry-manifest', 'rstack', 'relay', 'relayctl', 'evidence', "
             "'evidencectl', 'evidence-oid4vci', 'discovery', 'discoveryctl', 'breg', 'bregctl', "
-            "'casework', 'caseworkctl', 'scheduling', 'schedulingctl', 'messaging', "
+            "'breg-mcp', 'breg-review', 'casework', 'caseworkctl', 'scheduling', 'schedulingctl', 'messaging', "
             "'messagingctl', 'registry-render', 'coordinator', 'coordinatorctl', "
-            "'adapter', 'adapterctl', "
+            "'adapter', 'adapterctl', 'documents', 'documentsctl', 'evidence-oid4vp', "
             "'registry-language-server', 'registry-session', 'registry-service-runtime'):\n"
             "    path = target / binary\n"
-            "    if binary in ('registry-manifest', 'rstack', 'registry-language-server', 'registry-session', 'registry-service-runtime'):\n"
+            "    if binary in ('registry-manifest', 'rstack', 'registry-language-server', 'registry-session', 'registry-service-runtime', 'evidence-oid4vp'):\n"
             "        version = (os.environ.get('FAKE_MANIFEST_VERSION') if binary == 'registry-manifest' else None) or os.environ.get('REGISTRY_NIGHTLY_TAG') or os.environ['REGISTRY_RELEASE_TAG']\n"
             "        if binary == 'registry-language-server':\n"
             "            version = version.removeprefix('v').split('-nightly.', 1)[0]\n"
@@ -480,6 +480,32 @@ class CanonicalCompilerIdentityTest(unittest.TestCase):
         self.assertEqual(paths["RUSTFLAGS"], self.env["RELEASE_RUSTFLAGS"])
         self.assertEqual(paths["REGISTRY_ZIG_PYTHON"], "/usr/bin/python3")
         return paths
+
+    def test_numbered_service_runtime_build_only_stages_an_image_input(self) -> None:
+        name = "registry-service-runtime"
+        version = "0.61.0"
+        for group in ("core", "all"):
+            with self.subTest(group=group):
+                result, calls = self.run_payload(version=version, group=group)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(
+                    [["build", "--release", "--locked", "-p", name, "--bin", name]],
+                    [call["args"] for call in calls if name in call["args"]],
+                )
+                binaries, images = self.staged()
+                self.assertIn(name, images)
+                self.assertEqual(
+                    [f"{name}-v{version}-linux-amd64"] if group == "core" else [],
+                    [asset for asset in binaries if asset.startswith(name)],
+                )
+                result, calls = self.run_payload(
+                    version=version,
+                    group=group,
+                    nightly_tag=f"v{version}-nightly.20261201.{'1' * 40}",
+                )
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertFalse(any(name in call["args"] for call in calls))
+                self.assertNotIn(name, self.staged()[1])
 
     def test_service_runtime_stages_only_the_opt_in_image_binary(self) -> None:
         name = "registry-service-runtime"

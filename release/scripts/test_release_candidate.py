@@ -586,7 +586,7 @@ class ReleaseCandidateTest(TestCase):
         }
         return candidate, bundle_path, bundle_root, run
 
-    def test_public_verification_requires_both_host_images_and_preserves_digests(self):
+    def test_public_verification_requires_host_images_and_preserves_digests(self):
         import verify_public_release
 
         document, _, _, _ = self.make_v2_candidate()
@@ -604,7 +604,7 @@ class ReleaseCandidateTest(TestCase):
             image["final_ref"]: image["digest"]
             for image in verify_public_release.validate_release_manifest(document, **arguments)
         }
-        for name in ("registry-session", "coordinator"):
+        for name in ("registry-session", "coordinator", "registry-service-runtime"):
             with self.subTest(name=name):
                 self.assertEqual(IMAGE_DIGEST, refs[f"ghcr.io/registrystack/{name}:v1.2.3"])
                 missing = {
@@ -1291,7 +1291,7 @@ class ReleaseCandidateTest(TestCase):
                     if self.module.release_roster.session_image_in_release(parsed):
                         expected_images |= {"registry-session"}
                     if version == "1.0.0":
-                        expected_images.add("functions-host")
+                        expected_images.update({"functions-host", "registry-service-runtime"})
                     if self.module.release_roster.evidence_oid4vp_in_release(parsed):
                         expected_images |= (
                             self.module.EVIDENCE_OID4VP_RUNTIME_IMAGE_NAMES
@@ -1431,7 +1431,10 @@ class ReleaseCandidateTest(TestCase):
             for version in ("0.48.0", "1.0.0"):
                 with self.subTest(version=version):
                     expected_images = held_images | (
-                        {"registry-session", "evidence-oid4vp", "functions-host", "documents"}
+                        {
+                            "registry-session", "evidence-oid4vp", "functions-host",
+                            "documents", "registry-service-runtime",
+                        }
                         if version == "1.0.0"
                         else set()
                     )
@@ -1795,7 +1798,7 @@ class ReleaseCandidateTest(TestCase):
                     if self.module.release_roster.session_image_in_release(parsed):
                         expected_images |= {"registry-session"}
                     if version == "1.0.0":
-                        expected_images.add("functions-host")
+                        expected_images.update({"functions-host", "registry-service-runtime"})
                     if self.module.release_roster.evidence_oid4vp_in_release(parsed):
                         expected_images |= (
                             self.module.EVIDENCE_OID4VP_RUNTIME_IMAGE_NAMES
@@ -2178,6 +2181,49 @@ class ReleaseCandidateTest(TestCase):
             ),
         )
 
+    def test_service_runtime_adds_only_a_numbered_image_and_evidence(self) -> None:
+        name = "registry-service-runtime"
+        prior = self.module._candidate_image_names("0.60.99")
+        self.assertNotIn(name, prior)
+        images = self.module._candidate_image_names("0.61.0")
+        self.assertEqual(prior | {name}, images)
+        self.assertNotIn(name, self.module.image_operator_tools("0.61.0"))
+        self.assertFalse(
+            any(item.startswith(name) for item in self.module._release_payload_inventory("0.61.0"))
+        )
+        evidence = {
+            f"image-sbom/{name}.spdx.json",
+            f"syft/{name}.syft.json",
+            f"grype/{name}.grype.json",
+        }
+        self.assertEqual(
+            evidence,
+            self.module._security_evidence_required_files(images)
+            - self.module._security_evidence_required_files(prior),
+        )
+        self.assertTrue(evidence.issubset(self.module.SECURITY_EVIDENCE_REQUIRED_FILES))
+        with mock.patch.object(self.module.release_roster, "SERVICE_RUNTIME_IMAGE_FIRST_RELEASE", None):
+            self.assertEqual(prior, self.module._candidate_image_names("0.61.0"))
+
+    def test_service_runtime_evidence_permits_only_a_missing_baseline(self) -> None:
+        name = "registry-service-runtime"
+        root = self.onboarding_repository()
+        recipe = f"release/docker/Dockerfile.{name}"
+        shutil.copy2(ROOT / recipe, root / recipe)
+        with mock.patch.object(self.module, "_candidate_image_names", return_value={name}):
+            with self.assertRaisesRegex(
+                self.module.CandidateError, f"{name} advisory baseline is missing"
+            ):
+                self.module.check_image_onboarding(root, "0.61.0")
+            self.assertEqual(
+                {name}, self.module.check_image_onboarding(root, "0.61.0", allow_missing_baseline=True),
+            )
+            self.without_candidate_packages(root, name)
+            with self.assertRaisesRegex(
+                self.module.CandidateError, f"CANDIDATE_PACKAGES must contain {name}-candidate"
+            ):
+                self.module.check_image_onboarding(root, "0.61.0", allow_missing_baseline=True)
+
     def test_functions_host_is_selected_from_v0561(self) -> None:
         for version in ("0.55.9", "0.56.0"):
             with self.subTest(version=version):
@@ -2197,7 +2243,7 @@ class ReleaseCandidateTest(TestCase):
         jq_filter = match.group(1)
         sha = "a" * 40
         digest = "sha256:" + "b" * 64
-        for version in ("0.56.0", "0.56.1", "0.57.0", "0.58.0", "1.0.0"):
+        for version in ("0.56.0", "0.56.1", "0.57.0", "0.58.0", "0.60.99", "0.61.0", "1.0.0"):
             tag = f"v{version}"
             names = sorted(self.module._candidate_image_names(version))
             manifest = {
@@ -2674,10 +2720,10 @@ class ReleaseCandidateTest(TestCase):
         self,
     ) -> None:
         candidate, _, bundle_root, _ = self.make_v2_candidate()
-        members = security_evidence_members()
-        required = self.module._security_evidence_required_files(
-            self.module._candidate_image_names("1.2.3")
-        )
+        images = tuple(image["name"] for image in candidate["images"])
+        members = security_evidence_members(images)
+        required = self.module._security_evidence_required_files(images)
+        self.assertEqual(required, set(members))
         for missing in sorted(required):
             with self.subTest(missing=missing):
                 incomplete = [

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -22,7 +23,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-import image_exposure
+import image_exposure  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -41,6 +42,7 @@ IMAGE_NAMES = frozenset(
         "functions-host",
         "messaging",
         "registry-render",
+        "registry-service-runtime",
         "registry-session",
         "scheduling",
     }
@@ -356,6 +358,25 @@ def wait_for_registry(address: str) -> None:
     raise EvidenceError("local registry did not become ready")
 
 
+def staged_binary_sha256(name: str) -> str:
+    directory = ROOT / "dist/image-bin"
+    binary = directory / name
+    sums = directory / "SHA256SUMS"
+    for path in (binary, sums):
+        if path.is_symlink() or not path.is_file():
+            raise EvidenceError(f"{name} requires a regular staged file: {path}")
+    with binary.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    entries = [
+        line
+        for line in sums.read_text(encoding="utf-8").splitlines()
+        if line.endswith(f"  {name}")
+    ]
+    if entries != [f"{digest}  {name}"]:
+        raise EvidenceError(f"{name} must have one matching staged checksum")
+    return digest
+
+
 def collect(args: argparse.Namespace) -> None:
     require_identity(args.version, args.source, args.revision)
     if re.search(r"@sha256:[0-9a-f]{64}$", args.registry_image) is None:
@@ -472,6 +493,24 @@ def collect(args: argparse.Namespace) -> None:
                         args.version,
                     ]
                 )
+                if name == "registry-service-runtime":
+                    run_command(
+                        [
+                            sys.executable,
+                            str(ROOT / "release/scripts/verify-service-runtime-image.py"),
+                            "--layout",
+                            str(layout),
+                            "--metadata",
+                            str(metadata),
+                            "--revision",
+                            args.revision,
+                            "--version",
+                            args.version,
+                            "--binary-sha256",
+                            staged_binary_sha256(name),
+                            "--smoke",
+                        ]
+                    )
                 tag_ref = f"{address}/{name}:review"
                 run_command(
                     [

@@ -102,6 +102,7 @@ class AdvisoryBaselineSourceTests(unittest.TestCase):
         version = workspace["workspace"]["package"]["version"]
         images = self.module.release_candidate.check_image_onboarding(root, version)
         self.assertIn("functions-host", images)
+        self.assertIn("registry-service-runtime", images)
         for spec in self.module.INPUTS:
             if not spec.startswith(":("):
                 self.assertTrue((root / spec).exists(), spec)

@@ -760,7 +760,8 @@ python3 -B deploy/helm_service_bundle.py \
 The default uses each product's own image. To evaluate the
 [common serving image](helm/registry-stack/README.md#one-serving-image-with-separate-processes),
 add `--service-runtime-image "$runtime_image"` to this command. Use a verified
-repository and digest from the same source build. Leave `serviceRuntime` out
+repository and digest from the same [authenticated release](../release/VERIFY.md#verify-release-identity-and-image-bindings)
+or your approved source build. Leave `serviceRuntime` out
 of the settings. The compiler selects the products from `service.yaml`.
 With either image choice, the bundle generator compares exported Function
 grants and effective limits with the service plan and access report. The

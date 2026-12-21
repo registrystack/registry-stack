@@ -160,6 +160,8 @@ Container images for `breg`, `breg-mcp`, `breg-review`, `casework`, `scheduling`
 are published as `ghcr.io/registrystack/<name>:<tag>`. See
 [platform support](https://docs.registrystack.org/dev/explanation/known-limitations/#platform-support)
 for runtime and installer requirements.
+Check the [verified release inventory](release/VERIFY.md#verify-release-identity-and-image-bindings)
+before [choosing the optional serving image](https://docs.registrystack.org/dev/operate/#choose-a-serving-image).
 
 ```mermaid
 flowchart LR

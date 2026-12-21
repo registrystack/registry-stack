@@ -173,9 +173,9 @@ Complete new-image onboarding outside the release clock, in this order:
    token on the command line:
 
 ```sh
-package="${PACKAGE:?set PACKAGE to evidence, discovery, breg, breg-mcp, breg-review, casework, scheduling, messaging, registry-render, evidence-oid4vci, evidence-oid4vp, coordinator, registry-session, functions-host, or documents}"
+package="${PACKAGE:?set PACKAGE to evidence, discovery, breg, breg-mcp, breg-review, casework, scheduling, messaging, registry-render, evidence-oid4vci, evidence-oid4vp, coordinator, registry-session, functions-host, documents, or registry-service-runtime}"
 case "${package}" in
-  evidence|discovery|breg|breg-mcp|breg-review|casework|scheduling|messaging|registry-render|evidence-oid4vci|evidence-oid4vp|coordinator|registry-session|functions-host|documents) ;;
+  evidence|discovery|breg|breg-mcp|breg-review|casework|scheduling|messaging|registry-render|evidence-oid4vci|evidence-oid4vp|coordinator|registry-session|functions-host|documents|registry-service-runtime) ;;
   *) echo "unsupported release image package: ${package}" >&2; exit 1 ;;
 esac
 
@@ -427,6 +427,20 @@ advisory baseline, `release/security/documents-advisory-baseline.json`, is
 authored from the v0.57.0 evidence-only rehearsal, and strict onboarding
 refuses a candidate without it. The image never joins ahead of the binaries,
 and nightlies never carry it.
+
+### Common serving image
+
+The numbered roster selects `registry-service-runtime` from `v0.61.0` under
+`SERVICE_RUNTIME_IMAGE_FIRST_RELEASE`. Follow the [image onboarding procedure](#onboard-a-new-release-image)
+for this package and its private candidate before preparing that release.
+Keep native images and tools in the release. Nightlies retain their own roster.
+
+The Linux amd64 build compiles this executable in isolation. The canonical
+build stages it in `dist/image-bin` for the OCI layout only. Verify the
+layout against that executable's checksum before discarding the staging
+directory. Keep the manifest digest with the candidate evidence.
+Use the [serving checks](SERVICE-RUNTIME.md#check-serving-and-rollback)
+on that image and retain the matching native images for rollback.
 
 ### Mirror the pinned BuildKit image
 

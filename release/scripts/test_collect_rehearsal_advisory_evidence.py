@@ -4,10 +4,12 @@ from __future__ import annotations
 from unittest.mock import patch as roster_patch
 
 import argparse
+import hashlib
 import importlib.util
 import io
 import json
 import subprocess
+import sys
 import tarfile
 import tempfile
 from datetime import datetime, timezone
@@ -462,6 +464,89 @@ class CollectRehearsalAdvisoryEvidenceTest(TestCase):
                 "scheduling",
             ),
         )
+
+    def service_runtime_fixture(
+        self, root: Path
+    ) -> tuple[FakeCommands, argparse.Namespace, str, Path]:
+        name = "registry-service-runtime"
+        fake = FakeCommands()
+        fake.roster = (name,)
+        fake.version = "0.61.0"
+        args = self.arguments(root / "evidence")
+        args.version = fake.version
+        staged = root / "dist/image-bin"
+        staged.mkdir(parents=True)
+        binary = staged / name
+        binary.write_bytes(b"staged runtime")
+        binary.chmod(0o755)
+        digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+        sums = staged / "SHA256SUMS"
+        sums.write_text(f"{digest}  {name}\n", encoding="utf-8")
+        return fake, args, digest, sums
+
+    def test_service_runtime_verifies_staged_bytes_before_registry_copy(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake, args, digest, _ = self.service_runtime_fixture(root)
+            with (
+                mock.patch.object(MODULE, "ROOT", root),
+                mock.patch.object(MODULE, "run_command", side_effect=fake),
+            ):
+                MODULE.collect(args)
+            commands = [command for command, _ in fake.calls]
+            build, details = next(
+                call for call in fake.calls if Path(call[0][0]).name == "build-release-image.sh"
+            )
+            verify = next(
+                command for command in commands
+                if "verify-service-runtime-image.py" in command[1]
+            )
+            self.assertEqual(
+                details["env"]["RELEASE_IMAGE_OCI_LAYOUT"], verify[verify.index("--layout") + 1]
+            )
+            self.assertEqual(build[-1], verify[verify.index("--metadata") + 1])
+            self.assertEqual(digest, verify[verify.index("--binary-sha256") + 1])
+            self.assertEqual(fake.revision, verify[verify.index("--revision") + 1])
+            self.assertEqual(fake.version, verify[verify.index("--version") + 1])
+            self.assertIn("--smoke", verify)
+            transfer = next(command for command in commands if command[:2] == ["oras", "cp"])
+            self.assertLess(commands.index(build), commands.index(verify))
+            self.assertLess(commands.index(verify), commands.index(transfer))
+            self.assertTrue((args.output / "exposure/registry-service-runtime.json").is_file())
+
+    def test_service_runtime_verification_failure_stops_before_registry_copy(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake, args, _, _ = self.service_runtime_fixture(root)
+            fake.fail_prefix = (sys.executable, str(root / "release/scripts/verify-service-runtime-image.py"))
+            with (
+                mock.patch.object(MODULE, "ROOT", root),
+                mock.patch.object(MODULE, "run_command", side_effect=fake),
+                self.assertRaises(subprocess.CalledProcessError) as failure,
+            ):
+                MODULE.collect(args)
+            self.assertEqual(17, failure.exception.returncode)
+            self.assertFalse(any(cmd[0] == "oras" for cmd, _ in fake.calls))
+            self.assertFalse((args.output / "collection.json").exists())
+
+    def test_service_runtime_rejects_missing_wrong_or_duplicate_staged_checksum(self) -> None:
+        for condition in ("missing", "wrong", "duplicate"):
+            with self.subTest(condition=condition), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                fake, args, digest, sums = self.service_runtime_fixture(root)
+                line = sums.read_text(encoding="utf-8")
+                sums.write_text(
+                    {"missing": "", "wrong": line.replace(digest, "0" * 64), "duplicate": line * 2}[condition],
+                    encoding="utf-8",
+                )
+                with (
+                    mock.patch.object(MODULE, "ROOT", root),
+                    mock.patch.object(MODULE, "run_command", side_effect=fake),
+                    self.assertRaisesRegex(MODULE.EvidenceError, "registry-service-runtime.*checksum"),
+                ):
+                    MODULE.collect(args)
+                self.assertFalse(any(cmd[0] == "oras" for cmd, _ in fake.calls))
+                self.assertFalse((args.output / "collection.json").exists())
 
     def test_collects_every_owned_image_with_exact_daemon_context(self) -> None:
         fake = FakeCommands()
