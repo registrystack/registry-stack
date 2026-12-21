@@ -24,3 +24,4 @@ limits:
   renderTimeoutSeconds: 20
 audit:
   path: /var/lib/registry-render/audit/render.jsonl
+  retentionDays: 90

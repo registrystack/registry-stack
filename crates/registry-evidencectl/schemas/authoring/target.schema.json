@@ -93,7 +93,9 @@
       "enum": [
         "EdDSA",
         "ES256",
-        "RS256"
+        "ES384",
+        "RS256",
+        "RS384"
       ],
       "type": "string"
     },

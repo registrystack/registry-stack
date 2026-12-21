@@ -100,6 +100,7 @@ authentication:
 audit:
   destination: file
   path: /var/lib/registry-messaging/audit.ndjson
+  retentionDays: 90
   hashKeyRef: secret:file/messaging-audit-key
 retention:
   # Payload and recipient contact: 1 to 30 days after a terminal state.

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- BREAKING: `audit.retentionDays` (1 to 36500) is now required whenever
+  `audit.destination` is `file` (or omitted).
+- BREAKING: `sourceAcquisition.maximumDataOperations` is now capped at `100`,
+  `sourceAcquisition.maximumResponseBytes` at `16777216`, and
+  `source-endpoint-binding.attemptTimeoutMilliseconds` at `300000`.
+- Admit all five JOSE access-token algorithms (`EdDSA`, `ES256`, `ES384`,
+  `RS256`, `RS384`) consistently across Evidence runtime, authoring target
+  bindings, and OID4VCI offer validation.
+
 - BREAKING: Operator credential-status `Idempotency-Key` now accepts 1 to 256
   visible ASCII bytes (`0x21..=0x7e`), rejects duplicate headers, and answers
   `400 idempotency.key-invalid`.

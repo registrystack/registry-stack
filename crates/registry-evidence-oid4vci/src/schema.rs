@@ -28,6 +28,32 @@ pub fn runtime_documents() -> Result<BTreeMap<&'static str, String>, serde_json:
     refuse_null_outside_shared_blocks(&mut derived)?;
     set_const(&mut derived, "apiVersion", OID4VCI_RUNTIME_API_VERSION);
     set_const(&mut derived, "kind", OID4VCI_RUNTIME_KIND);
+    if let Some(audit) = derived
+        .pointer_mut("/$defs/AuditDocument")
+        .and_then(Value::as_object_mut)
+    {
+        audit.insert(
+            "if".to_owned(),
+            serde_json::json!({
+                "required": ["destination"],
+                "properties": {"destination": {"const": "stdout"}}
+            }),
+        );
+        audit.insert(
+            "then".to_owned(),
+            serde_json::json!({
+                "not": {"anyOf": [
+                    {"required": ["path"]},
+                    {"required": ["rotateBytes"]},
+                    {"required": ["retentionDays"]}
+                ]}
+            }),
+        );
+        audit.insert(
+            "else".to_owned(),
+            serde_json::json!({"required": ["path", "retentionDays"]}),
+        );
+    }
     let mut object = match derived {
         Value::Object(object) => object,
         _ => unreachable!("schemars derives a schema object for DeliveryDocument"),
@@ -146,6 +172,7 @@ mod tests {
             "audit": {
                 "destination": "file",
                 "path": "/var/lib/registry-evidence-oid4vci/audit.jsonl",
+                "retentionDays": 90,
                 "hashKeyRef": "secret:file/audit-hash-key"
             },
             "evidence": {"baseUrl": "https://evidence.example.org"},

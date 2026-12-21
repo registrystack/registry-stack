@@ -875,6 +875,12 @@ fn audit_finding(error: &AuditDestinationError) -> Finding {
             "Declare audit.path as the absolute path of the active audit file, or set \
              audit.destination to stdout.",
         ),
+        AuditDestinationError::MissingRetainDays => finding(
+            "breg.mcp-runtime.missing-audit-retention-days",
+            "/audit/retentionDays",
+            error.to_string(),
+            "Declare audit.retentionDays (1 to 36500), or set audit.destination to stdout.",
+        ),
         AuditDestinationError::FileOnlyField { field } => {
             let member = match *field {
                 "retainDays" => "retentionDays",
@@ -1002,6 +1008,7 @@ audit:
   hashKeyRef: secret:file/audit-key
   destination: file
   path: /var/lib/breg-mcp/audit/audit.jsonl
+  retentionDays: 90
 rateLimits:
   perCitizen:
     requestsPerMinute: 30

@@ -298,6 +298,8 @@ pub enum AuditDestinationKind {
 pub enum AuditDestinationError {
     #[error("audit.path is required when audit.destination is file")]
     MissingPath,
+    #[error("audit.retentionDays is required when audit.destination is file")]
+    MissingRetainDays,
     #[error("audit.path must be absolute")]
     RelativePath,
     #[error("audit.path must not contain a `.` or `..` component")]
@@ -619,9 +621,8 @@ impl AuditDestination {
                 if let Some(rotate_bytes) = rotate_bytes {
                     file = file.with_rotate_bytes(rotate_bytes)?;
                 }
-                if let Some(retain_days) = retain_days {
-                    file = file.with_retain_days(retain_days)?;
-                }
+                let retain_days = retain_days.ok_or(AuditDestinationError::MissingRetainDays)?;
+                file = file.with_retain_days(retain_days)?;
                 Ok(Self::File(file))
             }
             AuditDestinationKind::Stdout => {
@@ -5234,7 +5235,7 @@ mod tests {
             AuditDestinationKind::File,
             Some(path.clone()),
             None,
-            None,
+            Some(DEFAULT_AUDIT_RETAIN_DAYS),
         )
         .expect("file") else {
             panic!("expected a file destination");
@@ -5244,15 +5245,24 @@ mod tests {
         assert_eq!(file.retain_days(), DEFAULT_AUDIT_RETAIN_DAYS);
 
         assert_eq!(
-            AuditDestination::from_settings(AuditDestinationKind::File, None, None, None),
+            AuditDestination::from_settings(AuditDestinationKind::File, None, None, Some(30)),
             Err(AuditDestinationError::MissingPath)
+        );
+        assert_eq!(
+            AuditDestination::from_settings(
+                AuditDestinationKind::File,
+                Some(path.clone()),
+                None,
+                None
+            ),
+            Err(AuditDestinationError::MissingRetainDays)
         );
         assert_eq!(
             AuditDestination::from_settings(
                 AuditDestinationKind::File,
                 Some(PathBuf::from("relative/audit.jsonl")),
                 None,
-                None
+                Some(30)
             ),
             Err(AuditDestinationError::RelativePath)
         );
@@ -5261,7 +5271,7 @@ mod tests {
                 AuditDestinationKind::File,
                 Some(PathBuf::from("/var/lib/audit/../tmp/audit.jsonl")),
                 None,
-                None
+                Some(30)
             ),
             Err(AuditDestinationError::InvalidPathComponent)
         );
@@ -5270,7 +5280,7 @@ mod tests {
                 AuditDestinationKind::File,
                 Some(path.clone()),
                 Some(1),
-                None
+                Some(30)
             ),
             Err(AuditDestinationError::RotateBytesOutOfRange { .. })
         ));
@@ -6152,7 +6162,7 @@ mod tests {
                     AuditDestinationKind::File,
                     Some(audit.join(name)),
                     None,
-                    None,
+                    Some(30),
                 ),
                 Err(error),
                 "{name}"

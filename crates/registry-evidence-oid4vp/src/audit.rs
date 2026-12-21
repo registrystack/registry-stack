@@ -309,7 +309,7 @@ mod tests {
             AuditDestinationKind::File,
             Some(journal.clone()),
             None,
-            None,
+            Some(90),
         )
         .unwrap();
         let secret = vec![7; 48];
@@ -398,7 +398,7 @@ mod tests {
             AuditDestinationKind::File,
             Some(journal.clone()),
             None,
-            None,
+            Some(90),
         )
         .unwrap();
         let writer = AuditWriter::open(destination, Posture::Production)
