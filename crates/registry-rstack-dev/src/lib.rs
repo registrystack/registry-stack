@@ -1189,6 +1189,26 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
     if let Some(received) = report["bregHookSink"]["receivedUrl"].as_str() {
         writeln!(output, "  BReg hook deliveries at {received}")?;
     }
+    if let Some(destinations) = report["bregHookBindings"]["destinations"].as_object() {
+        for (destination, binding) in destinations {
+            if let (Some(workflow), Some(trigger)) =
+                (binding["workflow"].as_str(), binding["trigger"].as_str())
+            {
+                writeln!(
+                    output,
+                    "  BReg hook {destination} starts Coordinator trigger {workflow}/{trigger}"
+                )?;
+            }
+        }
+    }
+    if let Some(unbound) = report["bregHookBindings"]["unboundTriggers"].as_array() {
+        for trigger in unbound.iter().filter_map(Value::as_str) {
+            writeln!(
+                output,
+                "  Coordinator trigger {trigger} has no BReg hook in this run"
+            )?;
+        }
+    }
     if let Some(issuer) = report["issuer"].as_str() {
         writeln!(output, "  Issuer {issuer}")?;
     }
@@ -2602,6 +2622,9 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         products.report_source_mocks(&mut report);
         if let Some(hook_sink) = products.breg_hook_report() {
             report["bregHookSink"] = hook_sink;
+        }
+        if let Some(bindings) = products.breg_hook_bindings_report() {
+            report["bregHookBindings"] = bindings;
         }
         let hook_sinks = products.signed_hook_reports();
         if !hook_sinks.is_empty() {

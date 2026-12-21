@@ -1228,6 +1228,249 @@ fn render(
     }
 }
 
+/// The Coordinator's signed event route, as its HTTP contract declares it.
+/// rstack dev depends on no product crate.
+const EVENT_TRIGGER_PATH: &str = "/v1/events";
+
+/// The run's BReg hook destinations, each bound to the Coordinator event
+/// trigger it matches or left on the capture sink.
+///
+/// A destination matches a trigger when every event the destination sends
+/// has exactly the trigger's `eventType` and `dataSchema`. A Record hook sends
+/// its `id` as the type with its own data schema. A Proposal hook sends
+/// `proposal.<transition>` for each transition it declares, with the one
+/// Proposal event schema. Two Proposal hooks on the same transition therefore
+/// send the same event: when several destinations match one trigger, only the
+/// destination whose ID equals the trigger's ID is bound, and with none the
+/// start is refused. A destination that matches two triggers is refused too,
+/// since one destination signs with one trigger's key. Both refusals happen
+/// before any product starts. A destination that matches no trigger keeps the
+/// capture sink, and a trigger no destination matches is reported unbound,
+/// since another producer may feed it. A destination the plan's external
+/// hooks name keeps that receiver.
+///
+/// Each bound destination keeps the key file the run writes for it, and the
+/// trigger's `eventSources` entry names the same file, so every binding has
+/// its own key.
+pub(super) struct BregEventTriggers {
+    workflow: String,
+    /// The `source` the bound triggers name in the workflow.
+    source: Option<String>,
+    /// The event source URI the run's BReg stamps on every delivery.
+    breg_source: String,
+    /// The BReg resource name that prefixes each destination's key file.
+    breg_name: String,
+    coordinator_origin: String,
+    /// The trigger each bound destination feeds, by destination.
+    bound: BTreeMap<String, String>,
+    /// Destinations that keep the capture sink.
+    captured: BTreeSet<String>,
+    /// Triggers no destination feeds.
+    unbound: BTreeSet<String>,
+}
+
+impl BregEventTriggers {
+    /// Matches the destinations in `deliveries`, the `bregctl explain events`
+    /// inventory, to the event triggers of the authored Coordinator
+    /// `workflow`. Destinations in `external` are left to the plan.
+    pub(super) fn plan(
+        deliveries: &[Value],
+        workflow: &Value,
+        external: &BTreeSet<String>,
+        coordinator_origin: &str,
+        breg_source: &str,
+        breg_name: &str,
+    ) -> Result<Self> {
+        let workflow_id = workflow
+            .pointer("/project/id")
+            .and_then(Value::as_str)
+            .context("coordinator workflow does not name an id")?;
+        LocalId::new(workflow_id).context("invalid Coordinator workflow identifier")?;
+        // The events each destination sends, or None when one of them can
+        // start no run: a statistical release names no Record or Proposal.
+        let mut sends = BTreeMap::<&str, Option<BTreeSet<(String, &str)>>>::new();
+        for delivery in deliveries {
+            let Some(destination) = delivery["destinationId"].as_str() else {
+                continue;
+            };
+            if external.contains(destination) {
+                continue;
+            }
+            let types = match delivery["owner"]["type"].as_str() {
+                Some("record-type") => delivery["eventId"]
+                    .as_str()
+                    .map(|event| vec![event.to_owned()]),
+                Some("proposal-action") => delivery["transitions"].as_array().map(|transitions| {
+                    transitions
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|transition| format!("proposal.{transition}"))
+                        .collect()
+                }),
+                _ => None,
+            };
+            let events = sends
+                .entry(destination)
+                .or_insert_with(|| Some(BTreeSet::new()));
+            match (types, delivery["dataSchema"].as_str(), events.as_mut()) {
+                (Some(types), Some(schema), Some(events)) => {
+                    events.extend(types.into_iter().map(|event| (event, schema)));
+                }
+                _ => *events = None,
+            }
+        }
+        let mut claims = BTreeMap::<&str, Vec<&str>>::new();
+        let mut sources = BTreeMap::<&str, &str>::new();
+        let mut unbound = BTreeSet::new();
+        let triggers = workflow
+            .pointer("/workflow/eventTriggers")
+            .and_then(Value::as_object);
+        for (name, trigger) in triggers.into_iter().flatten() {
+            LocalId::new(name.as_str()).context("invalid Coordinator event trigger identifier")?;
+            let (Some(event), Some(schema)) = (
+                trigger["eventType"].as_str(),
+                trigger["dataSchema"].as_str(),
+            ) else {
+                unbound.insert(name.clone());
+                continue;
+            };
+            let wanted = (event.to_owned(), schema);
+            let matches: Vec<&str> = sends
+                .iter()
+                .filter(|(_, events)| {
+                    events
+                        .as_ref()
+                        .is_some_and(|events| events.len() == 1 && events.contains(&wanted))
+                })
+                .map(|(destination, _)| *destination)
+                .collect();
+            let destination = match matches.as_slice() {
+                [] => {
+                    unbound.insert(name.clone());
+                    continue;
+                }
+                [only] => *only,
+                several => several
+                    .iter()
+                    .copied()
+                    .find(|destination| destination == name)
+                    .with_context(|| {
+                        format!(
+                            "Coordinator event trigger {workflow_id}/{name} matches the BReg hook destinations {}, which send the same event. Rename the trigger to the destination it should receive.",
+                            several.join(", ")
+                        )
+                    })?,
+            };
+            claims.entry(destination).or_default().push(name);
+            sources.insert(
+                name,
+                trigger["source"]
+                    .as_str()
+                    .context("coordinator event trigger does not name a source")?,
+            );
+        }
+        for (destination, triggers) in &claims {
+            ensure!(
+                triggers.len() == 1,
+                "BReg hook destination {destination} matches the Coordinator event triggers {}. A destination feeds one trigger: give each trigger its own BReg hook destination.",
+                triggers
+                    .iter()
+                    .map(|trigger| format!("{workflow_id}/{trigger}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        let named: BTreeSet<&str> = sources.values().copied().collect();
+        ensure!(
+            named.len() <= 1,
+            "The Coordinator event triggers {} receive the run's BReg events under different sources ({}). Name one source for them.",
+            sources.keys().copied().collect::<Vec<_>>().join(", "),
+            named.into_iter().collect::<Vec<_>>().join(", ")
+        );
+        let bound: BTreeMap<String, String> = claims
+            .into_iter()
+            .map(|(destination, triggers)| (destination.to_owned(), triggers[0].to_owned()))
+            .collect();
+        Ok(Self {
+            workflow: workflow_id.to_owned(),
+            source: named.into_iter().next().map(str::to_owned),
+            breg_source: breg_source.to_owned(),
+            breg_name: breg_name.to_owned(),
+            coordinator_origin: coordinator_origin.to_owned(),
+            captured: sends
+                .keys()
+                .filter(|destination| !bound.contains_key(**destination))
+                .map(|destination| (*destination).to_owned())
+                .collect(),
+            bound,
+            unbound,
+        })
+    }
+
+    /// The origin and path the bound `destination` sends to, the event URL of
+    /// its trigger. None when the destination keeps the capture sink.
+    pub(super) fn receiver(&self, destination: &str) -> Option<(&str, String)> {
+        self.bound.get(destination).map(|trigger| {
+            (
+                self.coordinator_origin.as_str(),
+                format!("{EVENT_TRIGGER_PATH}/{}/{trigger}", self.workflow),
+            )
+        })
+    }
+
+    fn key_ref(&self, destination: &str) -> String {
+        format!("secret:file/{}-hook-{destination}", self.breg_name)
+    }
+
+    /// Writes the `eventSources` entry that admits the bound destinations'
+    /// events, each trigger verifying with its destination's key.
+    pub(super) fn configure_coordinator(&self, config: &mut Value) {
+        let Some(source) = &self.source else {
+            return;
+        };
+        let triggers: serde_json::Map<String, Value> = self
+            .bound
+            .iter()
+            .map(|(destination, trigger)| {
+                (
+                    trigger.clone(),
+                    json!({"hmacSha256KeyRef": self.key_ref(destination)}),
+                )
+            })
+            .collect();
+        config["eventSources"][source.as_str()] = json!({
+            "source": self.breg_source,
+            "triggers": {self.workflow.as_str(): triggers},
+        });
+    }
+
+    /// Where each destination's events go, and the triggers nothing feeds.
+    pub(super) fn report(&self, sink: Option<&str>) -> Value {
+        let mut destinations = serde_json::Map::new();
+        for (destination, trigger) in &self.bound {
+            let (origin, path) = self.receiver(destination).expect("bound destination");
+            destinations.insert(
+                destination.clone(),
+                json!({"workflow": self.workflow, "trigger": trigger, "url": format!("{origin}{path}")}),
+            );
+        }
+        for destination in &self.captured {
+            destinations.insert(
+                destination.clone(),
+                json!({"captured": sink.map(|origin| format!("{origin}/received"))}),
+            );
+        }
+        json!({
+            "destinations": destinations,
+            "unboundTriggers": self
+                .unbound
+                .iter()
+                .map(|trigger| format!("{}/{trigger}", self.workflow))
+                .collect::<Vec<_>>(),
+        })
+    }
+}
+
 /// The secret references of the machine client `filename` names.
 fn client_refs(filename: &str) -> (String, String) {
     (
@@ -5426,6 +5669,180 @@ mod tests {
         assert!(
             error.contains("/bindings/coordinatorBregClient/identity"),
             "{error}"
+        );
+    }
+
+    const PROPOSAL_EVENT: &str = "https://id.registrystack.org/contracts/breg/proposal-event/v1";
+
+    fn record_hook(destination: &str, event: &str) -> Value {
+        json!({"destinationId": destination, "owner": {"type": "record-type", "recordType": "licence", "trigger": "created"},
+            "eventId": event, "dataSchema": format!("urn:breg:event-schema:{event}")})
+    }
+
+    fn proposal_hook(destination: &str, transitions: &[&str]) -> Value {
+        json!({"destinationId": destination, "owner": {"type": "proposal-action", "action": "apply"},
+            "eventId": format!("{destination}-hook"), "dataSchema": PROPOSAL_EVENT, "transitions": transitions})
+    }
+
+    fn workflow(triggers: Value) -> Value {
+        json!({"project": {"id": "notices"}, "workflow": {"eventTriggers": triggers}})
+    }
+
+    fn trigger(event: &str, schema: &str) -> Value {
+        json!({"source": "registry", "eventType": event, "dataSchema": schema})
+    }
+
+    fn plan_triggers(deliveries: &[Value], workflow: &Value) -> Result<BregEventTriggers> {
+        BregEventTriggers::plan(
+            deliveries,
+            workflow,
+            &BTreeSet::new(),
+            "http://127.0.0.1:31006",
+            "urn:registrystack:registry:licences:instance:dev",
+            "breg",
+        )
+    }
+
+    #[test]
+    fn a_record_hook_and_a_proposal_transition_each_bind_their_trigger() {
+        let triggers = plan_triggers(
+            &[
+                record_hook("licence-events", "licence-created-v1"),
+                proposal_hook("applications", &["submitted"]),
+            ],
+            &workflow(json!({
+                "licence-created": trigger("licence-created-v1", "urn:breg:event-schema:licence-created-v1"),
+                "application-submitted": trigger("proposal.submitted", PROPOSAL_EVENT),
+            })),
+        )
+        .unwrap();
+        assert_eq!(
+            triggers.receiver("licence-events"),
+            Some((
+                "http://127.0.0.1:31006",
+                "/v1/events/notices/licence-created".to_owned()
+            ))
+        );
+        assert_eq!(
+            triggers.receiver("applications"),
+            Some((
+                "http://127.0.0.1:31006",
+                "/v1/events/notices/application-submitted".to_owned()
+            ))
+        );
+        let mut config = json!({});
+        triggers.configure_coordinator(&mut config);
+        assert_eq!(
+            config["eventSources"],
+            json!({"registry": {
+                "source": "urn:registrystack:registry:licences:instance:dev",
+                "triggers": {"notices": {
+                    "application-submitted": {"hmacSha256KeyRef": "secret:file/breg-hook-applications"},
+                    "licence-created": {"hmacSha256KeyRef": "secret:file/breg-hook-licence-events"},
+                }},
+            }})
+        );
+    }
+
+    #[test]
+    fn unmatched_hooks_stay_captured_and_unmatched_triggers_are_reported_unbound() {
+        let triggers = plan_triggers(
+            &[
+                record_hook("licence-events", "licence-created-v1"),
+                // Sends every transition, so it matches no single trigger.
+                proposal_hook("audit", &["submitted", "applied"]),
+                json!({"destinationId": "releases", "owner": {"type": "statistical-dataset", "dataset": "counts"},
+                    "eventId": "release-v1", "dataSchema": "https://id.registrystack.org/contracts/breg/statistical-release-event/v1"}),
+            ],
+            &workflow(json!({
+                "application-submitted": trigger("proposal.submitted", PROPOSAL_EVENT),
+                "release": trigger("release-v1", "https://id.registrystack.org/contracts/breg/statistical-release-event/v1"),
+            })),
+        )
+        .unwrap();
+        for destination in ["licence-events", "audit", "releases"] {
+            assert_eq!(triggers.receiver(destination), None, "{destination}");
+        }
+        let mut config = json!({});
+        triggers.configure_coordinator(&mut config);
+        assert_eq!(config, json!({}));
+        assert_eq!(
+            triggers.report(Some("http://127.0.0.1:40000")),
+            json!({
+                "destinations": {
+                    "audit": {"captured": "http://127.0.0.1:40000/received"},
+                    "licence-events": {"captured": "http://127.0.0.1:40000/received"},
+                    "releases": {"captured": "http://127.0.0.1:40000/received"},
+                },
+                "unboundTriggers": ["notices/application-submitted", "notices/release"],
+            })
+        );
+    }
+
+    #[test]
+    fn same_type_proposal_hooks_bind_the_destination_the_trigger_is_named_after() {
+        let deliveries = [
+            proposal_hook("renewals", &["submitted"]),
+            proposal_hook("applications", &["submitted"]),
+        ];
+        let triggers = plan_triggers(
+            &deliveries,
+            &workflow(json!({"applications": trigger("proposal.submitted", PROPOSAL_EVENT)})),
+        )
+        .unwrap();
+        assert!(triggers.receiver("applications").is_some());
+        assert_eq!(triggers.receiver("renewals"), None);
+
+        let error = plan_triggers(
+            &deliveries,
+            &workflow(json!({"submitted": trigger("proposal.submitted", PROPOSAL_EVENT)})),
+        )
+        .err()
+        .expect("two same-type destinations and no named one are ambiguous")
+        .to_string();
+        assert!(
+            error.contains(
+                "notices/submitted matches the BReg hook destinations applications, renewals"
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_destination_matching_two_triggers_is_refused_naming_both() {
+        let error = plan_triggers(
+            &[proposal_hook("applications", &["submitted"])],
+            &workflow(json!({
+                "first": trigger("proposal.submitted", PROPOSAL_EVENT),
+                "second": trigger("proposal.submitted", PROPOSAL_EVENT),
+            })),
+        )
+        .err()
+        .expect("one destination cannot feed two triggers")
+        .to_string();
+        assert!(
+            error.contains(
+                "applications matches the Coordinator event triggers notices/first, notices/second"
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn external_hooks_keep_the_destinations_they_name() {
+        let triggers = BregEventTriggers::plan(
+            &[record_hook("licence-events", "licence-created-v1")],
+            &workflow(json!({"licence-created": trigger("licence-created-v1", "urn:breg:event-schema:licence-created-v1")})),
+            &BTreeSet::from(["licence-events".to_owned()]),
+            "http://127.0.0.1:31006",
+            "urn:registrystack:registry:licences:instance:dev",
+            "breg",
+        )
+        .unwrap();
+        assert_eq!(triggers.receiver("licence-events"), None);
+        assert_eq!(
+            triggers.report(None),
+            json!({"destinations": {}, "unboundTriggers": ["notices/licence-created"]})
         );
     }
 
