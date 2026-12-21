@@ -11,7 +11,8 @@ use crate::timestamp::parse_timestamp_micros;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Product-neutral field / output types.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum NeutralType {
     Boolean,
     String,
@@ -410,11 +411,7 @@ fn check_test(
         errors.push(PredicateDiagnostic::new(
             "predicate.field-unknown",
             join_key(path, test.subject_kind.as_str()),
-            format!(
-                "unknown {} `{}`",
-                test.subject_kind.as_str(),
-                test.subject
-            ),
+            format!("unknown {}", test.subject_kind.as_str()),
         ));
         return;
     };
@@ -496,8 +493,22 @@ fn check_test(
                 ));
                 return;
             }
+            let errors_before = errors.len();
             for (idx, lit) in values.iter_mut().enumerate() {
                 check_and_normalize_literal(lit, spec, &join_index(&op_path, idx), errors);
+            }
+            if errors.len() == errors_before {
+                let mut seen = BTreeSet::new();
+                for lit in values.iter() {
+                    if !seen.insert(lit) {
+                        errors.push(PredicateDiagnostic::new(
+                            "predicate.in-size",
+                            &op_path,
+                            "`in` values must be distinct",
+                        ));
+                        break;
+                    }
+                }
             }
         }
         FieldOperator::Equals(operand)
@@ -525,7 +536,7 @@ fn check_test(
                         errors.push(PredicateDiagnostic::new(
                             "predicate.input-type",
                             &op_path,
-                            format!("unknown input `{input_id}`"),
+                            "unknown input".to_owned(),
                         ));
                         return;
                     };
@@ -533,7 +544,7 @@ fn check_test(
                         errors.push(PredicateDiagnostic::new(
                             "predicate.input-type",
                             &op_path,
-                            format!("input `{input_id}` must be required"),
+                            "referenced input must be required".to_owned(),
                         ));
                     }
                     let compatible = if test_kind.is_ordering() {
@@ -546,7 +557,7 @@ fn check_test(
                             "predicate.input-type",
                             &op_path,
                             format!(
-                                "input `{input_id}` of type `{}` is incompatible with field type `{}`",
+                                "input of type `{}` is incompatible with field type `{}`",
                                 input_spec.ty.as_str(),
                                 spec.ty.as_str()
                             ),

@@ -684,10 +684,14 @@ impl FrozenApplicationPreconditions {
             if target.entity_id != guard.entity_id
                 || self.input_values.get(&guard.input).and_then(Value::as_str)
                     != Some(target.record_id.as_str())
-                || (!guard.field.is_empty() && !target.values.contains_key(&guard.field))
                 || guard
-                    .compared_input()
-                    .is_some_and(|input| !self.input_values.contains_key(input))
+                    .referenced_fields()
+                    .iter()
+                    .any(|field| !target.values.contains_key(field))
+                || guard
+                    .referenced_inputs()
+                    .iter()
+                    .any(|input| !self.input_values.contains_key(input))
             {
                 return Err(WorkflowError::InvalidRestoredState);
             }
@@ -1103,6 +1107,34 @@ impl ProposalSnapshot {
 
     pub fn requires_current_evaluation_contract(&self) -> bool {
         self.evaluation_contract == Some(CURRENT_EVALUATION_CONTRACT)
+    }
+
+    #[cfg(feature = "postgres-test")]
+    #[doc(hidden)]
+    pub fn with_evaluation_contract_for_test(
+        &mut self,
+        request: &ProposalKey,
+        evaluation_contract: Option<u32>,
+    ) -> Result<(), WorkflowError> {
+        self.evaluation_contract = evaluation_contract;
+        self.effect_digest = proposal_digest(ProposalDigestInput {
+            inputs: &self.inputs,
+            input_targets: &self.input_targets,
+            request,
+            version: self.version,
+            input_revision: self.input_revision,
+            contract_fingerprint: &self.contract_fingerprint,
+            originating_package: &self.originating_package,
+            effects: &self.effects,
+            planning_binding: self.planning_binding.as_ref(),
+            review_requirement: &self.review_requirement,
+            application_policy: &self.application_policy,
+            system_grant_revision: self.system_grant_revision.as_deref(),
+            attachments: &self.attachments,
+            application_preconditions: self.application_preconditions.as_ref(),
+            evaluation_contract: self.evaluation_contract,
+        })?;
+        Ok(())
     }
 
     pub fn inputs(&self) -> &serde_json::Map<String, Value> {
@@ -3258,109 +3290,11 @@ mod source_owned_review_tests {
             .is_none());
     }
 
-    /// The submission schema `breg.proposal/v1` changes only by adding
-    /// default-absent members, so a snapshot frozen by an earlier release
-    /// restores and verifies under every later one. Each release adds its own
-    /// fixture beside the earlier ones. A fixture is never regenerated: the
-    /// pinned file digest fails this test if it is.
-    #[test]
-    fn a_v060_submission_snapshot_restores_with_its_original_digest() {
-        // Produced by the Proposal workflow as released in v0.60.0, with a
-        // required Review, a submit guard and frozen application preconditions.
-        const FIXTURE: &str = include_str!("../tests/fixtures/proposal-snapshot-v060.json");
-        assert_eq!(
-            format!(
-                "sha256:{}",
-                Sha256::digest(FIXTURE.as_bytes())
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>()
-            ),
-            "sha256:6072dba2a6431745b70be11ef97909a3de9a9eebe44d7e907eca7ab5b3155775",
-            "the v0.60.0 fixture is never regenerated; add a fixture for the new release instead"
-        );
-        let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
-        let stored = fixture["snapshot"].clone();
-        let key = ProposalKey::new(
-            entity(fixture["actionId"].as_str().unwrap()),
-            record(fixture["proposalId"].as_str().unwrap()),
-        );
-        let snapshot: ProposalSnapshot = serde_json::from_value(stored.clone()).unwrap();
-        snapshot
-            .validate_restored(&key)
-            .expect("v0.60.0 snapshot restores");
-        snapshot
-            .verify_digest(&key)
-            .expect("v0.60.0 snapshot verifies its original digest");
-        assert_eq!(
-            snapshot.effect_digest().as_str(),
-            fixture["effectDigest"].as_str().unwrap()
-        );
-        assert_eq!(
-            serde_json::to_value(&snapshot).unwrap(),
-            stored,
-            "restoring keeps every frozen member"
-        );
-        // Frozen before Submit recorded the Evidence timestamp inputs, so the
-        // member stays absent and the digest is the one v0.60.0 computed.
-        assert!(snapshot
-            .application_preconditions()
-            .expect("frozen application preconditions")
-            .evidence_timestamp_inputs
-            .is_none());
-        assert!(stored["applicationPreconditions"]
-            .get("evidenceTimestampInputs")
-            .is_none());
-    }
-
-    #[test]
-    fn a_v061_submission_snapshot_restores_with_its_original_digest() {
-        // Produced by the Proposal workflow as released in v0.61.0, with a
-        // required Review, a submit guard, the submitting profile, the review
-        // context revision, and one frozen guard of every kind beside an
-        // Evidence rule. Its `outcomes` are read in `commit_guard`.
-        const FIXTURE: &str = include_str!("../tests/fixtures/proposal-snapshot-v061.json");
-        assert_eq!(
-            format!(
-                "sha256:{}",
-                Sha256::digest(FIXTURE.as_bytes())
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>()
-            ),
-            "sha256:dc439efcf4390386a1239757ddd542b1bfd40bf28c5feda3de98e409df556708",
-            "the v0.61.0 fixture is never regenerated; add a fixture for the new release instead"
-        );
-        let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
-        let stored = fixture["snapshot"].clone();
-        let key = ProposalKey::new(
-            entity(fixture["actionId"].as_str().unwrap()),
-            record(fixture["proposalId"].as_str().unwrap()),
-        );
-        let snapshot: ProposalSnapshot = serde_json::from_value(stored.clone()).unwrap();
-        snapshot
-            .validate_restored(&key)
-            .expect("v0.61.0 snapshot restores");
-        snapshot
-            .verify_digest(&key)
-            .expect("v0.61.0 snapshot verifies its original digest");
-        assert_eq!(
-            snapshot.effect_digest().as_str(),
-            fixture["effectDigest"].as_str().unwrap()
-        );
-        assert_eq!(
-            serde_json::to_value(&snapshot).unwrap(),
-            stored,
-            "restoring keeps every frozen member"
-        );
-        // v0.61.0 freezes under the baseline evaluation contract.
-        assert!(stored.get("evaluationContract").is_none());
-    }
-
     /// The evaluation contract is bound by the effect digest. Submit freezes
-    /// the baseline, which leaves the member out.
+    /// the current contract (`evaluationContract: 1`), and snapshots written
+    /// without it or with another value are retired at Apply.
     #[test]
-    fn an_evaluation_contract_is_bound_by_the_digest_and_absent_at_the_baseline() {
+    fn an_evaluation_contract_is_bound_by_the_digest_and_required_at_apply() {
         let submitted = workflow()
             .submit(
                 context("submitter", "2026-12-18T00:00:00Z"),
@@ -3370,15 +3304,30 @@ mod source_owned_review_tests {
             .into_workflow();
         let baseline = submitted.current_proposal().expect("frozen proposal");
         let key = ProposalKey::new(entity("placement-correction-request"), record("request-1"));
-        let stored = serde_json::to_value(baseline).unwrap();
-        assert!(stored.get("evaluationContract").is_none());
-
-        let mut other: ProposalSnapshot = serde_json::from_value(stored).unwrap();
-        other.evaluation_contract = Some(1);
         assert_eq!(
-            other.verify_digest(&key),
+            baseline.evaluation_contract(),
+            Some(CURRENT_EVALUATION_CONTRACT)
+        );
+        assert!(baseline.requires_current_evaluation_contract());
+        let stored = serde_json::to_value(baseline).unwrap();
+        assert_eq!(stored["evaluationContract"], json!(CURRENT_EVALUATION_CONTRACT));
+
+        let mut retired_absent: ProposalSnapshot = serde_json::from_value(stored.clone()).unwrap();
+        retired_absent.evaluation_contract = None;
+        assert!(!retired_absent.requires_current_evaluation_contract());
+        assert_eq!(
+            retired_absent.verify_digest(&key),
             Err(WorkflowError::DigestMismatch),
-            "the contract cannot be stated after the fact"
+            "the contract cannot be removed after the fact"
+        );
+
+        let mut retired_other: ProposalSnapshot = serde_json::from_value(stored).unwrap();
+        retired_other.evaluation_contract = Some(CURRENT_EVALUATION_CONTRACT + 1);
+        assert!(!retired_other.requires_current_evaluation_contract());
+        assert_eq!(
+            retired_other.verify_digest(&key),
+            Err(WorkflowError::DigestMismatch),
+            "the contract cannot be changed after the fact"
         );
     }
 
@@ -3567,18 +3516,19 @@ mod source_owned_review_tests {
                 reason: None,
                 input: "guard".to_owned(),
                 entity_id: "asset-placement".to_owned(),
-                field: "valid-through".to_owned(),
-                equals: None,
-                equals_input: None,
                 revision_unchanged: true,
-                at_least: None,
-                at_most: None,
-                current_date: Some(crate::model::CompiledCurrentDateRelation::OnOrAfter),
+                when: Some(
+                    serde_json::from_value(json!({
+                        "field": "valid-through",
+                        "atLeast": { "today": {} }
+                    }))
+                    .expect("guard predicate parses"),
+                ),
+                field_types: BTreeMap::from([(
+                    "valid-through".to_owned(),
+                    crate::contract::FieldTypeSource::Date,
+                )]),
                 label: None,
-                current_date_offset_days: 0,
-                current_date_offset_months: 0,
-                at_least_input: None,
-                at_most_input: None,
             }],
             input_values: BTreeMap::from([
                 ("guard".to_owned(), json!("guard-1")),
@@ -3629,18 +3579,10 @@ mod source_owned_review_tests {
                 reason: None,
                 input: "guard".to_owned(),
                 entity_id: "asset-placement".to_owned(),
-                field: String::new(),
-                equals: None,
-                equals_input: None,
                 revision_unchanged: true,
-                at_least: None,
-                at_most: None,
-                current_date: None,
+                when: None,
+                field_types: BTreeMap::new(),
                 label: None,
-                current_date_offset_days: 0,
-                current_date_offset_months: 0,
-                at_least_input: None,
-                at_most_input: None,
             }],
             input_values: BTreeMap::from([("guard".to_owned(), json!("guard-1"))]),
             targets: vec![FrozenGuardTargetSnapshot {

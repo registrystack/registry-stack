@@ -139,7 +139,7 @@ fn source(timer_at: Option<&str>, effect_value: bool) -> Value {
     source["recordTypes"]["contact"]["timers"] = json!([{
         "id":"activate", "at":timer_at,
         "notAfter":"activation-window-end", "rearmOn":"activation-revision",
-        "when":{"type":"fields","equals":{"active":false}},
+        "when":{"field":"active","equals":false},
         "invoke":"activate-contact",
         "input":{"contact":{"fromRecordId":true}}
     }]);
@@ -346,7 +346,7 @@ fn source_with_secondary_get() -> Value {
             "classification":"internal"
         }));
     source["actions"]["activate-contact"]["commitGuards"] = json!({"targets":[{
-        "input":"approval", "field":"status", "equals":"approved"
+        "input":"approval", "when":{"field":"status","equals":"approved"}
     }]});
     source
 }

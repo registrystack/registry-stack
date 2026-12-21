@@ -117,7 +117,7 @@ fn registry_source(districts: &[&str], rounding_base: u64) -> Value {
         "statisticalDatasets": {
             (PROTECTED_DATASET): {
                 "recordType": "unit",
-                "population": "code ne null",
+                "population": {"field": "code", "isNull": false},
                 "period": {
                     "type": "flow",
                     "field": "reported-on",
@@ -134,7 +134,7 @@ fn registry_source(districts: &[&str], rounding_base: u64) -> Value {
             },
             (EXACT_DATASET): {
                 "recordType": "unit",
-                "population": "code ne null",
+                "population": {"field": "code", "isNull": false},
                 "period": {
                     "type": "flow",
                     "field": "reported-on",
@@ -1118,7 +1118,8 @@ async fn exact_public_values_dataset_publishes_period_even_when_earlier_series_s
 
     // Start a new series on the exact-public-values dataset by changing its population.
     let mut updated = registry_source(&["north", "south"], 5);
-    updated["statisticalDatasets"][EXACT_DATASET]["population"] = json!("district ne null");
+    updated["statisticalDatasets"][EXACT_DATASET]["population"] =
+        json!({"field": "district", "isNull": false});
     fixture
         .switch_project(updated, &["north", "south"], None)
         .await;
@@ -1209,7 +1210,7 @@ async fn list_release_definitions_orders_active_first_counts_withdrawals_and_enf
     // Definition 2 (different population): publish 2025-03 v1 (final).
     let mut source_d2 = registry_source(&["north", "south"], 5);
     source_d2["statisticalDatasets"][PROTECTED_DATASET]["population"] =
-        json!("district eq 'north'");
+        json!({"field": "district", "equals": "north"});
     fixture
         .switch_project(source_d2, &["north", "south"], None)
         .await;
@@ -1226,7 +1227,7 @@ async fn list_release_definitions_orders_active_first_counts_withdrawals_and_enf
     // so d2 (newer created_at) comes before d1.
     let mut source_d3 = registry_source(&["north", "south"], 5);
     source_d3["statisticalDatasets"][PROTECTED_DATASET]["population"] =
-        json!("district eq 'south'");
+        json!({"field": "district", "equals": "south"});
     fixture
         .switch_project(source_d3, &["north", "south"], None)
         .await;
@@ -1331,7 +1332,7 @@ async fn list_release_definitions_orders_active_first_counts_withdrawals_and_enf
 
 fn source_with_owner_and_measures(
     districts: &[&str],
-    population: &str,
+    population: Value,
     contributor_field: Option<&str>,
     dimension: &str,
     include_amount_sum: bool,
@@ -1560,7 +1561,7 @@ async fn reading_earlier_definition_serves_stored_bytes_legacy_flat_upgrades_and
 ) {
     let mut fixture = start_rich_fixture(source_with_owner_and_measures(
         &["north", "south"],
-        "code ne null",
+        json!({"field": "code", "isNull": false}),
         None,
         "district",
         true,
@@ -1599,7 +1600,7 @@ async fn reading_earlier_definition_serves_stored_bytes_legacy_flat_upgrades_and
         .switch_project(
             source_with_owner_and_measures(
                 &["north", "south", "east"],
-                "code ne null",
+                json!({"field": "code", "isNull": false}),
                 None,
                 "district",
                 true,
@@ -1730,7 +1731,7 @@ async fn reading_earlier_definition_serves_stored_bytes_legacy_flat_upgrades_and
         .switch_project(
             source_with_owner_and_measures(
                 &["north", "south", "east"],
-                "district eq 'north'",
+                json!({"field": "district", "equals": "north"}),
                 Some("owner"),
                 "region",
                 false,
@@ -1902,7 +1903,7 @@ async fn reading_earlier_definition_serves_stored_bytes_legacy_flat_upgrades_and
         assert_eq!(actual_digest, d1_p2_content_digest, "byte-for-byte match for {uri}");
         let doc: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(doc["dataset"]["definitionDigest"], d1_digest);
-        assert_eq!(doc["dataset"]["population"], "code ne null");
+        assert_eq!(doc["dataset"]["population"], r#"{"field":"code","isNull":false}"#);
         assert_eq!(doc["disclosure"]["contributor"], json!({"type": "each-record"}));
     }
 
@@ -1954,7 +1955,7 @@ async fn reading_earlier_definition_serves_stored_bytes_legacy_flat_upgrades_and
     assert_eq!(d1_series_resp.status(), StatusCode::OK);
     let d1_series = body_json(d1_series_resp).await;
     assert_eq!(d1_series["dataset"]["definitionDigest"], d1_digest);
-    assert_eq!(d1_series["dataset"]["population"], "code ne null");
+    assert_eq!(d1_series["dataset"]["population"], r#"{"field":"code","isNull":false}"#);
     assert_eq!(
         d1_series["disclosure"]["contributor"],
         json!({"type": "each-record"})
@@ -2036,7 +2037,7 @@ async fn earlier_definition_selection_and_batch_read_validate_against_stored_doc
     // Definition D1 on EXACT_DATASET: dimension=district, measures=[count, total-amount].
     let mut fixture = start_rich_fixture(source_with_owner_and_measures(
         &["north", "south"],
-        "code ne null",
+        json!({"field": "code", "isNull": false}),
         None,
         "district",
         true,
@@ -2070,7 +2071,7 @@ async fn earlier_definition_selection_and_batch_read_validate_against_stored_doc
         .switch_project(
             source_with_owner_and_measures(
                 &["north", "south"],
-                "code ne null",
+                json!({"field": "code", "isNull": false}),
                 None,
                 "region",
                 false,

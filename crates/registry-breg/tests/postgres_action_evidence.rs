@@ -425,7 +425,7 @@ async fn setup_commit_evidence() -> (
         action.commit_guards.evidence.push(serde_json::from_value(json!({
             "id":"farmer-status","provider":"farmer-registry","requirement":"urn:example:farmer:status-v1",
             "subjects":{"farmer":{"profile":"farmer-number-v1","selectors":{"farmer-number":{"type":"input","input":"farmer-number"}}}},
-            "requires":[{"output":"active","equals":true}],"maximumObservationAgeSeconds":60
+            "when":{"output":"active","equals":true},"maximumObservationAgeSeconds":60
         })).unwrap());
         let profile = project.access_profiles.iter_mut()
             .find(|profile| profile.id == "landholding-registrar").unwrap();

@@ -234,11 +234,13 @@ actions:
     commitGuards:
       targets:
         - input: operator
-          field: status
-          equals: active
-        - input: operator
-          field: jurisdiction
-          equalsFromInput: jurisdiction
+          when:
+            allOf:
+              - field: status
+                equals: active
+              - field: jurisdiction
+                equals:
+                  input: jurisdiction
     plan:
       type: fixed
       effects:
@@ -317,8 +319,9 @@ actions:
         - input: facility
           revision: unchanged
         - input: facility
-          field: status
-          equals: active
+          when:
+            field: status
+            equals: active
     inputs:
       - id: facility
         apiName: facilityId
@@ -370,8 +373,9 @@ actions:
         - input: facility
           revision: unchanged
         - input: facility
-          field: status
-          equals: active
+          when:
+            field: status
+            equals: active
     inputs:
       - id: facility
         apiName: facilityId

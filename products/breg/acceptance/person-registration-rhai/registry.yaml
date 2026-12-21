@@ -229,8 +229,9 @@ actions:
     commitGuards:
       targets:
         - input: register
-          field: active
-          equals: true
+          when:
+            field: active
+            equals: true
     plan:
       type: scripted
       actionPlan: register-with-registration-plan

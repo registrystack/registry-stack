@@ -596,9 +596,9 @@ mod tests {
                     {"id":"flag","type":"boolean","classification":"internal"}
                 ],
                 "disclosureConditions":{
-                    "hide-row":{"when":[{"type":"field-equals","field":"mark","value":"closed"}],
+                    "hide-row":{"when":{"field":"mark","equals":"closed"},
                                 "withhold":"record","exemptProfiles":["officer"]},
-                    "hide-note":{"when":[{"type":"field-equals","field":"mark","value":"marked"}],
+                    "hide-note":{"when":{"field":"mark","equals":"marked"},
                                  "withhold":"fields","fields":["note"],"exemptProfiles":["officer"]}
                 }
             }},

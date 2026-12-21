@@ -151,7 +151,7 @@ fn generated_identifiers_compile_storage_authority_and_scoped_uniqueness() {
 
     assert!(matches!(
         &entity.constraints["generated:registration-code"],
-        ConstraintSource::Unique { id: Some(id), fields, when: None }
+        ConstraintSource::Unique { id: Some(id), fields, active_only: false, when: None }
             if id == "generated:registration-code"
                 && fields == &["jurisdiction".to_owned(), "registration-code".to_owned()]
     ));
@@ -830,7 +830,7 @@ fn disclosure_project() -> Value {
     permissions.as_object_mut().unwrap().remove("actions");
     permissions.as_object_mut().unwrap().remove("proposals");
     project["recordTypes"]["record"]["disclosureConditions"] = json!({"hide-code": {
-        "when":[{"type":"field-is-not-null","field":"public-token"}],
+        "when":{"field":"public-token","isNull":false},
         "withhold":"record","exemptProfiles":["other"]
     }});
     policy(&mut project)["allocateIdentifiers"] = json!("apply");

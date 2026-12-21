@@ -5,10 +5,11 @@ use std::path::PathBuf;
 
 use registry_breg::compiler::{compile_project, compile_project_with_assets, CompileProfile};
 use registry_breg::contract::{
-    parse_module_json, parse_project_json, parse_project_yaml, EventScalarValue, ModuleAssetSource,
-    Operation, TimerPredicateSource, TimerSource,
+    parse_module_json, parse_project_json, parse_project_yaml, ModuleAssetSource, Operation,
+    TimerSource,
 };
 use registry_breg::model::{CompiledTimerInput, CompiledTimerValue};
+use registry_platform_predicate::{FieldOperator, FieldTest, Operand, PredicateExpr, ScalarValue};
 use serde_json::{json, Value};
 
 fn timer_project_value() -> Value {
@@ -34,7 +35,7 @@ fn timer_project_value() -> Value {
         "at":"activates-at",
         "notAfter":"activation-window-end",
         "rearmOn":"activation-revision",
-        "when":{"type":"fields","equals":{"active":false}},
+        "when":{"field":"active","equals":false},
         "invoke":"activate-contact",
         "input":{
             "contact":{"fromRecordId":true},
@@ -398,7 +399,10 @@ fn encrypted_predicate_and_mapped_fields_are_in_the_exact_anchor_read_ceiling() 
             "id":"secret", "type":"string", "maximumLength":160,
             "classification":"restricted", "encrypted":true
         }));
-    source["recordTypes"]["contact"]["timers"][0]["when"]["equals"]["secret"] = json!("ready");
+    source["recordTypes"]["contact"]["timers"][0]["when"] = json!({"allOf": [
+        {"field": "active", "equals": false},
+        {"field": "secret", "equals": "ready"}
+    ]});
     source["recordTypes"]["contact"]["timers"][0]["input"]["secret"] =
         json!({"fromField":"secret"});
     let action = &mut source["actions"]["activate-contact"];
@@ -429,8 +433,8 @@ fn timestamp_predicate_matches_the_stored_instant_across_offsets() {
         .push(json!({
             "id":"gate-at", "type":"timestamp", "classification":"internal"
         }));
-    source["recordTypes"]["contact"]["timers"][0]["when"]["equals"] =
-        json!({"gate-at":"2026-10-28T08:15:30+07:00"});
+    source["recordTypes"]["contact"]["timers"][0]["when"] =
+        json!({"field": "gate-at", "equals": "2026-10-28T08:15:30+07:00"});
 
     let registry = compile_value(source.clone()).expect("a timestamp predicate compiles");
     let timer = &registry.entities()["contact"].timers["activate"];
@@ -439,12 +443,13 @@ fn timestamp_predicate_matches_the_stored_instant_across_offsets() {
         .as_ref()
         .expect("the timestamp predicate compiles");
     assert_eq!(
-        predicate.timestamp_fields,
-        ["gate-at".to_owned()].into_iter().collect()
+        predicate.field_types.get("gate-at"),
+        Some(&registry_breg::contract::FieldTypeSource::Timestamp)
     );
     assert_eq!(
-        serde_json::to_value(predicate).expect("compiled predicate serializes")["timestampFields"],
-        json!(["gate-at"])
+        serde_json::to_value(predicate).expect("compiled predicate serializes")["fieldTypes"]
+            ["gate-at"]["type"],
+        json!("timestamp")
     );
     assert!(predicate.matches(
         &serde_json::from_value(json!({"gate-at":"2026-10-28T01:15:30+00:00"}))
@@ -460,7 +465,7 @@ fn timestamp_predicate_matches_the_stored_instant_across_offsets() {
         timer.definition_revision,
         stable.entities()["contact"].timers["activate"].definition_revision
     );
-    source["recordTypes"]["contact"]["timers"][0]["when"]["equals"]["gate-at"] =
+    source["recordTypes"]["contact"]["timers"][0]["when"]["equals"] =
         json!("2026-10-28T08:15:31+07:00");
     let changed = compile_value(source).expect("a changed timestamp predicate compiles");
     assert_ne!(
@@ -520,8 +525,8 @@ fn timer_reader_refuses_duplicate_members_keys_and_ids() {
             "predicate key",
             replace_once(
                 &serialized,
-                r#""active":false"#,
-                r#""active":false,"active":true"#,
+                r#""equals":false"#,
+                r#""equals":false,"equals":true"#,
             ),
             "yaml.duplicate-key",
         ),
@@ -727,9 +732,9 @@ fn timer_requires_exact_root_grant_and_complete_mapping() {
     assert_refused(multiple_sources, "breg.timer.input-source-invalid");
 
     let mut wrong_predicate_type = timer_project_value();
-    wrong_predicate_type["recordTypes"]["contact"]["timers"][0]["when"]["equals"]["active"] =
+    wrong_predicate_type["recordTypes"]["contact"]["timers"][0]["when"]["equals"] =
         json!("false");
-    assert_refused(wrong_predicate_type, "breg.timer.predicate-invalid");
+    assert_refused(wrong_predicate_type, "predicate.literal-type");
 }
 
 #[test]
@@ -831,18 +836,19 @@ fn timer_control_predicate_and_mapping_types_are_closed() {
         .push(json!({
             "id":"unsafe-count","type":"int64","classification":"internal"
         }));
-    non_canonical_integer_predicate["recordTypes"]["contact"]["timers"][0]["when"]["equals"] =
-        json!({"unsafe-count":1});
+    non_canonical_integer_predicate["recordTypes"]["contact"]["timers"][0]["when"] =
+        json!({"field": "unsafe-count", "equals": 1});
     assert_compiler_refused(
         non_canonical_integer_predicate,
         |timer| {
-            let Some(TimerPredicateSource::Fields { equals }) = timer.when.as_mut() else {
+            let Some(PredicateExpr::Test(FieldTest {
+                operator: FieldOperator::Equals(Operand::Literal(value)),
+                ..
+            })) = timer.when.as_mut()
+            else {
                 panic!("activate has a fields predicate");
             };
-            equals.insert(
-                "unsafe-count".to_owned(),
-                EventScalarValue::Number(i64::MAX.into()),
-            );
+            *value = ScalarValue::Integer(i64::MAX);
         },
         "breg.timer.predicate-invalid",
     );
@@ -858,23 +864,21 @@ fn timer_control_predicate_and_mapping_types_are_closed() {
         .any(|diagnostic| diagnostic.code == "config.null-value"));
 
     let mut empty_predicate = timer_project_value();
-    empty_predicate["recordTypes"]["contact"]["timers"][0]["when"]["equals"] = json!({});
-    assert_refused(empty_predicate, "breg.timer.predicate-bounds");
+    empty_predicate["recordTypes"]["contact"]["timers"][0]["when"] = json!({"allOf": []});
+    assert_refused(empty_predicate, "predicate.group-size");
 
     let mut wide_predicate = timer_project_value();
-    wide_predicate["recordTypes"]["contact"]["timers"][0]["when"]["equals"] = json!({});
+    let mut clauses = Vec::new();
     for index in 0..17 {
         let field = format!("predicate-{index}");
         wide_predicate["recordTypes"]["contact"]["fields"]
             .as_array_mut()
             .unwrap()
             .push(json!({"id":field,"type":"boolean","classification":"internal"}));
-        wide_predicate["recordTypes"]["contact"]["timers"][0]["when"]["equals"]
-            .as_object_mut()
-            .unwrap()
-            .insert(field, json!(true));
+        clauses.push(json!({"field": field, "equals": true}));
     }
-    assert_refused(wide_predicate, "breg.timer.predicate-bounds");
+    wide_predicate["recordTypes"]["contact"]["timers"][0]["when"] = json!({"allOf": clauses});
+    assert_refused(wide_predicate, "predicate.too-many-leaves");
 }
 
 #[test]
@@ -980,7 +984,7 @@ fn timer_refuses_remote_function_and_evidence_capabilities() {
         "subjects":{"subject":{"profile":"record-lookup-v1","selectors":{
             "record_reference":{"type":"input","input":"evidence-key"}
         }}},
-        "requires":[{"output":"status-holds","equals":true}],
+        "when":{"output":"status-holds","equals":true},
         "maximumObservationAgeSeconds":60
     }]});
     assert_refused_with_assets(
@@ -1051,7 +1055,7 @@ fn timer_revision_covers_controls_gate_mapping_action_and_system_grant() {
     variants.push(rearm);
 
     let mut predicate = source.clone();
-    predicate["recordTypes"]["contact"]["timers"][0]["when"]["equals"]["active"] = json!(true);
+    predicate["recordTypes"]["contact"]["timers"][0]["when"]["equals"] = json!(true);
     variants.push(predicate);
 
     let mut mapping = source.clone();
@@ -1239,8 +1243,8 @@ fn timer_system_authority_is_anchor_and_create_bounded() {
             "id":"large-policy-fact","type":"string","maximumLength":1_000_000,
             "classification":"internal"
         }));
-    oversized_anchor_read["recordTypes"]["contact"]["timers"][0]["when"]["equals"]
-        ["large-policy-fact"] = json!("ready");
+    oversized_anchor_read["recordTypes"]["contact"]["timers"][0]["when"] =
+        json!({"field": "large-policy-fact", "equals": "ready"});
     assert_refused(oversized_anchor_read, "breg.timer.bounds-snapshot-bytes");
 
     let mut proposal_required = timer_project_value();

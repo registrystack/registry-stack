@@ -273,7 +273,11 @@ impl<'de> Deserialize<'de> for Operand {
                                         "offsetDays must be between -365000 and 365000",
                                     ));
                                 }
-                                TodayOffset::Days(d)
+                                if d == 0 {
+                                    TodayOffset::None
+                                } else {
+                                    TodayOffset::Days(d)
+                                }
                             }
                             (None, Some(m)) => {
                                 if !(MIN_TODAY_OFFSET_MONTHS..=MAX_TODAY_OFFSET_MONTHS).contains(&m)
@@ -282,7 +286,11 @@ impl<'de> Deserialize<'de> for Operand {
                                         "offsetMonths must be between -12000 and 12000",
                                     ));
                                 }
-                                TodayOffset::Months(m)
+                                if m == 0 {
+                                    TodayOffset::None
+                                } else {
+                                    TodayOffset::Months(m)
+                                }
                             }
                             (Some(_), Some(_)) => {
                                 return Err(de::Error::custom(
@@ -489,6 +497,25 @@ impl PredicateExpr {
     /// tests (and `Not(IsNull(b))` flips to `IsNull(!b)`).
     pub fn to_nnf(&self) -> Self {
         self.to_nnf_inner(false)
+    }
+
+    /// Return a structurally canonicalized copy with `allOf` and `anyOf`
+    /// members sorted deterministically by their serialized JSON form.
+    pub fn canonicalized(&self) -> Self {
+        match self {
+            Self::AllOf(items) => {
+                let mut mapped: Vec<Self> = items.iter().map(Self::canonicalized).collect();
+                mapped.sort_by_cached_key(|item| serde_json::to_string(item).unwrap_or_default());
+                Self::AllOf(mapped)
+            }
+            Self::AnyOf(items) => {
+                let mut mapped: Vec<Self> = items.iter().map(Self::canonicalized).collect();
+                mapped.sort_by_cached_key(|item| serde_json::to_string(item).unwrap_or_default());
+                Self::AnyOf(mapped)
+            }
+            Self::Not(inner) => Self::Not(Box::new(inner.canonicalized())),
+            Self::Test(test) => Self::Test(test.clone()),
+        }
     }
 
     fn to_nnf_inner(&self, negated: bool) -> Self {

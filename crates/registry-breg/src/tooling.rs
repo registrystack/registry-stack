@@ -956,7 +956,7 @@ mod tests {
             "1",
             "internal",
             extra,
-            r#", "hooks":[{"id":"notify","phase":"after","trigger":"created","when":{"type":"fields","afterEquals":{"code":"active"}},"projection":["code"],"handler":{"type":"url","destinationId":"first-destination"}}]"#,
+            r#", "hooks":[{"id":"notify","phase":"after","trigger":"created","when":{"after":{"field":"code","equals":"active"}},"projection":["code"],"handler":{"type":"url","destinationId":"first-destination"}}]"#,
             "principal",
         );
         assert_class(

@@ -101,7 +101,7 @@ fn registry_source(dimension: &str) -> Value {
             }]}}
         },
         "vocabularies":{"category": {"values":["a","b","c"]}},
-        "statisticalDatasets":{"records-by-category": {"recordType":"record","population":"active eq true",
+        "statisticalDatasets":{"records-by-category": {"recordType":"record","population":{"field":"active","equals":true},
             "period":{"type":"flow","field":"event-date","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":[dimension],
             "measures":{

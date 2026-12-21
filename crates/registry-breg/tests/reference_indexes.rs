@@ -231,7 +231,7 @@ fn trailing_or_partial_coverage_keeps_the_reference_index() {
     let mut value = source();
     asset_mut(&mut value)["indexes"] = json!([{"id":"by-code","fields":["code","site"]}]);
     asset_mut(&mut value)["constraints"] = json!([{"type":"unique","id":"active-owner","fields":["owner"],
-        "when":[{"type":"active-lifecycle"}]}]);
+        "activeOnly":true}]);
     let registry = compile(&value, CompileProfile::Authoring);
     let asset = &registry.entities()["asset"];
     assert!(asset.indexes.contains_key("reference:site"));
@@ -292,7 +292,7 @@ fn an_active_lifecycle_partial_unique_serves_the_list_finding_on_an_ordinary_ent
     // whole-table index.
     let mut value = source();
     asset_mut(&mut value)["constraints"] = json!([{"type":"unique","id":"active-code",
-        "fields":["code","site"],"when":[{"type":"active-lifecycle"}]}]);
+        "fields":["code","site"],"activeOnly":true}]);
     let permission = &mut value["accessProfiles"]["reader"]["permissions"]["records"][0];
     permission["filterableFields"] = json!(["code"]);
     permission["sortableFields"] = json!(["code"]);
@@ -309,7 +309,7 @@ fn a_field_predicate_unique_constraint_still_reports_the_list_finding() {
         .expect("fields")
         .push(json!({"id":"flag","type":"boolean","classification":"internal"}));
     asset_mut(&mut value)["constraints"] = json!([{"type":"unique","id":"flagged-code",
-        "fields":["code","site"],"when":[{"type":"field-equals","field":"flag","value":true}]}]);
+        "fields":["code","site"],"when":{"field":"flag","equals":true}}]);
     let permission = &mut value["accessProfiles"]["reader"]["permissions"]["records"][0];
     permission["readableFields"] = json!(["site", "owner", "code", "flag"]);
     permission["filterableFields"] = json!(["code"]);

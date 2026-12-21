@@ -291,7 +291,10 @@ async fn partial_vocabulary_population_matches_the_authorized_list_count() {
         .await,
     )
     .await;
-    assert_eq!(statistics["dataset"]["population"], population);
+    assert_eq!(
+        statistics["dataset"]["population"],
+        r#"{"field":"permit-type","startsWith":"a"}"#
+    );
     let total = &statistics_tables::total_cells(&statistics)[0];
     assert_eq!(total["value"], counted["count"]);
     assert_eq!(total["value"], 2);
@@ -622,11 +625,11 @@ fn last_day_registry() -> registry_breg::CompiledRegistry {
             ]}
         }},
         "vocabularies":{"administrative-boundary": {"values":["north-district","south-district"]}},
-        "statisticalDatasets":{"permits-in-force-temporal": {"recordType":"permit","population":"validFrom ne null",
+        "statisticalDatasets":{"permits-in-force-temporal": {"recordType":"permit","population":{"field":"valid-from","isNull":false},
                 "period":{"type":"stock","granularity":"month","firstPeriod":"2025-01","validity":"temporal"},
                 "dimensions":["administrative-boundary"],
                 "disclosure":{"type":"minimum-count-and-rounding","minimumCount":3,"roundingBase":2,"contributor":{"type":"each-record"}}
-            }, "permits-in-force-fields": {"recordType":"permit","population":"validFrom ne null",
+            }, "permits-in-force-fields": {"recordType":"permit","population":{"field":"valid-from","isNull":false},
                 "period":{"type":"stock","granularity":"month","firstPeriod":"2025-01",
                     "validity":{"from":"valid-from","until":"valid-through"}},
                 "dimensions":["administrative-boundary"],
@@ -674,7 +677,7 @@ fn twelve_dimension_registry() -> registry_breg::CompiledRegistry {
             }],"datasets":[{"dataset":"permits-by-twelve-dimensions","operations":["read-live"]}]}
         }},
         "vocabularies":vocabularies,
-        "statisticalDatasets":{"permits-by-twelve-dimensions": {"recordType":"permit","population":"validFrom ne null",
+        "statisticalDatasets":{"permits-by-twelve-dimensions": {"recordType":"permit","population":{"field":"valid-from","isNull":false},
             "period":{"type":"flow","field":"valid-from","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":dimension_ids,
             "disclosure":{"type":"minimum-count-and-rounding","minimumCount":3,"roundingBase":2,"contributor":{"type":"each-record"}}
@@ -710,7 +713,7 @@ fn cube_registry() -> registry_breg::CompiledRegistry {
             }],"datasets":[{"dataset":"permits-by-type-and-region","operations":["read-live"]}]}
         }},
         "vocabularies":{"permit-type": {"values":["air","water"]}, "region": {"values":["north","south"]}},
-        "statisticalDatasets":{"permits-by-type-and-region": {"recordType":"permit","population":"validFrom ne null",
+        "statisticalDatasets":{"permits-by-type-and-region": {"recordType":"permit","population":{"field":"valid-from","isNull":false},
             "period":{"type":"flow","field":"valid-from","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":["permit-type","region"],
             "disclosure":{"type":"minimum-count-and-rounding","minimumCount":3,"roundingBase":2,"contributor":{"type":"each-record"}}
@@ -746,7 +749,7 @@ fn partial_text_registry() -> registry_breg::CompiledRegistry {
             }],"datasets":[{"dataset":"monthly-air-permits","operations":["read-live"]}]}
         }},
         "vocabularies":{"permit-type": {"values":["air-emissions","water-discharge"]}, "administrative-boundary": {"values":["north-district","south-district"]}},
-        "statisticalDatasets":{"monthly-air-permits": {"recordType":"permit","population":"startswith(permitType,'a')",
+        "statisticalDatasets":{"monthly-air-permits": {"recordType":"permit","population":{"field":"permit-type","startsWith":"a"},
             "period":{"type":"flow","field":"valid-from","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":["administrative-boundary"],
             "disclosure":{"type":"minimum-count-and-rounding","minimumCount":3,"roundingBase":2,"contributor":{"type":"each-record"}}

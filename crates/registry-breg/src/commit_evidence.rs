@@ -3,9 +3,7 @@
 
 use crate::action_evidence_client::{EvidenceSubjects, VerifiedAcquisition};
 use crate::action_evidence_contracts::CompiledEvidenceCapability;
-use crate::model::{
-    CompiledCommitEvidence, CompiledCommitEvidenceExpected, CompiledCommitEvidenceSelector,
-};
+use crate::model::{CompiledCommitEvidence, CompiledCommitEvidenceSelector};
 use crate::mutation::{EvidenceFailure, MutationError};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -100,7 +98,7 @@ pub(crate) fn timestamp_inputs(
 pub(crate) fn verify(
     guards: &[CompiledCommitEvidence],
     inputs: &Map<String, Value>,
-    is_timestamp: impl Fn(&str) -> bool,
+    _is_timestamp: impl Fn(&str) -> bool,
     acquisitions: &[VerifiedAcquisition],
 ) -> Result<(), MutationError> {
     if acquisitions.len() != guards.len() {
@@ -121,27 +119,19 @@ pub(crate) fn verify(
             acquisition.outputs(),
         )
         .map_err(MutationError::from)?;
-        for requirement in &guard.requires {
-            let actual = acquisition.outputs().get(&requirement.output);
-            let accepted = match &requirement.expected {
-                CompiledCommitEvidenceExpected::Literal { value } => actual == Some(value),
-                CompiledCommitEvidenceExpected::FromInput { input } => actual
-                    .zip(inputs.get(input))
-                    .is_some_and(|(actual, expected)| {
-                        crate::commit_guard::predicate_values_equal(
-                            actual,
-                            expected,
-                            is_timestamp(input),
-                        )
-                    }),
-                CompiledCommitEvidenceExpected::AtLeast { value } => actual
-                    .and_then(Value::as_i64)
-                    .is_some_and(|actual| actual >= *value),
-                CompiledCommitEvidenceExpected::AtMost { value } => actual
-                    .and_then(Value::as_i64)
-                    .is_some_and(|actual| actual <= *value),
-            };
-            if !accepted {
+        if let Some(expr) = &guard.when {
+            let outputs: Map<String, Value> = acquisition
+                .outputs()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let ctx = registry_platform_predicate::EvalContext::with_inputs_and_today(inputs, None);
+            if !registry_platform_predicate::evaluate_expr(
+                expr,
+                &guard.when_output_types,
+                &outputs,
+                &ctx,
+            ) {
                 return Err(MutationError::ActionEvidenceFailure {
                     capability: None,
                     failure: EvidenceFailure::UnmetPredicate,
@@ -188,8 +178,7 @@ mod tests {
                     "concepts":[{"handle":"status","concept":"urn:example:concept","required":true,"form":{"type":"boolean"}}]
                 }
             },
-            "subjects": {},
-            "requires": []
+            "subjects": {}
         }))
         .unwrap()
     }

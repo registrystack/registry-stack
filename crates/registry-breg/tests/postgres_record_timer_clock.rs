@@ -905,7 +905,7 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
                 "at":"activates-at",
                 "notAfter":"activation-window-end",
                 "rearmOn":"activation-revision",
-                "when":{"type":"fields","equals":{"status":"scheduled"}},
+                "when":{"field":"status","equals":"scheduled"},
                 "invoke":"activate-service",
                 "input":{
                     "service":{"fromRecordId":true},

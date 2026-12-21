@@ -59,8 +59,8 @@ fn registry(readable: &[&str]) -> registry_breg::CompiledRegistry {
     registry_with_current_date_offset(readable, None)
 }
 
-/// `offset` names a `currentDate` guard member and its value: either
-/// `currentDateOffsetDays` or `currentDateOffsetMonths`.
+/// `offset` names a `today` offset member and its value: either
+/// `offsetDays` or `offsetMonths`.
 fn registry_with_current_date_offset(
     readable: &[&str],
     offset: Option<(&str, i32)>,
@@ -102,8 +102,8 @@ fn guard_project(readable: &[&str], offset: Option<(&str, i32)>) -> Value {
                 {"id":"minimum","type":"int64","required":true,"classification":"internal"}],
             "commitGuards":{"targets":[
                 {"input":"target","revision":"unchanged"},
-                {"input":"target","field":"status","equals":"open","reason":"target-not-open"},
-                {"input":"target","field":"capacity","atLeastFromInput":"minimum","reason":"below-minimum"}]},
+                {"input":"target","when":{"field":"status","equals":"open"},"reason":"target-not-open"},
+                {"input":"target","when":{"field":"capacity","atLeast":{"input":"minimum"}},"reason":"below-minimum"}]},
             "plan":{"type":"fixed","effects":[{"id":"name","target":{"fromInput":"target"},"operation":"patch","set":{"name":{"fromInput":"value"}}}]}}},
         "accessProfiles":{"clerk": {"default":true,"principalClaim":"sub","requiredScopes":["proposal:manage"],
             "requiredPurposes":["registry-administration"],"permissions":{
@@ -127,8 +127,9 @@ fn guard_project(readable: &[&str], offset: Option<(&str, i32)>) -> Value {
             .as_array_mut()
             .unwrap()
             .push(json!({
-                "input":"target", "field":"eligible-on", "currentDate":"on-or-after",
-                member:offset, "reason":"outside-date-window"
+                "input":"target",
+                "when":{"field":"eligible-on","atLeast":{"today":{member:offset}}},
+                "reason":"outside-date-window"
             }));
     }
     source
@@ -375,7 +376,7 @@ async fn proposal_apply_reevaluates_the_configured_current_date_offset() {
     let fixture = client_http::ClientFixture::start(
         registry_with_current_date_offset(
             &["name", "status", "capacity", "eligible-on", "jurisdiction"],
-            Some(("currentDateOffsetDays", 30)),
+            Some(("offsetDays", 30)),
         ),
         claims(),
     )
@@ -409,7 +410,7 @@ async fn proposal_apply_reevaluates_the_configured_current_date_month_offset() {
     let fixture = client_http::ClientFixture::start(
         registry_with_current_date_offset(
             &["name", "status", "capacity", "eligible-on", "jurisdiction"],
-            Some(("currentDateOffsetMonths", 1)),
+            Some(("offsetMonths", 1)),
         ),
         claims(),
     )
@@ -2912,4 +2913,72 @@ async fn the_open_proposal_report_counts_a_changed_evidence_configuration_revisi
     }
     assert_eq!(harness.provider.calls(), 0);
     harness.fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn proposal_apply_refuses_retired_or_missing_evaluation_contract() {
+    for (label, contract) in [("absent", None), ("different", Some(2u32))] {
+        let fixture = client_http::ClientFixture::start(
+            registry(&["name", "status", "capacity", "jurisdiction"]),
+            claims(),
+        )
+        .await;
+        let (draft, _) = draft(&fixture, "open", 10, &format!("retired-contract-{label}")).await;
+        let submitted = submit(&fixture, &draft, &format!("retired-submit-{label}"))
+            .await
+            .unwrap();
+        let proposal_id = uuid::Uuid::parse_str(submitted.id()).unwrap();
+        let row = fixture
+            .database
+            .admin
+            .query_one(
+                "SELECT action_id, snapshot FROM registry_internal.registry_proposal_submissions \
+                  WHERE proposal_id=$1",
+                &[&proposal_id],
+            )
+            .await
+            .unwrap();
+        let action_id: String = row.get(0);
+        let stored_snapshot: Value = row.get(1);
+        let mut typed_snapshot: breg::proposal_workflow::ProposalSnapshot =
+            serde_json::from_value(stored_snapshot).unwrap();
+        let proposal_key = breg::proposal_workflow::ProposalKey::new(
+            breg::proposal_workflow::EntityId::new(action_id).unwrap(),
+            breg::proposal_workflow::RecordId::new(submitted.id()).unwrap(),
+        );
+        typed_snapshot
+            .with_evaluation_contract_for_test(&proposal_key, contract)
+            .unwrap();
+        let digest_str = typed_snapshot.effect_digest().as_str().to_owned();
+        let snapshot = serde_json::to_value(&typed_snapshot).unwrap();
+        fixture
+            .database
+            .admin
+            .execute(
+                "UPDATE registry_internal.registry_proposal_submissions \
+                    SET snapshot=$2, effect_digest=$3 WHERE proposal_id=$1",
+                &[&proposal_id, &snapshot, &digest_str],
+            )
+            .await
+            .unwrap();
+
+        let (status, problem) = raw_transition(
+            &fixture,
+            &submitted,
+            "apply",
+            json!({
+                "submissionVersion": submitted.submission_version(),
+                "effectDigest": digest_str,
+            }),
+            &format!("retired-apply-{label}"),
+        )
+        .await;
+        assert_eq!(status, 410, "{label}: {problem}");
+        assert_eq!(
+            problem["code"].as_str(),
+            Some("proposal.evaluation-contract-retired"),
+            "{label}: {problem}"
+        );
+        fixture.finish().await;
+    }
 }

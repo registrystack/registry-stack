@@ -28,10 +28,10 @@ fn source() -> Value {
                     {"id":"phone","type":"string","maximumLength":32,"classification":"internal"},
                     {"id":"subject-id","type":"string","maximumLength":64,"required":true,"classification":"internal"}],
           "disclosureConditions":{
-            "hide-protected": {"when":[{"type":"field-equals","field":"protected","value":true}],
+            "hide-protected": {"when":{"field":"protected","equals":true},
              "withhold":"record","exemptProfiles":["protection-officer"]},
-            "hide-phone": {"when":[{"type":"field-is-not-null","field":"protected"},
-                                      {"type":"field-in","field":"district","values":["north","south"]}],
+            "hide-phone": {"when":{"allOf":[{"field":"protected","isNull":false},
+                                      {"field":"district","in":["north","south"]}]},
              "withhold":"fields","fields":["phone"],"exemptProfiles":["protection-officer"]}},
           "accessLog":{"subjectField":"subject-id"},
           "hooks":[{"id":"person-read","phase":"after","trigger":"read","profiles":["registrar"],"projection":[]}]}},
@@ -117,7 +117,7 @@ fn a_project_without_conditions_compiles_to_none() {
 fn a_list_of_conditions_is_refused_with_the_mapping_named() {
     let mut listed = source();
     listed["recordTypes"]["person"]["disclosureConditions"] = json!([
-        {"id":"hide-protected","when":[{"type":"field-equals","field":"protected","value":true}],
+        {"id":"hide-protected","when":{"field":"protected","equals":true},
          "withhold":"record","exemptProfiles":["protection-officer"]}]);
     let failure = parse_project_json(&serde_json::to_vec(&listed).unwrap())
         .expect_err("the list form is refused");
@@ -160,63 +160,66 @@ fn more_than_eight_conditions_are_refused() {
 fn an_unusable_when_field_is_refused() {
     for field in ["no-such-field", "family-name-derived"] {
         let mut value = source();
-        conditions(&mut value)["hide-protected"]["when"][0]["field"] = json!(field);
+        conditions(&mut value)["hide-protected"]["when"]["field"] = json!(field);
         assert_refused(
             &value,
-            "breg.disclosure.when-field-invalid",
-            &format!("{COND}.when[0].field"),
+            "predicate.field-unknown",
+            &format!("{COND}.when.field"),
         );
     }
     let mut encrypted = source();
     encrypted["recordTypes"]["person"]["fields"][4]["encrypted"] = json!(true);
     encrypted["recordTypes"]["person"]["fields"][4]["classification"] = json!("restricted");
-    conditions(&mut encrypted)["hide-protected"]["when"][0] =
-        json!({"type":"field-is-null","field":"phone"});
+    conditions(&mut encrypted)["hide-protected"]["when"] =
+        json!({"field":"phone","isNull":true});
     assert_refused(
         &encrypted,
-        "breg.disclosure.when-field-invalid",
-        &format!("{COND}.when[0].field"),
+        "breg.predicate.field-encrypted",
+        &format!("{COND}.when"),
     );
 }
 
 #[test]
 fn an_unusable_when_value_is_refused() {
-    let path = format!("{COND}.when[0]");
     let mut wrong_type = source();
-    conditions(&mut wrong_type)["hide-protected"]["when"][0]["value"] = json!("yes");
-    assert_refused(&wrong_type, "breg.disclosure.when-value-invalid", &path);
+    conditions(&mut wrong_type)["hide-protected"]["when"]["equals"] = json!("yes");
+    assert_refused(
+        &wrong_type,
+        "predicate.literal-type",
+        &format!("{COND}.when.equals"),
+    );
     let mut empty_in = source();
-    conditions(&mut empty_in)["hide-protected"]["when"][0] =
-        json!({"type":"field-in","field":"district","values":[]});
+    conditions(&mut empty_in)["hide-protected"]["when"] =
+        json!({"field":"district","in":[]});
     assert_refused(
         &empty_in,
-        "breg.disclosure.when-value-invalid",
-        &format!("{COND}.when[0].values"),
+        "predicate.in-size",
+        &format!("{COND}.when.in"),
     );
     let mut wide_in = source();
     let values: Vec<String> = (0..33).map(|n| format!("d{n}")).collect();
-    conditions(&mut wide_in)["hide-protected"]["when"][0] =
-        json!({"type":"field-in","field":"district","values":values});
+    conditions(&mut wide_in)["hide-protected"]["when"] =
+        json!({"field":"district","in":values});
     assert_refused(
         &wide_in,
-        "breg.disclosure.when-value-invalid",
-        &format!("{COND}.when[0].values"),
+        "predicate.in-size",
+        &format!("{COND}.when.in"),
     );
     let mut empty_when = source();
-    conditions(&mut empty_when)["hide-protected"]["when"] = json!([]);
+    conditions(&mut empty_when)["hide-protected"]["when"] = json!({"allOf":[]});
     assert_refused(
         &empty_when,
-        "breg.disclosure.when-value-invalid",
-        &format!("{COND}.when"),
+        "predicate.group-size",
+        &format!("{COND}.when.allOf"),
     );
-    let mut five = source();
-    conditions(&mut five)["hide-protected"]["when"] = json!((0..5)
-        .map(|_| json!({"type":"field-is-not-null","field":"age"}))
-        .collect::<Vec<_>>());
+    let mut wide_when = source();
+    conditions(&mut wide_when)["hide-protected"]["when"] = json!({"allOf": (0..17)
+        .map(|_| json!({"field":"age","isNull":false}))
+        .collect::<Vec<_>>()});
     assert_refused(
-        &five,
-        "breg.disclosure.when-value-invalid",
-        &format!("{COND}.when"),
+        &wide_when,
+        "predicate.group-size",
+        &format!("{COND}.when.allOf"),
     );
 }
 
@@ -507,18 +510,18 @@ fn a_uniqueness_constraint_on_a_withheld_field_is_a_finding() {
 fn a_withheld_field_in_a_partial_uniqueness_when_is_a_finding() {
     let path = format!("{FIELDS_COND}.fields[field=phone]");
     for predicate in [
-        json!({"type":"field-is-not-null","field":"phone"}),
-        json!({"type":"field-is-null","field":"phone"}),
-        json!({"type":"field-equals","field":"phone","value":"0000"}),
+        json!({"field":"phone","isNull":false}),
+        json!({"field":"phone","isNull":true}),
+        json!({"field":"phone","equals":"0000"}),
     ] {
         let mut value = source();
         value["recordTypes"]["person"]["constraints"] =
-            json!([{"type": "unique", "fields": ["subject-id"], "when": [predicate]}]);
+            json!([{"type": "unique", "fields": ["subject-id"], "when": predicate}]);
         assert_eq!(probe_findings(&value), [path.as_str()]);
     }
     let mut unrelated = source();
     unrelated["recordTypes"]["person"]["constraints"] = json!([{"type": "unique", "fields": ["subject-id"],
-        "when": [{"type":"field-is-not-null","field":"district"}]}]);
+        "when": {"field":"district","isNull":false}}]);
     assert!(probe_findings(&unrelated).is_empty());
 }
 
@@ -599,7 +602,7 @@ fn statistics_source() -> Value {
                 {"id":"valid-to","type":"date","classification":"internal"}
             ],
             "temporal": {"startField":"valid-from","endField":"valid-to"},
-            "disclosureConditions":{"hide-inactive": {"when":[{"type":"field-equals","field":"active","value":false}],
+            "disclosureConditions":{"hide-inactive": {"when":{"field":"active","equals":false},
                 "withhold":"record","exemptProfiles":["analyst"]}}
         }},
         "accessProfiles": {
@@ -618,7 +621,7 @@ fn statistics_source() -> Value {
         },
         "vocabularies": {"category": {"values":["a","b"]}},
         "statisticalDatasets": {"records-by-category": {
-            "recordType":"record","population":"active eq true",
+            "recordType":"record","population":{"field":"active","equals":true},
             "period":{"type":"flow","field":"event-date","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":["category"],
             "disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,"contributor":{"type":"each-record"}}}}
@@ -643,7 +646,7 @@ fn a_publisher_bound_by_a_record_condition_is_refused() {
 #[test]
 fn a_dataset_cannot_release_a_field_withheld_from_a_reader() {
     let mut value = statistics_source();
-    value["recordTypes"]["record"]["disclosureConditions"] = json!({"hide-category": {"when":[{"type":"field-equals","field":"active","value":false}],
+    value["recordTypes"]["record"]["disclosureConditions"] = json!({"hide-category": {"when":{"field":"active","equals":false},
         "withhold":"fields","fields":["category"],"exemptProfiles":["analyst"]}});
     let found = refusal(&value);
     assert!(
@@ -852,7 +855,7 @@ fn when_probe(field_type: Value) -> Value {
     value["vocabularies"] = json!({"probe-codes": {"values":["a","b"]}});
     conditions(&mut value).insert(
         "probe-condition".to_owned(),
-        json!({"when":[{"type":"field-is-not-null","field":"probe"}],
+        json!({"when":{"field":"probe","isNull":false},
             "withhold":"record","exemptProfiles":["protection-officer"]}),
     );
     value
@@ -889,7 +892,7 @@ fn a_when_field_is_one_of_the_admitted_types() {
             &when_probe(field_type),
             "breg.disclosure.when-field-invalid",
             &format!(
-                "{}.when[0].field",
+                "{}.when",
                 "recordTypes[id=person].disclosureConditions[id=probe-condition]"
             ),
         );
@@ -971,7 +974,7 @@ fn a_membership_boundary_cannot_read_a_withheld_field() {
     let mut value = membership_fixture::source("facility");
     let facility = &mut value["recordTypes"]["facility"];
     facility["fields"][0]["required"] = json!(false);
-    facility["disclosureConditions"] = json!({"hide-organization": {"when":[{"type":"field-is-not-null","field":"label"}],
+    facility["disclosureConditions"] = json!({"hide-organization": {"when":{"field":"label","isNull":false},
         "withhold":"fields","fields":["organization"],"exemptProfiles":["steward"]}});
     let found: Vec<String> = membership_fixture::compile(&value)
         .expect_err("the boundary reads a withheld field")
@@ -1016,7 +1019,7 @@ fn a_consent_boundary_cannot_read_a_withheld_field() {
             field["required"] = json!(false);
         }
     }
-    enrolment["disclosureConditions"] = json!({"hide-person": {"when":[{"type":"field-is-not-null","field":"programme"}],
+    enrolment["disclosureConditions"] = json!({"hide-person": {"when":{"field":"programme","isNull":false},
         "withhold":"fields","fields":["person"],"exemptProfiles":[exempt]}});
     let found = consent_fixture::refusal_codes(&value);
     assert!(
@@ -1033,7 +1036,7 @@ fn a_consent_boundary_cannot_read_a_withheld_field() {
 fn a_consent_record_cannot_carry_a_record_condition() {
     let with_condition = |withhold: Value| {
         let mut value = consent_fixture::source();
-        let mut condition = json!({"when":[{"type":"field-equals","field":"decision","value":"withdrawn"}],
+        let mut condition = json!({"when":{"field":"decision","equals":"withdrawn"},
             "withhold": withhold, "exemptProfiles":["steward"]});
         if withhold == "fields" {
             condition["fields"] = json!(["expires-at"]);
@@ -1069,7 +1072,7 @@ fn a_read_path_cannot_run_through_a_withheld_reference() {
             "fields":[{"id":"person","type":"reference","target":"person","classification":"internal"},
                       {"id":"child","type":"reference","target":"child","classification":"internal"},
                       {"id":"sealed","type":"boolean","classification":"internal"}],
-            "disclosureConditions":{"hide-child": {"when":[{"type":"field-equals","field":"sealed","value":true}],
+            "disclosureConditions":{"hide-child": {"when":{"field":"sealed","equals":true},
               "withhold":"fields","fields":["child"],"exemptProfiles":["protection-officer"]}}});
     value["recordTypes"]["person"]["readPaths"] =
         json!([{"id":"children","through":"link","to":"child","route":"children"}]);
@@ -1101,7 +1104,7 @@ fn a_read_path_cannot_filter_or_sort_a_withheld_target_field() {
     value["recordTypes"]["child"] = json!({"primaryDataset":"test-dataset","route":"children","mutationMode":"mutable","classification":"internal",
             "fields":[{"id":"code","type":"string","maximumLength":32,"classification":"internal"},
                       {"id":"sealed","type":"boolean","classification":"internal"}],
-            "disclosureConditions":{"hide-code": {"when":[{"type":"field-equals","field":"sealed","value":true}],
+            "disclosureConditions":{"hide-code": {"when":{"field":"sealed","equals":true},
               "withhold":"fields","fields":["code"],"exemptProfiles":["protection-officer"]}}});
     value["recordTypes"]["link"] = json!({"primaryDataset":"test-dataset","route":"links","mutationMode":"mutable","classification":"internal",
             "fields":[{"id":"person","type":"reference","target":"person","classification":"internal"},
@@ -1201,7 +1204,7 @@ fn a_read_path_cannot_read_a_derived_field_that_reads_a_withheld_field() {
                       {"id":"sealed","type":"boolean","classification":"internal"}],
             "derived":[{"id":"code-state","sql":"sql/derived.sql","key":"id",
               "fields":[{"id":"has-code","type":"boolean","classification":"internal"}]}],
-            "disclosureConditions":{"hide-code": {"when":[{"type":"field-equals","field":"sealed","value":true}],
+            "disclosureConditions":{"hide-code": {"when":{"field":"sealed","equals":true},
               "withhold":"fields","fields":["code"],"exemptProfiles":["protection-officer"]}}});
     value["recordTypes"]["link"] = json!({"primaryDataset":"test-dataset","route":"links","mutationMode":"mutable","classification":"internal",
             "fields":[{"id":"person","type":"reference","target":"person","classification":"internal"},
@@ -2339,7 +2342,7 @@ fn a_record_condition_on_a_derived_source_that_binds_the_reader_is_a_finding() {
             .as_array_mut()
             .unwrap()
             .push(json!({"id":"sealed","type":"boolean","classification":"internal"}));
-        let mut condition = json!({"when":[{"type":"field-equals","field":"sealed","value":true}],
+        let mut condition = json!({"when":{"field":"sealed","equals":true},
             "exemptProfiles":exempt});
         for (member, value) in withhold.as_object().unwrap() {
             condition[member] = value.clone();
@@ -2388,7 +2391,7 @@ recordTypes:
       - {id: sealed, type: boolean, classification: internal}
     disclosureConditions:
       hide-key:
-        when: [{type: field-equals, field: sealed, value: true}]
+        when: {field: sealed, equals: true}
         withhold: fields
         fields: [subject-key]
         exemptProfiles: [officer]
@@ -2585,7 +2588,7 @@ fn a_dataset_cannot_read_a_withheld_field_of_a_dependency_entity() {
     value["recordTypes"]["lookup"] = json!({
         "primaryDataset":"statistics-test","route":"lookups","mutationMode":"mutable",
         "fields":[{"id":"flag","type":"boolean","classification":"internal"}],
-        "disclosureConditions":{"hide-flag": {"when":[{"type":"field-is-not-null","field":"flag"}],
+        "disclosureConditions":{"hide-flag": {"when":{"field":"flag","isNull":false},
           "withhold":"fields","fields":["flag"],"exemptProfiles":["publisher"]}}
     });
     value["accessProfiles"]["publisher"]["permissions"]["records"]
@@ -2637,7 +2640,7 @@ fn evidence_project(exempt: &str) -> Value {
             {"id":"status","type":"string","maximumLength":16,"classification":"internal"},
             {"id":"sealed","type":"boolean","classification":"internal"}],
             "lookups":[{"id":"by-code","fields":["code"]}],
-            "disclosureConditions":{"hide-status": {"when":[{"type":"field-equals","field":"sealed","value":true}],
+            "disclosureConditions":{"hide-status": {"when":{"field":"sealed","equals":true},
               "withhold":"fields","fields":["status"],"exemptProfiles":[exempt]}}}},
         "accessProfiles":{
           "evidence-source": {"principalClaim":"principal","requiredScopes":["registry.read"],"permissions":{"records":[{
@@ -2687,7 +2690,7 @@ fn timer_source() -> Value {
         json!({"id":"call-note","type":"string","maximumLength":64,"classification":"internal"}),
         json!({"id":"call-revision","type":"int64","classification":"internal"}),
     ]);
-    person["disclosureConditions"]["hide-callback"] = json!({"when":[{"type":"field-equals","field":"protected","value":true}],
+    person["disclosureConditions"]["hide-callback"] = json!({"when":{"field":"protected","equals":true},
             "withhold":"fields","fields":["call-at","called","call-revision"],"exemptProfiles":["protection-officer"]});
     person["timers"] = json!([{
         "id":"call-back","at":"district-call-at","invoke":"note-call",
@@ -2752,7 +2755,7 @@ fn a_record_timer_cannot_read_a_withheld_field_for_a_bound_profile() {
     );
 
     let mut predicated = timer_source();
-    timer(&mut predicated)["when"] = json!({"type":"fields","equals":{"called":false}});
+    timer(&mut predicated)["when"] = json!({"field":"called","equals":false});
     assert_refused(
         &predicated,
         code,

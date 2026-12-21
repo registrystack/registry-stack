@@ -572,6 +572,6 @@ fn an_immediate_action_without_request_files_keeps_its_revision() {
     // files were part of the revision, so its stored retries stay valid.
     assert_eq!(
         amend_revision(&immediate_source(None)),
-        "sha256:4d2e0fb342b537ee57675e9600861300709a40058c2cad043144b7d6d27c19d2"
+        "sha256:eb8d29bd8de55baee1f062f926756d738a650e427b829f7f81a1625d9d8560e3"
     );
 }

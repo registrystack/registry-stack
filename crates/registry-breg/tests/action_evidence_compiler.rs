@@ -96,7 +96,7 @@ fn proposal_with_commit_evidence() -> (Value, Value) {
         "evidence":[{
             "id":"commit-status","provider":"provider","requirement":"urn:example:client:requirement:status:v1",
             "subjects":{"subject":{"profile":"record-lookup-v1","selectors":{"record_reference":{"type":"input","input":"given-name"}}}},
-            "requires":[{"output":"status-holds","equals":true}],"maximumObservationAgeSeconds":60
+            "when":{"output":"status-holds","equals":true},"maximumObservationAgeSeconds":60
         }]
     });
     source["actionPlans"]["register-plan"]["capabilities"] = json!([]);
@@ -160,7 +160,7 @@ fn commit_evidence_binds_typed_selectors_predicates_and_final_revision() {
     source["actions"]["register-person"]["commitGuards"] = json!({"evidence":[{
         "id":"commit-status","provider":"provider","requirement":"urn:example:client:requirement:status:v1",
         "subjects":{"subject":{"profile":"record-lookup-v1","selectors":{"record_reference":{"type":"input","input":"given-name"}}}},
-        "requires":[{"output":"status-holds","equals":true}],"maximumObservationAgeSeconds":60
+        "when":{"output":"status-holds","equals":true},"maximumObservationAgeSeconds":60
     }]});
     let mut reviewed = contracts();
     reviewed["definitions"][0]["subjects"][0]["selector"]["fields"] =
@@ -183,8 +183,7 @@ fn commit_evidence_binds_typed_selectors_predicates_and_final_revision() {
     bad_selector["actions"]["register-person"]["commitGuards"]["evidence"][0]["subjects"]
         ["subject"]["selectors"]["record_reference"]["input"] = json!("missing");
     assert!(compile(bad_selector, Some(reviewed.clone())).is_err());
-    source["actions"]["register-person"]["commitGuards"]["evidence"][0]["requires"][0]["equals"] =
-        json!(1);
+    source["actions"]["register-person"]["commitGuards"]["evidence"][0]["when"]["equals"] = json!(1);
     assert!(compile(source, Some(reviewed)).is_err());
 }
 

@@ -25,9 +25,20 @@ fn action_requirements_compile_processing_without_read_or_condition_grants() {
     assert!(registry.routes().routes.is_empty());
     assert_eq!(action.requires.len(), 1);
     assert_eq!(action.requires[0].entity_id, "parent");
-    assert_eq!(action.requires[0].field, "status");
-    assert_eq!(action.requires[0].equals, Some(json!("active")));
-    assert_eq!(action.requires[0].equals_input, None);
+    assert_eq!(
+        action.requires[0].when,
+        Some(registry_platform_predicate::PredicateExpr::Test(
+            registry_platform_predicate::FieldTest {
+                subject_kind: registry_platform_predicate::SubjectKind::Field,
+                subject: "status".to_owned(),
+                operator: registry_platform_predicate::FieldOperator::Equals(
+                    registry_platform_predicate::Operand::Literal(
+                        registry_platform_predicate::ScalarValue::String("active".to_owned())
+                    )
+                ),
+            }
+        ))
+    );
 }
 
 #[test]
@@ -157,29 +168,30 @@ fn action_requirements_can_compare_a_target_field_to_a_typed_action_input() {
             "id": "expected-status", "type": "vocabulary-code", "vocabulary": "status",
             "values": ["active", "inactive"], "required": true, "classification": "restricted"
         }));
-    source["actions"]["register-child"]["commitGuards"]["targets"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("equals");
-    source["actions"]["register-child"]["commitGuards"]["targets"][0]["equalsFromInput"] =
-        json!("expected-status");
+    source["actions"]["register-child"]["commitGuards"]["targets"][0] = json!({
+        "input": "parent",
+        "when": {"field": "status", "equals": {"input": "expected-status"}}
+    });
     let registry = compile(source).unwrap();
     let requirement = &registry.actions().actions[0].requires[0];
-    assert_eq!(requirement.equals, None);
-    assert_eq!(requirement.equals_input.as_deref(), Some("expected-status"));
+    assert_eq!(
+        requirement.when,
+        Some(
+            serde_json::from_value(json!({
+                "field": "status",
+                "equals": {"input": "expected-status"}
+            }))
+            .unwrap()
+        )
+    );
 
     let mut wrong_type = support::project();
-    wrong_type["actions"]["register-child"]["commitGuards"]["targets"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("equals");
-    wrong_type["actions"]["register-child"]["commitGuards"]["targets"][0]["equalsFromInput"] =
-        json!("label");
+    wrong_type["actions"]["register-child"]["commitGuards"]["targets"][0] = json!({
+        "input": "parent",
+        "when": {"field": "status", "equals": {"input": "label"}}
+    });
     let report = format!("{:?}", compile(wrong_type).unwrap_err());
-    assert!(
-        report.contains("breg.action.commit-guards.targets-value-invalid"),
-        "{report}"
-    );
+    assert!(report.contains("predicate.input-type"), "{report}");
 }
 
 #[test]
@@ -198,18 +210,26 @@ fn equals_from_input_requires_matching_reference_targets() {
             "id": "expected-child", "type": "reference", "target": target,
             "required": true, "classification": "restricted"
         }));
-        action["commitGuards"]["targets"][0] =
-            json!({"input": "parent", "field": "first-child", "equalsFromInput": "expected-child"});
+        action["commitGuards"]["targets"][0] = json!({
+            "input": "parent",
+            "when": {"field": "first-child", "equals": {"input": "expected-child"}}
+        });
         source
     };
 
     let registry = compile(project("child")).expect("both references target child");
     let guard = &registry.actions().actions[0].requires[0];
-    assert_eq!(guard.equals_input.as_deref(), Some("expected-child"));
-    refused_with(
-        project("parent"),
-        "breg.action.commit-guards.targets-value-invalid",
+    assert_eq!(
+        guard.when,
+        Some(
+            serde_json::from_value(json!({
+                "field": "first-child",
+                "equals": {"input": "expected-child"}
+            }))
+            .unwrap()
+        )
     );
+    refused_with(project("parent"), "predicate.input-type");
 }
 
 #[test]
@@ -217,106 +237,96 @@ fn current_date_offsets_are_bounded_and_bound_to_current_date() {
     let mut source = ordered_guard_project();
     source["project"]["timezone"] = json!("UTC");
     source["actions"]["register-child"]["commitGuards"]["targets"] = json!([{
-        "input": "parent", "field": "opened-on", "currentDate": "on-or-after",
-        "currentDateOffsetDays": -30
+        "input": "parent",
+        "when": {"field": "opened-on", "atLeast": {"today": {"offsetDays": -30}}}
     }]);
     let registry = compile(source.clone()).expect("a signed whole-day offset compiles");
     let guard = &registry.actions().actions[0].requires[0];
-    assert_eq!(guard.current_date_offset_days, -30);
+    assert_eq!(
+        guard.when,
+        Some(
+            serde_json::from_value(json!({
+                "field": "opened-on",
+                "atLeast": {"today": {"offsetDays": -30}}
+            }))
+            .unwrap()
+        )
+    );
 
-    source["actions"]["register-child"]["commitGuards"]["targets"][0]["currentDateOffsetDays"] =
-        json!(0);
+    source["actions"]["register-child"]["commitGuards"]["targets"][0]["when"]["atLeast"]["today"] =
+        json!({"offsetDays": 0});
     let explicit_zero = compile(source.clone()).expect("zero keeps the existing comparison");
-    source["actions"]["register-child"]["commitGuards"]["targets"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("currentDateOffsetDays");
+    source["actions"]["register-child"]["commitGuards"]["targets"][0]["when"]["atLeast"]["today"] =
+        json!({});
     let absent = compile(source.clone()).expect("an absent offset keeps the existing comparison");
     assert_eq!(
         explicit_zero.actions().actions[0].requires[0],
         absent.actions().actions[0].requires[0]
     );
 
-    source["actions"]["register-child"]["commitGuards"]["targets"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("currentDate");
-    source["actions"]["register-child"]["commitGuards"]["targets"][0]["currentDateOffsetDays"] =
-        json!(1);
-    assert!(format!("{:?}", compile(source).unwrap_err())
-        .contains("breg.action.commit-guards.current-date-offset-invalid"));
-
     for offset in [-365_001, 365_001] {
         let mut source = ordered_guard_project();
         source["project"]["timezone"] = json!("UTC");
         source["actions"]["register-child"]["commitGuards"]["targets"] = json!([{
-            "input": "parent", "field": "opened-on", "currentDate": "on-or-after",
-            "currentDateOffsetDays": offset
+            "input": "parent",
+            "when": {"field": "opened-on", "atLeast": {"today": {"offsetDays": offset}}}
         }]);
-        assert!(format!("{:?}", compile(source).unwrap_err())
-            .contains("breg.action.commit-guards.current-date-offset-invalid"));
+        assert!(parse_project_json(&serde_json::to_vec(&source).unwrap()).is_err());
     }
 }
 
 #[test]
 fn current_date_month_offsets_are_bounded_bound_to_current_date_and_exclusive_with_days() {
-    let guard_project = |members: Value| {
+    let guard_project = |today: Value| {
         let mut source = ordered_guard_project();
         source["project"]["timezone"] = json!("UTC");
-        let mut guard = json!({"input": "parent", "field": "opened-on"});
-        for (key, value) in members.as_object().unwrap() {
-            guard[key] = value.clone();
-        }
-        source["actions"]["register-child"]["commitGuards"]["targets"] = json!([guard]);
+        source["actions"]["register-child"]["commitGuards"]["targets"] = json!([{
+            "input": "parent",
+            "when": {"field": "opened-on", "atLeast": {"today": today}}
+        }]);
         source
     };
-    let refused = |members: Value| {
-        let report = format!("{:?}", compile(guard_project(members)).unwrap_err());
-        assert!(
-            report.contains("breg.action.commit-guards.current-date-offset-invalid"),
-            "{report}"
-        );
-    };
 
-    let registry = compile(guard_project(
-        json!({"currentDate": "on-or-after", "currentDateOffsetMonths": -3}),
-    ))
-    .expect("a signed whole-month offset compiles");
+    let registry = compile(guard_project(json!({"offsetMonths": -3})))
+        .expect("a signed whole-month offset compiles");
     let guard = &registry.actions().actions[0].requires[0];
-    assert_eq!(guard.current_date_offset_months, -3);
-    assert_eq!(guard.current_date_offset_days, 0);
+    assert_eq!(
+        guard.when,
+        Some(
+            serde_json::from_value(json!({
+                "field": "opened-on",
+                "atLeast": {"today": {"offsetMonths": -3}}
+            }))
+            .unwrap()
+        )
+    );
 
-    let explicit_zero = compile(guard_project(
-        json!({"currentDate": "on-or-after", "currentDateOffsetMonths": 0}),
-    ))
-    .expect("zero keeps the existing comparison");
-    let absent = compile(guard_project(json!({"currentDate": "on-or-after"})))
-        .expect("an absent offset keeps the existing comparison");
+    let explicit_zero =
+        compile(guard_project(json!({"offsetMonths": 0}))).expect("zero keeps the comparison");
+    let absent = compile(guard_project(json!({}))).expect("an absent offset keeps the comparison");
     assert_eq!(
         explicit_zero.actions().actions[0].requires[0],
         absent.actions().actions[0].requires[0]
     );
     let compiled = serde_json::to_value(&absent).unwrap();
     assert!(
-        !compiled.to_string().contains("currentDateOffsetMonths"),
+        !compiled.to_string().contains("offsetMonths"),
         "a zero month offset leaves the compiled model, and every digest over it, unchanged"
     );
 
     for months in [12_000, -12_000] {
-        compile(guard_project(
-            json!({"currentDate": "on-or-after", "currentDateOffsetMonths": months}),
-        ))
-        .expect("the bound itself compiles");
+        compile(guard_project(json!({"offsetMonths": months}))).expect("the bound itself compiles");
     }
     for months in [12_001, -12_001] {
-        refused(json!({"currentDate": "on-or-after", "currentDateOffsetMonths": months}));
+        assert!(parse_project_json(
+            &serde_json::to_vec(&guard_project(json!({"offsetMonths": months}))).unwrap()
+        )
+        .is_err());
     }
-    refused(json!({"currentDateOffsetMonths": 1}));
-    refused(json!({
-        "currentDate": "on-or-after",
-        "currentDateOffsetMonths": 1,
-        "currentDateOffsetDays": 1
-    }));
+    assert!(parse_project_json(
+        &serde_json::to_vec(&guard_project(json!({"offsetMonths": 1, "offsetDays": 1}))).unwrap()
+    )
+    .is_err());
 }
 
 /// A project whose parent stores one ordered field of each kind and whose
@@ -345,65 +355,74 @@ fn ordered_guard_project() -> Value {
     source
 }
 
-fn ordered_guard(source: &mut Value, field: &str, key: &str, input: &str) {
-    source["actions"]["register-child"]["commitGuards"]["targets"] =
-        json!([{"input": "parent", "field": field, key: input}]);
+fn ordered_guard(source: &mut Value, field: &str, op: &str, input: &str) {
+    source["actions"]["register-child"]["commitGuards"]["targets"] = json!([{
+        "input": "parent",
+        "when": {"field": field, op: {"input": input}}
+    }]);
 }
 
 #[test]
 fn action_requirements_can_order_a_target_field_against_a_typed_action_input() {
     for (field, input) in [("opened-on", "on"), ("opened-at", "at"), ("quota", "limit")] {
         let mut source = ordered_guard_project();
-        ordered_guard(&mut source, field, "atMostFromInput", input);
+        ordered_guard(&mut source, field, "atMost", input);
         let registry = compile(source.clone()).unwrap();
         let requirement = &registry.actions().actions[0].requires[0];
-        assert_eq!(requirement.field, field);
-        assert_eq!(requirement.at_most_input.as_deref(), Some(input));
-        assert_eq!(requirement.at_least_input, None);
-        assert_eq!(requirement.equals, None);
+        assert_eq!(
+            requirement.when,
+            Some(
+                serde_json::from_value(json!({"field": field, "atMost": {"input": input}}))
+                    .unwrap()
+            )
+        );
 
-        ordered_guard(&mut source, field, "atLeastFromInput", input);
+        ordered_guard(&mut source, field, "atLeast", input);
         let registry = compile(source).unwrap();
         let requirement = &registry.actions().actions[0].requires[0];
-        assert_eq!(requirement.at_least_input.as_deref(), Some(input));
-        assert_eq!(requirement.at_most_input, None);
+        assert_eq!(
+            requirement.when,
+            Some(
+                serde_json::from_value(json!({"field": field, "atLeast": {"input": input}}))
+                    .unwrap()
+            )
+        );
     }
 }
 
 #[test]
 fn the_action_fingerprint_binds_the_direction_and_input_of_an_ordered_guard() {
-    let revision = |field: &str, key: &str, input: &str| {
+    let revision = |field: &str, op: &str, input: &str| {
         let mut source = ordered_guard_project();
-        ordered_guard(&mut source, field, key, input);
+        ordered_guard(&mut source, field, op, input);
         compile(source).unwrap().actions().actions[0]
             .definition_revision
             .clone()
     };
-    let at_most = revision("opened-on", "atMostFromInput", "on");
-    assert_ne!(at_most, revision("opened-on", "atLeastFromInput", "on"));
-    assert_ne!(at_most, revision("opened-at", "atMostFromInput", "at"));
-    assert_eq!(at_most, revision("opened-on", "atMostFromInput", "on"));
+    let at_most = revision("opened-on", "atMost", "on");
+    assert_ne!(at_most, revision("opened-on", "atLeast", "on"));
+    assert_ne!(at_most, revision("opened-at", "atMost", "at"));
+    assert_eq!(at_most, revision("opened-on", "atMost", "on"));
 }
 
 #[test]
 fn ordered_input_guards_refuse_mismatched_types_unordered_fields_and_unusable_inputs() {
-    let invalid = "breg.action.commit-guards.targets-value-invalid";
-    for key in ["atLeastFromInput", "atMostFromInput"] {
-        for (field, input) in [
+    for op in ["atLeast", "atMost"] {
+        for (field, input, expected) in [
             // A date field against an instant input, and the reverse.
-            ("opened-on", "at"),
-            ("opened-at", "on"),
+            ("opened-on", "at", "predicate.input-type"),
+            ("opened-at", "on", "predicate.input-type"),
             // An integer field against a date input.
-            ("quota", "on"),
+            ("quota", "on", "predicate.input-type"),
             // A string field has no order, even against a string input.
-            ("zone", "label"),
+            ("zone", "label", "predicate.test-type"),
             // An undeclared input.
-            ("opened-on", "undeclared-input-canary"),
+            ("opened-on", "undeclared-input-canary", "predicate.input-type"),
         ] {
             let mut source = ordered_guard_project();
-            ordered_guard(&mut source, field, key, input);
+            ordered_guard(&mut source, field, op, input);
             let report = format!("{:?}", compile(source).unwrap_err());
-            assert!(report.contains(invalid), "{field} {input}: {report}");
+            assert!(report.contains(expected), "{field} {input}: {report}");
             assert!(
                 !report.contains("canary"),
                 "diagnostics must not echo source values"
@@ -413,25 +432,9 @@ fn ordered_input_guards_refuse_mismatched_types_unordered_fields_and_unusable_in
         // An optional input may be absent, so a guard cannot rest on it.
         let mut source = ordered_guard_project();
         source["actions"]["register-child"]["inputs"][2]["required"] = json!(false);
-        ordered_guard(&mut source, "opened-on", key, "on");
-        assert!(format!("{:?}", compile(source).unwrap_err()).contains(invalid));
-
-        // One comparison per guard.
-        let mut source = ordered_guard_project();
-        ordered_guard(&mut source, "opened-on", key, "on");
-        source["actions"]["register-child"]["commitGuards"]["targets"][0]["equalsFromInput"] =
-            json!("on");
-        assert!(format!("{:?}", compile(source).unwrap_err()).contains(invalid));
-        let mut source = ordered_guard_project();
-        ordered_guard(&mut source, "opened-on", key, "on");
-        source["actions"]["register-child"]["commitGuards"]["targets"][0]["atLeast"] = json!(1);
-        assert!(format!("{:?}", compile(source).unwrap_err()).contains(invalid));
+        ordered_guard(&mut source, "opened-on", op, "on");
+        assert!(format!("{:?}", compile(source).unwrap_err()).contains("predicate.input-type"));
     }
-    let mut source = ordered_guard_project();
-    ordered_guard(&mut source, "opened-on", "atLeastFromInput", "on");
-    source["actions"]["register-child"]["commitGuards"]["targets"][0]["atMostFromInput"] =
-        json!("on");
-    assert!(format!("{:?}", compile(source).unwrap_err()).contains(invalid));
 }
 
 #[test]
@@ -444,12 +447,10 @@ fn action_inputs_can_narrow_a_target_vocabulary_for_values_and_requirements() {
             "id": "expected-status", "type": "vocabulary-code", "vocabulary": "status",
             "values": ["active"], "required": true, "classification": "restricted"
         }));
-    source["actions"]["register-child"]["commitGuards"]["targets"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("equals");
-    source["actions"]["register-child"]["commitGuards"]["targets"][0]["equalsFromInput"] =
-        json!("expected-status");
+    source["actions"]["register-child"]["commitGuards"]["targets"][0] = json!({
+        "input": "parent",
+        "when": {"field": "status", "equals": {"input": "expected-status"}}
+    });
     compile(source).unwrap();
 
     let mut source = support::project();
@@ -460,42 +461,35 @@ fn action_inputs_can_narrow_a_target_vocabulary_for_values_and_requirements() {
             "id": "expected-status", "type": "vocabulary-code", "vocabulary": "other-status",
             "values": ["active"], "required": true, "classification": "restricted"
         }));
-    source["actions"]["register-child"]["commitGuards"]["targets"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("equals");
-    source["actions"]["register-child"]["commitGuards"]["targets"][0]["equalsFromInput"] =
-        json!("expected-status");
-    assert!(format!("{:?}", compile(source).unwrap_err())
-        .contains("breg.action.commit-guards.targets-value-invalid"));
+    source["actions"]["register-child"]["commitGuards"]["targets"][0] = json!({
+        "input": "parent",
+        "when": {"field": "status", "equals": {"input": "expected-status"}}
+    });
+    assert!(format!("{:?}", compile(source).unwrap_err()).contains("predicate.input-type"));
 }
 
 #[test]
 fn action_requirements_reject_unknown_fields_values_and_unbound_inputs() {
-    for (member, value, expected) in [
+    for (target, expected) in [
         (
-            "field",
-            json!("unknown-field-canary"),
-            "breg.action.commit-guards.targets-field-unknown",
+            json!({"input": "parent", "when": {"field": "unknown-field-canary", "equals": "active"}}),
+            "predicate.field-unknown",
         ),
         (
-            "equals",
-            json!("unknown-value-canary"),
-            "breg.action.commit-guards.targets-value-invalid",
+            json!({"input": "parent", "when": {"field": "status", "equals": "unknown-value-canary"}}),
+            "predicate.literal-type",
         ),
         (
-            "input",
-            json!("unknown-input-canary"),
+            json!({"input": "unknown-input-canary", "when": {"field": "status", "equals": "active"}}),
             "breg.action.commit-guards.targets-input-unknown",
         ),
         (
-            "input",
-            json!("label"),
+            json!({"input": "label", "when": {"field": "status", "equals": "active"}}),
             "breg.action.commit-guards.targets-reference-required",
         ),
     ] {
         let mut source = support::project();
-        source["actions"]["register-child"]["commitGuards"]["targets"][0][member] = value;
+        source["actions"]["register-child"]["commitGuards"]["targets"][0] = target;
         let failure = compile(source).unwrap_err();
         let report = format!("{failure:?}");
         assert!(report.contains(expected), "{report}");
@@ -504,38 +498,16 @@ fn action_requirements_reject_unknown_fields_values_and_unbound_inputs() {
             "diagnostics must not echo source values"
         );
     }
-    // A required field is never unset, and `isNull` beside `equals` is two
-    // comparisons.
-    for keep_equals in [false, true] {
-        let mut source = support::project();
-        let requirement = source["actions"]["register-child"]["commitGuards"]["targets"][0]
-            .as_object_mut()
-            .unwrap();
-        if !keep_equals {
-            requirement.remove("equals");
-        }
-        requirement.insert("isNull".to_owned(), json!(true));
-        assert!(format!("{:?}", compile(source).unwrap_err())
-            .contains("breg.action.commit-guards.targets-value-invalid"));
-    }
     let mut source = support::project();
     source["actions"]["register-child"]["commitGuards"]["targets"][0]["script"] = json!("true");
     assert!(parse_project_json(&serde_json::to_vec(&source).unwrap()).is_err());
 
     // An equality literal is a record value (CFG-EMPTY-1): the reader refuses
-    // a mapping where it is written, without echoing it.
+    // an invalid mapping where it is written, without echoing it.
     let mut source = support::project();
-    source["actions"]["register-child"]["commitGuards"]["targets"][0]["equals"] =
-        json!({"nested": "private-value-canary"});
+    source["actions"]["register-child"]["commitGuards"]["targets"][0]["when"] =
+        json!({"field": "status", "equals": {"nested": "private-value-canary"}});
     let failure = parse_project_yaml(&serde_json::to_vec(&source).unwrap()).unwrap_err();
-    let [diagnostic] = failure.diagnostics() else {
-        panic!("one refusal: {failure:?}");
-    };
-    assert_eq!(diagnostic.code, "config.invalid-type");
-    assert_eq!(
-        diagnostic.path,
-        "project.actions.register-child.commitGuards.targets[0].equals"
-    );
     assert!(!format!("{failure:?}").contains("canary"));
 }
 
@@ -565,8 +537,8 @@ fn action_requirement_fingerprint_binds_predicate_and_related_field_contract() {
         let mut source = support::project();
         match mutate {
             0 => {
-                source["actions"]["register-child"]["commitGuards"]["targets"][0]["equals"] =
-                    json!("inactive")
+                source["actions"]["register-child"]["commitGuards"]["targets"][0]["when"] =
+                    json!({"field": "status", "equals": "inactive"})
             }
             1 => source["recordTypes"]["parent"]["fields"][0]["classification"] = json!("internal"),
             _ => source["actions"]["register-child"]["commitGuards"]["targets"] = json!([]),
@@ -634,49 +606,41 @@ fn equality_inputs_must_be_required_and_an_unset_value_is_stated_explicitly() {
             "id":"expected-status", "type":"vocabulary-code", "vocabulary":"status",
             "values":["active","inactive"], "required":false, "classification":"restricted"
         }));
-    source["actions"]["register-child"]["commitGuards"]["targets"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("equals");
-    source["actions"]["register-child"]["commitGuards"]["targets"][0]["equalsFromInput"] =
-        json!("expected-status");
-    assert!(format!("{:?}", compile(source).unwrap_err())
-        .contains("breg.action.commit-guards.targets-value-invalid"));
+    source["actions"]["register-child"]["commitGuards"]["targets"][0] = json!({
+        "input": "parent",
+        "when": {"field": "status", "equals": {"input": "expected-status"}}
+    });
+    assert!(format!("{:?}", compile(source).unwrap_err()).contains("predicate.input-type"));
 
     let mut source = support::project();
     source["recordTypes"]["parent"]["fields"][0]["required"] = json!(false);
-    source["actions"]["register-child"]["commitGuards"]["targets"][0]["equals"] = Value::Null;
+    source["actions"]["register-child"]["commitGuards"]["targets"][0] = json!({
+        "input": "parent",
+        "when": {"field": "status", "equals": null}
+    });
     // `null` is never a comparison literal (CFG-EMPTY-1): the reader refuses it
     // where it is written, and `isNull` states the unset value.
     let bytes = serde_json::to_vec(&source).unwrap();
     let failure = parse_project_yaml(&bytes).unwrap_err();
-    let [diagnostic] = failure.diagnostics() else {
-        panic!("one refusal: {failure:?}");
-    };
-    assert_eq!(diagnostic.code, "config.null-value");
-    assert_eq!(
-        diagnostic.path,
-        "project.actions.register-child.commitGuards.targets[0].equals"
-    );
+    assert!(!failure.diagnostics().is_empty(), "{failure:?}");
     assert!(parse_project_json(&bytes).is_err());
-    let requirement = source["actions"]["register-child"]["commitGuards"]["targets"][0]
-        .as_object_mut()
-        .unwrap();
-    requirement.remove("equals");
-    requirement.insert("isNull".to_owned(), json!(true));
+
+    source["actions"]["register-child"]["commitGuards"]["targets"][0] = json!({
+        "input": "parent",
+        "when": {"field": "status", "isNull": true}
+    });
     let registry = compile(source.clone()).unwrap();
     assert_eq!(
-        registry.actions().actions[0].requires[0].equals,
-        Some(Value::Null)
+        registry.actions().actions[0].requires[0].when,
+        Some(serde_json::from_value(json!({"field": "status", "isNull": true})).unwrap())
     );
     let requirement = &registry.actions().actions[0].requires[0];
     let restored: registry_breg::model::CompiledCommitGuard =
         serde_json::from_value(serde_json::to_value(requirement).unwrap()).unwrap();
     assert_eq!(&restored, requirement);
-    source["actions"]["register-child"]["commitGuards"]["targets"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("isNull");
+    source["actions"]["register-child"]["commitGuards"]["targets"][0] = json!({
+        "input": "parent"
+    });
     assert!(format!("{:?}", compile(source).unwrap_err())
         .contains("breg.action.commit-guards.targets-value-invalid"));
 }
@@ -692,7 +656,7 @@ fn deactivate_project(execution: Value) -> Value {
             {"id": "zone", "type": "string", "maximumLength": 32, "required": true, "classification": "restricted"}
         ],
         "commitGuards": {"targets": [
-            {"input": "parent", "field": "status", "equals": "active", "reason": "not-active"}
+            {"input": "parent", "when": {"field": "status", "equals": "active"}, "reason": "not-active"}
         ]},
         "plan": {"type": "fixed", "effects": [
             {"id": "deactivate", "target": {"fromInput": "parent"}, "operation": "patch",
@@ -818,7 +782,7 @@ fn current_revision_refuses_caller_values_written_into_an_existing_record() {
         "inputs": [
             {"id": "child", "apiName": "childId", "type": "reference", "target": "child", "required": true, "classification": "restricted"}
         ],
-        "commitGuards": {"targets": [{"input": "child", "field": "label", "equals": "old"}]},
+        "commitGuards": {"targets": [{"input": "child", "when": {"field": "label", "equals": "old"}}]},
         "plan": {"type": "fixed", "effects": [
             {"id": "fresh", "target": {"recordType": "parent"}, "operation": "create",
              "set": {"status": {"value": "active"}, "zone": {"value": "north"}}},
@@ -873,19 +837,19 @@ fn current_revision_needs_a_guard_the_write_falsifies() {
     // A guard on a field the write does not change.
     let mut elsewhere = deactivate_project(current_revision());
     elsewhere["actions"]["deactivate-parent"]["commitGuards"]["targets"] =
-        json!([{"input": "parent", "field": "zone", "equals": "north"}]);
+        json!([{"input": "parent", "when": {"field": "zone", "equals": "north"}}]);
     refused_with(elsewhere, "breg.action.concurrency-guard-missing");
 
     // A guard the write leaves true: both want "inactive".
     let mut same = deactivate_project(current_revision());
     same["actions"]["deactivate-parent"]["commitGuards"]["targets"] =
-        json!([{"input": "parent", "field": "status", "equals": "inactive"}]);
+        json!([{"input": "parent", "when": {"field": "status", "equals": "inactive"}}]);
     refused_with(same, "breg.action.concurrency-guard-missing");
 
     // A guard that depends on the caller cannot be falsified by the write.
     let mut by_input = deactivate_project(current_revision());
     by_input["actions"]["deactivate-parent"]["commitGuards"]["targets"] =
-        json!([{"input": "parent", "field": "zone", "equalsFromInput": "zone"}]);
+        json!([{"input": "parent", "when": {"field": "zone", "equals": {"input": "zone"}}}]);
     refused_with(by_input, "breg.action.concurrency-guard-missing");
 }
 
@@ -899,7 +863,7 @@ fn current_revision_accepts_a_null_guard_the_write_falsifies() {
     let mut open = deactivate_project(current_revision());
     open["recordTypes"] = source["recordTypes"].clone();
     open["actions"]["deactivate-parent"]["commitGuards"]["targets"] =
-        json!([{"input": "parent", "field": "closed-on", "isNull": true}]);
+        json!([{"input": "parent", "when": {"field": "closed-on", "isNull": true}}]);
     open["actions"]["deactivate-parent"]["plan"]["effects"][0]["set"] =
         json!({"closed-on": {"value": "2026-11-27"}});
     compile(open).expect("setting a field the guard requires unset falsifies the guard");

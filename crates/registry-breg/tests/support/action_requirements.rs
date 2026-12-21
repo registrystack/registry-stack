@@ -27,7 +27,7 @@ pub fn project() -> Value {
                 {"id": "parent", "apiName": "parentId", "type": "reference", "target": "parent", "required": true, "classification": "restricted"},
                 {"id": "label", "type": "string", "maximumLength": 32, "required": true, "classification": "restricted"}
             ],
-            "commitGuards": {"targets":[{"input": "parent", "field": "status", "equals": "active"}]},
+            "commitGuards": {"targets":[{"input": "parent", "when": {"field": "status", "equals": "active"}}]},
             "plan":{"type":"fixed","effects": [{"id": "child", "target": {"recordType": "child"}, "operation": "create", "set": {"parent": {"fromInput": "parent"}, "label": {"fromInput": "label"}}}]}
         }},
         "accessProfiles": {"registrar": { "default": true, "principalClaim": "registry_principal", "requiredScopes": ["registry:register", "registry:parent:process"],

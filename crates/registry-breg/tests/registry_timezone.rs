@@ -136,7 +136,7 @@ fn a_current_date_requirement_requires_a_timezone() {
     source["actions"]["register-child"]["commitGuards"]["targets"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"input": "parent", "field": "expires-on", "currentDate": "on-or-after"}));
+        .push(json!({"input": "parent", "when": {"field": "expires-on", "atLeast": {"today": {}}}}));
     let failure = compile(&source).expect_err("a currentDate requirement needs today");
     let errors = timezone_errors(&failure);
     assert_eq!(errors.len(), 1, "{errors:?}");

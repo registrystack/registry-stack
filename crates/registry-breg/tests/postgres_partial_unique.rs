@@ -32,11 +32,11 @@ async fn real_postgres_partial_unique_index_enforces_only_the_closed_predicate()
             ],
             "constraints":[{
               "type":"unique","fields":["code"],
-              "when":[
-                {"type":"field-equals","field":"status","value":"active"},
-                {"type":"field-is-null","field":"ended-on"},
-                {"type":"active-lifecycle"}
-              ]
+              "activeOnly":true,
+              "when":{"allOf":[
+                {"field":"status","equals":"active"},
+                {"field":"ended-on","isNull":true}
+              ]}
             }]
           }},
           "accessProfiles":{"operator": {"default":true,"principalClaim":"principal","requiredScopes":"unrestricted","permissions":{"records":[{

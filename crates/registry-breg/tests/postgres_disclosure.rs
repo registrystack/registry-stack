@@ -27,8 +27,8 @@ mod records;
 
 mod equivalence {
     use super::fixture::{quote_identifier, Fixture};
-    use registry_breg::contract::DisclosureWhenPredicate;
     use registry_breg::disclosure::{when_matches, when_sql};
+    use registry_platform_predicate::PredicateExpr;
     use serde_json::{json, Map, Value};
 
     /// Rows over every null, absent, equal and unequal combination of
@@ -41,25 +41,25 @@ mod equivalence {
     ];
     const FLAGS: [Option<bool>; 3] = [None, Some(true), Some(false)];
 
-    fn predicate_sets() -> Vec<Vec<DisclosureWhenPredicate>> {
-        let parse = |value: Value| -> Vec<DisclosureWhenPredicate> {
-            serde_json::from_value(value).expect("predicates parse")
+    fn predicate_sets() -> Vec<PredicateExpr> {
+        let parse = |value: Value| -> PredicateExpr {
+            serde_json::from_value(value).expect("predicate parses")
         };
         vec![
-            parse(json!([{"type":"field-equals","field":"protection-level","value":"protected"}])),
-            parse(
-                json!([{"type":"field-in","field":"protection-level","values":["protected","substitute-address"]}]),
-            ),
-            parse(json!([{"type":"field-is-null","field":"protection-level"}])),
-            parse(json!([{"type":"field-is-not-null","field":"protection-level"}])),
-            parse(json!([{"type":"field-equals","field":"history-protected","value":true}])),
-            parse(json!([{"type":"field-equals","field":"history-protected","value":false}])),
-            parse(json!([{"type":"field-is-null","field":"history-protected"},
-                         {"type":"field-in","field":"protection-level","values":["none"]}])),
-            parse(
-                json!([{"type":"field-is-not-null","field":"history-protected"},
-                         {"type":"field-equals","field":"protection-level","value":"protected"}]),
-            ),
+            parse(json!({"field":"protection-level","equals":"protected"})),
+            parse(json!({"field":"protection-level","in":["protected","substitute-address"]})),
+            parse(json!({"field":"protection-level","isNull":true})),
+            parse(json!({"field":"protection-level","isNull":false})),
+            parse(json!({"field":"history-protected","equals":true})),
+            parse(json!({"field":"history-protected","equals":false})),
+            parse(json!({"allOf":[
+                {"field":"history-protected","isNull":true},
+                {"field":"protection-level","in":["none"]}
+            ]})),
+            parse(json!({"allOf":[
+                {"field":"history-protected","isNull":false},
+                {"field":"protection-level","equals":"protected"}
+            ]})),
         ]
     }
 

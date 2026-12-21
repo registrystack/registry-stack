@@ -251,24 +251,23 @@ fn compile_action(
         let FieldTypeSource::Reference { target, .. } = &input.field_type else {
             continue;
         };
+        let guard_fields = guard
+            .when
+            .as_ref()
+            .map(registry_platform_predicate::PredicateExpr::subjects)
+            .unwrap_or_default();
         if let Some(use_) = target_uses.iter_mut().find(|use_| {
             use_.operation == Operation::Get
                 && matches!(&use_.source,
             CompiledActionTargetUseSource::Input {input} if input == &guard.input)
         }) {
-            if !guard.field.is_empty() {
-                use_.fields.insert(guard.field.clone());
-            }
+            use_.fields.extend(guard_fields);
             use_.condition_required |= !action.is_proposal() && guard.revision.is_some();
         } else {
             target_uses.push(CompiledActionTargetUse {
                 entity_id: target.clone(),
                 operation: Operation::Get,
-                fields: if guard.field.is_empty() {
-                    BTreeSet::new()
-                } else {
-                    BTreeSet::from([guard.field.clone()])
-                },
+                fields: guard_fields,
                 source: CompiledActionTargetUseSource::Input {
                     input: guard.input.clone(),
                 },
@@ -428,7 +427,7 @@ fn validate_identifier_allocation(
     entities: &BTreeMap<String, CompiledEntity>,
     errors: &mut Vec<Diagnostic>,
 ) {
-    use crate::contract::{DisclosureWhenPredicate, ProposalContextValueSource};
+    use crate::contract::ProposalContextValueSource;
     let crate::model::CompiledActionExecution::Proposal { proposal } = &action.execution else {
         return;
     };
@@ -551,19 +550,13 @@ fn validate_identifier_allocation(
                 if !affects_read {
                     continue;
                 }
-                for (index, predicate) in condition.when.iter().enumerate() {
-                    let field = match predicate {
-                        DisclosureWhenPredicate::FieldEquals { field, .. }
-                        | DisclosureWhenPredicate::FieldIn { field, .. }
-                        | DisclosureWhenPredicate::FieldIsNull { field }
-                        | DisclosureWhenPredicate::FieldIsNotNull { field } => field,
-                    };
-                    if generated.contains(field) {
+                for field in condition.when.subjects() {
+                    if generated.contains(&field) {
                         let path = format!(
-                            "recordTypes[id={id}].disclosureConditions[id={}].when[{index}].field",
+                            "recordTypes[id={id}].disclosureConditions[id={}].when",
                             condition.id
                         );
-                        errors.push(refuse(path, field));
+                        errors.push(refuse(path, &field));
                     }
                 }
             }
@@ -1090,17 +1083,34 @@ fn compile_requirements(
         ));
         return Vec::new();
     }
-    let mut compiled = Vec::new();
-    let mut seen = BTreeSet::new();
-    for requirement in &action.commit_guards.targets {
+    let input_sources: Vec<ActionInputSource> = inputs
+        .values()
+        .map(|input| ActionInputSource {
+            id: input.id.clone(),
+            api_name: Some(input.api_name.clone()),
+            field_type: input.field_type.clone(),
+            pattern: input.pattern.clone(),
+            required: input.required,
+            classification: input.classification,
+            title_field: None,
+            label: None,
+            description: None,
+        })
+        .collect();
+    let mut compiled: Vec<CompiledCommitGuard> = Vec::new();
+    for (index, requirement) in action.commit_guards.targets.iter().enumerate() {
+        let root = format!(
+            "actions.{}.commitGuards.targets[{index}]",
+            action.id
+        );
         if let Some(reason) = &requirement.reason {
-            validate_id(reason, "actions[].commitGuards.targets[].reason", errors);
+            validate_id(reason, &format!("{root}.reason"), errors);
         }
         if let Some(label) = &requirement.label {
             if requirement.reason.is_none() {
                 errors.push(Diagnostic::error(
                     "breg.action.commit-guards.label-requires-reason",
-                    "actions[].commitGuards.targets[].label",
+                    format!("{root}.label"),
                     "a guard label is the text of the refusal that names the guard's reason, so it requires a reason",
                 ));
             }
@@ -1110,23 +1120,15 @@ fn compile_requirements(
             {
                 errors.push(Diagnostic::error(
                     "breg.action.commit-guards.label-invalid",
-                    "actions[].commitGuards.targets[].label",
+                    format!("{root}.label"),
                     "a guard label must be non-empty display text of at most 256 bytes without control characters",
                 ));
             }
         }
-        if !seen.insert((&requirement.input, &requirement.field)) {
-            errors.push(Diagnostic::error(
-                "breg.action.commit-guards.targets-duplicate",
-                "actions[].commitGuards.targets",
-                "an action can require a target field only once per reference input",
-            ));
-            continue;
-        }
         let Some(input) = inputs.get(requirement.input.as_str()) else {
             errors.push(Diagnostic::error(
                 "breg.action.commit-guards.targets-input-unknown",
-                "actions[].commitGuards.targets[].input",
+                format!("{root}.input"),
                 "an action requirement must name a declared reference input",
             ));
             continue;
@@ -1134,7 +1136,7 @@ fn compile_requirements(
         let FieldTypeSource::Reference { target, .. } = &input.field_type else {
             errors.push(Diagnostic::error(
                 "breg.action.commit-guards.targets-reference-required",
-                "actions[].commitGuards.targets[].input",
+                format!("{root}.input"),
                 "an action requirement must name a required reference input used by its effects",
             ));
             continue;
@@ -1145,7 +1147,7 @@ fn compile_requirements(
         }) {
             errors.push(Diagnostic::error(
                 "breg.action.commit-guards.targets-reference-required",
-                "actions[].commitGuards.targets[].input",
+                format!("{root}.input"),
                 "an action requirement must name a required reference input used by its effects",
             ));
             continue;
@@ -1160,178 +1162,99 @@ fn compile_requirements(
             if !revision_is_bound
                 || requirement.reason.is_some()
                 || requirement.label.is_some()
-                || !requirement.field.is_empty()
-                || requirement.equals.is_some()
-                || requirement.equals_input.is_some()
-                || requirement.is_null
-                || requirement.at_least.is_some()
-                || requirement.at_most.is_some()
-                || requirement.current_date.is_some()
-                || requirement.current_date_offset_days != 0
-                || requirement.current_date_offset_months != 0
-                || requirement.at_least_from_input.is_some()
-                || requirement.at_most_from_input.is_some()
+                || requirement.when.is_some()
             {
                 errors.push(Diagnostic::error(
                     "breg.action.guard-revision-invalid",
-                    "actions[].commitGuards.targets[].revision",
+                    format!("{root}.revision"),
                     "revision: unchanged requires a frozen Proposal or a bound immediate target condition and no field predicate",
                 ));
             } else {
-                compiled.push(CompiledCommitGuard {
+                let candidate = CompiledCommitGuard {
                     input: requirement.input.clone(),
                     reason: None,
-                    entity_id: target.clone(),
-                    field: String::new(),
-                    equals: None,
-                    equals_input: None,
-                    revision_unchanged: true,
-                    at_least: None,
-                    at_most: None,
-                    current_date: None,
                     label: None,
-                    current_date_offset_days: 0,
-                    current_date_offset_months: 0,
-                    at_least_input: None,
-                    at_most_input: None,
-                });
+                    entity_id: target.clone(),
+                    revision_unchanged: true,
+                    when: None,
+                    field_types: BTreeMap::new(),
+                };
+                if compiled.iter().any(|existing| {
+                    existing.input == candidate.input
+                        && existing.revision_unchanged == candidate.revision_unchanged
+                        && existing.when == candidate.when
+                }) {
+                    errors.push(Diagnostic::error(
+                        "breg.action.commit-guards.targets-duplicate",
+                        root,
+                        "action requirements must not duplicate the same target guard",
+                    ));
+                } else {
+                    compiled.push(candidate);
+                }
             }
             continue;
         }
-        let Some(field) = entities
-            .get(target)
-            .and_then(|entity| entity.fields.get(&requirement.field))
-        else {
+        let Some(when) = &requirement.when else {
             errors.push(Diagnostic::error(
-                "breg.action.commit-guards.targets-field-unknown",
-                "actions[].commitGuards.targets[].field",
-                "an action requirement must name a stored field of its reference target",
+                "breg.action.commit-guards.targets-value-invalid",
+                root,
+                "a guard target must declare either `when` or `revision: unchanged`",
             ));
             continue;
         };
-        if field.encryption.is_some() {
-            errors.push(Diagnostic::error(
-                "breg.action.commit-guards.targets-field-encrypted",
-                "actions[].commitGuards.targets[].field",
-                "an action requirement cannot name an encrypted field",
-            ));
+        let Some(entity) = entities.get(target) else {
             continue;
-        }
-        let choices = usize::from(requirement.equals.is_some())
-            + usize::from(requirement.is_null)
-            + usize::from(requirement.equals_input.is_some())
-            + usize::from(requirement.at_least.is_some())
-            + usize::from(requirement.at_most.is_some())
-            + usize::from(requirement.current_date.is_some())
-            + usize::from(requirement.at_least_from_input.is_some())
-            + usize::from(requirement.at_most_from_input.is_some());
-        if requirement.current_date_offset_days != 0
-            && (requirement.current_date.is_none()
-                || !(-365_000..=365_000).contains(&requirement.current_date_offset_days))
-        {
-            errors.push(Diagnostic::error(
-                "breg.action.commit-guards.current-date-offset-invalid",
-                "actions[].commitGuards.targets[].currentDateOffsetDays",
-                "currentDateOffsetDays requires currentDate and must be from -365000 through 365000 whole days",
-            ));
+        };
+        let Some(checked) = crate::predicate::check_guard_when(
+            when,
+            entity,
+            &input_sources,
+            &format!("{root}.when"),
+            errors,
+        ) else {
             continue;
-        }
-        if requirement.current_date_offset_months != 0
-            && (requirement.current_date.is_none()
-                || requirement.current_date_offset_days != 0
-                || !(-12_000..=12_000).contains(&requirement.current_date_offset_months))
-        {
-            errors.push(Diagnostic::error(
-                "breg.action.commit-guards.current-date-offset-invalid",
-                "actions[].commitGuards.targets[].currentDateOffsetMonths",
-                "currentDateOffsetMonths requires currentDate, cannot be combined with currentDateOffsetDays, and must be from -12000 through 12000 whole months",
-            ));
-            continue;
-        }
-        let literal = requirement.literal();
-        let literal_invalid = literal.as_ref().is_some_and(|equals| {
-            equals.is_array()
-                || equals.is_object()
-                || if equals.is_null() {
-                    field.required
-                } else {
-                    !crate::data::validate_field_value(
-                        crate::data::FieldValue::Json(equals),
-                        &field.field_type,
-                    )
-                }
-        });
-        let input_invalid = requirement.equals_input.as_ref().is_some_and(|input_id| {
-            inputs.get(input_id.as_str()).is_none_or(|expected| {
-                !expected.required
-                    || matches!(
-                        expected.field_type,
-                        FieldTypeSource::Structured { .. }
-                            | FieldTypeSource::Crs84Point { .. }
-                            | FieldTypeSource::Crs84Polygon { .. }
-                    )
-                    || !compatible_field_types(&expected.field_type, &field.field_type)
-            })
-        });
-        let ordered_input_invalid = requirement
-            .at_least_from_input
-            .as_ref()
-            .or(requirement.at_most_from_input.as_ref())
-            .is_some_and(|input_id| {
-                !matches!(
-                    field.field_type,
-                    FieldTypeSource::Int64 | FieldTypeSource::Date | FieldTypeSource::Timestamp
-                ) || inputs
-                    .get(input_id.as_str())
-                    .is_none_or(|bound| !bound.required || bound.field_type != field.field_type)
-            });
-        if choices != 1
-            || ordered_input_invalid
-            || matches!(
-                field.field_type,
-                FieldTypeSource::Structured { .. }
-                    | FieldTypeSource::Crs84Point { .. }
-                    | FieldTypeSource::Crs84Polygon { .. }
-            )
-            || literal_invalid
-            || input_invalid
-            || ((requirement.at_least.is_some() || requirement.at_most.is_some())
-                && field.field_type != FieldTypeSource::Int64)
-            || (requirement.current_date.is_some() && field.field_type != FieldTypeSource::Date)
-        {
-            errors.push(Diagnostic::error(
-                "breg.action.commit-guards.targets-value-invalid",
-                "actions[].commitGuards.targets[]",
-                "a guard declares one typed equality, null check, input equality, integer bound, current-date comparison, or ordered comparison with a required input of the same date, instant, or integer type",
-            ));
-            continue;
-        }
-        compiled.push(CompiledCommitGuard {
+        };
+        let field_types = checked
+            .referenced_subjects
+            .iter()
+            .filter_map(|id| entity.fields.get(id).map(|f| (id.clone(), f.field_type.clone())))
+            .collect();
+        let candidate = CompiledCommitGuard {
             input: requirement.input.clone(),
             reason: requirement.reason.clone(),
-            entity_id: target.clone(),
-            field: requirement.field.clone(),
-            equals: literal,
-            equals_input: requirement.equals_input.clone(),
-            revision_unchanged: false,
-            at_least: requirement.at_least,
-            at_most: requirement.at_most,
-            current_date: requirement.current_date.map(|relation| match relation {
-                crate::contract::CurrentDatePredicateSource::OnOrAfter => {
-                    crate::model::CompiledCurrentDateRelation::OnOrAfter
-                }
-                crate::contract::CurrentDatePredicateSource::OnOrBefore => {
-                    crate::model::CompiledCurrentDateRelation::OnOrBefore
-                }
-            }),
             label: requirement.label.clone(),
-            current_date_offset_days: requirement.current_date_offset_days,
-            current_date_offset_months: requirement.current_date_offset_months,
-            at_least_input: requirement.at_least_from_input.clone(),
-            at_most_input: requirement.at_most_from_input.clone(),
-        });
+            entity_id: target.clone(),
+            revision_unchanged: false,
+            when: Some(checked.expr),
+            field_types,
+        };
+        if compiled.iter().any(|existing| {
+            existing.input == candidate.input
+                && existing.revision_unchanged == candidate.revision_unchanged
+                && existing.when == candidate.when
+        }) {
+            errors.push(Diagnostic::error(
+                "breg.action.commit-guards.targets-duplicate",
+                root,
+                "action requirements must not duplicate the same target guard",
+            ));
+        } else {
+            compiled.push(candidate);
+        }
     }
-    compiled.sort_by(|left, right| (&left.input, &left.field).cmp(&(&right.input, &right.field)));
+    compiled.sort_by(|left, right| {
+        (
+            &left.input,
+            !left.revision_unchanged,
+            left.reason.as_deref().unwrap_or(""),
+        )
+            .cmp(&(
+                &right.input,
+                !right.revision_unchanged,
+                right.reason.as_deref().unwrap_or(""),
+            ))
+    });
     compiled
 }
 
@@ -1359,7 +1282,10 @@ fn validate_current_revision(
         ));
     }
     // Final value each patched record's fields take, keyed by reference input.
-    let mut patched = BTreeMap::<&str, BTreeMap<&str, Option<&serde_json::Value>>>::new();
+    let mut patched = BTreeMap::<
+        &str,
+        BTreeMap<String, Option<registry_platform_predicate::ScalarValue>>,
+    >::new();
     for effect in effects {
         let CompiledPlanTargetBinding::Existing { input } = &effect.target.binding else {
             continue;
@@ -1382,10 +1308,13 @@ fn validate_current_revision(
                     field,
                     value: CompiledPlanValue::Literal { value },
                 } => {
-                    fields.insert(field.as_str(), Some(value));
+                    if let Some(scalar) = registry_platform_predicate::ScalarValue::from_json(value)
+                    {
+                        fields.insert(field.clone(), Some(scalar));
+                    }
                 }
                 CompiledPlanMutation::Clear { field } => {
-                    fields.insert(field.as_str(), None);
+                    fields.insert(field.clone(), None);
                 }
                 CompiledPlanMutation::Set { field, .. } => errors.push(Diagnostic::error(
                     "breg.action.concurrency-caller-value",
@@ -1400,22 +1329,26 @@ fn validate_current_revision(
     }
     for (input, fields) in patched {
         let falsified = requires.iter().any(|guard| {
-            guard.input == input
-                && guard.equals_input.is_none()
-                && guard.equals.as_ref().is_some_and(|expected| {
-                    match fields.get(guard.field.as_str()) {
-                        Some(Some(value)) => *value != expected,
-                        Some(None) => !expected.is_null(),
-                        None => false,
-                    }
-                })
+            if guard.input != input {
+                return false;
+            }
+            let Some(when) = &guard.when else {
+                return false;
+            };
+            let subject_types = guard
+                .field_types
+                .iter()
+                .map(|(k, v)| (k.clone(), crate::predicate::breg_neutral_type(v)))
+                .collect();
+            registry_platform_predicate::partial_eval_const(when, &subject_types, &fields)
+                == Some(false)
         });
         if !falsified {
             errors.push(Diagnostic::error(
                 "breg.action.concurrency-guard-missing",
                 "actions[].commitGuards.targets",
                 &format!(
-                    "Action `{}` uses concurrency: current-revision and patches the record of input `{input}`, so it needs an `equals` or `isNull` guard on that input that its own write makes false",
+                    "Action `{}` uses concurrency: current-revision and patches the record of input `{input}`, so it needs a guard on that input that its own write makes false",
                     action.id
                 ),
             ));
@@ -4337,9 +4270,7 @@ pub(crate) fn system_grant_for_action(
                 fields: BTreeSet::new(),
                 read_fields: BTreeSet::new(),
             });
-        if !guard.field.is_empty() {
-            target.read_fields.insert(guard.field.clone());
-        }
+        target.read_fields.extend(guard.referenced_fields());
     }
     for ((entity_id, operation), target) in &mut targets {
         if *operation == Operation::Create {
@@ -4513,11 +4444,9 @@ pub(crate) fn definition_revision(
             .extend(use_.fields.iter().cloned());
     }
     for guard in &action.requires {
-        if !guard.field.is_empty() {
-            used.entry(guard.entity_id.clone())
-                .or_default()
-                .insert(guard.field.clone());
-        }
+        used.entry(guard.entity_id.clone())
+            .or_default()
+            .extend(guard.referenced_fields());
     }
     let targets=used.into_iter().filter_map(|(id,mut fields)| {
         let target=entities.get(&id)?;

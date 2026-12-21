@@ -278,7 +278,7 @@ fn empty_profile_display_is_refused() {
 #[test]
 fn profile_dataset_and_hook_displays_refuse_record_title_selection() {
     let mut source = source();
-    source["statisticalDatasets"] = json!({"counts": {"recordType":"facility", "population":"active eq true",
+    source["statisticalDatasets"] = json!({"counts": {"recordType":"facility", "population":{"field":"active","equals":true},
         "period":{"type":"flow", "field":"date", "granularity":"month", "firstPeriod":"2025-01"},
         "dimensions":["active"]
     }});
@@ -499,7 +499,7 @@ fn dataset_inventory_includes_dataset_only_profile_authentication() {
             json!({"id":"event-date", "type":"date", "required":true, "classification":"internal"}),
         ]);
     source["project"]["timezone"] = json!("UTC");
-    source["statisticalDatasets"] = json!({"directory-counts": {"label":"Directory counts", "recordType":"directory-entry", "population":"active eq true",
+    source["statisticalDatasets"] = json!({"directory-counts": {"label":"Directory counts", "recordType":"directory-entry", "population":{"field":"active","equals":true},
         "period":{"type":"flow", "field":"event-date", "granularity":"month", "firstPeriod":"2025-01"},
         "dimensions":["active"], "disclosure":{"type":"minimum-count-and-rounding","minimumCount":5, "roundingBase":5,"contributor":{"type":"each-record"}}}});
     source["accessProfiles"].as_object_mut().unwrap().extend([
@@ -569,7 +569,7 @@ fn dataset_inventory_includes_dataset_only_profile_authentication() {
 fn event_inspection_uses_owner_hooks_for_phase_and_transitions() {
     let mut source = source();
     record_mut(&mut source, "facility")["hooks"] = json!([{"id":"facility-patched", "label":"Facility changed", "phase":"after", "trigger":"patched",
-        "projection":["address-line"], "when":{"type":"fields", "changed":["address-line"]},
+        "projection":["address-line"], "when":{"changed":["address-line"]},
         "handler":{"type":"url", "destinationId":"facility-observer"}}]);
     source["actions"]["correct-address"]["execution"]["proposal"]["hooks"] = json!([
         {"id":"proposal-settled", "label":"Proposal update", "transitions":["applied","submitted"], "handler":{"type":"url", "destinationId":"proposal-observer"}},
@@ -589,7 +589,7 @@ fn event_inspection_uses_owner_hooks_for_phase_and_transitions() {
     assert!(record.get("includesRecordValues").is_none());
     assert_eq!(
         record["when"],
-        json!({"type":"fields", "changed":["address-line"]})
+        json!({"changed":["address-line"]})
     );
     assert!(record.get("transitions").is_none());
     let proposal = deliveries

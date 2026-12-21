@@ -683,8 +683,7 @@ pub(crate) fn prepare_with_reserved_create_fields(
             }
             let fields = guards
                 .iter()
-                .filter(|g| !g.field.is_empty())
-                .map(|guard| guard.field.clone())
+                .flat_map(|guard| guard.referenced_fields())
                 .chain(evidence_fields.get(id).into_iter().flatten().cloned())
                 .collect::<BTreeSet<_>>();
             let values = fields

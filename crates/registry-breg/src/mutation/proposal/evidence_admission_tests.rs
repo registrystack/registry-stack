@@ -26,8 +26,7 @@ fn action(value: &serde_json::Value) -> CompiledAction {
 fn frozen_and_changed() -> (CompiledAction, CompiledAction) {
     let frozen = with_commit_evidence(source());
     let mut changed = frozen.clone();
-    changed["actions"][ACTION]["commitGuards"]["evidence"][0]["requires"][0]["equals"] =
-        json!(false);
+    changed["actions"][ACTION]["commitGuards"]["evidence"][0]["when"]["equals"] = json!(false);
     (action(&frozen), action(&changed))
 }
 
@@ -118,7 +117,8 @@ fn frozen_commit_guards_must_equal_the_active_ones_only_under_the_same_revision(
 fn a_legacy_snapshot_refuses_an_evidence_input_the_action_no_longer_declares() {
     let (before, _) = frozen_and_changed();
     let mut rule = serde_json::to_value(&before.commit_evidence[0]).unwrap();
-    rule["requires"][0]["expected"] = json!({"kind": "from-input", "input": "label"});
+    rule["when"] = json!({"output": "active", "equals": {"input": "label"}});
+    rule["whenInputIds"] = json!(["label"]);
     let reads_label: CompiledCommitEvidence = serde_json::from_value(rule.clone()).unwrap();
     let frozen = preconditions(vec![reads_label]);
     assert_eq!(

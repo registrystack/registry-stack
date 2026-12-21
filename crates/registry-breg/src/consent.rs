@@ -884,7 +884,7 @@ pub(crate) fn validate_action(
         errors.push(Diagnostic::error(
             "breg.consent.issuer-self-binding",
             "actions[].consentIssuer",
-            "a self issuer uses fixed effects, sets the subject from an input S, requires {input: L, field: <link subject>, equalsFromInput: S} and {input: L, field: <link active>, equals: true}, and every permission bounds L's target to the caller's principal",
+            "a self issuer uses fixed effects, sets the subject from an input S, requires target guards on link L with {field: <link subject>, equals: {input: S}} and {field: <link active>, equals: true}, and every permission bounds L's target to the caller's principal",
         ));
     }
 }
@@ -952,80 +952,113 @@ pub(crate) fn self_bound_targets(
     bound
 }
 
-/// Whether `subject_input` is tied by `requires` to a link input whose target
-/// every permission of the action binds to the verified principal.
+/// Collect top-level conjunct leaf tests (flattening `AllOf`, ignoring `AnyOf`/`Not`)
+/// so only conditions that hold unconditionally can establish self-issued binding.
+fn collect_guard_conjuncts<'a>(
+    expr: &'a registry_platform_predicate::PredicateExpr,
+    out: &mut Vec<&'a registry_platform_predicate::FieldTest>,
+) {
+    match expr {
+        registry_platform_predicate::PredicateExpr::AllOf(items) => {
+            for item in items {
+                collect_guard_conjuncts(item, out);
+            }
+        }
+        registry_platform_predicate::PredicateExpr::Test(test) => out.push(test),
+        registry_platform_predicate::PredicateExpr::AnyOf(_)
+        | registry_platform_predicate::PredicateExpr::Not(_) => {}
+    }
+}
+
+/// Whether `subject_input` is tied by `commitGuards.targets` to a link input
+/// whose target every permission of the action binds to the verified principal.
 fn subject_bound_through_link(
     action: &ActionSource,
     subject_input: &str,
     entities: &BTreeMap<String, CompiledEntity>,
     profiles: &[ProjectAccessProfileSource],
 ) -> bool {
-    action
+    use registry_platform_predicate::{FieldOperator, Operand, ScalarValue, SubjectKind};
+
+    let link_inputs = action
         .commit_guards
         .targets
         .iter()
-        .any(|subject_requirement| {
-            if subject_requirement.equals_input.as_deref() != Some(subject_input) {
-                return false;
+        .map(|requirement| requirement.input.as_str())
+        .collect::<BTreeSet<_>>();
+    link_inputs.into_iter().any(|link_input| {
+        let Some(link) = action
+            .inputs
+            .iter()
+            .find(|input| input.id == link_input)
+            .and_then(|input| match &input.field_type {
+                FieldTypeSource::Reference { target, .. } => entities.get(target),
+                _ => None,
+            })
+        else {
+            return false;
+        };
+        let mut conjuncts = Vec::new();
+        for requirement in action
+            .commit_guards
+            .targets
+            .iter()
+            .filter(|requirement| requirement.input == link_input)
+        {
+            if let Some(when) = &requirement.when {
+                collect_guard_conjuncts(when, &mut conjuncts);
             }
-            let link_input = subject_requirement.input.as_str();
-            let Some(link) = action
-                .inputs
-                .iter()
-                .find(|input| input.id == link_input)
-                .and_then(|input| match &input.field_type {
-                    FieldTypeSource::Reference { target, .. } => entities.get(target),
-                    _ => None,
+        }
+        let reference_field = conjuncts.iter().any(|test| {
+            test.subject_kind == SubjectKind::Field
+                && matches!(&test.operator, FieldOperator::Equals(Operand::Input(input)) if input == subject_input)
+                && link.fields.get(&test.subject).is_some_and(|field| {
+                    matches!(field.field_type, FieldTypeSource::Reference { .. })
+                        && field.encryption.is_none()
                 })
-            else {
-                return false;
-            };
-            let reference_field =
-                link.fields
-                    .get(&subject_requirement.field)
-                    .is_some_and(|field| {
-                        matches!(field.field_type, FieldTypeSource::Reference { .. })
-                            && field.encryption.is_none()
-                    });
-            let active = action.commit_guards.targets.iter().any(|requirement| {
-                requirement.input == link_input
-                    && requirement.equals == Some(serde_json::Value::Bool(true))
-                    && link
-                        .fields
-                        .get(&requirement.field)
-                        .is_some_and(|field| matches!(field.field_type, FieldTypeSource::Boolean))
-            });
-            let permissions = profiles
-                .iter()
-                .flat_map(|profile| {
-                    profile
-                        .permissions
-                        .actions
-                        .iter()
-                        .filter(|grant| grant.action == action.id)
-                        .map(move |grant| (profile, grant))
-                })
-                .collect::<Vec<_>>();
-            let principal_bound = !permissions.is_empty()
-                && permissions.iter().all(|(profile, grant)| {
-                    let claim = profile.principal_claim.as_str();
-                    grant
-                        .targets
-                        .iter()
-                        .filter(|target| target.entity == link.id)
-                        .any(|target| {
-                            target.row_boundaries.iter().any(|boundary| {
-                                boundary.claim() == Some(claim)
-                                    && boundary.operator == BoundaryOperator::Equals
-                                    && link.fields.get(&boundary.field).is_some_and(|field| {
-                                        principal_field(field.field_type.clone())
-                                            && field.encryption.is_none()
-                                    })
-                            })
+        });
+        let active = conjuncts.iter().any(|test| {
+            test.subject_kind == SubjectKind::Field
+                && matches!(
+                    &test.operator,
+                    FieldOperator::Equals(Operand::Literal(ScalarValue::Boolean(true)))
+                )
+                && link
+                    .fields
+                    .get(&test.subject)
+                    .is_some_and(|field| matches!(field.field_type, FieldTypeSource::Boolean))
+        });
+        let permissions = profiles
+            .iter()
+            .flat_map(|profile| {
+                profile
+                    .permissions
+                    .actions
+                    .iter()
+                    .filter(|grant| grant.action == action.id)
+                    .map(move |grant| (profile, grant))
+            })
+            .collect::<Vec<_>>();
+        let principal_bound = !permissions.is_empty()
+            && permissions.iter().all(|(profile, grant)| {
+                let claim = profile.principal_claim.as_str();
+                grant
+                    .targets
+                    .iter()
+                    .filter(|target| target.entity == link.id)
+                    .any(|target| {
+                        target.row_boundaries.iter().any(|boundary| {
+                            boundary.claim() == Some(claim)
+                                && boundary.operator == BoundaryOperator::Equals
+                                && link.fields.get(&boundary.field).is_some_and(|field| {
+                                    principal_field(field.field_type.clone())
+                                        && field.encryption.is_none()
+                                })
                         })
-                });
-            reference_field && active && principal_bound
-        })
+                    })
+            });
+        reference_field && active && principal_bound
+    })
 }
 
 fn principal_field(field_type: FieldTypeSource) -> bool {

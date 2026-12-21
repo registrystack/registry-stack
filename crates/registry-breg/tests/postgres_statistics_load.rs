@@ -62,7 +62,7 @@ async fn million_unit_three_dimension_statistics_measurement() {
                     {"dataset":"units-by-category","operations":["read-releases"]}
                 ]
             }}},
-        "statisticalDatasets":{"units-by-category": {"recordType":"unit","population":"active ne null",
+        "statisticalDatasets":{"units-by-category": {"recordType":"unit","population":{"field":"active","isNull":false},
             "period":{"type":"flow","field":"event-date","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":["active","category","region"],
             "disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5,"contributor":{"type":"each-record"}}}}
@@ -318,7 +318,7 @@ async fn million_unit_release_at_the_cell_bound_measurement() {
     ];
     let vocabulary = |id: &str| json!({"id":id,"type":"vocabulary-code","vocabulary":id,"required":true,"classification":"public"});
     let dataset = |dimensions: Value, measures: Value, disclosure: Value| {
-        json!({"recordType":"unit","population":"amount ge 0",
+        json!({"recordType":"unit","population":{"field":"amount","atLeast":0},
             "period":{"type":"flow","field":"event-date","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":dimensions,"measures":measures,"disclosure":disclosure})
     };

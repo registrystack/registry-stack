@@ -94,7 +94,7 @@ fn record_source() -> Value {
                 "inputs":[{"id":"name","type":"string","required":true,"maximumLength":64,"classification":"internal"},
                     {"id":"jurisdiction","type":"string","required":true,"maximumLength":64,"classification":"internal"},
                     {"id":"programme","type":"reference","target":"programme","required":true,"classification":"internal"}],
-                "commitGuards":{"targets":[{"input":"programme","field":"open","equals":true}]},
+                "commitGuards":{"targets":[{"input":"programme","when":{"field":"open","equals":true}}]},
                 "plan":{"type":"fixed","effects":[{"id":"application","target":{"recordType":"application"},
                     "operation":"create","set":{"name":{"fromInput":"name"},"jurisdiction":{"fromInput":"jurisdiction"},
                         "programme":{"fromInput":"programme"}},
@@ -1339,7 +1339,7 @@ async fn a_record_disclosure_condition_conceals_its_file_under_the_same_get_rela
         .unwrap()
         .remove("hooks");
     source["recordTypes"]["application"]["disclosureConditions"] = json!({
-        "withhold-application":{"when":[{"type":"field-in","field":"name","values":["Withheld applicant"]}],
+        "withhold-application":{"when":{"field":"name","in":["Withheld applicant"]},
             "withhold":"record","exemptProfiles":["clerk"]}});
     let fixture =
         client_http::ClientFixture::start(compile(source).unwrap(), clerk("zone-a")).await;

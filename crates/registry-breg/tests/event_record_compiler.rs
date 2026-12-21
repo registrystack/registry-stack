@@ -176,7 +176,7 @@ recordTypes:
     constraints:
       - {id: u-ext, type: unique, fields: [ext-id]}
       - {id: u-ext-ns, type: unique, fields: [ext-id, ns-code]}
-      - {id: u-ext-when, type: unique, fields: [ext-id], when: [{type: field-is-not-null, field: ext-id}]}
+      - {id: u-ext-when, type: unique, fields: [ext-id], when: {field: ext-id, isNull: false}}
       - {id: u-uuid, type: unique, fields: [ext-uuid]}
       - {id: window, type: compare, left: d1, operator: less-than, right: d2}
 @@EVENT_RECORD@@
@@ -642,7 +642,7 @@ fn invalid_mappings_fail_at_authored_paths() {
             vec![error(
                 "breg.event-record.source-event-constraint",
                 ".sourceEventId.constraint",
-                "constraint \"u-uuid\" must cover exactly \"ext-id\" without \"when\"",
+                "constraint \"u-uuid\" must cover exactly \"ext-id\" without \"activeOnly\" or \"when\"",
             )],
         ),
         (
@@ -653,7 +653,7 @@ fn invalid_mappings_fail_at_authored_paths() {
             vec![error(
                 "breg.event-record.source-event-constraint",
                 ".sourceEventId.constraint",
-                "constraint \"u-ext-when\" must cover exactly \"ext-id\" without \"when\"",
+                "constraint \"u-ext-when\" must cover exactly \"ext-id\" without \"activeOnly\" or \"when\"",
             )],
         ),
         (
@@ -664,7 +664,7 @@ fn invalid_mappings_fail_at_authored_paths() {
             vec![error(
                 "breg.event-record.source-event-constraint",
                 ".sourceEventId.constraint",
-                "constraint \"u-ext\" must cover exactly \"ext-id\", \"ns-code\" without \"when\"",
+                "constraint \"u-ext\" must cover exactly \"ext-id\", \"ns-code\" without \"activeOnly\" or \"when\"",
             )],
         ),
     ];

@@ -89,7 +89,7 @@ pub(crate) fn with_commit_evidence(mut value: Value) -> Value {
             "profile": "farmer-number-v1",
             "selectors": {"farmer-number": {"type": "input", "input": "label"}},
         }},
-        "requires": [{"output": "active", "equals": true}],
+        "when": {"output": "active", "equals": true},
         "maximumObservationAgeSeconds": 60,
     }]});
     value
@@ -326,7 +326,7 @@ fn commit_guard_changes_need_a_statement() {
     let base = source();
     let guarded = mutate(|s| {
         s["actions"][ACTION]["commitGuards"] = json!({"targets": [{
-            "input": "item", "field": "label", "equals": "draft",
+            "input": "item", "when": {"field": "label", "equals": "draft"},
             "reason": "item-not-draft", "label": "Only draft items can be renamed."
         }]});
     });
@@ -353,8 +353,7 @@ fn commit_evidence_rule_changes_need_a_statement() {
     let base = with_commit_evidence(source());
     let changed = {
         let mut value = base.clone();
-        value["actions"][ACTION]["commitGuards"]["evidence"][0]["requires"][0]["equals"] =
-            json!(false);
+        value["actions"][ACTION]["commitGuards"]["evidence"][0]["when"]["equals"] = json!(false);
         value
     };
     assert_needs_statement(
@@ -757,7 +756,7 @@ fn open_work_changes_compares_one_action_pair() {
 
     let guarded = compile(&mutate(|s| {
         s["actions"][ACTION]["commitGuards"] = json!({"targets": [{
-            "input": "item", "field": "label", "equals": "draft",
+            "input": "item", "when": {"field": "label", "equals": "draft"},
             "reason": "item-not-draft", "label": "Only draft items can be renamed."
         }]});
     }));
@@ -866,7 +865,7 @@ fn the_derived_executor_grant_is_no_application_change() {
     let before = compile(&source());
     let guarded = compile(&mutate(|s| {
         s["actions"][ACTION]["commitGuards"] = json!({"targets": [{
-            "input": "item", "field": "label", "equals": "draft",
+            "input": "item", "when": {"field": "label", "equals": "draft"},
             "reason": "item-not-draft", "label": "Only draft items can be renamed."
         }]});
     }));
