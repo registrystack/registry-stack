@@ -1310,10 +1310,15 @@ mod periodic_publication {
             assert_eq!(running.provider.calls(), 6);
             assert_eq!(running.provider.max_in_flight(), 3);
 
+            // Let the notification catch up while both periodic slots are
+            // occupied. Otherwise the periodic pass can also cover the wake.
             hold_a.notify_one();
+            running.wait_calls(7).await;
             hold_b.notify_one();
             hold_c.notify_one();
-            running.wait_idle(7).await;
+            // The pending tick must now publish separately. Wait for both
+            // passes before changing the delay for the next suspension.
+            running.wait_idle(8).await;
             let calls_after_drain = running.provider.calls();
             assert!(
                 calls_after_drain <= 8,
