@@ -210,7 +210,7 @@ mod tests {
     const RUNTIME: &str = "\
 apiVersion: id.registrystack.org/formats/discovery/runtime/v1
 kind: DiscoveryRuntimeConfig
-listener: { bind: 127.0.0.1:8080, requestTimeoutMilliseconds: 10000 }
+listener: { bind: 127.0.0.1:8080, tlsTermination: loopback-plaintext, requestTimeoutMilliseconds: 10000 }
 package:
   root: /tmp/registry-discovery-package
 limits:
@@ -349,7 +349,7 @@ logLevel: info
     #[test]
     fn the_listener_bind_is_required_and_substitutes_from_the_environment() {
         let message = refusal(&RUNTIME.replace(
-            "listener: { bind: 127.0.0.1:8080, requestTimeoutMilliseconds: 10000 }\n",
+            "listener: { bind: 127.0.0.1:8080, tlsTermination: loopback-plaintext, requestTimeoutMilliseconds: 10000 }\n",
             "",
         ));
         assert!(message.contains("listener"), "{message}");

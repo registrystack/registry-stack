@@ -14899,6 +14899,7 @@ signer:
 audit:
   path: {}
   rotateBytes: {}
+  retentionDays: 90
 outboundTls:
   systemRoots: true
   trustProfiles: {{}}

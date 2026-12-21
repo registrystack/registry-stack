@@ -5,7 +5,8 @@
       "description": "The audit block every Registry Stack product shares: the hash key, then a\n`file` (the default) or `stdout` destination, with rotation and retention\nfor a file.",
       "else": {
         "required": [
-          "path"
+          "path",
+          "retentionDays"
         ]
       },
       "if": {

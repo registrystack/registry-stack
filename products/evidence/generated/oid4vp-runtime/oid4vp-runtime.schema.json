@@ -43,10 +43,27 @@
     "AuditDocument": {
       "additionalProperties": false,
       "description": "The process-local audit destination and keyed-pseudonym secret.",
+      "else": {
+        "required": [
+          "path",
+          "retentionDays"
+        ]
+      },
+      "if": {
+        "properties": {
+          "destination": {
+            "const": "stdout"
+          }
+        },
+        "required": [
+          "destination"
+        ]
+      },
       "properties": {
         "destination": {
           "$ref": "#/$defs/AuditDestinationKind",
-          "default": "file"
+          "default": "file",
+          "description": "The destination kind: `file` (default) or `stdout`."
         },
         "hashKeyCustody": {
           "$ref": "#/$defs/AuditKeyCustody",
@@ -60,16 +77,19 @@
           "description": "Secret reference to the audit hash key."
         },
         "path": {
+          "description": "Absolute path of the active audit file; required for `destination: file`.",
           "pattern": "^/",
           "type": "string"
         },
         "retentionDays": {
+          "description": "Days a rotated audit file is kept; required for `destination: file`.",
           "format": "uint32",
           "maximum": 36500,
           "minimum": 1,
           "type": "integer"
         },
         "rotateBytes": {
+          "description": "Size at which the active file rotates, in bytes, for `destination: file`.",
           "format": "uint64",
           "maximum": 4294967295,
           "minimum": 1048576,
@@ -79,6 +99,27 @@
       "required": [
         "hashKeyRef"
       ],
+      "then": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "path"
+              ]
+            },
+            {
+              "required": [
+                "rotateBytes"
+              ]
+            },
+            {
+              "required": [
+                "retentionDays"
+              ]
+            }
+          ]
+        }
+      },
       "type": "object"
     },
     "AuditKeyCustody": {

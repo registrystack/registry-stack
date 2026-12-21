@@ -7029,6 +7029,10 @@ pub fn audit_destination_finding(
         Refused::RotateBytesOutOfRange { .. } => {
             ("rotateBytes", "Write a size within the bounds.")
         }
+        Refused::MissingRetainDays => (
+            "retentionDays",
+            "Write a positive retention period (1 to 36500 days), or write the audit to stdout.",
+        ),
         Refused::RetainDaysOutOfRange { .. } => {
             ("retentionDays", "Write a number of days within the bounds.")
         }
@@ -14124,7 +14128,7 @@ mod tests {
             serde_json::json!({ "destination": "stdout" }),
         )));
         assert_clean(audited(block(
-            serde_json::json!({ "path": "/var/lib/registry-adapter/audit/audit.jsonl" }),
+            serde_json::json!({ "path": "/var/lib/registry-adapter/audit/audit.jsonl", "retentionDays": 90 }),
         )));
     }
 
@@ -14406,7 +14410,7 @@ oidc:
   issuers:
     primary: {{issuer: 'http://127.0.0.1:8082', audience: case-api, allowedClients: [portal]}}
 allowedPrivateCidrs: [10.0.0.0/8]
-audit: {{hashKeyRef: 'secret:env/AUDIT_KEY', path: /var/lib/registry-adapter/audit/audit.jsonl}}
+audit: {{hashKeyRef: 'secret:env/AUDIT_KEY', path: /var/lib/registry-adapter/audit/audit.jsonl, retentionDays: 90}}
 ",
             envelope.api_version, envelope.kind
         );

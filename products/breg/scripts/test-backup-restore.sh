@@ -368,6 +368,7 @@ audit:
   hashKeyRef: secret:file/audit-key
   destination: file
   path: $audit_path
+  retentionDays: 90
 cursor:
   secretRef: secret:file/cursor-key
 destinations:

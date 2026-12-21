@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- BREAKING: `listener.tlsTermination` is now required (adopting the shared
+  `PrivateListenerConfig` posture check). Plaintext listeners are limited to
+  loopback addresses (`loopback-plaintext` or `development-loopback`); private
+  non-loopback binds require `operator-controlled-upstream`.
+
 ## 0.60.0
 
 - Add public DCAT 3 JSON-LD (`dcat-jsonld`) and unauthenticated Eclipse

@@ -717,6 +717,29 @@ fn install_runtime_constraints(schema: &mut Value) {
     ] {
         set_definition_property(schema, definition, property, "pattern", json!("^/"));
     }
+    if let Some(audit) = schema
+        .pointer_mut("/$defs/AuditConfig")
+        .and_then(Value::as_object_mut)
+    {
+        audit.insert(
+            "if".to_owned(),
+            json!({
+                "required": ["destination"],
+                "properties": {"destination": {"const": "stdout"}}
+            }),
+        );
+        audit.insert(
+            "then".to_owned(),
+            json!({
+                "not": {"anyOf": [
+                    {"required": ["path"]},
+                    {"required": ["rotateBytes"]},
+                    {"required": ["retentionDays"]}
+                ]}
+            }),
+        );
+        audit.insert("else".to_owned(), json!({"required": ["path", "retentionDays"]}));
+    }
     // Every access profile resolves its caller from the matched client, so
     // every issuer entry states the clients it admits. The shared block
     // requires the member and also admits the keyword `unrestricted`, which

@@ -733,7 +733,7 @@ $defs:
           no algorithm fallback outside the set is permitted.
         type: array
         minItems: 1
-        maxItems: 3
+        maxItems: 5
         uniqueItems: true
         items:
           description: >-
@@ -741,7 +741,9 @@ $defs:
           enum:
             - EdDSA
             - ES256
+            - ES384
             - RS256
+            - RS384
       jwksSource:
         description: >-
           Where the verifier fetches issuer signing keys. Evidence accepts only `type: uri`, a

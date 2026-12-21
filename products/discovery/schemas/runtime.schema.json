@@ -11,6 +11,14 @@
       "minLength": 1,
       "type": "string"
     },
+    "ListenerNetworkExposure": {
+      "description": "The operator-declared private network placement of an HTTP listener.",
+      "enum": [
+        "private-address",
+        "container-private"
+      ],
+      "type": "string"
+    },
     "LogLevel": {
       "enum": [
         "error",
@@ -40,10 +48,14 @@
     },
     "RuntimeListener": {
       "additionalProperties": false,
-      "description": "The address the service listens on and the time it gives one request.",
+      "description": "The address the service listens on, its TLS termination posture, and the\ntime it gives one request.",
       "properties": {
         "bind": {
           "$ref": "#/$defs/ListenerBind"
+        },
+        "networkExposure": {
+          "$ref": "#/$defs/ListenerNetworkExposure",
+          "default": "private-address"
         },
         "requestTimeoutMilliseconds": {
           "description": "Time allowed to handle one inbound request, in milliseconds.",
@@ -51,13 +63,34 @@
           "maximum": 300000,
           "minimum": 1000,
           "type": "integer"
+        },
+        "tlsTermination": {
+          "$ref": "#/$defs/TlsTermination"
         }
       },
       "required": [
         "bind",
+        "tlsTermination",
         "requestTimeoutMilliseconds"
       ],
       "type": "object"
+    },
+    "TlsTermination": {
+      "description": "Declares the trusted transport boundary for a runtime's plaintext HTTP\nlistener. Production listeners require operator-controlled upstream TLS\ntermination; direct plaintext is limited to the explicit loopback-only\ndevelopment mode.",
+      "oneOf": [
+        {
+          "enum": [
+            "operator-controlled-upstream",
+            "development-loopback"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "loopback-plaintext",
+          "description": "Plaintext on a loopback bind, behind a proxy on the same host. Valid\nin every posture. It is placement only: it relaxes nothing a product\nrelaxes under `development-loopback`.",
+          "type": "string"
+        }
+      ]
     },
     "ipv4SocketHost": {
       "description": "Four canonical decimal IPv4 octets followed by a decimal port.",

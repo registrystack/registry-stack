@@ -295,8 +295,7 @@ pub struct AuditConfig {
     /// for `destination: file`; 100 MiB when omitted.
     #[serde(default)]
     pub rotate_bytes: Option<BoundedU64<MIN_AUDIT_ROTATE_BYTES, MAXIMUM_AUDIT_ROTATE_BYTES>>,
-    /// How many days a sealed audit file is kept, for `destination: file`;
-    /// 90 when omitted.
+    /// How many days a sealed audit file is kept; required for `destination: file`.
     #[serde(default)]
     pub retention_days: Option<BoundedU32<1, MAX_AUDIT_RETAIN_DAYS>>,
 }
@@ -320,7 +319,8 @@ fn audit_pointer(error: &AuditDestinationError) -> &'static str {
             field: "rotateBytes",
         }
         | AuditDestinationError::RotateBytesOutOfRange { .. } => "/audit/rotateBytes",
-        AuditDestinationError::FileOnlyField {
+        AuditDestinationError::MissingRetainDays
+        | AuditDestinationError::FileOnlyField {
             field: "retainDays",
         }
         | AuditDestinationError::RetainDaysOutOfRange { .. } => "/audit/retentionDays",
@@ -346,9 +346,14 @@ fn audit_action(error: &AuditDestinationError) -> &'static str {
         AuditDestinationError::FileOnlyField { .. } => {
             "Remove the member, or set audit.destination: file."
         }
-        AuditDestinationError::RotateBytesOutOfRange { .. }
-        | AuditDestinationError::RetainDaysOutOfRange { .. } => {
+        AuditDestinationError::MissingRetainDays => {
+            "Add audit.retentionDays (1 to 36500), or set audit.destination: stdout."
+        }
+        AuditDestinationError::RotateBytesOutOfRange { .. } => {
             "Write a value within the range the message names, or remove the member to use its default."
+        }
+        AuditDestinationError::RetainDaysOutOfRange { .. } => {
+            "Write a value within the range the message names."
         }
         _ => "Write audit.path as an absolute file path for destination file, or choose destination stdout.",
     }
@@ -1770,7 +1775,7 @@ fn stand_in_for(pointer: &str) -> &'static str {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use registry_platform_audit::{DEFAULT_AUDIT_RETAIN_DAYS, DEFAULT_AUDIT_ROTATE_BYTES};
+    use registry_platform_audit::DEFAULT_AUDIT_ROTATE_BYTES;
     #[cfg(unix)]
     use std::path::PathBuf;
 
@@ -3394,20 +3399,34 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_audit_file_without_rotation_or_retention_takes_the_platform_defaults() {
-        let config = parse(&with_audit("file", "")).unwrap();
+    fn an_audit_file_without_retention_is_refused_and_without_rotation_takes_the_default() {
+        let missing = parse(&with_audit("file", "")).unwrap_err();
+        let RuntimeConfigError::Refused(findings) = missing else {
+            panic!("a runtime refusal for missing retentionDays, got {missing}");
+        };
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].code, "documents.runtime.invalid-audit");
+        assert_eq!(findings[0].pointer, "/audit/retentionDays");
+
+        let config = parse(&with_audit("file", "  retentionDays: 90\n")).unwrap();
         let AuditDestination::File(file) = config.audit.destination().unwrap() else {
             panic!("a file destination");
         };
         assert_eq!(file.rotate_bytes(), DEFAULT_AUDIT_ROTATE_BYTES);
-        assert_eq!(file.retain_days(), DEFAULT_AUDIT_RETAIN_DAYS);
+        assert_eq!(file.retain_days(), 90);
     }
 
     #[test]
     fn audit_rotation_and_retention_outside_their_bounds_are_refused() {
         for (member, pointer) in [
-            ("  rotateBytes: 1048575\n", "/audit/rotateBytes"),
-            ("  rotateBytes: 4294967296\n", "/audit/rotateBytes"),
+            (
+                "  rotateBytes: 1048575\n  retentionDays: 90\n",
+                "/audit/rotateBytes",
+            ),
+            (
+                "  rotateBytes: 4294967296\n  retentionDays: 90\n",
+                "/audit/rotateBytes",
+            ),
             ("  retentionDays: 0\n", "/audit/retentionDays"),
             ("  retentionDays: 36501\n", "/audit/retentionDays"),
         ] {
@@ -3420,8 +3439,8 @@ pub(crate) mod tests {
             assert_eq!(pointers(parse(&text).unwrap_err()), [pointer], "{member}");
         }
         for member in [
-            "  rotateBytes: 1048576\n",
-            "  rotateBytes: 4294967295\n",
+            "  rotateBytes: 1048576\n  retentionDays: 90\n",
+            "  rotateBytes: 4294967295\n  retentionDays: 90\n",
             "  retentionDays: 1\n",
             "  retentionDays: 36500\n",
         ] {

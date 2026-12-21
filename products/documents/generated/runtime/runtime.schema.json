@@ -18,6 +18,22 @@
     "AuditConfig": {
       "additionalProperties": false,
       "description": "Where the audit journal is written and the key its hashes are made with.",
+      "else": {
+        "required": [
+          "path",
+          "retentionDays"
+        ]
+      },
+      "if": {
+        "properties": {
+          "destination": {
+            "const": "stdout"
+          }
+        },
+        "required": [
+          "destination"
+        ]
+      },
       "properties": {
         "destination": {
           "$ref": "#/$defs/AuditDestinationKind",
@@ -41,7 +57,7 @@
           "type": "string"
         },
         "retentionDays": {
-          "description": "How many days a sealed audit file is kept, for `destination: file`;\n90 when omitted.",
+          "description": "How many days a sealed audit file is kept; required for `destination: file`.",
           "format": "uint32",
           "maximum": 36500,
           "minimum": 1,
@@ -58,6 +74,27 @@
       "required": [
         "hashKeyRef"
       ],
+      "then": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "path"
+              ]
+            },
+            {
+              "required": [
+                "rotateBytes"
+              ]
+            },
+            {
+              "required": [
+                "retentionDays"
+              ]
+            }
+          ]
+        }
+      },
       "type": "object"
     },
     "AuditDestinationKind": {

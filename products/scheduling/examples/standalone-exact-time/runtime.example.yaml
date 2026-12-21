@@ -143,6 +143,7 @@ audit:
   # the process supervisor and takes neither path nor the rotation keys.
   destination: file
   path: /var/lib/registry-scheduling/audit.ndjson
+  retentionDays: 90
   hashKeyRef: secret:file/scheduling-audit-key
 destinations: {}
   # Due reminders are delivered as signed JSON POSTs. The fallback and

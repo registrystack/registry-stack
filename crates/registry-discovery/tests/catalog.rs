@@ -659,7 +659,7 @@ fn evidence_only_upgrade_checks_the_full_export_before_startup() {
             format!(
                 r#"apiVersion: id.registrystack.org/formats/discovery/runtime/v1
 kind: DiscoveryRuntimeConfig
-listener: {{ bind: 127.0.0.1:0, requestTimeoutMilliseconds: 10000 }}
+listener: {{ bind: 127.0.0.1:0, tlsTermination: loopback-plaintext, requestTimeoutMilliseconds: 10000 }}
 package:
   root: {}
   expectedDigest: {}
@@ -723,7 +723,7 @@ fn pre_activation_checks_refuse_packages_exceeding_full_export_record_or_byte_bo
         format!(
             r#"apiVersion: id.registrystack.org/formats/discovery/runtime/v1
 kind: DiscoveryRuntimeConfig
-listener: {{ bind: 127.0.0.1:0, requestTimeoutMilliseconds: 10000 }}
+listener: {{ bind: 127.0.0.1:0, tlsTermination: loopback-plaintext, requestTimeoutMilliseconds: 10000 }}
 package:
   root: {}
   expectedDigest: {}
@@ -779,7 +779,7 @@ logLevel: info
         format!(
             r#"apiVersion: id.registrystack.org/formats/discovery/runtime/v1
 kind: DiscoveryRuntimeConfig
-listener: {{ bind: 127.0.0.1:0, requestTimeoutMilliseconds: 10000 }}
+listener: {{ bind: 127.0.0.1:0, tlsTermination: loopback-plaintext, requestTimeoutMilliseconds: 10000 }}
 package:
   root: {}
   expectedDigest: {}

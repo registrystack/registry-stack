@@ -710,7 +710,10 @@ fn set_audit_destination_constraints(schema: &mut Value) {
                 ]}
             }),
         );
-        audit.insert("else".to_owned(), serde_json::json!({"required": ["path"]}));
+        audit.insert(
+            "else".to_owned(),
+            serde_json::json!({"required": ["path", "retentionDays"]}),
+        );
     }
 }
 
@@ -940,8 +943,8 @@ mod tests {
     }
 
     /// The audit block follows the shared destination rules every product
-    /// schema states: a file destination needs an absolute `path`, and
-    /// `stdout` takes no file member.
+    /// schema states: a file destination needs an absolute `path` and
+    /// `retentionDays`, and `stdout` takes no file member.
     #[test]
     fn runtime_schema_states_the_shared_audit_destination_rules() {
         use serde_json::json;
@@ -951,12 +954,19 @@ mod tests {
         let key = json!("secret:file/audit-key");
         for (audit, valid) in [
             (
-                json!({"hashKeyRef": key, "path": "/var/lib/adapter/audit.jsonl"}),
+                json!({"hashKeyRef": key, "path": "/var/lib/adapter/audit.jsonl", "retentionDays": 90}),
                 true,
+            ),
+            (
+                json!({"hashKeyRef": key, "path": "/var/lib/adapter/audit.jsonl"}),
+                false,
             ),
             (json!({"hashKeyRef": key, "destination": "stdout"}), true),
             (json!({"hashKeyRef": key}), false),
-            (json!({"hashKeyRef": key, "path": "audit.jsonl"}), false),
+            (
+                json!({"hashKeyRef": key, "path": "audit.jsonl", "retentionDays": 90}),
+                false,
+            ),
             (
                 json!({"hashKeyRef": key, "destination": "stdout", "path": "/var/lib/a.jsonl"}),
                 false,
@@ -965,7 +975,10 @@ mod tests {
                 json!({"hashKeyRef": key, "destination": "stdout", "retentionDays": 30}),
                 false,
             ),
-            (json!({"path": "/var/lib/adapter/audit.jsonl"}), false),
+            (
+                json!({"path": "/var/lib/adapter/audit.jsonl", "retentionDays": 90}),
+                false,
+            ),
         ] {
             runtime["audit"] = audit.clone();
             assert_eq!(validator.is_valid(&runtime), valid, "{audit}");

@@ -198,7 +198,7 @@ artifact, or alternate evaluator is introduced by the assurance profile.
 | `authentication.oidc.issuers.ISSUER_ID.scopeClaim` | no | Direct member carrying token scopes. Defaults to `scope`. |
 | `authentication.oidc.issuers.ISSUER_ID.actorKind` | no | Declares one kind for tokens from the issuer. |
 | `authentication.oidc.issuers.ISSUER_ID.clientActorKinds` | no | Declares a kind per client. Choose either `actorKind` or `clientActorKinds`. |
-| `authentication.oidc.issuers.ISSUER_ID.algorithms` | yes | Non-empty allowlist containing only `EdDSA`, `ES256`, and/or `RS256`. No algorithm fallback is permitted. |
+| `authentication.oidc.issuers.ISSUER_ID.algorithms` | yes | Non-empty allowlist containing only `EdDSA`, `ES256`, `ES384`, `RS256`, and/or `RS384`. No algorithm fallback is permitted. |
 | `authentication.oidc.principalClaim` | yes | The only claim used for the principal. Its absence denies; `client_id`, `azp`, request data, and proxy headers are not fallbacks. |
 | `authentication.oidc.requesterTagsClaim` | yes | Claim containing the requester tags matched against an authority profile. |
 | `authentication.oidc.evidenceAudienceClaim` | yes | Claim containing the exact evidence audience. The public request cannot choose another audience. |

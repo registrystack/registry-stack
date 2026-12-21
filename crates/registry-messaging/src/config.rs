@@ -399,7 +399,8 @@ pub struct AuditConfig {
     #[serde(default)]
     #[cfg_attr(feature = "schema", schemars(extend("pattern" = "^/")))]
     pub path: Option<PathBuf>,
-    /// The size at which the active file is rotated and a new one begun.
+    /// The size at which the active file is rotated and a new one begun, for
+    /// `destination: file` (100 MiB when omitted).
     #[serde(
         default,
         deserialize_with = "typed::optional_bounded_u64::<_, MIN_AUDIT_ROTATE_BYTES, MAXIMUM_AUDIT_ROTATE_BYTES>"
@@ -409,7 +410,7 @@ pub struct AuditConfig {
         schemars(range(min = MIN_AUDIT_ROTATE_BYTES, max = MAXIMUM_AUDIT_ROTATE_BYTES))
     )]
     pub rotate_bytes: Option<u64>,
-    /// How many days a rotated audit file is kept.
+    /// How many days a rotated audit file is kept; required for `destination: file`.
     #[serde(
         default,
         rename = "retentionDays",
@@ -2171,7 +2172,8 @@ fn audit_field(error: &AuditDestinationError) -> &'static str {
             field: "rotateBytes",
         }
         | AuditDestinationError::RotateBytesOutOfRange { .. } => "audit.rotateBytes",
-        AuditDestinationError::FileOnlyField {
+        AuditDestinationError::MissingRetainDays
+        | AuditDestinationError::FileOnlyField {
             field: "retainDays",
         }
         | AuditDestinationError::RetainDaysOutOfRange { .. } => "audit.retentionDays",
@@ -2218,9 +2220,14 @@ fn audit_action(error: &AuditDestinationError) -> &'static str {
         AuditDestinationError::FileOnlyField { .. } => {
             "Remove the member, or set audit.destination: file."
         }
-        AuditDestinationError::RotateBytesOutOfRange { .. }
-        | AuditDestinationError::RetainDaysOutOfRange { .. } => {
+        AuditDestinationError::MissingRetainDays => {
+            "Add audit.retentionDays (1 to 36500), or set audit.destination: stdout."
+        }
+        AuditDestinationError::RotateBytesOutOfRange { .. } => {
             "Write a value within the range the message names, or remove the member to use its default."
+        }
+        AuditDestinationError::RetainDaysOutOfRange { .. } => {
+            "Write a value within the range the message names."
         }
         _ => "Correct the audit block as the message describes.",
     }
@@ -2305,7 +2312,7 @@ pub(crate) mod tests {
                 "audience": "urn:example:messaging",
                 "allowedClients": ["case-system", "operations-console"]
             }}}},
-            "audit": {"path": root.join("audit"), "hashKeyRef": "secret:file/audit-hash-key"}
+            "audit": {"path": root.join("audit"), "retentionDays": 90, "hashKeyRef": "secret:file/audit-hash-key"}
         })
     }
 

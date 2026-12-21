@@ -363,8 +363,9 @@ properties:
         maximum: 4294967295
       retentionDays:
         description: >-
-          Age in days after which a rotated file is deleted when the writer opens or rotates;
-          defaults to 90. The active file is never deleted. File destination only.
+          Age in days after which a rotated file is deleted when the writer opens or rotates.
+          The active file is never deleted. Required for, and accepted only with, a file
+          destination.
         type: integer
         minimum: 1
         maximum: 36500
@@ -386,6 +387,7 @@ properties:
     else:
       required:
         - path
+        - retentionDays
   credentialStatus:
     description: >-
       Turns on credential status for this deployment (status-list-profile.yaml): the
@@ -557,9 +559,9 @@ properties:
     additionalProperties: false
     required: [maximumDataOperations, acquisitionDeadlineMilliseconds, maximumResponseBytes]
     properties:
-      maximumDataOperations: {type: integer, minimum: 1, maximum: 18446744073709551615}
+      maximumDataOperations: {type: integer, minimum: 1, maximum: 100}
       acquisitionDeadlineMilliseconds: {type: integer, minimum: 1, maximum: 300000}
-      maximumResponseBytes: {type: integer, minimum: 1, maximum: 18446744073709551615}
+      maximumResponseBytes: {type: integer, minimum: 1, maximum: 16777216}
   sourceExtracts:
     description: >-
       Closed map of process-local extract files a source may read by logical name; the set of
@@ -752,7 +754,7 @@ $defs:
       baseUrl: {$ref: '#/$defs/Url'}
       credential: {$ref: '#/$defs/source-runtime-credential'}
       anonymousHttps: {const: operator-approved}
-      attemptTimeoutMilliseconds: {type: integer, minimum: 1, maximum: 18446744073709551615}
+      attemptTimeoutMilliseconds: {type: integer, minimum: 1, maximum: 300000}
       maximumResponseBytes: {type: integer, minimum: 1, maximum: 16777216}
       maximumConcurrency: {type: integer, minimum: 1, maximum: 256, default: 8}
       tlsTrustProfile: {$ref: '#/$defs/LocalId'}

@@ -2842,6 +2842,12 @@ fn audit_finding(error: &AuditDestinationError) -> Finding {
             "Declare audit.path as the absolute path of the active audit file, or set \
              audit.destination to stdout.",
         ),
+        AuditDestinationError::MissingRetainDays => finding(
+            "platform.session-runtime.missing-audit-retention-days",
+            "/audit/retentionDays",
+            error.to_string(),
+            "Declare audit.retentionDays (1 to 36500), or set audit.destination to stdout.",
+        ),
         AuditDestinationError::FileOnlyField { field } => {
             let member = match *field {
                 "retainDays" => "retentionDays",
@@ -2967,6 +2973,7 @@ session:
 audit:
   hashKeyRef: secret:env/SESSION_AUDIT_KEY
   path: /var/lib/session/audit.jsonl
+  retentionDays: 90
 "
         .to_owned()
     }
@@ -5107,7 +5114,7 @@ audit:
     fn stdout_refuses_file_only_audit_settings() {
         refused(
             &document().replace(
-                "  path: /var/lib/session/audit.jsonl\n",
+                "  path: /var/lib/session/audit.jsonl\n  retentionDays: 90\n",
                 "  path: /var/lib/session/audit.jsonl\n  destination: stdout\n",
             ),
             &code("file-only-audit-member"),

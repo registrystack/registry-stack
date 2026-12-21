@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- BREAKING: `audit.retentionDays` (1 to 36500) is now required whenever
+  `audit.destination` is `file` (or omitted).
+- BREAKING: Endpoint `attemptTimeoutMilliseconds` is now capped at `300000`
+  (facade and job endpoints keep the tighter `10000` limit).
+
 - BREAKING: Facade and payment `Idempotency-Key` headers (excluding the
   GovStack Write structured-field carve-out) now require one header of 1 to 256
   visible ASCII bytes (`0x21..=0x7e`). Facade refusals return `400` instead of

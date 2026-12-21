@@ -50,7 +50,8 @@
       "description": "The audit block every Registry Stack product shares: a `file` (the\ndefault) or `stdout` destination, with rotation and retention for a file.",
       "else": {
         "required": [
-          "path"
+          "path",
+          "retentionDays"
         ]
       },
       "if": {
@@ -75,7 +76,7 @@
           "type": "string"
         },
         "retentionDays": {
-          "description": "Days a rotated file is kept, for a `file` destination. Default: 90.",
+          "description": "Days a rotated file is kept; required for a `file` destination.",
           "format": "uint32",
           "maximum": 36500,
           "minimum": 1,

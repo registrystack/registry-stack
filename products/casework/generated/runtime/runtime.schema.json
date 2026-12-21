@@ -20,7 +20,8 @@
       "description": "The audit journal: where it is written and the key its hashes use.",
       "else": {
         "required": [
-          "path"
+          "path",
+          "retentionDays"
         ]
       },
       "if": {

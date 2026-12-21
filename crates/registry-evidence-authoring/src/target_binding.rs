@@ -306,7 +306,9 @@ pub enum TargetAccessTokenType {
 pub enum TargetAccessTokenAlgorithm {
     EdDSA,
     ES256,
+    ES384,
     RS256,
+    RS384,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1230,8 +1232,8 @@ mod tests {
     }
 
     #[test]
-    fn access_token_algorithms_accept_exactly_eddsa_es256_and_rs256() {
-        for accepted in ["EdDSA", "ES256", "RS256"] {
+    fn access_token_algorithms_accept_the_full_shared_roster() {
+        for accepted in ["EdDSA", "ES256", "ES384", "RS256", "RS384"] {
             let issuer = issuer_with_algorithm(accepted)
                 .unwrap_or_else(|error| panic!("{accepted} is accepted: {error}"));
             assert_eq!(
@@ -1239,7 +1241,7 @@ mod tests {
                 serde_json::json!([accepted])
             );
         }
-        for rejected in ["ES384", "RS384", "HS256", "PS256", "none", "es256", "EDDSA"] {
+        for rejected in ["HS256", "PS256", "none", "es256", "EDDSA"] {
             let error = issuer_with_algorithm(rejected).expect_err("the algorithm is refused");
             assert!(
                 error.to_string().contains("unknown variant"),
@@ -1260,13 +1262,17 @@ mod tests {
             match algorithm {
                 TargetAccessTokenAlgorithm::EdDSA => Shared::EdDSA,
                 TargetAccessTokenAlgorithm::ES256 => Shared::ES256,
+                TargetAccessTokenAlgorithm::ES384 => Shared::ES384,
                 TargetAccessTokenAlgorithm::RS256 => Shared::RS256,
+                TargetAccessTokenAlgorithm::RS384 => Shared::RS384,
             }
         }
         for algorithm in [
             TargetAccessTokenAlgorithm::EdDSA,
             TargetAccessTokenAlgorithm::ES256,
+            TargetAccessTokenAlgorithm::ES384,
             TargetAccessTokenAlgorithm::RS256,
+            TargetAccessTokenAlgorithm::RS384,
         ] {
             let authored = serde_json::to_value(algorithm).expect("the algorithm serializes");
             assert_eq!(authored, serde_json::json!(shared(algorithm).jwa_name()));

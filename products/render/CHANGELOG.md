@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- BREAKING: `audit.retentionDays` (1 to 36500) is now required whenever
+  `audit.destination` is `file` (or omitted).
+
 - BREAKING: Removed correlation-only `Idempotency-Key` handling from Render
   (`server`, OpenAPI, Rust/Node/Python clients, and OpenFn receipt example).
   Deterministic rendering remains the retry guarantee.

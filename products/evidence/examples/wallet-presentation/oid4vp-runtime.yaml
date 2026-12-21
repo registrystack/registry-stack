@@ -16,6 +16,7 @@ secretProviders:
 audit:
   destination: file
   path: /var/lib/wallet-verifier/audit.jsonl
+  retentionDays: 90
   hashKeyRef: secret:file/audit-hash-key
 applicantTokens:
   issuers:

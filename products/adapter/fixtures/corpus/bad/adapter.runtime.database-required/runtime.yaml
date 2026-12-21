@@ -25,5 +25,6 @@ oidc:
 audit:
   hashKeyRef: secret:env/ADAPTER_AUDIT_HASH_KEY
   path: /var/lib/registry-adapter/audit/audit.jsonl
+  retentionDays: 90
 idempotency:
   responseRetentionSeconds: 86400

@@ -46,3 +46,4 @@ session:
 audit:
   hashKeyRef: secret:env/SESSION_AUDIT_KEY
   path: /var/lib/session/audit.jsonl
+  retentionDays: 90

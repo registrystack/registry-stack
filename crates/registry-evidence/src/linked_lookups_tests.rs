@@ -260,7 +260,7 @@ impl Service {
             },
             "secretProviders":{"file":{"root":secrets}},
             "signer":{"type":"local-jwk","privateKeyRef":"secret:file/signing-key"},
-            "audit":{"path":temporary.path().join("audit.jsonl"), "rotateBytes":10485760},
+            "audit":{"path":temporary.path().join("audit.jsonl"), "rotateBytes":10485760, "retentionDays":90},
             "authority":{"root":authority,"target":target.id},
             "outboundTls":{"systemRoots":true,"trustProfiles":{}},
             "sourceConnections":connections,

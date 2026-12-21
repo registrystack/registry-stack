@@ -311,6 +311,7 @@ audit:
   hashKeyRef: secret:file/audit-key
   destination: file
   path: $temporary_root/audit-$environment/breg.jsonl
+  retentionDays: 90
 cursor:
   secretRef: secret:file/cursor-key
 EOF

@@ -22,6 +22,7 @@ signer:
   attemptTimeoutMilliseconds: 2000
 audit:
   path: /var/lib/registry-evidence/audit/evidence.jsonl
+  retentionDays: 90
 # This project makes no outbound request at all, so no trust profile is
 # declared and no source names one. The block stays because a deployment that
 # later adds an HTTP source alongside the extract needs somewhere to put one.
