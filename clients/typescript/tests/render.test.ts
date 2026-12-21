@@ -3,12 +3,11 @@ import test from 'node:test'
 import { RegistryError, Transport } from '../core.ts'
 import { Client } from '../generated/render.ts'
 
-test('Render renders and seals bytes, correlates calls, and refreshes bearer credentials', async () => {
+test('Render renders and seals bytes without correlation-only Idempotency-Key, and refreshes bearer credentials', async () => {
   const versions = { projectVersion: '1', bundleHash: 'fixture', rendererVersion: '1', typstPin: 'fixture' }
   const body = { issuedAt: '2026-01-01T00:00:00Z', data: { name: 'Fixture' } }
   const pdf = new Uint8Array([37, 80, 68, 70])
   let acquired = 0
-  const keys: string[] = []
   const client = new Client(new Transport({
     baseUrl: 'https://render.example',
     token: () => 'fixture-bearer-' + ++acquired,
@@ -26,9 +25,7 @@ test('Render renders and seals bytes, correlates calls, and refreshes bearer cre
         }] })
         case '/v1/render/notice':
         case '/v1/seal/notice': {
-          const key = headers.get('idempotency-key')
-          assert.ok(key)
-          keys.push(key)
+          assert.equal(headers.has('idempotency-key'), false)
           assert.deepEqual(JSON.parse(String(init?.body)), body)
           return new Response(pdf, { headers: { 'content-type': 'application/pdf' } })
         }
@@ -40,11 +37,11 @@ test('Render renders and seals bytes, correlates calls, and refreshes bearer cre
   assert.equal((await client.call('getReady')).data.status, 'ready')
   assert.equal((await client.call('getV1DocumentTypes')).data.documentTypes[0]?.id, 'notice')
   const rendered = await client.call('postV1RenderByType', { path: { documentType: 'notice' }, body })
-  const sealed = await client.call('postV1SealByType', { path: { documentType: 'notice' }, body, idempotencyKey: 'caller-key' })
+  const sealed = await client.call('postV1SealByType', { path: { documentType: 'notice' }, body })
   assert.deepEqual(rendered.data, { bytes: pdf, mediaType: 'application/pdf' })
   assert.deepEqual(sealed.data, rendered.data)
-  assert.equal(rendered.idempotencyKey, keys[0])
-  assert.equal(keys[1], 'caller-key')
+  assert.equal(rendered.idempotencyKey, undefined)
+  assert.equal(sealed.idempotencyKey, undefined)
   assert.equal(acquired, 3)
 })
 

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- BREAKING: `Idempotency-Key` now accepts 1 to 256 visible ASCII bytes
+  (`0x21..=0x7e`), rejects duplicate headers, and answers `400
+  idempotency.key-invalid`.
+- BREAKING: List routes now refuse `limit=0` and `limit > 200` with `400
+  request.limit-out-of-range` instead of clamping silently.
+
 - The runtime request pool now opens at most
   `database.pool.maximumConnections` PostgreSQL connections (`2` to `128`,
   default `10`, was a fixed `32`) and its sessions carry a 30-second `statement_timeout` and

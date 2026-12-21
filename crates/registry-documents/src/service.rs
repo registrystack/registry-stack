@@ -286,6 +286,7 @@ impl RefusalCode {
             | ProblemCode::DocumentContentTypeNotAllowed
             | ProblemCode::DocumentTooLarge
             | ProblemCode::IdempotencyExpired
+            | ProblemCode::IdempotencyKeyInvalid
             | ProblemCode::IdempotencyKeyReused
             | ProblemCode::OperatorErasureDiscardRefused
             | ProblemCode::OperatorGenerationMismatch

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- BREAKING: Facade and payment `Idempotency-Key` headers (excluding the
+  GovStack Write structured-field carve-out) now require one header of 1 to 256
+  visible ASCII bytes (`0x21..=0x7e`). Facade refusals return `400` instead of
+  `422`.
+
 - A simulator collection retry can report a verified payer cancellation or
   decline under a separate `registry.failureReport` credential. The original
   attempt stays reserved. Only the reference billing service can authorise

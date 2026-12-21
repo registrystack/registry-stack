@@ -43,16 +43,19 @@ const ACTIVATION_POSTURE_MIGRATION: &str =
     include_str!("../migrations/0102_activation_posture.sql");
 const UNERASED_PAYLOAD_INDEX_MIGRATION: &str =
     include_str!("../migrations/0103_unerased_payload_index.sql");
+const IDEMPOTENCY_KEY_LENGTH_MIGRATION: &str =
+    include_str!("../migrations/0104_idempotency_key_length.sql");
 
 /// Every schema version, in the order it is applied. Readiness requires the
 /// applied set to be exactly this list. The 1.0 baseline is version
 /// [`BASELINE_SCHEMA_VERSION`], above every version a pre-1.0 release
 /// applied; each later migration takes the next number.
-pub(crate) const MIGRATIONS: [(i64, &str); 4] = [
+pub(crate) const MIGRATIONS: [(i64, &str); 5] = [
     (100, MESSAGING_MIGRATION),
     (101, DISPATCH_LEASE_EXPIRY_MIGRATION),
     (102, ACTIVATION_POSTURE_MIGRATION),
     (103, UNERASED_PAYLOAD_INDEX_MIGRATION),
+    (104, IDEMPOTENCY_KEY_LENGTH_MIGRATION),
 ];
 /// The 1.0 baseline schema version. A ledger holding any version below it
 /// was left by a pre-1.0 release, which this release refuses by name.

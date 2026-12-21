@@ -5,7 +5,8 @@ use registry_casework_core::{
     ABSENCE_COVER_CYCLE_PROBLEM, ABSENCE_INVALID_PERIOD_PROBLEM, ABSENCE_OVERLAP_PROBLEM,
     ABSENCE_SELF_COVER_PROBLEM, ACCESS_PROFILE_AMBIGUOUS_PROBLEM, AUTHENTICATION_REFUSED_PROBLEM,
     CLOCK_RECOMPUTE_PREVIEW_EXPIRED_PROBLEM, CURSOR_EXPIRED_PROBLEM, CURSOR_INVALID_PROBLEM,
-    IDEMPOTENCY_EXPIRED_PROBLEM, IDEMPOTENCY_KEY_REUSED_PROBLEM, OPERATION_NOT_AUTHORIZED_PROBLEM,
+    IDEMPOTENCY_EXPIRED_PROBLEM, IDEMPOTENCY_KEY_INVALID_PROBLEM, IDEMPOTENCY_KEY_REUSED_PROBLEM,
+    OPERATION_NOT_AUTHORIZED_PROBLEM,
     PRECONDITION_FAILED_PROBLEM, PRECONDITION_REQUIRED_PROBLEM, PROFILE_NOT_AUTHORIZED_PROBLEM,
     PROFILE_NOT_HUMAN_PROBLEM, REQUEST_BODY_TOO_LARGE_PROBLEM, REQUEST_INVALID_PROBLEM,
     REQUEST_LIMIT_OUT_OF_RANGE_PROBLEM, REQUEST_METHOD_NOT_ALLOWED_PROBLEM,
@@ -60,6 +61,7 @@ pub enum CaseworkProblemCode {
     CursorExpired,
     CursorInvalid,
     IdempotencyExpired,
+    IdempotencyKeyInvalid,
     IdempotencyKeyReused,
     OperationNotAuthorized,
     PreconditionFailed,
@@ -107,7 +109,7 @@ impl CaseworkProblemCode {
     ///
     /// `Unknown` is absent: it carries whatever a newer Casework service
     /// answered, so it names no registered code.
-    pub const ALL: [Self; 50] = [
+    pub const ALL: [Self; 51] = [
         Self::AbsenceCoverCycle,
         Self::AbsenceInvalidPeriod,
         Self::AbsenceOverlap,
@@ -120,6 +122,7 @@ impl CaseworkProblemCode {
         Self::CursorExpired,
         Self::CursorInvalid,
         Self::IdempotencyExpired,
+        Self::IdempotencyKeyInvalid,
         Self::IdempotencyKeyReused,
         Self::OperationNotAuthorized,
         Self::PreconditionFailed,
@@ -175,6 +178,7 @@ impl CaseworkProblemCode {
             Self::CursorExpired => CURSOR_EXPIRED_PROBLEM,
             Self::CursorInvalid => CURSOR_INVALID_PROBLEM,
             Self::IdempotencyExpired => IDEMPOTENCY_EXPIRED_PROBLEM,
+            Self::IdempotencyKeyInvalid => IDEMPOTENCY_KEY_INVALID_PROBLEM,
             Self::IdempotencyKeyReused => IDEMPOTENCY_KEY_REUSED_PROBLEM,
             Self::OperationNotAuthorized => OPERATION_NOT_AUTHORIZED_PROBLEM,
             Self::PreconditionFailed => PRECONDITION_FAILED_PROBLEM,
@@ -231,6 +235,7 @@ impl CaseworkProblemCode {
             CURSOR_EXPIRED_PROBLEM => Self::CursorExpired,
             CURSOR_INVALID_PROBLEM => Self::CursorInvalid,
             IDEMPOTENCY_EXPIRED_PROBLEM => Self::IdempotencyExpired,
+            IDEMPOTENCY_KEY_INVALID_PROBLEM => Self::IdempotencyKeyInvalid,
             IDEMPOTENCY_KEY_REUSED_PROBLEM => Self::IdempotencyKeyReused,
             OPERATION_NOT_AUTHORIZED_PROBLEM => Self::OperationNotAuthorized,
             PRECONDITION_FAILED_PROBLEM => Self::PreconditionFailed,
@@ -323,6 +328,7 @@ impl CaseworkProblemCode {
             | Self::ReviewInitiatorExcluded => 403,
             Self::AccessProfileAmbiguous
             | Self::CallContextInvalid
+            | Self::IdempotencyKeyInvalid
             | Self::RequestInvalid
             | Self::RequestLimitOutOfRange
             | Self::SourceProfileNotApplicable
@@ -401,6 +407,10 @@ impl CaseworkProblemCode {
             Self::IdempotencyExpired => (
                 "Idempotency window expired",
                 "The stored response for this idempotency key has expired. Reconcile the original operation before choosing a new key.",
+            ),
+            Self::IdempotencyKeyInvalid => (
+                "Idempotency key invalid",
+                "Supply one Idempotency-Key header of 1 to 256 visible ASCII bytes.",
             ),
             Self::IdempotencyKeyReused => (
                 "Idempotency key reused",

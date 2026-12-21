@@ -49,13 +49,7 @@
         "summary": "Render one document",
         "security": [{ "bearerAuth": [] }],
         "parameters": [
-          { "name": "documentType", "in": "path", "required": true, "schema": { "type": "string" } },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "description": "Opaque correlation ID for the response and audit record. Deterministic rendering makes deduplication unnecessary.",
-            "schema": { "type": "string", "maxLength": 128 }
-          }
+          { "name": "documentType", "in": "path", "required": true, "schema": { "type": "string" } }
         ],
         "requestBody": {
           "required": true,
@@ -133,13 +127,7 @@
         "description": "The render route's request body. The document type must name a seal in the bundle manifest; the payload the template reads carries a signing member {mode: seal, signerName, testOnly}. Requires the render:seal scope, which render:render does not imply, from a client the seal's allowedClients names; the shared API key never seals. The signing time is the server's clock, truncated to seconds.",
         "security": [{ "bearerAuth": [] }],
         "parameters": [
-          { "name": "documentType", "in": "path", "required": true, "schema": { "type": "string" } },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "description": "Opaque correlation id; echoed and audited. A sealed file carries the signing time, so two seals of one request differ in their signed bytes; their first revision does not.",
-            "schema": { "type": "string", "maxLength": 128 }
-          }
+          { "name": "documentType", "in": "path", "required": true, "schema": { "type": "string" } }
         ],
         "requestBody": {
           "required": true,

@@ -29,6 +29,10 @@
 - Review requests accept an optional `changedInputs` list of input names,
   never values. Leaving it out keeps existing submission digests unchanged.
 
+- BREAKING: `Idempotency-Key` now accepts 1 to 256 visible ASCII bytes
+  (`0x21..=0x7e`), rejects duplicate headers even when identical, and answers
+  `400 idempotency.key-invalid` for missing, repeated, or malformed keys.
+
 - BREAKING: Omitting `authentication.oidc.issuers.<id>.assertionIssuers` now
   refuses exchanged access tokens carrying `registry_assertion_issuer` instead
   of accepting any authority. List each exchange client and its permitted

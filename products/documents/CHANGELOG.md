@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- BREAKING: `Idempotency-Key` now accepts 1 to 256 visible ASCII bytes
+  (`0x21..=0x7e`), rejects duplicate headers, and answers `400
+  idempotency.key-invalid`.
+
 - BREAKING: Drain Document Store and apply migrations 103 and 104 together.
   Migration `0104_verification_job_part.sql` records each
   finalized version's current verification job part on

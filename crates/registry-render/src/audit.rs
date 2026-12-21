@@ -6,8 +6,8 @@
 //! a refused one. A render whose call ends before its outcome is written, a
 //! caller that disconnects included, writes an `unfinished` response, so no
 //! request entry stays unpaired. The pairing correlation is drawn by the
-//! server for every call; the caller's `Idempotency-Key` is only echoed in
-//! the record as `correlationId`. The log carries no hash chain or signature.
+//! server for every call; Render carries no `Idempotency-Key` header.
+//! The log carries no hash chain or signature.
 //!
 //! Events carry no data values and no asset bytes: identifiers, versions,
 //! hashes, outcomes, caller, trace and correlation ids, and verified call
@@ -186,9 +186,7 @@ impl RenderAuditEvent {
     }
 }
 
-/// The envelope correlation for one call: a fresh random id the server
-/// draws. The caller's `Idempotency-Key` is not unique to one call, so it is
-/// never the value that pairs a call's entries.
+/// The envelope correlation for one call: a fresh random id the server draws.
 pub fn correlation() -> String {
     uuid::Uuid::new_v4().to_string()
 }

@@ -2132,6 +2132,41 @@
             "properties": {
               "code": {
                 "enum": [
+                  "idempotency.key-invalid"
+                ],
+                "type": "string"
+              },
+              "detail": {
+                "enum": [
+                  "supply one Idempotency-Key header of 1 to 256 visible ASCII bytes"
+                ],
+                "type": "string"
+              },
+              "failedCheck": false,
+              "status": {
+                "enum": [
+                  400
+                ],
+                "type": "integer"
+              },
+              "title": {
+                "enum": [
+                  "Idempotency key is invalid"
+                ],
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "https://id.registrystack.org/problems/registry-evidence/idempotency/key-invalid"
+                ],
+                "type": "string"
+              }
+            }
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
                   "idempotency.key-reused"
                 ],
                 "type": "string"
@@ -2216,6 +2251,7 @@
               "source.unavailable",
               "service.unavailable",
               "resource.not-found",
+              "idempotency.key-invalid",
               "idempotency.key-reused",
               "credential-status.transition-refused"
             ],
@@ -2237,6 +2273,7 @@
               "the authoritative source is unavailable",
               "the request could not be served",
               "the requested resource was not found",
+              "supply one Idempotency-Key header of 1 to 256 visible ASCII bytes",
               "the idempotency key names another request",
               "the entry's status does not allow this change; revocation is final"
             ],
@@ -2276,6 +2313,7 @@
               "Authoritative source is unavailable",
               "Service is unavailable",
               "Requested resource was not found",
+              "Idempotency key is invalid",
               "Idempotency key was reused",
               "Credential status change refused"
             ],
@@ -2301,6 +2339,7 @@
               "https://id.registrystack.org/problems/registry-evidence/source/unavailable",
               "https://id.registrystack.org/problems/registry-evidence/service/unavailable",
               "https://id.registrystack.org/problems/registry-evidence/resource/not-found",
+              "https://id.registrystack.org/problems/registry-evidence/idempotency/key-invalid",
               "https://id.registrystack.org/problems/registry-evidence/idempotency/key-reused",
               "https://id.registrystack.org/problems/registry-evidence/credential-status/transition-refused"
             ],
@@ -6377,7 +6416,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -6427,44 +6466,90 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "allOf": [
+                  "oneOf": [
                     {
-                      "$ref": "#/components/schemas/Problem"
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "evidence.invalid-request"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "the Evidence request is invalid"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                400
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Evidence request is invalid"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/evidence/invalid-request"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ]
                     },
                     {
-                      "properties": {
-                        "code": {
-                          "enum": [
-                            "evidence.invalid-request"
-                          ],
-                          "type": "string"
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
                         },
-                        "detail": {
-                          "enum": [
-                            "the Evidence request is invalid"
-                          ],
-                          "type": "string"
-                        },
-                        "status": {
-                          "enum": [
-                            400
-                          ],
-                          "type": "integer"
-                        },
-                        "title": {
-                          "enum": [
-                            "Evidence request is invalid"
-                          ],
-                          "type": "string"
-                        },
-                        "type": {
-                          "enum": [
-                            "https://id.registrystack.org/problems/registry-evidence/evidence/invalid-request"
-                          ],
-                          "type": "string"
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "idempotency.key-invalid"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "supply one Idempotency-Key header of 1 to 256 visible ASCII bytes"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                400
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Idempotency key is invalid"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/idempotency/key-invalid"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
                         }
-                      },
-                      "type": "object"
+                      ]
                     }
                   ]
                 }
@@ -6943,7 +7028,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -6993,44 +7078,90 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "allOf": [
+                  "oneOf": [
                     {
-                      "$ref": "#/components/schemas/Problem"
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "evidence.invalid-request"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "the Evidence request is invalid"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                400
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Evidence request is invalid"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/evidence/invalid-request"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ]
                     },
                     {
-                      "properties": {
-                        "code": {
-                          "enum": [
-                            "evidence.invalid-request"
-                          ],
-                          "type": "string"
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
                         },
-                        "detail": {
-                          "enum": [
-                            "the Evidence request is invalid"
-                          ],
-                          "type": "string"
-                        },
-                        "status": {
-                          "enum": [
-                            400
-                          ],
-                          "type": "integer"
-                        },
-                        "title": {
-                          "enum": [
-                            "Evidence request is invalid"
-                          ],
-                          "type": "string"
-                        },
-                        "type": {
-                          "enum": [
-                            "https://id.registrystack.org/problems/registry-evidence/evidence/invalid-request"
-                          ],
-                          "type": "string"
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "idempotency.key-invalid"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "supply one Idempotency-Key header of 1 to 256 visible ASCII bytes"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                400
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Idempotency key is invalid"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/idempotency/key-invalid"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
                         }
-                      },
-                      "type": "object"
+                      ]
                     }
                   ]
                 }
@@ -7509,7 +7640,7 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
-              "maxLength": 128,
+              "maxLength": 256,
               "minLength": 1,
               "pattern": "^[!-~]+$",
               "type": "string"
@@ -7559,44 +7690,90 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "allOf": [
+                  "oneOf": [
                     {
-                      "$ref": "#/components/schemas/Problem"
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
+                        },
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "evidence.invalid-request"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "the Evidence request is invalid"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                400
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Evidence request is invalid"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/evidence/invalid-request"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ]
                     },
                     {
-                      "properties": {
-                        "code": {
-                          "enum": [
-                            "evidence.invalid-request"
-                          ],
-                          "type": "string"
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Problem"
                         },
-                        "detail": {
-                          "enum": [
-                            "the Evidence request is invalid"
-                          ],
-                          "type": "string"
-                        },
-                        "status": {
-                          "enum": [
-                            400
-                          ],
-                          "type": "integer"
-                        },
-                        "title": {
-                          "enum": [
-                            "Evidence request is invalid"
-                          ],
-                          "type": "string"
-                        },
-                        "type": {
-                          "enum": [
-                            "https://id.registrystack.org/problems/registry-evidence/evidence/invalid-request"
-                          ],
-                          "type": "string"
+                        {
+                          "properties": {
+                            "code": {
+                              "enum": [
+                                "idempotency.key-invalid"
+                              ],
+                              "type": "string"
+                            },
+                            "detail": {
+                              "enum": [
+                                "supply one Idempotency-Key header of 1 to 256 visible ASCII bytes"
+                              ],
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                400
+                              ],
+                              "type": "integer"
+                            },
+                            "title": {
+                              "enum": [
+                                "Idempotency key is invalid"
+                              ],
+                              "type": "string"
+                            },
+                            "type": {
+                              "enum": [
+                                "https://id.registrystack.org/problems/registry-evidence/idempotency/key-invalid"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
                         }
-                      },
-                      "type": "object"
+                      ]
                     }
                   ]
                 }

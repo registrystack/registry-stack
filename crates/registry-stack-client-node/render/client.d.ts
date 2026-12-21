@@ -12,4 +12,4 @@ export interface SealedDocument { pdfBase64: string; documentDigest: string; sig
 export interface RenderRequest { issuedAt: string; data: unknown; locale?: string; assets?: Record<string,string>; }
 export interface TokenProvider { bearerToken(): Promise<string>; }
 export class RenderClientError extends Error { kind: string; outcomeUnknown: boolean; transportKind?: "connect" | "timeout" | "exchange" | "response-too-large"; status?: number; code?: string; traceId?: string; }
-export class RenderClient { constructor(config: RenderClientConfig); render(token: string | TokenProvider, documentType: string, request: RenderRequest, correlationKey?: string): Promise<RenderedDocument>; seal(token: string | TokenProvider, documentType: string, request: RenderRequest, correlationKey?: string): Promise<SealedDocument>; }
+export class RenderClient { constructor(config: RenderClientConfig); render(token: string | TokenProvider, documentType: string, request: RenderRequest): Promise<RenderedDocument>; seal(token: string | TokenProvider, documentType: string, request: RenderRequest): Promise<SealedDocument>; }

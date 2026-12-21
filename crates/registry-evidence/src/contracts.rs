@@ -2003,7 +2003,7 @@ fn insert_operator_paths(document: &mut Value) {
                     "in": "header",
                     "required": true,
                     "description": "The caller's key for this request. A retry with the same key and body answers the first outcome; another body under the key is refused.",
-                    "schema": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[!-~]+$"}
+                    "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[!-~]+$"}
                 }],
                 "requestBody": {
                     "required": true,
@@ -2018,7 +2018,7 @@ fn insert_operator_paths(document: &mut Value) {
                     "400": {
                         "description": "The idempotency key, the media type or the body is invalid",
                         "headers": response_headers(None),
-                        "content": problem_content(&["evidence.invalid-request"])
+                        "content": problem_content(&["evidence.invalid-request", "idempotency.key-invalid"])
                     },
                     "401": {
                         "description": "Authentication failed",

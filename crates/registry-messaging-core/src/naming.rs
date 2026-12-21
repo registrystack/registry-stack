@@ -125,7 +125,7 @@ pub const PROVIDER_CALLBACK_TOKEN_PATH: &str = "/v1/provider-callbacks/{provider
 pub const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 
 /// The most bytes of one idempotency key, mirroring the stack convention.
-pub const MAXIMUM_IDEMPOTENCY_KEY_BYTES: usize = 128;
+pub const MAXIMUM_IDEMPOTENCY_KEY_BYTES: usize = 256;
 
 /// The most bytes of one caller-supplied correlation identifier.
 pub const MAXIMUM_CORRELATION_ID_BYTES: usize = 128;
@@ -219,7 +219,7 @@ mod tests {
             "/v1/templates/{template_id}/versions/{version}/preview"
         );
         assert_eq!(IDEMPOTENCY_KEY_HEADER, "idempotency-key");
-        assert_eq!(MAXIMUM_IDEMPOTENCY_KEY_BYTES, 128);
+        assert_eq!(MAXIMUM_IDEMPOTENCY_KEY_BYTES, 256);
         assert_eq!(MAXIMUM_CORRELATION_ID_BYTES, 128);
     }
 }

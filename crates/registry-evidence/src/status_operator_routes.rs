@@ -65,7 +65,7 @@ pub const REINSTATEMENTS_ROUTE: &str = "/v1/operator/credential-status/reinstate
 /// The header a change names its idempotency key in.
 pub const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 /// The longest idempotency key accepted.
-pub const MAXIMUM_IDEMPOTENCY_KEY_BYTES: usize = 128;
+pub const MAXIMUM_IDEMPOTENCY_KEY_BYTES: usize = 256;
 /// Items on a page when the request names no limit.
 pub const DEFAULT_PAGE_SIZE: usize = 50;
 /// The most items a page may hold.
@@ -394,7 +394,11 @@ async fn change(
     };
     let refused = |category| problem_response(PlainCode::MalformedRequest, category, &operation);
     let Some(key) = idempotency_key(request.headers()) else {
-        return refused("operator-idempotency-key");
+        return problem_response(
+            PlainCode::IdempotencyKeyInvalid,
+            "operator-idempotency-key",
+            &operation,
+        );
     };
     if !is_json(request.headers()) {
         return refused("operator-change-body");
@@ -470,19 +474,8 @@ async fn change(
 /// The idempotency key of a change: present once, bounded, and graphical,
 /// so it can never carry a header-breaking byte.
 fn idempotency_key(headers: &HeaderMap) -> Option<String> {
-    let mut values = headers.get_all(IDEMPOTENCY_KEY_HEADER).iter();
-    let value = values.next()?;
-    if values.next().is_some() {
-        return None;
-    }
-    value
-        .to_str()
+    registry_platform_httpsec::extract_idempotency_key(headers)
         .ok()
-        .filter(|value| {
-            !value.is_empty()
-                && value.len() <= MAXIMUM_IDEMPOTENCY_KEY_BYTES
-                && value.bytes().all(|byte| byte.is_ascii_graphic())
-        })
         .map(str::to_owned)
 }
 
@@ -619,11 +612,11 @@ mod tests {
         };
         assert_eq!(idempotency_key(&HeaderMap::new()), None);
         assert_eq!(idempotency_key(&with(&["a b"])), None);
-        assert_eq!(idempotency_key(&with(&[&"k".repeat(129)])), None);
+        assert_eq!(idempotency_key(&with(&[&"k".repeat(257)])), None);
         assert_eq!(idempotency_key(&with(&["one", "two"])), None);
         assert_eq!(
-            idempotency_key(&with(&[&"k".repeat(128)])),
-            Some("k".repeat(128))
+            idempotency_key(&with(&[&"k".repeat(256)])),
+            Some("k".repeat(256))
         );
     }
 
