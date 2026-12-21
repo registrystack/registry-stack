@@ -6873,7 +6873,7 @@
       "description": "Base Registry Engine portable Action contract export schema, reproduced from the canonical compiled project.",
       "source": {
         "path": "crates/registry-breg/src/artifacts.rs",
-        "sha256": "9913eff140fec28b1235c755ab8aefe07587b9f85d9d0da754b80d4801b2908f"
+        "sha256": "4959a9100d6120a32949d68e16375f92d11bc96f0a3da2b3cb6ca3a54ea6aaa4"
       },
       "artifact": {
         "path": "products/breg/generated/facility/generated/action-contracts.schema.json",
@@ -7017,11 +7017,11 @@
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/LifecycleExplanation.schema.json",
-        "sha256": "e8eb2483bdbc2d4d6ee569af8fe21e2854010d545d9c3bfa3e47040782e5df62"
+        "sha256": "ee82303eef40d3429e9b0d3fd596d47df64f29cef8752349cd949c41165c88e4"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/LifecycleExplanation.schema.json",
-        "sha256": "e8eb2483bdbc2d4d6ee569af8fe21e2854010d545d9c3bfa3e47040782e5df62",
+        "sha256": "ee82303eef40d3429e9b0d3fd596d47df64f29cef8752349cd949c41165c88e4",
         "mediaType": "application/schema+json"
       }
     },
@@ -7111,7 +7111,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-module.schema.json",
-        "sha256": "846a97db5bdc8973331fb89fb0ef87445187d0fca733cbffa561f70d094ccb32",
+        "sha256": "522376dd811372fe3e28e77d3f2cd02f736e3c3bf273c54c8db29e529ce4c7e2",
         "mediaType": "application/schema+json"
       }
     },
@@ -7129,7 +7129,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-project.schema.json",
-        "sha256": "95948081a725819fb44efb7b2a92b5755958950d51d08731eca54e6561e7b9f9",
+        "sha256": "69f6650601dca978bde11af0b6b25f6f2de1126ef521ed679f573f728c4268b3",
         "mediaType": "application/schema+json"
       }
     },

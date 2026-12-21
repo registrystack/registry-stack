@@ -1278,7 +1278,7 @@ pub(crate) fn openapi_action_response_schema(
     selected_result_effects: Option<&BTreeSet<String>>,
 ) -> Value {
     if let crate::model::CompiledActionExecution::Proposal { proposal } = &action.execution {
-        let mut schema = proposal_schema_with_additions(proposal.additions.is_some());
+        let mut schema = proposal_schema_for(ProposalSchemaOptions::for_policy(proposal));
         if !proposal.additional_forms.is_empty() {
             append_proposal_forms_schema(&mut schema);
         }
@@ -1853,8 +1853,28 @@ pub fn proposal_apply_input_schema() -> Value {
             "reason":application_reason_schema()}})
 }
 
+#[derive(Clone, Copy, Default)]
+struct ProposalSchemaOptions {
+    additions: bool,
+    deferred_identifiers: bool,
+}
+
+impl ProposalSchemaOptions {
+    fn for_policy(policy: &crate::model::CompiledProposalPolicy) -> Self {
+        Self {
+            additions: policy.additions.is_some(),
+            deferred_identifiers: policy.allocate_identifiers
+                == crate::contract::IdentifierAllocation::Apply,
+        }
+    }
+}
+
 pub fn proposal_schema() -> Value {
-    json!({"type":"object", "additionalProperties":false,
+    proposal_schema_for(ProposalSchemaOptions::default())
+}
+
+fn proposal_schema_for(options: ProposalSchemaOptions) -> Value {
+    let mut schema = json!({"type":"object", "additionalProperties":false,
     "required":["id","actionId","actionRevision","submissionVersion","revision","state","turn","links"],
     "properties": {
         "id":{"type":"string","format":"uuid"},
@@ -1868,7 +1888,7 @@ pub fn proposal_schema() -> Value {
         "title":{"type":"string","maxLength":1024},
         "input":{"type":"object"},
         "application":proposal_application_schema(),
-        "applicationStatus":proposal_application_status_schema(),
+        "applicationStatus":proposal_application_status_schema(options.deferred_identifiers),
         "turn":{"enum":["party","official","nobody"]},
         "partyRole":{"enum":["owner","subject"]},
         "decision":proposal_decision_schema(),
@@ -1883,7 +1903,11 @@ pub fn proposal_schema() -> Value {
                 "accessProfile":{"type":"string"},"operation":{"type":"string"},
                 "ifMatch":{"type":"string"},"availability":availability_schema()}
         }}
-    }})
+    }});
+    if options.additions {
+        append_proposal_additions_schema(&mut schema);
+    }
+    schema
 }
 
 /// Questions are intrinsic context and never authored context fields.
@@ -1968,14 +1992,6 @@ pub(crate) fn append_proposal_forms_schema(schema: &mut Value) {
     });
 }
 
-pub(crate) fn proposal_schema_with_additions(enabled: bool) -> Value {
-    let mut schema = proposal_schema();
-    if enabled {
-        append_proposal_additions_schema(&mut schema);
-    }
-    schema
-}
-
 pub(crate) fn append_proposal_additions_schema(schema: &mut Value) {
     let availability = availability_schema();
     let link = |method: &str, operation: &str| {
@@ -2022,12 +2038,27 @@ pub fn proposal_decision_schema() -> Value {
     }})
 }
 
-fn proposal_application_status_schema() -> Value {
+fn proposal_application_status_schema(deferred_identifiers: bool) -> Value {
+    // Response schemas contribute to the registry revision. Keep the
+    // original vocabulary for projects that reserve everything at Submit.
+    let mut reasons = vec![
+        "package-changed",
+        "dependency-outage",
+        "evidence-not-accepted",
+        "lease-expired",
+        "application-refused",
+        "target-outside-party",
+        "transfer-refused",
+        "attempts-exhausted",
+    ];
+    if deferred_identifiers {
+        reasons.push("identifier-exhausted");
+    }
     json!({"type":"object","additionalProperties":false,"required":["state","mode"],
     "properties":{
         "state":{"enum":["awaiting-review","pending","applying","blocked","applied","cancelled","rejected"]},
         "mode":{"enum":["automatic","manual"]},
-        "reason":{"enum":["package-changed","dependency-outage","evidence-not-accepted","lease-expired","application-refused","target-outside-party","transfer-refused","attempts-exhausted","identifier-exhausted"]},
+        "reason":{"enum":reasons},
         "recovery":{"enum":["retry","rebase","revise","correct-input","cancel"]},
         "automaticRetry":{"type":"object","additionalProperties":false,
             "required":["scheduled","attempts","maximumAttempts"],"properties":{

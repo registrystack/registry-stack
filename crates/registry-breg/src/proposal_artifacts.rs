@@ -11,10 +11,14 @@ pub(crate) fn append_proposal_openapi(
     entities: &BTreeMap<String, CompiledEntity>,
     visible: Option<&BTreeSet<(String, String, ProposalOperation)>>,
 ) -> Result<(), Diagnostic> {
-    let additions_enabled = actions.actions.iter().any(|action| {
-        matches!(&action.execution,
-        CompiledActionExecution::Proposal { proposal } if proposal.additions.is_some())
-    });
+    let mut options = ProposalSchemaOptions::default();
+    for action in &actions.actions {
+        if let CompiledActionExecution::Proposal { proposal } = &action.execution {
+            let required = ProposalSchemaOptions::for_policy(proposal);
+            options.additions |= required.additions;
+            options.deferred_identifiers |= required.deferred_identifiers;
+        }
+    }
     let forms_enabled = actions.actions.iter().any(|action| {
         matches!(&action.execution, CompiledActionExecution::Proposal { proposal } if !proposal.additional_forms.is_empty())
     });
@@ -247,7 +251,7 @@ pub(crate) fn append_proposal_openapi(
                         method,
                         &BTreeSet::from([grant.profile_id.clone()]),
                         false,
-                        additions_enabled,
+                        options,
                     );
                     if method == "get" {
                         operation["parameters"].as_array_mut().unwrap().push(json!({"name":"submissionVersion","in":"query","required":true,"schema":{"type":"integer","minimum":1,"maximum":u32::MAX}}));
@@ -323,7 +327,7 @@ pub(crate) fn append_proposal_openapi(
                     "post",
                     &BTreeSet::from([grant.profile_id.clone()]),
                     false,
-                    additions_enabled,
+                    options,
                 );
                 document["parameters"].as_array_mut().expect("parameters").push(json!({
                     "name":"ask_id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}));
@@ -359,7 +363,7 @@ pub(crate) fn append_proposal_openapi(
                         "post",
                         &profiles,
                         false,
-                        true,
+                        options,
                     );
                     let content = slot.content_types.iter().map(|media|(media.clone(),json!({"schema":{"type":"string","format":"binary","maxLength":slot.maximum_bytes}}))).collect::<Map<_,_>>();
                     document["requestBody"] = json!({"required":true,"content":content});
@@ -378,7 +382,7 @@ pub(crate) fn append_proposal_openapi(
                     && grant.readable_attachments.contains(&slot.id))
                     || reviewer
                 {
-                    append_addition_download_path(paths, &profiles)?;
+                    append_addition_download_path(paths, &profiles, options)?;
                     record_grant(
                         "/v1/proposals/{proposal_id}/additions/{addition_id}".to_owned(),
                         "get",
@@ -397,7 +401,7 @@ pub(crate) fn append_proposal_openapi(
             method,
             &profiles,
             operation == ProposalOperation::List,
-            additions_enabled,
+            options,
         );
         if operation == ProposalOperation::List {
             let parameters = document["parameters"].as_array_mut().unwrap();
@@ -438,7 +442,7 @@ pub(crate) fn append_proposal_openapi(
                 }
                 parameters.push(parameter);
             }
-            let mut item = proposal_schema_with_additions(additions_enabled);
+            let mut item = proposal_schema_for(options);
             item["properties"]["targets"] = json!({
                 "type":"array","items":{"type":"object","additionalProperties":false,
                     "required":["input","recordType","id"],
@@ -538,16 +542,11 @@ pub(crate) fn append_proposal_openapi(
             }
         }
         if operation == ProposalOperation::Get {
-            let mut submission = operation_document(
-                "proposals.get-submission",
-                "get",
-                &profiles,
-                false,
-                additions_enabled,
-            );
+            let mut submission =
+                operation_document("proposals.get-submission", "get", &profiles, false, options);
             submission["parameters"].as_array_mut().unwrap().push(json!({"name":"submission_version","in":"path","required":true,"schema":{"type":"integer","minimum":1,"maximum":u32::MAX}}));
             submission["responses"]["200"]["content"]["application/json"]["schema"] =
-                proposal_submission_schema();
+                proposal_submission_schema(options.deferred_identifiers);
             submission["responses"]["410"] = json!({"description":"The submission's review result and application receipt are no longer retained"});
             merge_operation(
                 paths,
@@ -562,7 +561,7 @@ pub(crate) fn append_proposal_openapi(
                 "get",
                 &profiles,
                 true,
-                additions_enabled,
+                options,
             );
             batch["description"] = json!("One bounded transport exchange under each item's current get-review-context authority. Ordered visible or concealed results; operational failures refuse the whole batch. Maximum response is 8 MiB.");
             batch["parameters"].as_array_mut().unwrap().push(json!({"name":"ids","in":"query","required":true,
@@ -586,13 +585,8 @@ pub(crate) fn append_proposal_openapi(
         merge_operation(paths, path, method, document)?;
     }
     if !form_profiles.is_empty() {
-        let mut add = operation_document(
-            "proposals.add-form",
-            "post",
-            &form_profiles,
-            false,
-            additions_enabled,
-        );
+        let mut add =
+            operation_document("proposals.add-form", "post", &form_profiles, false, options);
         add["parameters"].as_array_mut().expect("operation parameters").push(json!({
             "name":"form_id","in":"path","required":true,"schema":{"type":"string","pattern":"^[a-z][a-z0-9_-]{0,63}$"}
         }));
@@ -607,7 +601,7 @@ pub(crate) fn append_proposal_openapi(
         )?;
     }
     if !message_profiles.is_empty() {
-        append_message_openapi(paths, &message_profiles, additions_enabled, forms_enabled)?;
+        append_message_openapi(paths, &message_profiles, options, forms_enabled)?;
     }
     if forms_enabled {
         for (path, operations) in paths
@@ -690,11 +684,11 @@ fn proposal_operation_route(operation: ProposalOperation) -> Option<(String, &'s
 fn append_message_openapi(
     paths: &mut Map<String, Value>,
     profiles: &BTreeSet<String>,
-    additions: bool,
+    options: ProposalSchemaOptions,
     forms: bool,
 ) -> Result<(), Diagnostic> {
     let path = "/v1/proposals/{proposal_id}/messages";
-    let mut list = operation_document("proposals.list-messages", "get", profiles, false, additions);
+    let mut list = operation_document("proposals.list-messages", "get", profiles, false, options);
     list["parameters"].as_array_mut().expect("query parameters").extend([
         json!({"name":"cursor","in":"query","schema":{"type":"string","pattern":"^[1-9][0-9]*$"}}),
         json!({"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":50,"default":20}}),
@@ -706,7 +700,7 @@ fn append_message_openapi(
             "links":proposal_messages_schema(false)["properties"]["links"].clone()}
     });
     merge_operation(paths, path.to_owned(), "get", list)?;
-    let mut proposal = proposal_schema_with_additions(additions);
+    let mut proposal = proposal_schema_for(options);
     if forms {
         append_proposal_forms_schema(&mut proposal);
     }
@@ -731,7 +725,7 @@ fn append_message_openapi(
             json!({"type":"string","format":"uuid"}),
         ),
     ] {
-        let mut operation = operation_document(id, "post", profiles, false, additions);
+        let mut operation = operation_document(id, "post", profiles, false, options);
         if !suffix.is_empty() {
             operation["parameters"]
                 .as_array_mut()
@@ -866,12 +860,12 @@ fn task_context_request_schema() -> Value {
     }})
 }
 
-fn proposal_submission_schema() -> Value {
+fn proposal_submission_schema(deferred_identifiers: bool) -> Value {
     let review = json!({"type":"object","additionalProperties":false,"required":["state"],"properties":{
         "state":{"enum":["pending","approved","rejected","changes-requested","answered","cancelled","superseded","expired"]},
         "resultId":{"type":"string","format":"uuid"},"completedAt":{"type":"string","format":"date-time"},
         "availableUntil":{"type":"string","format":"date-time"}}});
-    let mut application_status = proposal_schema()["properties"]["applicationStatus"].clone();
+    let mut application_status = proposal_application_status_schema(deferred_identifiers);
     application_status["properties"]["state"] = json!({"enum":[
         "awaiting-review","pending","applying","blocked","cancelled","rejected"
     ]});
@@ -911,12 +905,6 @@ fn proposal_submission_schema() -> Value {
             "maxItems":crate::contract::MAXIMUM_SUBMIT_IDENTITY_GUARDS,
             "items":submit_guard
         }}})
-}
-
-fn proposal_get_schema() -> Value {
-    let mut schema = proposal_schema();
-    append_application_actor_schema(&mut schema["properties"]["application"]);
-    schema
 }
 
 fn append_application_actor_schema(application: &mut Value) {
@@ -1208,9 +1196,15 @@ pub(super) fn append_operation_problems(operation: &mut Value, method: &str) {
 fn append_addition_download_path(
     paths: &mut Map<String, Value>,
     profiles: &BTreeSet<String>,
+    options: ProposalSchemaOptions,
 ) -> Result<(), Diagnostic> {
-    let mut operation =
-        operation_document("proposals.additions.download", "get", profiles, false, true);
+    let mut operation = operation_document(
+        "proposals.additions.download",
+        "get",
+        profiles,
+        false,
+        options,
+    );
     operation["parameters"].as_array_mut().expect("parameters").push(json!({"name":"addition_id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}));
     operation["parameters"].as_array_mut().expect("parameters").push(json!({"name":"submissionVersion","in":"query","required":true,"schema":{"type":"integer","minimum":1,"maximum":u32::MAX}}));
     for (name, schema) in [
@@ -1246,7 +1240,7 @@ fn operation_document(
     method: &str,
     profiles: &BTreeSet<String>,
     collection: bool,
-    additions: bool,
+    options: ProposalSchemaOptions,
 ) -> Value {
     let mut profile = access_profile_parameter();
     profile["schema"]["enum"] = json!(profiles);
@@ -1260,13 +1254,9 @@ fn operation_document(
         );
         parameters.push(json!({"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string"}}));
     }
-    let mut response_schema = if id == "proposals.get" {
-        proposal_get_schema()
-    } else {
-        proposal_schema()
-    };
-    if additions {
-        append_proposal_additions_schema(&mut response_schema);
+    let mut response_schema = proposal_schema_for(options);
+    if id == "proposals.get" {
+        append_application_actor_schema(&mut response_schema["properties"]["application"]);
     }
     let mut document = json!({"operationId":id,"x-registry-accessProfiles":profiles,"security":bearer_security(),"parameters":parameters,
         "responses":{"200":{"description":"Authorized Proposal operation","content":{"application/json":{"schema":response_schema}}},"404":{"description":"Resource unavailable to this caller"}}});
@@ -1361,7 +1351,7 @@ mod tests {
             "post",
             &BTreeSet::from(["officer".into()]),
             false,
-            false,
+            ProposalSchemaOptions::default(),
         );
         incoming["responses"]["422"] = json!({"description":"missing examples"});
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1414,8 +1404,20 @@ mod tests {
     fn application_actor_schema_is_limited_to_get_and_submission() {
         let profiles = BTreeSet::from(["reader".to_owned()]);
         let disclosed = application_actor_document();
-        let get = operation_document("proposals.get", "get", &profiles, false, false);
-        let apply = operation_document("proposals.apply", "post", &profiles, false, false);
+        let get = operation_document(
+            "proposals.get",
+            "get",
+            &profiles,
+            false,
+            ProposalSchemaOptions::default(),
+        );
+        let apply = operation_document(
+            "proposals.apply",
+            "post",
+            &profiles,
+            false,
+            ProposalSchemaOptions::default(),
+        );
 
         assert!(accepts(&response_schema(&get), &disclosed));
         assert!(!accepts(&proposal_schema(), &disclosed));
@@ -1436,7 +1438,7 @@ mod tests {
 
     #[test]
     fn submission_application_actor_requires_an_applied_receipt() {
-        let schema = &proposal_submission_schema()["properties"]["application"];
+        let schema = &proposal_submission_schema(false)["properties"]["application"];
         let actor = format!("hmac-sha256:{}", "b".repeat(64));
 
         assert!(accepts(
@@ -1461,7 +1463,7 @@ mod tests {
 
     #[test]
     fn submission_schema_accepts_only_bounded_attested_submit_guard_receipts() {
-        let schema = proposal_submission_schema();
+        let schema = proposal_submission_schema(false);
         let validator = jsonschema::JSONSchema::options()
             .with_draft(jsonschema::Draft::Draft202012)
             .compile(&schema)
