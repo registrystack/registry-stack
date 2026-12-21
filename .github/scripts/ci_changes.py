@@ -43,6 +43,7 @@ SHARDS = {
         "registry-platform-oidc",
         "registry-platform-postgres",
         "registry-platform-posture",
+        "registry-platform-predicate",
         "registry-platform-provision",
         "registry-platform-ratelimit",
         "registry-platform-resilience",

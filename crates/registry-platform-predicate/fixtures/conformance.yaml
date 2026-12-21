@@ -1,0 +1,285 @@
+apiVersion: id.registrystack.org/formats/platform/predicate-fixtures/v1
+kind: PlatformPredicateFixtures
+cases:
+  - id: equals-text-byte-exact
+    fields:
+      name: string
+    predicate:
+      field: name
+      equals: "caf\u00e9"
+    filter: "name eq 'caf\u00e9'"
+    rows:
+      - row: { name: "caf\u00e9" }
+        expect: true
+      # Decomposed e + combining acute must NOT equal composed U+00E9.
+      - row: { name: "cafe\u0301" }
+        expect: false
+      - row: { name: "CAF\u00c9" }
+        expect: false
+      - row: { name: null }
+        expect: false
+      - row: {}
+        expect: false
+
+  - id: negated-equals-matches-null-and-missing
+    fields:
+      status: vocabulary-code
+    predicate:
+      not:
+        field: status
+        equals: revoked
+    filter: "status ne 'revoked'"
+    rows:
+      - row: { status: active }
+        expect: true
+      - row: { status: revoked }
+        expect: false
+      - row: { status: null }
+        expect: true
+      - row: {}
+        expect: true
+
+  - id: is-null-true-and-false
+    fields:
+      status: string
+    predicate:
+      field: status
+      isNull: true
+    filter: "status eq null"
+    rows:
+      - row: { status: null }
+        expect: true
+      - row: {}
+        expect: true
+      - row: { status: active }
+        expect: false
+
+  - id: is-not-null
+    fields:
+      status: string
+    predicate:
+      field: status
+      isNull: false
+    filter: "status ne null"
+    rows:
+      - row: { status: active }
+        expect: true
+      - row: { status: null }
+        expect: false
+      - row: {}
+        expect: false
+
+  - id: in-list-and-null
+    fields:
+      status: vocabulary-code
+    predicate:
+      field: status
+      in: [declared, validated]
+    filter: "status in ('declared', 'validated')"
+    rows:
+      - row: { status: declared }
+        expect: true
+      - row: { status: validated }
+        expect: true
+      - row: { status: revoked }
+        expect: false
+      - row: { status: null }
+        expect: false
+
+  - id: decimal-numeric-equality-and-order
+    fields:
+      amount: decimal
+    predicate:
+      allOf:
+        - field: amount
+          equals: "1.00"
+        - field: amount
+          atLeast: "1"
+    rows:
+      - row: { amount: "1.0" }
+        expect: true
+      - row: { amount: "1.000" }
+        expect: true
+      - row: { amount: "1.01" }
+        expect: false
+      - row: { amount: null }
+        expect: false
+
+  - id: timestamp-microsecond-equality-and-offset
+    fields:
+      recorded-at: timestamp
+    predicate:
+      field: recorded-at
+      equals: "2026-05-01T12:00:00.123456Z"
+    rows:
+      - row: { recorded-at: "2026-05-01T14:00:00.123456+02:00" }
+        expect: true
+      # Sub-microsecond difference rounds to the same microsecond in PostgreSQL.
+      - row: { recorded-at: "2026-05-01T12:00:00.1234564Z" }
+        expect: true
+      - row: { recorded-at: "2026-05-01T12:00:00.123457Z" }
+        expect: false
+      - row: { recorded-at: null }
+        expect: false
+
+  - id: today-month-end-clamp
+    fields:
+      date-of-birth: date
+    today: "2026-03-31"
+    predicate:
+      field: date-of-birth
+      atMost:
+        today:
+          offsetMonths: -1
+    rows:
+      - row: { date-of-birth: "2026-02-28" }
+        expect: true
+      - row: { date-of-birth: "2026-03-01" }
+        expect: false
+      - row: { date-of-birth: null }
+        expect: false
+
+  - id: input-operand-equals
+    fields:
+      jurisdiction: string
+    inputsSchema:
+      jurisdiction:
+        type: string
+        required: true
+    inputs:
+      jurisdiction: region-a
+    predicate:
+      field: jurisdiction
+      equals:
+        input: jurisdiction
+    rows:
+      - row: { jurisdiction: region-a }
+        expect: true
+      - row: { jurisdiction: region-b }
+        expect: false
+      - row: { jurisdiction: null }
+        expect: false
+
+  - id: wrong-typed-value-evaluates-false
+    fields:
+      count: int64
+    predicate:
+      field: count
+      atLeast: 5
+    rows:
+      - row: { count: 5 }
+        expect: true
+      - row: { count: "5" }
+        expect: false
+      - row: { count: null }
+        expect: false
+
+  - id: required-when-null-controlling-means-not-required
+    fields:
+      marital-status: vocabulary-code
+      spouse-name: string
+    requiredWhen:
+      field: spouse-name
+      when:
+        field: marital-status
+        in: [married, civil-partnership]
+    rows:
+      - row: { marital-status: null, spouse-name: null }
+        expect: true
+      - row: { marital-status: single, spouse-name: null }
+        expect: true
+      - row: { marital-status: married, spouse-name: null }
+        expect: false
+      - row: { marital-status: married, spouse-name: "Ada" }
+        expect: true
+
+  - id: allowed-when-null-controlling-means-not-allowed
+    fields:
+      marital-status: vocabulary-code
+      spouse-name: string
+    allowedWhen:
+      field: spouse-name
+      when:
+        field: marital-status
+        in: [married, civil-partnership]
+    rows:
+      - row: { marital-status: null, spouse-name: null }
+        expect: true
+      - row: { marital-status: null, spouse-name: "Ada" }
+        expect: false
+      - row: { marital-status: single, spouse-name: "Ada" }
+        expect: false
+      - row: { marital-status: married, spouse-name: "Ada" }
+        expect: true
+
+  - id: refuse-within-reserved
+    fields:
+      region: reference
+    predicate:
+      field: region
+      within: region-1
+    refused: predicate.test-reserved
+
+  - id: refuse-redundant-negation-is-null
+    fields:
+      status: string
+    predicate:
+      not:
+        field: status
+        isNull: true
+    refused: predicate.negation-redundant
+
+  - id: refuse-redundant-double-negation
+    fields:
+      status: string
+    predicate:
+      not:
+        not:
+          field: status
+          equals: active
+    refused: predicate.negation-redundant
+
+  - id: refuse-too-deep
+    fields:
+      status: string
+    predicate:
+      allOf:
+        - field: status
+          equals: a
+        - anyOf:
+            - field: status
+              equals: b
+            - allOf:
+                - field: status
+                  equals: c
+                - not:
+                    field: status
+                    equals: d
+    refused: predicate.too-deep
+
+  - id: refuse-group-size-one
+    fields:
+      status: string
+    predicate:
+      allOf:
+        - field: status
+          equals: a
+    refused: predicate.group-size
+
+  - id: refuse-structured-equals
+    fields:
+      meta: structured
+    predicate:
+      field: meta
+      equals: x
+    refused: predicate.test-type
+
+  - id: refuse-today-in-literal-site
+    site: literal
+    fields:
+      due-date: date
+    predicate:
+      field: due-date
+      atLeast:
+        today: {}
+    refused: predicate.operand-not-allowed

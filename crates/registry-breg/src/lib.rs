@@ -149,6 +149,7 @@ pub mod physical_names;
 pub mod plan;
 #[cfg(feature = "runtime")]
 pub mod postgres;
+pub mod predicate;
 pub mod problem;
 pub mod problem_location;
 #[cfg(feature = "runtime")]

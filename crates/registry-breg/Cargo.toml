@@ -298,6 +298,7 @@ schema = [
     "registry-platform-config/schema",
     "registry-platform-hooks/schema",
     "registry-platform-oidc?/schema",
+    "registry-platform-predicate/schema",
     "registry-platform-yaml/schema",
 ]
 tooling = ["dep:tempfile", "dep:tower"]
@@ -335,6 +336,7 @@ registry-platform-httputil = { workspace = true, optional = true }
 registry-platform-metrics = { workspace = true, optional = true }
 registry-platform-objectstore = { workspace = true, optional = true }
 registry-platform-oidc = { workspace = true, optional = true }
+registry-platform-predicate.workspace = true
 registry-review-client = { workspace = true, optional = true }
 registry-review-protocol.workspace = true
 registry-platform-script.workspace = true
