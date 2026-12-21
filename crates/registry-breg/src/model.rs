@@ -592,6 +592,11 @@ pub struct CompiledProposalPolicy {
     pub hooks: Vec<CompiledProposalHook>,
     pub review: CompiledProposalReview,
     pub application: CompiledProposalApplication,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::contract::IdentifierAllocation::is_submit"
+    )]
+    pub allocate_identifiers: crate::contract::IdentifierAllocation,
     pub retention: CompiledProposalRetentionMode,
     pub review_context: Option<crate::contract::ProposalReviewContextSource>,
     pub attachments: BTreeMap<String, CompiledAttachmentSlot>,

@@ -7177,7 +7177,9 @@ fn mutation_problem_response(error: MutationError) -> Response {
         MutationError::WriteOutsideBoundary => {
             refusal_problem(ProblemCode::WriteOutsideBoundary, FailedCheck::RowBoundary)
         }
-        MutationError::Conflict | MutationError::ProposalUniqueConflict => {
+        MutationError::Conflict
+        | MutationError::ProposalUniqueConflict
+        | MutationError::ProposalIdentifierExhausted => {
             fixed_problem(ProblemCode::MutationConflict)
         }
         MutationError::MembershipValidityOverlap => {

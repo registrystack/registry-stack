@@ -267,7 +267,7 @@ impl ReviewRecoveryOperatorService {
         self.recover(scope, Operation::Close).await
     }
 
-    /// Retry a transient failure, granting one more attempt for an exhausted outage.
+    /// Retry after operator intervention, extending an eligible exhausted budget by one.
     /// The exact job, submission, key and consumed attempts survive. The
     /// built-in coordinator checks current authority and fresh approval again.
     pub async fn retry_application(

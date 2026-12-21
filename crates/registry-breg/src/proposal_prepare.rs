@@ -2,7 +2,7 @@
 
 //! Bind the one validated neutral plan into an immutable Proposal submission.
 
-use crate::contract::Operation;
+use crate::contract::{IdentifierAllocation, Operation};
 use crate::data::{validate_field_value, FieldValue as DataFieldValue};
 use crate::model::{
     CompiledAction, CompiledActionExecution, CompiledPlanEffect, CompiledPlanMutation,
@@ -523,13 +523,20 @@ pub(crate) fn prepare_with_reserved_create_fields(
                 .get(&key)
                 .ok_or(MutationError::InvalidRequest)?;
             for generated in entity.generated_fields() {
+                if !changed.insert((key.clone(), generated.id.clone())) {
+                    return Err(MutationError::InvalidRequest);
+                }
+                if policy.allocate_identifiers == IdentifierAllocation::Apply {
+                    fields.push(PreparedFieldChange::generate_at_apply(workflow(
+                        FieldId::new(&generated.id),
+                    )?));
+                    continue;
+                }
                 let value = reserved
                     .get(&generated.id)
                     .cloned()
                     .ok_or(MutationError::InvalidRequest)?;
-                if !changed.insert((key.clone(), generated.id.clone()))
-                    || !validate_field_value(DataFieldValue::Json(&value), &generated.field_type)
-                {
+                if !validate_field_value(DataFieldValue::Json(&value), &generated.field_type) {
                     return Err(MutationError::InvalidRequest);
                 }
                 snapshot.after.insert(generated.id.clone(), value.clone());
@@ -562,11 +569,13 @@ pub(crate) fn prepare_with_reserved_create_fields(
             .entities()
             .get(&target.entity_id)
             .ok_or(MutationError::InvalidRequest)?;
-        if entity
-            .fields
-            .values()
-            .any(|field| field.required && target.after.get(&field.id).is_none_or(Value::is_null))
-        {
+        if entity.fields.values().any(|field| {
+            field.required
+                && !(target.operation == Operation::Create
+                    && policy.allocate_identifiers == IdentifierAllocation::Apply
+                    && field.generate.is_some())
+                && target.after.get(&field.id).is_none_or(Value::is_null)
+        }) {
             return Err(MutationError::InvalidRequest);
         }
         bytes = bytes
@@ -759,6 +768,48 @@ fn workflow<T>(
 }
 
 pub(crate) fn validate_frozen_targets(
+    registry: &CompiledRegistry,
+    action: &CompiledAction,
+    proposal: &crate::proposal_workflow::ProposalSnapshot,
+    targets: &[ProposalTargetSnapshot],
+) -> Result<(), MutationError> {
+    let CompiledActionExecution::Proposal { proposal: policy } = &action.execution else {
+        return Err(MutationError::PreconditionFailed);
+    };
+    validate_target_snapshots(proposal, targets)?;
+    for effect in proposal
+        .effects()
+        .iter()
+        .filter(|effect| effect.operation() == Operation::Create)
+    {
+        let mut instructions = effect
+            .field_changes()
+            .iter()
+            .filter(|change| matches!(change.after(), FieldValue::GenerateAtApply))
+            .map(|change| change.field().as_str())
+            .collect::<BTreeSet<_>>();
+        if policy.allocate_identifiers == IdentifierAllocation::Apply {
+            let entity = registry
+                .entities()
+                .get(effect.target().entity_id().as_str())
+                .ok_or(MutationError::PreconditionFailed)?;
+            if entity
+                .generated_fields()
+                .any(|field| !instructions.remove(field.id.as_str()))
+            {
+                return Err(MutationError::PreconditionFailed);
+            }
+        }
+        if !instructions.is_empty() {
+            return Err(MutationError::PreconditionFailed);
+        }
+    }
+    Ok(())
+}
+
+/// Check a retained packet against its own effects. Completed work can outlive
+/// its Action's allocation policy, and is never eligible for another Apply.
+pub(crate) fn validate_target_snapshots(
     proposal: &crate::proposal_workflow::ProposalSnapshot,
     targets: &[ProposalTargetSnapshot],
 ) -> Result<(), MutationError> {
@@ -766,6 +817,9 @@ pub(crate) fn validate_frozen_targets(
     let mut seen = BTreeSet::new();
     for target in targets {
         if !seen.insert((target.entity_id.as_str(), target.record_id)) {
+            return Err(MutationError::PreconditionFailed);
+        }
+        if target.operation == Operation::Create && target.before.is_some() {
             return Err(MutationError::PreconditionFailed);
         }
         let mut after = target.before.clone().unwrap_or_default();
@@ -797,6 +851,7 @@ pub(crate) fn validate_frozen_targets(
                     .and_then(|data| data.get(change.field().as_str()));
                 let expected_before = match change.before() {
                     FrozenValue::Missing => None,
+                    FrozenValue::GenerateAtApply => return Err(MutationError::PreconditionFailed),
                     FrozenValue::Present { value } => Some(value),
                 };
                 if before != expected_before {
@@ -805,6 +860,12 @@ pub(crate) fn validate_frozen_targets(
                 after.insert(
                     change.field().as_str().to_owned(),
                     match change.after() {
+                        FrozenValue::GenerateAtApply => {
+                            if target.operation != Operation::Create {
+                                return Err(MutationError::PreconditionFailed);
+                            }
+                            continue;
+                        }
                         FrozenValue::Missing => Value::Null,
                         FrozenValue::Present { value } => value.clone(),
                     },

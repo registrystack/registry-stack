@@ -385,7 +385,9 @@ impl PostgresRecordMutationService {
                 }
                 _ => None,
             };
+            let exhausted = matches!(error, MutationError::ProposalIdentifierExhausted);
             let (retry, code) = match evidence {
+                None if exhausted => (false, "identifier-exhausted"),
                 Some(EvidenceRecoveryClass::Outage) => (true, "dependency-outage"),
                 // Evidence signs its current configuration revision, so a
                 // frozen guard under an earlier one fails on every retry. The
@@ -399,7 +401,9 @@ impl PostgresRecordMutationService {
                 Some(EvidenceRecoveryClass::NotSatisfied) => (false, "application-refused"),
                 None if matches!(
                     error,
-                    MutationError::Unavailable | MutationError::CommitUnresolved
+                    MutationError::Unavailable
+                        | MutationError::CommitUnresolved
+                        | MutationError::RetryableConflict
                 ) =>
                 {
                     (true, "dependency-outage")
@@ -430,7 +434,7 @@ impl PostgresRecordMutationService {
                     claim_token=NULL,last_error_code=CASE WHEN $8 AND next_attempt_at<=clock_timestamp() THEN 'lease-expired' ELSE $7 END,
                     next_attempt_at=transaction_timestamp()+interval '5 seconds',updated_at=transaction_timestamp()
                 WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND job_id=$4 AND claim_token=$5 AND state='applying'",
-                &[&action_id,&id,&i64::from(frozen.version().get()),&job_id,&claim_token,&retry,&code,&evidence.is_none()])
+                &[&action_id,&id,&i64::from(frozen.version().get()),&job_id,&claim_token,&retry,&code,&(evidence.is_none() && !exhausted)])
                 .await.map_err(|_|MutationError::Unavailable)?;
         }
         Ok(true)

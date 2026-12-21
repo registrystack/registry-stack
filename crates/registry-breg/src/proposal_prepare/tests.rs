@@ -644,18 +644,18 @@ fn review_packet_refuses_extra_missing_or_altered_frozen_targets() {
         .into_workflow();
     let proposal = workflow.current_proposal().unwrap();
     let mut targets = prepared.targets;
-    validate_frozen_targets(proposal, &targets).unwrap();
-    assert!(validate_frozen_targets(proposal, &[]).is_err());
+    validate_frozen_targets(&registry, action(&registry), proposal, &targets).unwrap();
+    assert!(validate_frozen_targets(&registry, action(&registry), proposal, &[]).is_err());
     let mut extra = targets.clone();
     extra.push(targets[0].clone());
-    assert!(validate_frozen_targets(proposal, &extra).is_err());
+    assert!(validate_frozen_targets(&registry, action(&registry), proposal, &extra).is_err());
     targets[0]
         .after
         .insert("second".into(), json!("unapproved"));
-    assert!(validate_frozen_targets(proposal, &targets).is_err());
+    assert!(validate_frozen_targets(&registry, action(&registry), proposal, &targets).is_err());
     targets[0].after.insert("second".into(), json!("unchanged"));
     targets[0].expected_revision = Some(8);
-    assert!(validate_frozen_targets(proposal, &targets).is_err());
+    assert!(validate_frozen_targets(&registry, action(&registry), proposal, &targets).is_err());
 }
 #[test]
 fn rhai_plan_refuses_authority_ceiling_escape_before_target_locks() {
@@ -744,5 +744,95 @@ fn a_malformed_link_key_is_refused_when_a_create_proposal_is_prepared() {
                 "{malformed:?} on a create"
             );
         }
+    }
+}
+
+#[test]
+fn deferred_instructions_match_only_generated_fields_and_leave_no_frozen_value() {
+    let registry = fixture_with(create_effects(), |source| {
+        source["actions"]["change-target"]["execution"]["proposal"]["allocateIdentifiers"] =
+            json!("apply");
+        source["recordTypes"]["target"]["fields"].as_array_mut().unwrap().push(
+            json!({"id":"code","type":"string","required":true,"maximumLength":32,"classification":"internal","generate":{"type":"sequence","minimumDigits":4}})
+        );
+    });
+    let input = map(json!({"value":"created"}));
+    let reserved = BTreeMap::from([
+        ("parent".into(), Uuid::new_v4()),
+        ("child".into(), Uuid::new_v4()),
+    ]);
+    let resolved = resolve_targets(
+        &registry,
+        action(&registry),
+        &input,
+        candidate(&registry, &input).unwrap(),
+        &reserved,
+    )
+    .unwrap();
+    let prepared = prepare(
+        &registry,
+        action(&registry),
+        &input,
+        1,
+        ACTIVATION_ID,
+        &resolved,
+        BTreeMap::new(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    let owner = TrustedActorRef::from_verified_context("owner-reference").unwrap();
+    let submitted = ProposalWorkflow::new_draft(
+        ProposalKey::new(
+            EntityId::new("change-target").unwrap(),
+            RecordId::new(Uuid::new_v4().to_string()).unwrap(),
+        ),
+        owner.clone(),
+        crate::proposal_workflow::StateRevision::new(1).unwrap(),
+    )
+    .submit(
+        TrustedTransitionContext::from_verified_context(
+            owner,
+            TrustedTimestamp::from_server_clock("2026-08-31T00:00:00Z").unwrap(),
+        ),
+        prepared.proposal,
+    )
+    .unwrap()
+    .into_workflow();
+    let frozen = submitted.current_proposal().unwrap();
+    let check = |snapshot: &crate::proposal_workflow::ProposalSnapshot| {
+        validate_frozen_targets(&registry, action(&registry), snapshot, &prepared.targets)
+    };
+    check(frozen).unwrap();
+    // A completed packet can still be read after a successor changes timing,
+    // even though that successor must never apply the old packet.
+    let successor = fixture(create_effects());
+    assert_eq!(
+        validate_frozen_targets(&successor, action(&successor), frozen, &prepared.targets),
+        Err(MutationError::PreconditionFailed)
+    );
+    validate_target_snapshots(frozen, &prepared.targets).unwrap();
+    assert!(prepared
+        .targets
+        .iter()
+        .all(|row| !row.after.contains_key("code")));
+    let value = serde_json::to_value(frozen).unwrap();
+    let mut missing = value.clone();
+    let changes = missing["effects"][0]["fieldChanges"]
+        .as_array_mut()
+        .unwrap();
+    let instruction = changes.pop().unwrap();
+    assert_eq!(instruction["after"], json!({"kind":"generateAtApply"}));
+    let mut extra = value;
+    let mut wrong = instruction;
+    wrong["field"] = json!("second");
+    extra["effects"][0]["fieldChanges"]
+        .as_array_mut()
+        .unwrap()
+        .push(wrong);
+    for invalid in [missing, extra] {
+        assert_eq!(
+            check(&serde_json::from_value(invalid).unwrap()),
+            Err(MutationError::PreconditionFailed)
+        );
     }
 }
