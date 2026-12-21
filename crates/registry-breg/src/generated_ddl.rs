@@ -3666,7 +3666,7 @@ fn field_name_with_alias(entity: &CompiledEntity, field: &str, alias: Option<&st
     }
 }
 
-fn comparison_operator(operator: ComparisonOperator) -> &'static str {
+pub(crate) fn comparison_operator(operator: ComparisonOperator) -> &'static str {
     match operator {
         ComparisonOperator::LessThan => "<",
         ComparisonOperator::LessThanOrEqual => "<=",

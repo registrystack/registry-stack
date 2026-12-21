@@ -179,7 +179,9 @@ fn availability_response_admits_a_bounded_guard_label_beside_its_reason() {
     let unavailable = |members: Value| {
         let mut availability = json!({
             "available": false, "observedRevision": 3,
-            "reason": "guard-not-satisfied", "recovery": "none"
+            "reason": "guard-not-satisfied",
+            "checked": ["authority", "guards"],
+            "notChecked": {}
         });
         for (key, value) in members.as_object().unwrap() {
             availability[key] = value.clone();
@@ -190,17 +192,17 @@ fn availability_response_admits_a_bounded_guard_label_beside_its_reason() {
     assert_valid(
         &schema,
         &unavailable(
-            json!({"guardReason": "not-submitted", "guardLabel": "Only a submitted application can be approved."}),
+            json!({"code": "not-submitted", "label": "Only a submitted application can be approved."}),
         ),
     );
-    assert_invalid(&schema, &unavailable(json!({"guardLabel": ""})));
+    assert_invalid(&schema, &unavailable(json!({"label": ""})));
     assert_invalid(
         &schema,
-        &unavailable(json!({"guardLabel": "a".repeat(257)})),
+        &unavailable(json!({"label": "a".repeat(257)})),
     );
     assert_invalid(
         &schema,
-        &json!({"availability": {"available": true, "observedRevision": 3, "guardLabel": "Misplaced."}}),
+        &json!({"availability": {"available": true, "observedRevision": 3, "checked": ["authority"], "notChecked": {}, "label": "Misplaced."}}),
     );
 }
 

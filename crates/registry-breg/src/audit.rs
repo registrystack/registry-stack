@@ -1043,6 +1043,161 @@ pub(crate) async fn begin_action_pre_io_audit(
     begin_attempt(audit, event.correlation, record).await
 }
 
+/// Terminal audit entry for one dry-run Action availability observation.
+/// Carries only keyed references and a closed-vocabulary outcome, never a value.
+pub(crate) struct AvailabilityTerminalAudit<'a> {
+    pub context: Option<RequestAuditContext>,
+    pub action_id: &'a str,
+    pub operation_id: &'a str,
+    pub entity_id: &'a str,
+    pub target_record: &'a str,
+    pub package_revision: &'a str,
+    pub selected_access_profile: &'a str,
+    pub purpose_present: bool,
+    pub principal: &'a str,
+    pub caller_issuer: Option<&'a str>,
+    pub record_revision: Option<i64>,
+    pub acting_for: Option<Uuid>,
+    pub availability_outcome: &'static str,
+    pub correlation: RequestCorrelation,
+}
+
+fn valid_availability_outcome(outcome: &str) -> bool {
+    matches!(
+        outcome,
+        "available"
+            | "guard-not-satisfied"
+            | "input-rule-failed"
+            | "plan-refused"
+            | "record-rule-failed"
+            | "outside-boundary"
+            | "input-required"
+            | "not-disclosed"
+            | "external-call"
+            | "refused"
+            | "unavailable"
+    )
+}
+
+/// Begin the paired pre-I/O `attempt` audit entry for a dry-run availability
+/// observation before opening its `READ ONLY` transaction.
+pub(crate) async fn begin_availability_pre_io_audit(
+    audit: &RegistryAudit,
+    expected: &ExpectedRegistryIdentity,
+    claims: &ActionClaimContext,
+    operation_id: &str,
+    target_record: &str,
+    correlation: &RequestCorrelation,
+) -> Result<AuditRequest, RegistryAuditError> {
+    let profile = audit.profile();
+    if operation_id.is_empty() || target_record.is_empty() || !profile_is_keyed(profile) {
+        return Err(RegistryAuditError::InvalidContext);
+    }
+    expected
+        .validate()
+        .map_err(|_| RegistryAuditError::InvalidContext)?;
+    let key_hasher = profile.key_hasher();
+    let principal_reference = principal_pseudonym(
+        &key_hasher,
+        &expected.activation_id,
+        claims.principal(),
+        claims.caller_issuer(),
+    )?;
+    let record_reference = key_hasher
+        .audit_reference_hash("breg-record-v1", &expected.activation_id, target_record)
+        .map_err(|_| RegistryAuditError::InvalidContext)?;
+    let event = PreIoAudit {
+        kind: PreIoAuditKind::Attempt,
+        method: HttpMethod::Post,
+        operation_id,
+        target_record: Some(target_record),
+        refusal_reason: None,
+        correlation,
+    };
+    let mut record = json!({
+        "phase": pre_io_phase_name(event.kind),
+        "method": method_name(event.method),
+        "operationId": event.operation_id,
+        "requestId": event.correlation.request_id().to_string(),
+        "traceId": event.correlation.trace_id().as_str(),
+        "activationId": expected.activation_id,
+        "selectedAccessProfile": claims.access_profile(),
+        "purposePresent": claims.purpose().is_some(),
+        "principalReference": principal_reference,
+        "actionId": claims.action_id(),
+        "recordReference": record_reference,
+    });
+    extend_pre_io_context(
+        &mut record,
+        claims.audit_context(),
+        claims.acting_for(),
+        profile,
+        expected,
+        &event,
+    )?;
+    begin_attempt(audit, correlation, record).await
+}
+
+/// Build the paired terminal `response` audit record for a dry-run availability
+/// observation after closing its `READ ONLY` transaction, ready for
+/// [`AuditRequest::finish`].
+pub(crate) fn availability_terminal_record(
+    profile: &AuditProfile,
+    event: AvailabilityTerminalAudit<'_>,
+) -> Result<Value, RegistryAuditError> {
+    if event.operation_id.is_empty()
+        || event.action_id.is_empty()
+        || event.entity_id.is_empty()
+        || event.target_record.is_empty()
+        || !valid_availability_outcome(event.availability_outcome)
+        || !profile_is_keyed(profile)
+    {
+        return Err(RegistryAuditError::InvalidContext);
+    }
+    let key_hasher = profile.key_hasher();
+    let principal_reference = principal_pseudonym(
+        &key_hasher,
+        event.package_revision,
+        event.principal,
+        event.caller_issuer,
+    )?;
+    let record_reference = key_hasher
+        .audit_reference_hash("breg-record-v1", event.package_revision, event.target_record)
+        .map_err(|_| RegistryAuditError::InvalidContext)?;
+    let outcome = match event.availability_outcome {
+        "refused" => TerminalAuditOutcome::Refused,
+        "unavailable" => TerminalAuditOutcome::Unresolved,
+        _ => TerminalAuditOutcome::Returned,
+    };
+    let mut record = terminal_record(
+        TerminalAudit {
+            context: event.context,
+            outcome,
+            method: HttpMethod::Post,
+            operation_id: event.operation_id.to_owned(),
+            entity_id: Some(event.entity_id.to_owned()),
+            action_id: Some(event.action_id.to_owned()),
+            package_revision: event.package_revision.to_owned(),
+            selected_access_profile: event.selected_access_profile.to_owned(),
+            purpose_present: event.purpose_present,
+            principal_reference: Some(principal_reference),
+            record_reference: Some(record_reference),
+            record_revision: event.record_revision,
+            result_count: None,
+            field_set_reference: None,
+            acting_for: event.acting_for,
+            memberships: Vec::new(),
+            correlation: event.correlation,
+        },
+        profile,
+    )?;
+    record.insert(
+        "availabilityOutcome".to_owned(),
+        Value::String(event.availability_outcome.to_owned()),
+    );
+    Ok(Value::Object(record))
+}
+
 fn action_pre_io_record(
     audit: &RegistryAudit,
     expected: &ExpectedRegistryIdentity,

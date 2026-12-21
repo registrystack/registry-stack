@@ -16,6 +16,13 @@ use registry_platform_httpsec::{Problem, ProblemBody, TraceContext, TraceId};
 use serde_json::Value;
 use uuid::Uuid;
 
+/// One trusted request instant paired with its resolved registry-local date.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RequestClock {
+    pub instant: time::OffsetDateTime,
+    pub local_date: chrono::NaiveDate,
+}
+
 /// BReg-owned request identifier and the effective W3C trace context.
 ///
 /// `request_id` is always freshly minted by Base Registry Engine. The trace may
@@ -25,6 +32,7 @@ use uuid::Uuid;
 pub struct RequestCorrelation {
     request_id: Uuid,
     trace: TraceContext,
+    request_instant: time::OffsetDateTime,
     declared_scope: DeclaredScopeSlot,
 }
 
@@ -68,6 +76,7 @@ impl RequestCorrelation {
         Self {
             request_id: Uuid::new_v4(),
             trace: TraceContext::from_headers(headers),
+            request_instant: time::OffsetDateTime::now_utc(),
             declared_scope: DeclaredScopeSlot::default(),
         }
     }
@@ -77,6 +86,7 @@ impl RequestCorrelation {
         Self {
             request_id: Uuid::new_v4(),
             trace: TraceContext::server_created(),
+            request_instant: time::OffsetDateTime::now_utc(),
             declared_scope: DeclaredScopeSlot::default(),
         }
     }
@@ -91,10 +101,36 @@ impl RequestCorrelation {
         &self.trace.trace_id
     }
 
+    /// The UTC instant captured once when this correlation was admitted.
+    #[must_use]
+    pub const fn request_instant(&self) -> time::OffsetDateTime {
+        self.request_instant
+    }
+
+    /// Resolve the request instant and its registry-local calendar date.
+    ///
+    /// Returns `None` if the registry has no timezone or the local date overflows.
+    #[must_use]
+    pub fn request_clock(&self, registry: &crate::CompiledRegistry) -> Option<RequestClock> {
+        let local_date = crate::predicate::registry_local_date(registry, self.request_instant)?;
+        Some(RequestClock {
+            instant: self.request_instant,
+            local_date,
+        })
+    }
+
+    #[cfg(any(test, feature = "postgres-test"))]
+    #[must_use]
+    pub fn with_request_instant(mut self, instant: time::OffsetDateTime) -> Self {
+        self.request_instant = instant;
+        self
+    }
+
     pub(crate) fn read_item(&self) -> Self {
         Self {
             request_id: Uuid::new_v4(),
             trace: self.trace.clone(),
+            request_instant: self.request_instant,
             declared_scope: self.declared_scope.clone(),
         }
     }
@@ -878,6 +914,55 @@ mod refusal_guard_tests {
                 {"fields": ["familyName", "nationalId"], "minimumLength": 4},
                 {"fields": ["homeJurisdiction"]}
             ])
+        );
+    }
+
+    #[test]
+    fn request_instant_is_shared_by_clones_and_read_items_and_resolves_local_date() {
+        let fixed = time::macros::datetime!(2026-10-30 23:30 UTC);
+        let correlation = RequestCorrelation::from_headers(&HeaderMap::new())
+            .with_request_instant(fixed);
+        assert_eq!(correlation.request_instant(), fixed);
+        assert_eq!(correlation.clone().request_instant(), fixed);
+        assert_eq!(correlation.read_item().request_instant(), fixed);
+
+        let source = serde_json::json!({
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+            "kind": "BRegProject",
+            "project": {
+                "id": "request-clock-test",
+                "version": "1",
+                "defaultLanguage": "en",
+                "canonicalBaseIri": "https://clock.example.test",
+                "timezone": "Asia/Colombo"
+            },
+            "datasets": {"directory": {}},
+            "recordTypes": {
+                "target": {
+                    "primaryDataset": "directory",
+                    "route": "targets",
+                    "mutationMode": "mutable",
+                    "fields": [{"id": "name", "type": "string", "required": true, "maximumLength": 64, "classification": "internal"}]
+                }
+            }
+        });
+        let project =
+            crate::contract::parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+        let registry = crate::compiler::compile_project(
+            &project,
+            &[],
+            crate::compiler::CompileProfile::Authoring,
+        )
+        .unwrap();
+        let clock = correlation
+            .request_clock(&registry)
+            .expect("registry with timezone resolves RequestClock");
+        assert_eq!(
+            clock,
+            RequestClock {
+                instant: fixed,
+                local_date: chrono::NaiveDate::from_ymd_opt(2026, 10, 31).unwrap(),
+            }
         );
     }
 }

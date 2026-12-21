@@ -411,6 +411,7 @@ async fn items(
         geojson_next_link_prefix: Some(next_link_prefix),
         kind: RecordReadKind::List { plan: read },
         maximum_records,
+        include_actions: None,
         correlation,
     };
     match service.records.list(request).await {

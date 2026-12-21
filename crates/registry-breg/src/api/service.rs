@@ -254,7 +254,40 @@ pub struct RecordReadRequest {
     /// Hard source-execution result bound. Implementations must apply it in
     /// the database plan before rows are materialized.
     pub maximum_records: usize,
+    /// Action IDs whose guard-level availability is evaluated inline on a List read.
+    /// Always `None` unless the caller requested `?include=actions&actions=...`.
+    pub include_actions: Option<Vec<String>>,
     pub correlation: RequestCorrelation,
+}
+
+/// Whether `action` is offered to `profile` for immediate Invoke or Proposal Start.
+pub(crate) fn action_offered_to_profile(
+    action: &crate::model::CompiledAction,
+    profile: &str,
+) -> bool {
+    match &action.execution {
+        crate::model::CompiledActionExecution::Immediate => {
+            action.permissions.iter().any(|grant| {
+                grant.profile_id == profile && grant.operations.contains(&crate::contract::Operation::Invoke)
+            })
+        }
+        crate::model::CompiledActionExecution::Proposal { .. } => {
+            action.permissions.iter().any(|grant| {
+                grant.profile_id == profile && grant.operations.contains(&crate::contract::Operation::Start)
+            })
+        }
+    }
+}
+
+/// Whether `action` binds an existing target input referencing `entity_id`.
+pub(crate) fn action_targets_entity(action: &crate::model::CompiledAction, entity_id: &str) -> bool {
+    action.target_uses.iter().any(|use_site| {
+        use_site.entity_id == entity_id
+            && matches!(
+                use_site.source,
+                crate::model::CompiledActionTargetUseSource::Input { .. }
+            )
+    })
 }
 
 impl fmt::Debug for RecordReadRequest {
@@ -278,6 +311,10 @@ impl fmt::Debug for RecordReadRequest {
             )
             .field("kind", &self.kind)
             .field("maximum_records", &self.maximum_records)
+            .field(
+                "include_actions",
+                &self.include_actions.as_ref().map(Vec::len),
+            )
             .finish()
     }
 }

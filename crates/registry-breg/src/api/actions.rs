@@ -646,7 +646,7 @@ pub(super) async fn dispatch(
                     .as_deref()
                     .expect("availability target was validated"),
                 &correlation,
-                time::OffsetDateTime::now_utc(),
+                correlation.request_instant(),
             )
             .await
             {
@@ -695,6 +695,7 @@ pub(super) async fn dispatch(
                     response
                 }
                 Err(MutationError::FieldGuardFailed { input }) => {
+                    let observation_correlation = correlation.read_item();
                     match availability::observe(
                         &service,
                         &surface,
@@ -702,22 +703,24 @@ pub(super) async fn dispatch(
                         &headers,
                         &observed_input,
                         &input,
-                        &correlation,
-                        time::OffsetDateTime::now_utc(),
+                        &observation_correlation,
+                        correlation.request_instant(),
                     )
                     .await
                     {
-                        Ok(availability::Availability::NotSatisfied {
-                            guard_reason,
-                            guard_label,
-                            ..
-                        }) => crate::correlation::note_refusal(
-                            crate::correlation::action_guard_failure_response(
-                                guard_reason,
-                                guard_label,
-                            ),
-                            FailedCheck::ActionGuard,
-                        ),
+                        Ok(result)
+                            if result.available == Some(false)
+                                && result.reason
+                                    == Some(availability::AvailabilityReason::GuardNotSatisfied) =>
+                        {
+                            crate::correlation::note_refusal(
+                                crate::correlation::action_guard_failure_response(
+                                    result.code,
+                                    result.label,
+                                ),
+                                FailedCheck::ActionGuard,
+                            )
+                        }
                         // Visibility and the record may have changed since rollback.
                         // Never turn the private cause into an existence oracle:
                         // count the guard refusal for the operator, and return the

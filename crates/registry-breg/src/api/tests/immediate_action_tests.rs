@@ -3721,7 +3721,8 @@ async fn availability_compares_a_current_date_guard_against_the_registry_local_d
     let late_evening_utc = time::macros::datetime!(2026-10-30 23:30 UTC);
     // Colombo is already on 31 October at 23:30 UTC.
     for (opens_on, expected) in [("2026-10-31", true), ("2026-10-30", false)] {
-        let mut service = service_for(registry.clone(), true);
+        let auth_service = service_for(registry.clone(), true);
+        let mut service = service_for(registry.clone(), false);
         service.records = Arc::new(AvailabilityReadProbe {
             calls: std::sync::atomic::AtomicUsize::new(0),
             selected_fields: BTreeSet::from(["opens-on".into(), "region".into()]),
@@ -3746,13 +3747,13 @@ async fn availability_compares_a_current_date_guard_against_the_registry_local_d
             .find(|route| route.kind == ActionRouteKind::Availability)
             .unwrap();
         let options = QueryOptions::default();
-        let surface = authorize_action(&service, route, &claims, &options).unwrap();
+        let surface = authorize_action(&auth_service, route, &claims, &options).unwrap();
         let result = availability::observe(
             &service,
             &surface,
             &claims,
             &HeaderMap::new(),
-            json!({"case-ref":id}).as_object().unwrap(),
+            json!({"case-ref":id,"case-label":"Renamed"}).as_object().unwrap(),
             "case-ref",
             &RequestCorrelation::breg_created(),
             late_evening_utc,
@@ -3782,7 +3783,8 @@ async fn availability_never_probes_hidden_fields_or_borrows_another_profiles_rea
         profile["permissions"]["records"] = json!([permission]);
         project.access_profiles[owner] = serde_json::from_value(profile).unwrap();
         let registry = Arc::new(compile_project(&project, &[], CompileProfile::Authoring).unwrap());
-        let mut service = service_for(registry.clone(), true);
+        let auth_service = service_for(registry.clone(), true);
+        let mut service = service_for(registry.clone(), false);
         let probe = Arc::new(AvailabilityReadProbe {
             calls: std::sync::atomic::AtomicUsize::new(0),
             selected_fields: BTreeSet::from(["label".into(), "region".into()]),
@@ -3808,13 +3810,13 @@ async fn availability_never_probes_hidden_fields_or_borrows_another_profiles_rea
             .find(|route| route.kind == ActionRouteKind::Availability)
             .unwrap();
         let options = QueryOptions::default();
-        let surface = authorize_action(&service, route, &claims, &options).unwrap();
+        let surface = authorize_action(&auth_service, route, &claims, &options).unwrap();
         let result = availability::observe(
             &service,
             &surface,
             &claims,
             &HeaderMap::new(),
-            json!({"case-ref":id}).as_object().unwrap(),
+            json!({"case-ref":id,"case-label":"Renamed"}).as_object().unwrap(),
             "case-ref",
             &RequestCorrelation::breg_created(),
             time::OffsetDateTime::now_utc(),
