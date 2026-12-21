@@ -25,4 +25,5 @@ authentication:
         allowedClients: [business-registrar, casework-admin, casework-fixture-requester]
 audit:
   path: /var/lib/casework/audit.jsonl
+  retentionDays: 90
   hashKeyRef: secret:file/audit-key

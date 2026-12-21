@@ -47,7 +47,7 @@ fn runtime(home: &Path, issuers: &str, siblings: &str, sealed: bool) -> PathBuf 
     std::fs::write(
         &path,
         format!(
-            "apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1\nkind: RenderRuntimeConfig\nlistener:\n  bind: 127.0.0.1:8080\npackage:\n  root: /srv/render/package\nsecretProviders:\n  file:\n    root: {}\nauthentication:\n  oidc:\n{siblings}    issuers:\n{issuers}audit:\n  path: /var/lib/render/audit/render.jsonl\n{signing}",
+            "apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1\nkind: RenderRuntimeConfig\nlistener:\n  bind: 127.0.0.1:8080\npackage:\n  root: /srv/render/package\nsecretProviders:\n  file:\n    root: {}\nauthentication:\n  oidc:\n{siblings}    issuers:\n{issuers}audit:\n  path: /var/lib/render/audit/render.jsonl\n  retentionDays: 90\n{signing}",
             home.join("secrets").display()
         ),
     )

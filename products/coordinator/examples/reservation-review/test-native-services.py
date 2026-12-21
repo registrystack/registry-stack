@@ -624,8 +624,7 @@ class ReservationJourney(native.Journey):
                 },
                 "audit": {
                     "path": str(self.root / "audit/review-casework.ndjson"),
-                    "hashKeyRef": "secret:file/audit-key",
-                },
+                    "hashKeyRef": "secret:file/audit-key", "retentionDays": 90},
                 "contextProviders": {},
                 "taskAuthority": {
                     "issuer": native.AUTHORITY,

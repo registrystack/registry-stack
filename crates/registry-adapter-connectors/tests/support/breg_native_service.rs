@@ -624,7 +624,8 @@ impl Breg {
                 },
                 "audit": {
                     "hashKeyRef": "secret:file/audit-key",
-                    "path": service.root.join("audit/breg.jsonl")
+                    "path": service.root.join("audit/breg.jsonl"),
+                    "retentionDays": 90
                 },
                 "cursor": {"secretRef": "secret:file/cursor-key"}
             })

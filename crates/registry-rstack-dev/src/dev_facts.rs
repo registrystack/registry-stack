@@ -710,7 +710,7 @@ fn runtime_for_facts(
     let secret_providers = json!({"file": {"root": scratch}});
     let database = json!({"runtimeUrlRef": "secret:file/runtime-url", "migrationUrlRef": "secret:file/migration-url"});
     let listener = json!({"bind": "127.0.0.1:1", "tlsTermination": "loopback-plaintext"});
-    let audit = json!({"destination": "file", "path": scratch.join("audit.jsonl"), "hashKeyRef": "secret:file/audit-key", "hashKeyCustody": "development-generated"});
+    let audit = json!({"destination": "file", "path": scratch.join("audit.jsonl"), "retentionDays": 90, "hashKeyRef": "secret:file/audit-key", "hashKeyCustody": "development-generated"});
     let admission = match product {
         Product::Messaging | Product::Documents => json!("from-package"),
         Product::Coordinator => json!("from-access-profiles"),
@@ -879,7 +879,7 @@ fn runtime_for_facts(
             return Ok(json!({
                 "apiVersion": version, "kind": kind, "listener": {"bind": "127.0.0.1:1"},
                 "package": {"root": package}, "secretProviders": secret_providers,
-                "authentication": authentication, "audit": {"path": scratch.join("audit.jsonl")},
+                "authentication": authentication, "audit": {"path": scratch.join("audit.jsonl"), "retentionDays": 90},
             }));
         }
         _ => unreachable!("product writes facts without a temporary runtime"),
@@ -1603,7 +1603,7 @@ mod tests {
         );
         assert_eq!(config["audit"]["destination"], "file", "{config}");
         assert!(config["audit"]["path"].is_string(), "{config}");
-        assert!(config["audit"].get("retentionDays").is_none(), "{config}");
+        assert_eq!(config["audit"]["retentionDays"], 90, "{config}");
     }
 
     #[test]

@@ -76,6 +76,7 @@ allowedPrivateCidrs:
 audit:
   hashKeyRef: secret:file/cursor-key
   path: /var/lib/registry-adapter/audit/audit.jsonl
+  retentionDays: 90
 idempotency:
   responseRetentionSeconds: 86400
 cursorKeyRef: secret:file/cursor-key

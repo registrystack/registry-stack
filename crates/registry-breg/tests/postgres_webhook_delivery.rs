@@ -3678,6 +3678,7 @@ authentication:
 audit:
   hashKeyRef: secret:file/audit-key
   path: {audit_path}
+  retentionDays: 90
 cursor:
   secretRef: secret:file/cursor-key
   maximumAgeSeconds: 300

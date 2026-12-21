@@ -90,7 +90,10 @@ fn set_audit_destination_constraints(schema: &mut Value) {
                 ]}
             }),
         );
-        audit.insert("else".to_owned(), json!({"required": ["path", "retentionDays"]}));
+        audit.insert(
+            "else".to_owned(),
+            json!({"required": ["path", "retentionDays"]}),
+        );
     }
 }
 

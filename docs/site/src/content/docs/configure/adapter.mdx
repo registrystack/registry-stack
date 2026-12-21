@@ -272,7 +272,7 @@ audit:
 - `hashKeyCustody` defaults to `operator-provisioned`. Reserve `development-generated` for keys generated during development.
 - `destination` is `file`, the default, or `stdout`.
 - `path` is the absolute path of the active file. It is required with `file` and refused with `stdout`. The runtime creates a missing audit directory, owner-only.
-- `rotateBytes` and `retentionDays` default to 100 MiB and 90 days, and are refused with `stdout`. [Audit retention](../../operate/retention-and-persistent-state/#audit-retention) covers rotation, expiry and a stalled `stdout` collector.
+- `rotateBytes` defaults to 100 MiB, `retentionDays` is required for `destination: file` (1 to 36,500 days), and both are refused with `stdout`. [Audit retention](../../operate/retention-and-persistent-state/#audit-retention) covers rotation, expiry and a stalled `stdout` collector.
 
 `adapterctl check --runtime-config` refuses a block that `adapter serve` would refuse at startup with `adapter.runtime.invalid-audit`, pointing at the member to fix. `adapter serve` also refuses with that code a `hashKeyRef` it cannot resolve or that holds fewer than 32 bytes, and a `path` it cannot open, naming the member and the fix. Those depend on the host's secrets and files, which `check` does not read.
 

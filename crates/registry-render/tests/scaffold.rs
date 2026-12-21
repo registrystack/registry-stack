@@ -1238,7 +1238,10 @@ fn check_refuses_to_prove_a_stdout_audit_destination() {
     let (home, runtime, _) = serve_deployment();
     let text = std::fs::read_to_string(&runtime).unwrap();
     let text = text.replace(
-        &format!("  path: {}\n", home.join("audit/render.jsonl").display()),
+        &format!(
+            "  path: {}\n  retentionDays: 90\n",
+            home.join("audit/render.jsonl").display()
+        ),
         "  destination: stdout\n",
     );
     assert!(text.contains("destination: stdout"), "{text}");
@@ -1651,7 +1654,7 @@ fn serve_deployment() -> (PathBuf, PathBuf, u16) {
     std::fs::create_dir(home.join("audit")).unwrap();
     let port = free_port();
     let runtime = format!(
-        "apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1\nkind: RenderRuntimeConfig\nlistener:\n  bind: 127.0.0.1:{port}\npackage:\n  root: {}\nsecretProviders:\n  file:\n    root: {}\nauthentication:\n  oidc:\n    issuers:\n      main:\n        issuer: https://issuer.example.test\n        audience: urn:render:test\n        allowedClients: [portal]\n        jwksSource:\n          type: static\n          documentRef: secret:file/jwks.json\nlimits:\n  renderTimeoutSeconds: 20\naudit:\n  path: {}\n",
+        "apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1\nkind: RenderRuntimeConfig\nlistener:\n  bind: 127.0.0.1:{port}\npackage:\n  root: {}\nsecretProviders:\n  file:\n    root: {}\nauthentication:\n  oidc:\n    issuers:\n      main:\n        issuer: https://issuer.example.test\n        audience: urn:render:test\n        allowedClients: [portal]\n        jwksSource:\n          type: static\n          documentRef: secret:file/jwks.json\nlimits:\n  renderTimeoutSeconds: 20\naudit:\n  path: {}\n  retentionDays: 90\n",
         bundle.display(),
         home.display(),
         home.join("audit/render.jsonl").display()

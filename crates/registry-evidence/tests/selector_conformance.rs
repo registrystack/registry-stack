@@ -1781,6 +1781,7 @@ fn write_runtime(runtime_path: &Path, bundle_root: &Path, secret_root: &Path, au
             "  privateKeyRef: secret:file/signing-key\n",
             "audit:\n",
             "  path: {}\n",
+            "  retentionDays: 90\n",
             "outboundTls:\n",
             "  systemRoots: true\n",
             "  trustProfiles: {{}}\n"

@@ -1261,7 +1261,7 @@ impl Environment {
              secretProviders:\n  file:\n    root: {secrets}\n\
              signIn:\n  issuer: {issuer}\n  clientId: {CLIENT_ID}\n  clientKeyRef: secret:file/client-key.jwk\n  scopes: [\"{SCOPE}\"]\n\
              registry:\n  baseUrl: {base_url}\n  resource: {RESOURCE}\n  action: {ACTION}\n  targetInput: {TARGET_FIELD}\n  accessProfile: {PROFILE}\n\
-             audit:\n  path: {audit}\n  hashKeyRef: secret:file/audit-key\n\
+             audit:\n  path: {audit}\n  retentionDays: 90\n  hashKeyRef: secret:file/audit-key\n\
              {extra}",
             secrets = secrets.display(),
             issuer = authorization_server.issuer(),

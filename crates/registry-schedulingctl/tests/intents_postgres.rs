@@ -200,7 +200,7 @@ async fn intents_lists_local_and_failed_oldest_due_first_and_respects_limit() {
              \x20 migrationUrlRef: secret:env/SCHEDULING_INTENTS_TEST_DATABASE\n\
              \x20 transport: loopback-plaintext\n\
              taskGrantStatus: unchecked-final-fifteen-minutes\n\
-             audit:\n  path: {audit}\n  hashKeyRef: secret:env/SCHEDULING_INTENTS_TEST_AUDIT\n\
+             audit:\n  path: {audit}\n  retentionDays: 90\n  hashKeyRef: secret:env/SCHEDULING_INTENTS_TEST_AUDIT\n\
              retention:\n  receiptRetentionDays: 2\n",
             project = project.display(),
             audit = root.path().join("audit.ndjson").display(),

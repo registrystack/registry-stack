@@ -1865,7 +1865,7 @@ alternatives:
         let root = project(ORIGINS, &[("one.yaml", MAPPING)]);
         fs::write(
             root.path().join("runtime.yaml"),
-            "apiVersion: id.registrystack.org/formats/discovery/runtime/v1\nkind: DiscoveryRuntimeConfig\nlistener:\n  bind: 127.0.0.1:8080\n  requestTimeoutMilliseconds: 10000\n",
+            "apiVersion: id.registrystack.org/formats/discovery/runtime/v1\nkind: DiscoveryRuntimeConfig\nlistener:\n  bind: 127.0.0.1:8080\n  tlsTermination: loopback-plaintext\n  requestTimeoutMilliseconds: 10000\n",
         )
         .unwrap();
         fs::write(
