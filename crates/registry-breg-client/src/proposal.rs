@@ -1001,10 +1001,7 @@ impl BRegProposal {
                     || value.byte_size == 0
                     || value.byte_size > MAX_BREG_ATTACHMENT_BYTES
                     || !crate::attachment::valid_attachment_content_type(&value.content_type)
-                    || !matches!(
-                        value.verification_status.as_str(),
-                        "notRequired" | "pending" | "approved" | "rejected"
-                    )
+                    || !valid_verification_status(value.verification_status.as_str())
                     || value
                         .uploaded_at
                         .as_deref()
@@ -2782,6 +2779,11 @@ fn identifier(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+fn valid_verification_status(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
 }
 fn digest(value: &str) -> bool {
     value.strip_prefix("sha256:").is_some_and(|hex| {

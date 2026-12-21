@@ -387,6 +387,9 @@ export function generate(source: string, settings: Settings = {}): string {
     }
     delete rule.nullable
     if (node.enum && (!Array.isArray(node.enum) || !node.enum.length)) fail(child(pointer, 'enum'), 'expected a non-empty enum')
+    if (node['x-extensible-enum'] !== undefined && (!Array.isArray(node['x-extensible-enum']) || !node['x-extensible-enum'].length || !node['x-extensible-enum'].every((item: unknown) => typeof item === 'string'))) {
+      fail(child(pointer, 'x-extensible-enum'), 'expected a non-empty string x-extensible-enum')
+    }
     if (node.pattern !== undefined) {
       rule.pattern = unicodePattern(node.pattern, child(pointer, 'pattern'))
     }
@@ -481,7 +484,12 @@ export function generate(source: string, settings: Settings = {}): string {
         }
         return 'Array<' + pick('items', node.items) + '>'
       }
-      if (type !== 'object') return type === 'integer' ? 'number' : type
+      if (type !== 'object') {
+        if (type === 'string' && !node.enum && Array.isArray(node['x-extensible-enum'])) {
+          return '(' + node['x-extensible-enum'].map(literal).join(' | ') + ' | (string & {}))'
+        }
+        return type === 'integer' ? 'number' : type
+      }
       const body = members(node.properties).map(([key, val]) => {
         const memberPointer = child(child(pointer, 'properties'), key)
         let rendered = shape(val, memberPointer, inherited?.properties?.[key], assertion)
