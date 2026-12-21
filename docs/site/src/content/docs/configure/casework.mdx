@@ -389,7 +389,9 @@ with `Registry-Casework-Validation-Allowed`.
   request for that producer and policy erased. The earlier stages' approvals then carry to the
   corrected version, each recorded with the request it was given on, the digest approved and the
   digest it was carried to. A change to any other input, a request without `changedInputs`, or a
-  policy without `correctable` starts at the first stage, so every stage reviews the change.
+  policy without `correctable` starts at the first stage, so every stage reviews the change. A
+  round that itself carried approvals resumes only under the same policy revision, so removing an
+  input from `correctable` takes effect at once.
   `correctable` relaxes separation of duties for the inputs it names, and `caseworkctl explain`
   shows it as such. `caseworkctl check` warns about a resuming policy with no correctable input
   and refuses `correctable` without the resume setting. The subject clock starts fresh, and
@@ -407,6 +409,7 @@ with `Registry-Casework-Validation-Allowed`.
     c2_sod2_returning_stage_reviewers_stay_out_of_later_stages_across_rounds,
     c2_correctable_change_resumes_with_earlier_approvals_carried_and_recorded,
     c2_a_mixed_change_restarts_at_the_first_stage,
+    c2_a_revised_policy_restarts_a_round_that_carried_approvals_under_the_old_one,
     c2_a_resubmission_without_changed_inputs_from_an_older_sender_restarts,
     c2_carried_approvals_keep_the_request_and_digest_they_were_given_on;
     crates/registry-casework-core/src/config.rs, resume-without-correctable;
