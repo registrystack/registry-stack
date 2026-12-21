@@ -54,6 +54,7 @@ subjectBinding:
   keyVersion: 1
 audit:
   path: .generated/audit.jsonl
+  retentionDays: 90
   hashKeyRef: secret:file/audit-hash-key
   hashKeyVersion: 1
 rateLimits:

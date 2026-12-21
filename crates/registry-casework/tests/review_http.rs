@@ -526,14 +526,12 @@ fn issuer_verifier(
     idp: &MockIdp,
     strict_delegation_client: bool,
 ) -> CaseworkIssuerVerifier {
-    let verifier = oidc_verifier_config(idp.issuer(), vec![AUDIENCE.to_owned()]);
+    let verifier =
+        oidc_verifier_config(idp.issuer(), vec![AUDIENCE.to_owned()]).with_assertion_issuers(
+            BTreeMap::from([("registry-mcp".to_owned(), vec![idp.issuer().to_owned()])]),
+        );
     let verifier = if strict_delegation_client {
-        verifier
-            .with_allowed_clients(vec!["registry-mcp".to_owned()])
-            .with_assertion_issuers(BTreeMap::from([(
-                "registry-mcp".to_owned(),
-                vec![idp.issuer().to_owned()],
-            )]))
+        verifier.with_allowed_clients(vec!["registry-mcp".to_owned()])
     } else {
         verifier
     };

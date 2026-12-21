@@ -88,7 +88,8 @@ pub fn write_runtime(
             "audit": {
                 "hashKeyRef": "secret:file/audit-key",
                 "destination": "file",
-                "path": root.join("audit.jsonl")
+                "path": root.join("audit.jsonl"),
+                "retentionDays": 90
             },
             "rateLimits": {
                 "perPrincipal": {"requestsPerMinute": 30, "burst": 10},

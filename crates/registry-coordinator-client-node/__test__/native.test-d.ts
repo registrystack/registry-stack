@@ -19,7 +19,7 @@ void contract.reviewPolicy
 
 const started: Promise<CoordinatorOutcome<RunStatus>> = client.start(
   'header.payload.signature',
-  'admission 42',
+  'admission-42',
   { workflow: 'decision-follow-up', "workflowRevision": "sha256:0000000000000000000000000000000000000000000000000000000000000000", input: { caseId: 'case-42' } },
 )
 const status: Promise<CoordinatorOutcome<RunStatus>> = client.status(

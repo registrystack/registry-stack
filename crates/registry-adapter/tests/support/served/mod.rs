@@ -1079,7 +1079,7 @@ authentication:
             format!("idempotency:\n  responseRetentionSeconds: {response_retention_seconds}\n")
         };
         let audit_lines = match sink {
-            AuditSink::File => format!("  path: {}\n", audit_path.display()),
+            AuditSink::File => format!("  path: {}\n  retentionDays: 90\n", audit_path.display()),
             AuditSink::ClosedStdout => "  destination: stdout\n".to_owned(),
         };
         std::fs::write(

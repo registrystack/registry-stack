@@ -249,6 +249,7 @@ impl Deployment {
             }}}},
             "audit": {
                 "path": self.root.path().join("audit").join("messaging.jsonl"),
+                "retentionDays": 90,
                 "hashKeyRef": format!("secret:env/{audit_name}")
             }
         });
