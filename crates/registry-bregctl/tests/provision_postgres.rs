@@ -310,6 +310,23 @@ impl Deployment {
 
     /// `provision` as the operate page runs it, from the non-superuser owner.
     fn provision(&self, runtime: &str, package: Option<&Path>) -> (i32, Value) {
+        self.provision_with_flag(runtime, package.map(|path| ("--package", path)))
+    }
+
+    fn provision_project(&self, runtime: &str, project: &Path) -> (i32, Value) {
+        self.provision_with_source(runtime, None, Some(project))
+    }
+
+    fn provision_with_flag(&self, runtime: &str, source: Option<(&str, &Path)>) -> (i32, Value) {
+        self.provision_with_source(runtime, source, None)
+    }
+
+    fn provision_with_source(
+        &self,
+        runtime: &str,
+        flag_source: Option<(&str, &Path)>,
+        project: Option<&Path>,
+    ) -> (i32, Value) {
         let admin_file = self.admin_url_file();
         let fixed = [
             "provision",
@@ -319,9 +336,12 @@ impl Deployment {
             &admin_file,
         ];
         let mut arguments: Vec<&std::ffi::OsStr> = fixed.iter().map(std::ffi::OsStr::new).collect();
-        if let Some(package) = package {
-            arguments.push("--package".as_ref());
-            arguments.push(package.as_os_str());
+        if let Some((flag, path)) = flag_source {
+            arguments.push(flag.as_ref());
+            arguments.push(path.as_os_str());
+        }
+        if let Some(project) = project {
+            arguments.push(project.as_os_str());
         }
         let (code, report) = ctl(&arguments);
         for password in self.passwords.iter().chain([&self.owner_password]) {
@@ -338,20 +358,10 @@ impl Deployment {
     /// superuser, because `provision` cannot plan them before a package
     /// exists to ask.
     async fn add_postgis(&self, database: &str) {
-        let bbox = format!("{}__spatial_bbox", self.runtime_role);
-        let (migration, runtime) = (&self.migration, &self.runtime_role);
         let setup = connect_verified(&self.base_url, &self.ca, Some(database)).await;
-        setup
-            .batch_execute(&format!(
-                "CREATE SCHEMA registry_spatial_ext;\n\
-                 REVOKE ALL ON SCHEMA registry_spatial_ext FROM PUBLIC;\n\
-                 CREATE EXTENSION postgis WITH SCHEMA registry_spatial_ext;\n\
-                 DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{bbox}') THEN \
-                   CREATE ROLE {bbox} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS; \
-                 END IF; END $$;\n\
-                 GRANT {bbox} TO {migration} WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;\n\
-                 GRANT USAGE ON SCHEMA registry_spatial_ext TO {migration}, {runtime}, {bbox};"
-            ))
+        let migration = registry_breg::postgres::SqlIdentifier::parse(&self.migration).unwrap();
+        let runtime = registry_breg::postgres::SqlIdentifier::parse(&self.runtime_role).unwrap();
+        registry_breg::postgres::provision_postgis_prerequisites(&setup, &migration, &runtime)
             .await
             .unwrap();
     }
@@ -402,9 +412,9 @@ impl Drop for Deployment {
             "DROP ROLE IF EXISTS {}__spatial_bbox",
             self.runtime_role
         ));
-        for role in [&self.runtime_role, &self.migration, &self.owner] {
-            statements.push(format!("DROP ROLE IF EXISTS {role}"));
-        }
+        let runtime_role = self.runtime_role.clone();
+        let migration_role = self.migration.clone();
+        let owner_role = self.owner.clone();
         let (base_url, ca) = (self.base_url.clone(), self.ca.clone());
         let cleanup = std::thread::spawn(move || {
             tokio::runtime::Builder::new_current_thread()
@@ -419,6 +429,40 @@ impl Drop for Deployment {
                             .await
                             .unwrap_or_else(|error| {
                                 panic!("cleanup statement `{statement}` failed: {error}")
+                            });
+                    }
+                    for login in [&runtime_role, &migration_role] {
+                        let derived = admin
+                            .query(
+                                "SELECT DISTINCT g.rolname::text \
+                                   FROM pg_catalog.pg_auth_members m \
+                                   JOIN pg_catalog.pg_roles member ON member.oid = m.member \
+                                   JOIN pg_catalog.pg_roles g ON g.oid = m.roleid \
+                                  WHERE member.rolname = $1 \
+                                    AND (pg_catalog.starts_with(g.rolname, $2) \
+                                         OR pg_catalog.starts_with(g.rolname, 'breg_p_'))",
+                                &[login, &format!("{login}__p_")],
+                            )
+                            .await
+                            .unwrap_or_else(|error| {
+                                panic!("cleanup query for derived roles of `{login}` failed: {error}")
+                            });
+                        for row in derived {
+                            let role: String = row.get(0);
+                            admin
+                                .batch_execute(&format!("DROP ROLE IF EXISTS \"{role}\""))
+                                .await
+                                .unwrap_or_else(|error| {
+                                    panic!("cleanup statement for derived role `{role}` failed: {error}")
+                                });
+                        }
+                    }
+                    for role in [&runtime_role, &migration_role, &owner_role] {
+                        admin
+                            .batch_execute(&format!("DROP ROLE IF EXISTS {role}"))
+                            .await
+                            .unwrap_or_else(|error| {
+                                panic!("cleanup statement `DROP ROLE IF EXISTS {role}` failed: {error}")
                             });
                     }
                 });
@@ -448,7 +492,7 @@ async fn active_proposal_store_only_package_plans_and_applies_role_changes() {
     let empty_package = deployment.path("empty-package");
     std::fs::create_dir(&empty_package).unwrap();
     let rehearsal = deployment.write_runtime("rehearsal", &database, &empty_package, "127.0.0.1:0");
-    let (code, provisioned) = deployment.provision(&rehearsal, None);
+    let (code, provisioned) = deployment.provision_project(&rehearsal, &project_root);
     assert_eq!(code, 0, "{provisioned:#}");
 
     let measured = ctl_ok(&[
@@ -543,6 +587,9 @@ async fn active_proposal_store_only_package_plans_and_applies_role_changes() {
     config["database"]["runtimeUrlRef"] = config["database"]["migrationUrlRef"].clone();
     std::fs::write(&runtime, serde_norway::to_string(&config).unwrap()).unwrap();
 
+    let (code, single_provisioned) = deployment.provision(&runtime, Some(&package));
+    assert_eq!(code, 0, "{single_provisioned:#}");
+
     let planned = ctl_ok(&activation_args("plan"));
     assert_eq!(planned["activation"], "role-change");
     assert_eq!(planned["pending"], true);
@@ -614,7 +661,7 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
     let empty_package = deployment.path("empty-package");
     std::fs::create_dir(&empty_package).unwrap();
     let rehearsal = deployment.write_runtime("rehearsal", &database, &empty_package, "127.0.0.1:0");
-    let (code, provisioned) = deployment.provision(&rehearsal, None);
+    let (code, provisioned) = deployment.provision_project(&rehearsal, &project_root);
     assert_eq!(code, 0, "{provisioned:#}");
     let measured = ctl_ok(&[
         "test".as_ref(),
@@ -764,7 +811,7 @@ async fn junit_reports_the_passing_journey_and_the_failing_list_step() {
         let database = format!("breg_junit_{name}_{}", deployment.suffix);
         deployment.databases.push(database.clone());
         let runtime = deployment.write_runtime(name, &database, &empty_package, &free_address());
-        let (code, _) = deployment.provision(&runtime, None);
+        let (code, _) = deployment.provision_project(&runtime, &root);
         assert_eq!(code, 0, "provision the {name} rehearsal");
         let receipt = deployment.path(&format!("{name}-receipt.json"));
         let output = Command::new(env!("CARGO_BIN_EXE_bregctl"))
@@ -831,7 +878,8 @@ async fn junit_reports_the_passing_journey_and_the_failing_list_step() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn provision_then_apply_then_serve_with_split_roles() {
     let mut deployment = Deployment::new().await;
-    project(&deployment.path("project"), false);
+    let project_root = deployment.path("project");
+    project(&project_root, false);
     let (rehearsal, live) = (
         format!("breg_rehearsal_{}", deployment.suffix),
         format!("breg_live_{}", deployment.suffix),
@@ -842,7 +890,7 @@ async fn provision_then_apply_then_serve_with_split_roles() {
 
     let rehearsal_runtime =
         deployment.write_runtime("rehearsal", &rehearsal, &empty_package, "127.0.0.1:0");
-    let (code, provisioned) = deployment.provision(&rehearsal_runtime, None);
+    let (code, provisioned) = deployment.provision_project(&rehearsal_runtime, &project_root);
     assert_eq!(code, 0, "{provisioned:#}");
     assert_eq!(provisioned["status"], "complete");
     assert_eq!(provisioned["executed"], true);
@@ -852,11 +900,11 @@ async fn provision_then_apply_then_serve_with_split_roles() {
 
     let address = free_address();
     let live_runtime = deployment.write_runtime("live", &live, &package, &address);
-    let (code, provisioned) = deployment.provision(&live_runtime, None);
+    let (code, provisioned) = deployment.provision(&live_runtime, Some(&package));
     assert_eq!(code, 0, "{provisioned:#}");
     assert_eq!(provisioned["roleMode"], "split");
     assert_eq!(provisioned["database"], live.as_str());
-    let (code, again) = deployment.provision(&live_runtime, None);
+    let (code, again) = deployment.provision(&live_runtime, Some(&package));
     assert_eq!(code, 0, "a second run converges: {again:#}");
     for statement in again["statements"].as_array().unwrap() {
         assert_ne!(
@@ -924,7 +972,8 @@ async fn provision_then_apply_then_serve_with_split_roles() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spatial_package_as_a_non_superuser_owner_names_the_postgis_statement() {
     let mut deployment = Deployment::new().await;
-    project(&deployment.path("project"), true);
+    let project_root = deployment.path("project");
+    project(&project_root, true);
     let (rehearsal, live) = (
         format!("breg_rehearsal_{}", deployment.suffix),
         format!("breg_live_{}", deployment.suffix),
@@ -937,9 +986,15 @@ async fn spatial_package_as_a_non_superuser_owner_names_the_postgis_statement() 
     // the PostGIS objects `test` needs.
     let rehearsal_runtime =
         deployment.write_runtime("rehearsal", &rehearsal, &empty_package, "127.0.0.1:0");
-    let (code, provisioned) = deployment.provision(&rehearsal_runtime, None);
-    assert_eq!(code, 0, "{provisioned:#}");
+    let (code, refused_rehearsal) = deployment.provision_project(&rehearsal_runtime, &project_root);
+    assert_eq!(code, 1, "{refused_rehearsal:#}");
+    assert_eq!(
+        refused_rehearsal["diagnostics"][0]["path"], "extension.postgis",
+        "{refused_rehearsal:#}"
+    );
     deployment.add_postgis(&rehearsal).await;
+    let (code, provisioned) = deployment.provision_project(&rehearsal_runtime, &project_root);
+    assert_eq!(code, 0, "{provisioned:#}");
     let package = deployment.build_package(&rehearsal_runtime);
 
     let live_runtime = deployment.write_runtime("live", &live, &package, "127.0.0.1:0");
@@ -952,4 +1007,145 @@ async fn spatial_package_as_a_non_superuser_owner_names_the_postgis_statement() 
         "{refused:#}"
     );
     assert_eq!(diagnostic["path"], "extension.postgis", "{refused:#}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn provision_project_and_package_manage_policy_roles_and_report_retired_roles() {
+    let mut deployment = Deployment::new().await;
+    let project_root = deployment.path("project");
+    project(&project_root, false);
+    let database = format!("breg_policy_{}", deployment.suffix);
+    deployment.databases.push(database.clone());
+    let empty_package = deployment.path("empty-package");
+    std::fs::create_dir(&empty_package).unwrap();
+
+    let rehearsal_runtime =
+        deployment.write_runtime("rehearsal", &database, &empty_package, "127.0.0.1:0");
+    let (code, provisioned) = deployment.provision_project(&rehearsal_runtime, &project_root);
+    assert_eq!(code, 0, "{provisioned:#}");
+    assert_eq!(provisioned["status"], "complete");
+    let package = deployment.build_package(&rehearsal_runtime);
+
+    let (code, from_package) = deployment.provision(&rehearsal_runtime, Some(&package));
+    assert_eq!(code, 0, "{from_package:#}");
+    for statement in from_package["statements"].as_array().unwrap() {
+        assert_ne!(
+            statement["outcome"], "created",
+            "converge creates nothing: {statement}"
+        );
+    }
+
+    // Create a synthetic retired derived policy role granted SET-only to runtime
+    // (as a previous package would have left behind) and confirm provision
+    // reports its DROP ROLE statement without executing DROP ROLE.
+    let retired = format!("{}__p_0000000000000000", deployment.runtime_role);
+    deployment
+        .admin
+        .batch_execute(&format!(
+            "CREATE ROLE \"{retired}\" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;\n\
+             GRANT \"{retired}\" TO \"{}\" WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;",
+            deployment.runtime_role
+        ))
+        .await
+        .unwrap();
+    let (code, report) = deployment.provision(&rehearsal_runtime, Some(&package));
+    assert_eq!(code, 0, "{report:#}");
+    let retired_entries = report["retiredPolicyRoles"].as_array().unwrap();
+    assert!(
+        retired_entries.iter().any(|entry| {
+            entry["roleName"] == retired.as_str()
+                && entry["dropSql"] == format!("DROP ROLE \"{retired}\";")
+        }),
+        "{report:#}"
+    );
+    let still_exists: bool = deployment
+        .admin
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1)",
+            &[&retired],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(still_exists, "provision must never DROP ROLE");
+
+    // Verify INHERIT TRUE on a derived policy role causes refusal.
+    deployment
+        .admin
+        .batch_execute(&format!(
+            "GRANT \"{retired}\" TO \"{}\" WITH INHERIT TRUE, SET TRUE, ADMIN FALSE;",
+            deployment.runtime_role
+        ))
+        .await
+        .unwrap();
+    let (code, refused) = deployment.provision(&rehearsal_runtime, Some(&package));
+    assert_eq!(code, 1, "{refused:#}");
+    assert_eq!(
+        refused["diagnostics"][0]["code"],
+        "platform.provision.role-membership-differs"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn provision_project_single_role_mode_and_non_superuser_creator_admin_only() {
+    let mut deployment = Deployment::new().await;
+    let project_root = deployment.path("project");
+    project(&project_root, false);
+    let database = format!("breg_policy_single_{}", deployment.suffix);
+    deployment.databases.push(database.clone());
+    let empty_package = deployment.path("empty-package");
+    std::fs::create_dir(&empty_package).unwrap();
+
+    let runtime = deployment.write_runtime("single", &database, &empty_package, "127.0.0.1:0");
+    let mut config: Value =
+        serde_norway::from_str(&std::fs::read_to_string(&runtime).unwrap()).unwrap();
+    config["database"]["roles"]["runtime"] = json!(deployment.migration);
+    config["database"]["runtimeUrlRef"] = config["database"]["migrationUrlRef"].clone();
+    std::fs::write(&runtime, serde_norway::to_string(&config).unwrap()).unwrap();
+
+    let (code, report) = deployment.provision_project(&runtime, &project_root);
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(report["roleMode"], "single");
+    for role in report["policyRoles"].as_array().unwrap() {
+        let name = role["roleName"].as_str().unwrap();
+        let rows = deployment
+            .admin
+            .query(
+                "SELECT m.rolname, a.admin_option, a.inherit_option, a.set_option \
+                   FROM pg_catalog.pg_auth_members a \
+                   JOIN pg_catalog.pg_roles r ON r.oid = a.roleid \
+                   JOIN pg_catalog.pg_roles m ON m.oid = a.member \
+                  WHERE r.rolname = $1",
+                &[&name],
+            )
+            .await
+            .unwrap();
+        let owner_row = rows
+            .iter()
+            .find(|row| row.get::<_, String>(0) == deployment.owner)
+            .unwrap();
+        assert_eq!(
+            (
+                owner_row.get::<_, bool>(1),
+                owner_row.get::<_, bool>(2),
+                owner_row.get::<_, bool>(3)
+            ),
+            (true, false, false),
+            "non-superuser owner must hold ADMIN-only on {name}"
+        );
+        let shared_rows: Vec<_> = rows
+            .iter()
+            .filter(|row| row.get::<_, String>(0) == deployment.migration)
+            .collect();
+        assert_eq!(shared_rows.len(), 1, "shared login granted once on {name}");
+        assert_eq!(
+            (
+                shared_rows[0].get::<_, bool>(1),
+                shared_rows[0].get::<_, bool>(2),
+                shared_rows[0].get::<_, bool>(3),
+            ),
+            (false, false, true),
+            "shared login holds SET-only on {name}"
+        );
+    }
 }

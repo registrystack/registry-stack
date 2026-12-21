@@ -168,6 +168,7 @@ async fn activation_package(
     let registry = compile_project(&project, &[], CompileProfile::Production)
         .expect("activation fixture compiles for production");
     let fingerprint_database = TestDatabase::create(1).await;
+    fingerprint_database.provision_policy_roles(&registry).await;
     let (mut migration, task) = fingerprint_database.connect_migration().await;
     let transaction = migration
         .transaction()
@@ -289,6 +290,7 @@ impl Harness {
     async fn create_with(registry: CompiledRegistry) -> Self {
         let registry = Arc::new(registry);
         let database = TestDatabase::create(8).await;
+        database.provision_policy_roles(&registry).await;
         let (migration, migration_task) = database.connect_migration().await;
         install_compiled_schema(&migration, &registry, &database.runtime_role)
             .await
@@ -329,6 +331,7 @@ impl Harness {
     /// The harness over a database `initial` was really applied to.
     async fn activated(initial: &VerifiedPackage) -> Self {
         let database = TestDatabase::create(8).await;
+        database.provision_policy_roles(initial.registry()).await;
         let active = apply_verified_package(activation_request(
             &database,
             initial,
@@ -2345,6 +2348,10 @@ async fn plan_and_apply_refuse_legacy_run_conflicts_before_maintenance_until_own
     harness.committed_chunk(&retained, &load, 0).await;
 
     let audit_before = harness.database.activation_audit_entries().len();
+    harness
+        .database
+        .provision_policy_roles(successor.registry())
+        .await;
     let planned = plan_verified_package(activation_request(
         &harness.database,
         &successor,
@@ -2500,6 +2507,10 @@ async fn exact_target_recovery_ignores_conflicts_discovered_after_maintenance_st
         .batch_execute(first_statement)
         .await
         .expect("administrator injects the target column before apply");
+    harness
+        .database
+        .provision_policy_roles(successor.registry())
+        .await;
     apply_verified_package(activation_request(
         &harness.database,
         &successor,
@@ -2585,6 +2596,10 @@ async fn non_live_authority_run_conflicts_do_not_block_a_successor() {
             _ => unreachable!("the test owns every authority state"),
         }
 
+        harness
+            .database
+            .provision_policy_roles(successor.registry())
+            .await;
         plan_verified_package(activation_request(
             &harness.database,
             &successor,

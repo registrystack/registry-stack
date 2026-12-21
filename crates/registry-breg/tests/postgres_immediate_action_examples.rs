@@ -210,6 +210,7 @@ impl RunningFixture {
         let sources = ExampleSources::load(name);
         let registry = Arc::new(sources.compiled.clone());
         let database = TestDatabase::create(8).await;
+        database.provision_policy_roles(&registry).await;
         let (migration, migration_task) = database.connect_migration().await;
         let expected_catalog = ExpectedManagedCatalog::compiled(&registry);
         install_compiled_schema(&migration, &registry, &database.runtime_role)

@@ -255,6 +255,7 @@ impl GeographyFixture {
             .await
             .expect("administrator installs btree_gist for temporal non-overlap");
         let (migration, migration_task) = database.connect_migration().await;
+        database.provision_policy_roles(&compiled).await;
         install_compiled_schema(&migration, &compiled, &database.runtime_role)
             .await
             .expect("compiled schema installs");

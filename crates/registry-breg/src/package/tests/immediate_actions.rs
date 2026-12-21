@@ -786,13 +786,35 @@ fn reviewed_successor_replaces_action_policies_when_contract_changes() {
     let plan = reviewed_plan(&before, &after);
 
     assert!(change_codes(&plan).contains(&CompiledRegistryChangeCode::ActionChanged));
+    let before_action_policies = before
+        .ddl()
+        .tables
+        .iter()
+        .flat_map(|table| &table.policies)
+        .filter(|policy| policy.name.starts_with("registry_action_rls_"))
+        .collect::<Vec<_>>();
+    let after_action_policies = after
+        .ddl()
+        .tables
+        .iter()
+        .flat_map(|table| &table.policies)
+        .filter(|policy| policy.name.starts_with("registry_action_rls_"))
+        .collect::<Vec<_>>();
+    assert!(!before_action_policies.is_empty());
+    assert!(!after_action_policies.is_empty());
     let drops = drop_policy_sql(&plan);
     let creates = create_policy_sql(&plan);
-    assert_eq!(drops.len(), action_policy_sql(&before).len());
-    assert_eq!(sorted(creates.clone()), sorted(action_policy_sql(&after)));
-    for create in creates {
+    assert_eq!(drops.len(), before_action_policies.len());
+    // Role-scoped policies are created by ACL reconciliation, not in compiler DDL statements.
+    assert!(creates.is_empty());
+    for policy in after_action_policies {
+        let expression = policy
+            .using_expression
+            .as_deref()
+            .or(policy.check_expression.as_deref())
+            .expect("action policy expression");
         assert!(
-            create.contains(&after.actions().actions[0].definition_revision),
+            expression.contains(&after.actions().actions[0].definition_revision),
             "candidate policy must bind the new action contract fingerprint"
         );
     }
@@ -805,10 +827,23 @@ fn reviewed_successor_drops_removed_action_policies_for_existing_entity() {
     let plan = reviewed_plan(&before, &after);
 
     assert!(change_codes(&plan).contains(&CompiledRegistryChangeCode::ActionRemoved));
-    assert_eq!(
-        drop_policy_sql(&plan).len(),
-        action_policy_sql(&before).len()
-    );
+    let before_count = before
+        .ddl()
+        .tables
+        .iter()
+        .flat_map(|table| &table.policies)
+        .filter(|policy| policy.name.starts_with("registry_action_rls_"))
+        .count();
+    let after_count = after
+        .ddl()
+        .tables
+        .iter()
+        .flat_map(|table| &table.policies)
+        .filter(|policy| policy.name.starts_with("registry_action_rls_"))
+        .count();
+    assert!(before_count > 0);
+    assert_eq!(after_count, 0);
+    assert_eq!(drop_policy_sql(&plan).len(), before_count);
     assert_eq!(create_policy_sql(&plan), Vec::<String>::new());
 }
 
@@ -865,10 +900,9 @@ fn reviewed_successor_tracks_link_only_reference_policies() {
     );
     let added = reviewed_plan(&before, &after);
     let removed = reviewed_plan(&after, &before);
+    // Role-scoped policies are created by ACL reconciliation; successor plans drop removed/replaced ones.
+    assert!(create_policy_sql(&added).is_empty());
     for name in &links {
-        assert!(create_policy_sql(&added)
-            .iter()
-            .any(|sql| sql.contains(name)));
         assert!(drop_policy_sql(&removed)
             .iter()
             .any(|sql| sql.contains(name)));
@@ -877,14 +911,24 @@ fn reviewed_successor_tracks_link_only_reference_policies() {
         ["rowBoundaries"] = json!([{"field":"label","claim":"groupLabel","operator":"equals"}]);
     let changed = compile(&with_action);
     let replaced = reviewed_plan(&after, &changed);
+    assert!(create_policy_sql(&replaced).is_empty());
     for name in links {
         assert!(drop_policy_sql(&replaced)
             .iter()
             .any(|sql| sql.contains(&name)));
-        assert!(create_policy_sql(&replaced)
+        let policy = changed
+            .ddl()
+            .tables
             .iter()
-            .any(|sql| sql.contains(&name)
-                && sql.contains(&changed.actions().actions[0].definition_revision)));
+            .flat_map(|table| &table.policies)
+            .find(|policy| policy.name == name)
+            .expect("changed inventory carries link-only policy");
+        let expression = policy
+            .using_expression
+            .as_deref()
+            .or(policy.check_expression.as_deref())
+            .expect("link-only policy expression");
+        assert!(expression.contains(&changed.actions().actions[0].definition_revision));
     }
 }
 
@@ -1762,30 +1806,40 @@ fn reviewed_successor_installs_added_proposal_operation_policies() {
         &["item", "label"],
     ));
     let plan = reviewed_plan(&before, &after);
-    let before_sql = before
+    let before_policies = before
         .ddl()
-        .statements
+        .tables
         .iter()
-        .filter(|s| s.kind == DdlStatementKind::Policy)
-        .map(|s| s.sql.clone())
+        .flat_map(|table| &table.policies)
+        .filter(|policy| policy.name.starts_with("registry_proposal_"))
+        .map(|policy| {
+            (
+                policy.name.clone(),
+                policy.using_expression.clone(),
+                policy.check_expression.clone(),
+            )
+        })
         .collect::<BTreeSet<_>>();
     let expected = after
         .ddl()
-        .statements
+        .tables
         .iter()
-        .filter(|s| {
-            s.kind == DdlStatementKind::Policy
-                && s.sql.contains("registry_proposal_")
-                && !before_sql.contains(&s.sql)
+        .flat_map(|table| &table.policies)
+        .filter(|policy| policy.name.starts_with("registry_proposal_"))
+        .map(|policy| {
+            (
+                policy.name.clone(),
+                policy.using_expression.clone(),
+                policy.check_expression.clone(),
+            )
         })
-        .map(|s| s.sql.clone())
+        .filter(|entry| !before_policies.contains(entry))
         .collect::<BTreeSet<_>>();
     assert!(!expected.is_empty());
-    let actual = create_policy_sql(&plan)
-        .into_iter()
-        .filter(|s| s.contains("registry_proposal_"))
-        .collect::<BTreeSet<_>>();
-    assert_eq!(actual, expected);
+    // Role-scoped policies are created by ACL reconciliation, not in compiler DDL statements.
+    assert!(create_policy_sql(&plan)
+        .iter()
+        .all(|s| !s.contains("registry_proposal_")));
 }
 
 #[test]

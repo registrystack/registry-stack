@@ -3301,6 +3301,7 @@ mod tests {
                 requires_postgis: false,
                 encrypts_fields: false,
                 named_clients: BTreeSet::new(),
+                access_profiles: BTreeSet::new(),
             }),
             casework_principals: BTreeMap::from([("producer".to_owned(), "sub".to_owned())]),
             binaries: BTreeMap::new(),
@@ -3561,6 +3562,7 @@ mod tests {
                 requires_postgis: false,
                 encrypts_fields: false,
                 named_clients: BTreeSet::new(),
+                access_profiles: BTreeSet::new(),
             },
         );
         identity.project_grants.insert(empty.clone(), scope_free);

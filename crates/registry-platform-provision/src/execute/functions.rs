@@ -480,10 +480,12 @@ pub async fn execute_functions(
     for (name, target) in &mut targets {
         let plan = &target.plan;
         let marker = Some(plan.marker.as_str());
+        let empty_members = std::collections::BTreeSet::new();
         let role = inspect_role(
             &server.client,
             ROLE,
             &plan.role,
+            &empty_members,
             None,
             &plan.database,
             marker,

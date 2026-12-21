@@ -525,7 +525,7 @@ impl PostgresRecordMutationService {
             .await?;
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
         let result = tokio::time::timeout_at(deadline, async {
-            let guarded = self
+            let mut guarded = self
                 .coordinator
                 .begin_proposal_transaction(guard.client(), authority)
                 .await?;
@@ -549,7 +549,7 @@ impl PostgresRecordMutationService {
                 }
                 self.coordinator
                     .authorize_proposal_review_read(
-                        guarded.transaction(),
+                        &mut guarded,
                         &self.registry,
                         &document,
                         authority,
@@ -562,8 +562,8 @@ impl PostgresRecordMutationService {
                     return Err(MutationError::PreconditionFailed);
                 }
                 self.coordinator
-                    .authorize_proposal_document(
-                        guarded.transaction(),
+                    .authorize_proposal_document_guarded(
+                        &mut guarded,
                         &self.registry,
                         &document,
                         authority,
@@ -610,7 +610,7 @@ impl PostgresRecordMutationService {
             {
                 self.coordinator
                     .authorize_proposal_target_reads(
-                        guarded.transaction(),
+                        &mut guarded,
                         &self.registry,
                         &document,
                         authority,
@@ -658,7 +658,7 @@ impl PostgresRecordMutationService {
                 let context = self
                     .coordinator
                     .proposal_review_value(
-                        guarded.transaction(),
+                        &mut guarded,
                         &self.registry,
                         &document,
                         authority,
@@ -1079,7 +1079,7 @@ impl PostgresRecordMutationService {
             .map_err(|_| MutationError::Unavailable)?;
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
         let result = tokio::time::timeout_at(deadline, async {
-            let guarded = self
+            let mut guarded = self
                 .coordinator
                 .begin_proposal_transaction(guard.client(), authority)
                 .await?;
@@ -1096,8 +1096,8 @@ impl PostgresRecordMutationService {
             )
             .await?;
             self.coordinator
-                .check_proposal_visibility(
-                    guarded.transaction(),
+                .check_proposal_visibility_guarded(
+                    &mut guarded,
                     &self.registry,
                     &document,
                     authority,
@@ -1334,7 +1334,7 @@ impl PostgresRecordMutationService {
         let client = self.proposal_read_client(authority, deadline).await?;
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
         let result = tokio::time::timeout_at(deadline, async {
-            let guarded = self
+            let mut guarded = self
                 .coordinator
                 .begin_proposal_transaction(guard.client(), authority)
                 .await?;
@@ -1365,8 +1365,8 @@ impl PostgresRecordMutationService {
             };
             let readable = link_readable(
                 self.coordinator
-                    .authorize_proposal_document(
-                        guarded.transaction(),
+                    .authorize_proposal_document_guarded(
+                        &mut guarded,
                         &self.registry,
                         &document,
                         authority,
@@ -1414,7 +1414,7 @@ impl PostgresRecordMutationService {
             .await?;
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
         let result = tokio::time::timeout_at(deadline, async {
-            let guarded = self
+            let mut guarded = self
                 .coordinator
                 .begin_proposal_transaction(guard.client(), authority)
                 .await?;
@@ -1435,8 +1435,8 @@ impl PostgresRecordMutationService {
             #[cfg(feature = "postgres-test")]
             self.pause_proposal_read_for_test().await;
             self.coordinator
-                .authorize_proposal_document(
-                    guarded.transaction(),
+                .authorize_proposal_document_guarded(
+                    &mut guarded,
                     &self.registry,
                     &document,
                     authority,
@@ -1445,7 +1445,7 @@ impl PostgresRecordMutationService {
             let value = self
                 .coordinator
                 .proposal_public_value(
-                    guarded.transaction(),
+                    &mut guarded,
                     &self.registry,
                     &document,
                     Some(claims),
@@ -1520,7 +1520,7 @@ impl PostgresRecordMutationService {
             .await?;
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
         let result = tokio::time::timeout_at(deadline, async {
-            let guarded = self
+            let mut guarded = self
                 .coordinator
                 .begin_proposal_transaction(guard.client(), authority)
                 .await?;
@@ -1537,8 +1537,8 @@ impl PostgresRecordMutationService {
             )
             .await?;
             self.coordinator
-                .authorize_proposal_document(
-                    guarded.transaction(),
+                .authorize_proposal_document_guarded(
+                    &mut guarded,
                     &self.registry,
                     &document,
                     authority,
@@ -1708,7 +1708,7 @@ impl PostgresRecordMutationService {
         let client = self.proposal_read_client(authority, deadline).await?;
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
         let result = tokio::time::timeout_at(deadline, async {
-            let guarded = self
+            let mut guarded = self
                 .coordinator
                 .begin_proposal_transaction(guard.client(), authority)
                 .await?;
@@ -1727,17 +1727,12 @@ impl PostgresRecordMutationService {
             #[cfg(feature = "postgres-test")]
             self.pause_proposal_read_for_test().await;
             self.coordinator
-                .authorize_proposal_review_read(
-                    guarded.transaction(),
-                    &self.registry,
-                    &document,
-                    authority,
-                )
+                .authorize_proposal_review_read(&mut guarded, &self.registry, &document, authority)
                 .await?;
             let value = self
                 .coordinator
                 .proposal_review_value(
-                    guarded.transaction(),
+                    &mut guarded,
                     &self.registry,
                     &document,
                     authority,
@@ -1829,7 +1824,7 @@ impl PostgresRecordMutationService {
             .await?;
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
         let result = tokio::time::timeout_at(deadline, async {
-            let guarded = self
+            let mut guarded = self
                 .coordinator
                 .begin_proposal_transaction(guard.client(), authority)
                 .await?;
@@ -1848,17 +1843,12 @@ impl PostgresRecordMutationService {
             #[cfg(feature = "postgres-test")]
             self.pause_proposal_read_for_test().await;
             self.coordinator
-                .authorize_proposal_review_read(
-                    guarded.transaction(),
-                    &self.registry,
-                    &document,
-                    authority,
-                )
+                .authorize_proposal_review_read(&mut guarded, &self.registry, &document, authority)
                 .await?;
             let value = self
                 .coordinator
                 .proposal_review_value(
-                    guarded.transaction(),
+                    &mut guarded,
                     &self.registry,
                     &document,
                     authority,
@@ -2169,7 +2159,7 @@ impl PostgresRecordMutationService {
                 ) else {
                     continue;
                 };
-                let guarded = match self
+                let mut guarded = match self
                     .coordinator
                     .begin_proposal_transaction(client, authority)
                     .await
@@ -2189,8 +2179,8 @@ impl PostgresRecordMutationService {
                 self.pause_proposal_read_for_test().await;
                 if !link_readable(
                     self.coordinator
-                        .authorize_proposal_document(
-                            guarded.transaction(),
+                        .authorize_proposal_document_guarded(
+                            &mut guarded,
                             &self.registry,
                             &document,
                             authority,
@@ -2222,7 +2212,7 @@ impl PostgresRecordMutationService {
                     let value = self
                         .coordinator
                         .proposal_public_value(
-                            guarded.transaction(),
+                            &mut guarded,
                             &self.registry,
                             &document,
                             Some(claims),

@@ -1334,7 +1334,7 @@ impl MutationTransaction {
             },
         )?;
         let read_back = deadpool_postgres::Object::pool(client);
-        let transaction = begin_record_transaction_for_write(
+        let mut transaction = begin_record_transaction_for_write(
             client,
             self.lock_key,
             self.lock_timeout,
@@ -1346,6 +1346,13 @@ impl MutationTransaction {
         .await
         .map_err(|_| MutationError::Unavailable)?;
         if let Some(party) = request.claims.acting_for() {
+            transaction
+                .switch_policy_role(
+                    crate::generated_ddl::PolicyRoleKind::Record,
+                    request.claims.access_profile(),
+                )
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
             membership::verify_record_acting_for_held(
                 transaction.transaction(),
                 &request.plan.entity,
@@ -1353,6 +1360,10 @@ impl MutationTransaction {
                 party,
             )
             .await?;
+            transaction
+                .reset_policy_role()
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
         }
         let timer_staging = begin_record_timer_staging(
             transaction.transaction(),
@@ -1377,7 +1388,7 @@ impl MutationTransaction {
                     None => membership::replayed_record_ids(stored.response.body())?,
                 };
                 membership::recheck_replayed_membership(
-                    transaction.transaction(),
+                    &mut transaction,
                     &request.plan.entity,
                     request.claims.access_profile(),
                     &record_ids,
@@ -1447,6 +1458,13 @@ impl MutationTransaction {
         if request.claims.task_grant().is_some() {
             return Err(MutationError::PreconditionFailed);
         }
+        transaction
+            .switch_policy_role(
+                crate::generated_ddl::PolicyRoleKind::Record,
+                request.claims.access_profile(),
+            )
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
         let membership = RecordMembership::prepare(
             transaction.transaction(),
             &request.plan.entity,
@@ -1456,7 +1474,7 @@ impl MutationTransaction {
         .await?;
         fault.fail_at(MutationFaultPoint::BeforeCurrentRow)?;
         let current = apply_current_row(
-            transaction.transaction(),
+            &mut transaction,
             request,
             self.audit.profile(),
             &self.expected.activation_id,
@@ -1474,6 +1492,10 @@ impl MutationTransaction {
             &reference_reach::set_references(&request.plan.entity, &request.body)?,
         )
         .await?;
+        transaction
+            .reset_policy_role()
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
         stage_record_timer_rows(
             transaction.transaction(),
             timer_staging.as_ref(),
@@ -1761,7 +1783,7 @@ impl MutationTransaction {
             },
         )?;
         let read_back = deadpool_postgres::Object::pool(client);
-        let transaction = begin_record_transaction_for_write(
+        let mut transaction = begin_record_transaction_for_write(
             client,
             self.lock_key,
             self.lock_timeout,
@@ -1773,6 +1795,13 @@ impl MutationTransaction {
         .await
         .map_err(|_| MutationError::Unavailable)?;
         if let Some(party) = request.claims.acting_for() {
+            transaction
+                .switch_policy_role(
+                    crate::generated_ddl::PolicyRoleKind::Record,
+                    request.claims.access_profile(),
+                )
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
             membership::verify_record_acting_for_held(
                 transaction.transaction(),
                 &request.plan.entity,
@@ -1780,6 +1809,10 @@ impl MutationTransaction {
                 party,
             )
             .await?;
+            transaction
+                .reset_policy_role()
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
         }
         // Participating writers acquire timer control immediately after the
         // registry activation lock, before ingestion-run/import parents or
@@ -2033,7 +2066,7 @@ impl MutationTransaction {
                 .is_empty()
             {
                 membership::recheck_replayed_membership(
-                    transaction.transaction(),
+                    &mut transaction,
                     &request.plan.entity,
                     request.claims.access_profile(),
                     &membership::replayed_record_ids(stored.response.body())?,
@@ -2102,6 +2135,13 @@ impl MutationTransaction {
             });
         }
 
+        transaction
+            .switch_policy_role(
+                crate::generated_ddl::PolicyRoleKind::Record,
+                request.claims.access_profile(),
+            )
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
         let mut membership = RecordMembership::prepare(
             transaction.transaction(),
             &request.plan.entity,
@@ -2113,6 +2153,10 @@ impl MutationTransaction {
         )
         .await?;
         prelock_batch_current_rows(transaction.transaction(), request, membership.as_ref()).await?;
+        transaction
+            .reset_policy_role()
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
 
         set_temporal_exclusion_constraints(
             transaction.transaction(),
@@ -2142,8 +2186,15 @@ impl MutationTransaction {
                 correlation: request.correlation.clone(),
             };
             fault.fail_at(MutationFaultPoint::BeforeCurrentRow)?;
+            transaction
+                .switch_policy_role(
+                    crate::generated_ddl::PolicyRoleKind::Record,
+                    request.claims.access_profile(),
+                )
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
             let current = apply_current_row(
-                transaction.transaction(),
+                &mut transaction,
                 &item_request,
                 self.audit.profile(),
                 &self.expected.activation_id,
@@ -2161,6 +2212,10 @@ impl MutationTransaction {
                 &reference_reach::set_references(&request.plan.entity, &item_request.body)?,
             )
             .await?;
+            transaction
+                .reset_policy_role()
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
             if let Some(membership) = &mut membership {
                 membership.record_batch_write(&current);
             }
@@ -3517,7 +3572,7 @@ async fn prelock_batch_current_rows(
 
 #[allow(clippy::too_many_arguments)]
 async fn apply_current_row(
-    transaction: &Transaction<'_>,
+    guarded: &mut crate::postgres::GuardedTransaction<'_>,
     request: &MutationRequest<'_>,
     audit_profile: &AuditProfile,
     package_revision: &str,
@@ -3559,12 +3614,25 @@ async fn apply_current_row(
                     Err(_) => return Err(MutationError::Unavailable),
                 }
             }
-            crate::generated_identifiers::reserve_for_create(
-                transaction,
+            guarded
+                .reset_policy_role()
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
+            let reserved = crate::generated_identifiers::reserve_for_create(
+                guarded.transaction(),
                 &request.plan.entity,
                 &mut data,
             )
-            .await?;
+            .await;
+            guarded
+                .switch_policy_role(
+                    crate::generated_ddl::PolicyRoleKind::Record,
+                    request.claims.access_profile(),
+                )
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
+            reserved?;
+            let transaction = guarded.transaction();
             authorize_record_snapshot(request, &data, record_uuid)?;
             let profile = selected_profile(request)?;
             for (field_id, value) in &data {
@@ -3587,6 +3655,7 @@ async fn apply_current_row(
             Ok(row)
         }
         Operation::Patch => {
+            let transaction = guarded.transaction();
             if let Some(membership) = membership {
                 membership.authorize_existing(request.record_id)?;
             }
@@ -3630,6 +3699,7 @@ async fn apply_current_row(
             Ok(row)
         }
         Operation::Tombstone => {
+            let transaction = guarded.transaction();
             if let Some(membership) = membership {
                 membership.authorize_existing(request.record_id)?;
             }

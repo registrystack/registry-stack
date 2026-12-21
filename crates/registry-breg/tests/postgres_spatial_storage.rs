@@ -54,7 +54,7 @@ fn bbox_grant_derives_postgis_projection_policy_and_inventory() {
         .spatial_bbox_privileges
         .contains(&TablePrivilege::Select));
     assert!(table.policies.iter().any(|policy| {
-        policy.applies_to == DdlPolicyRole::Runtime
+        matches!(policy.applies_to, DdlPolicyRole::PolicyRoles(_))
             && policy.command.as_sql() == "SELECT"
             && policy
                 .using_expression
@@ -392,7 +392,7 @@ fn crs84_point_without_bbox_keeps_non_gis_ddl_and_inventory_stable() {
         .tables
         .iter()
         .flat_map(|table| table.policies.iter())
-        .all(|policy| policy.applies_to == DdlPolicyRole::Public));
+        .all(|policy| policy.applies_to != DdlPolicyRole::SpatialBbox));
 }
 
 #[cfg(feature = "postgres-test")]
@@ -436,6 +436,7 @@ mod live_postgres {
     async fn real_postgres_postgis_prerequisites_are_role_bound_and_shadow_resistant() {
         let registry = compiled_spatial_registry();
         let database = TestDatabase::create(2).await;
+        database.provision_policy_roles(&registry).await;
         let (migration, migration_task) = database.connect_migration().await;
         assert!(
             install_compiled_schema(&migration, &registry, &database.runtime_role)
@@ -499,6 +500,19 @@ mod live_postgres {
         )
         .await
         .expect("runtime transaction starts with governed context");
+        let record_role = registry_breg::postgres::policy_role_name(
+            &installed.database.runtime_role,
+            registry_breg::postgres::PolicyRoleKind::Record,
+            claims.access_profile(),
+        );
+        transaction
+            .transaction_for_test()
+            .batch_execute(&format!(
+                "SET LOCAL ROLE {}",
+                quote_identifier(record_role.as_str())
+            ))
+            .await
+            .expect("switch to record policy role");
         transaction
             .transaction_for_test()
             .execute(
@@ -542,6 +556,14 @@ mod live_postgres {
         .expect("runtime transaction starts for location update");
         transaction
             .transaction_for_test()
+            .batch_execute(&format!(
+                "SET LOCAL ROLE {}",
+                quote_identifier(record_role.as_str())
+            ))
+            .await
+            .expect("switch to record policy role");
+        transaction
+            .transaction_for_test()
             .execute(
                 &format!(
                     "UPDATE registry_data.{}
@@ -580,6 +602,14 @@ mod live_postgres {
         )
         .await
         .expect("runtime transaction starts for nullable update");
+        transaction
+            .transaction_for_test()
+            .batch_execute(&format!(
+                "SET LOCAL ROLE {}",
+                quote_identifier(record_role.as_str())
+            ))
+            .await
+            .expect("switch to record policy role");
         transaction
             .transaction_for_test()
             .execute(
@@ -643,6 +673,14 @@ mod live_postgres {
         )
         .await
         .expect("runtime transaction starts for generated-column negative");
+        transaction
+            .transaction_for_test()
+            .batch_execute(&format!(
+                "SET LOCAL ROLE {}",
+                quote_identifier(record_role.as_str())
+            ))
+            .await
+            .expect("switch to record policy role");
         assert!(
             transaction
                 .transaction_for_test()
@@ -679,6 +717,14 @@ mod live_postgres {
         )
         .await
         .expect("runtime transaction starts for failed batch");
+        transaction
+            .transaction_for_test()
+            .batch_execute(&format!(
+                "SET LOCAL ROLE {}",
+                quote_identifier(record_role.as_str())
+            ))
+            .await
+            .expect("switch to record policy role");
         assert!(
             transaction
                 .transaction_for_test()
@@ -750,6 +796,19 @@ mod live_postgres {
         )
         .await
         .expect("runtime transaction starts for exact residual seed");
+        let record_role = registry_breg::postgres::policy_role_name(
+            &installed.database.runtime_role,
+            registry_breg::postgres::PolicyRoleKind::Record,
+            claims.access_profile(),
+        );
+        transaction
+            .transaction_for_test()
+            .batch_execute(&format!(
+                "SET LOCAL ROLE {}",
+                quote_identifier(record_role.as_str())
+            ))
+            .await
+            .expect("switch to record policy role");
         transaction
             .transaction_for_test()
             .execute(
@@ -782,6 +841,14 @@ mod live_postgres {
         )
         .await
         .expect("runtime transaction starts for exact residual read");
+        transaction
+            .transaction_for_test()
+            .batch_execute(&format!(
+                "SET LOCAL ROLE {}",
+                quote_identifier(record_role.as_str())
+            ))
+            .await
+            .expect("switch to record policy role");
         install_bbox_context(
             transaction.transaction_for_test(),
             &installed.database.runtime_role,
@@ -839,6 +906,19 @@ mod live_postgres {
         )
         .await
         .expect("runtime transaction starts for representative volume");
+        let record_role = registry_breg::postgres::policy_role_name(
+            &installed.database.runtime_role,
+            registry_breg::postgres::PolicyRoleKind::Record,
+            claims.access_profile(),
+        );
+        transaction
+            .transaction_for_test()
+            .batch_execute(&format!(
+                "SET LOCAL ROLE {}",
+                quote_identifier(record_role.as_str())
+            ))
+            .await
+            .expect("switch to record policy role");
         transaction
             .transaction_for_test()
             .batch_execute(&format!(
@@ -882,6 +962,14 @@ mod live_postgres {
         )
         .await
         .expect("runtime transaction starts for bbox plan");
+        transaction
+            .transaction_for_test()
+            .batch_execute(&format!(
+                "SET LOCAL ROLE {}",
+                quote_identifier(record_role.as_str())
+            ))
+            .await
+            .expect("switch to record policy role");
         install_bbox_context(
             transaction.transaction_for_test(),
             &installed.database.runtime_role,
@@ -942,6 +1030,19 @@ mod live_postgres {
         )
         .await
         .expect("runtime transaction starts for derived map-label seed");
+        let record_role = registry_breg::postgres::policy_role_name(
+            &installed.database.runtime_role,
+            registry_breg::postgres::PolicyRoleKind::Record,
+            claims.access_profile(),
+        );
+        transaction
+            .transaction_for_test()
+            .batch_execute(&format!(
+                "SET LOCAL ROLE {}",
+                quote_identifier(record_role.as_str())
+            ))
+            .await
+            .expect("switch to record policy role");
         transaction
             .transaction_for_test()
             .execute(
@@ -974,6 +1075,14 @@ mod live_postgres {
         )
         .await
         .expect("runtime transaction starts for derived bbox read");
+        transaction
+            .transaction_for_test()
+            .batch_execute(&format!(
+                "SET LOCAL ROLE {}",
+                quote_identifier(record_role.as_str())
+            ))
+            .await
+            .expect("switch to record policy role");
         install_bbox_context(
             transaction.transaction_for_test(),
             &installed.database.runtime_role,
@@ -1043,6 +1152,19 @@ mod live_postgres {
         )
         .await
         .expect("runtime transaction starts for zone dependency seed");
+        let zone_role = registry_breg::postgres::policy_role_name(
+            &installed.database.runtime_role,
+            registry_breg::postgres::PolicyRoleKind::Record,
+            zone_claims.access_profile(),
+        );
+        transaction
+            .transaction_for_test()
+            .batch_execute(&format!(
+                "SET LOCAL ROLE {}",
+                quote_identifier(zone_role.as_str())
+            ))
+            .await
+            .expect("switch to zone record policy role");
         transaction
             .transaction_for_test()
             .execute(
@@ -1076,6 +1198,19 @@ mod live_postgres {
         )
         .await
         .expect("runtime transaction starts for cross-entity derived site seed");
+        let site_role = registry_breg::postgres::policy_role_name(
+            &installed.database.runtime_role,
+            registry_breg::postgres::PolicyRoleKind::Record,
+            site_claims.access_profile(),
+        );
+        transaction
+            .transaction_for_test()
+            .batch_execute(&format!(
+                "SET LOCAL ROLE {}",
+                quote_identifier(site_role.as_str())
+            ))
+            .await
+            .expect("switch to site record policy role");
         transaction
             .transaction_for_test()
             .execute(
@@ -1112,6 +1247,14 @@ mod live_postgres {
         )
         .await
         .expect("runtime transaction starts for cross-entity derived bbox read");
+        transaction
+            .transaction_for_test()
+            .batch_execute(&format!(
+                "SET LOCAL ROLE {}",
+                quote_identifier(site_role.as_str())
+            ))
+            .await
+            .expect("switch to site record policy role");
         install_bbox_context(
             transaction.transaction_for_test(),
             &installed.database.runtime_role,
@@ -1170,6 +1313,7 @@ mod live_postgres {
         .await
         .expect("administrator provisions PostGIS prerequisites");
         let (migration, migration_task) = database.connect_migration().await;
+        database.provision_policy_roles(&registry).await;
         install_compiled_schema(&migration, &registry, &database.runtime_role)
             .await
             .expect("spatial compiled schema installs");

@@ -166,6 +166,7 @@ impl Fixture {
     pub async fn build(pool_size: usize) -> Self {
         let registry = compile_fixture();
         let database = TestDatabase::create(pool_size).await;
+        database.provision_policy_roles(&registry).await;
         let (migration, task) = database.connect_migration().await;
         install_compiled_schema(&migration, &registry, &database.runtime_role)
             .await

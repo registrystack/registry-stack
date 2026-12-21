@@ -34,14 +34,15 @@ pub use admin::{
     AdminConfigError,
 };
 pub use execute::{
-    execute, execute_functions, execute_recording, execute_recording_on, verify_logins,
-    ConnectionOutcome, Failure, FunctionDiagnostic, FunctionFailure, FunctionOutcome, Mode,
-    Outcome, ProvisionError, RetainedDatabase, StatementOutcome,
+    execute, execute_functions, execute_recording, execute_recording_on, list_retired_policy_roles,
+    verify_logins, ConnectionOutcome, Failure, FunctionDiagnostic, FunctionFailure,
+    FunctionOutcome, Mode, Outcome, ProvisionError, RetainedDatabase, StatementOutcome,
 };
 pub use functions::{render_function_script, FunctionPlan};
 
 pub use plan::{
-    plan, render_script, verify_server_version, ExtensionSetup, Needs, Plan, PlanError, Probe,
+    plan, plan_with_policy_roles, render_script, verify_server_version, DerivedPolicyRole,
+    ExtensionSetup, Needs, Plan, PlanError, PolicyRoleConstraint, PolicyRolePlan, Probe,
     ProductDatabase, ProvisionTarget, RoleCredential, SchemaLayout, Scope, Spatial, Statement,
     UnsupportedPostgres,
 };
@@ -49,7 +50,8 @@ pub use plan::{
 #[cfg(feature = "cli")]
 pub use cli::{
     provision_transport, report_nothing_to_provision, run_provision, run_provision_in_section,
-    ProvisionArgs, ProvisionInput,
+    run_provision_with_policy_roles, ProvisionArgs, ProvisionInput, ReportPolicyRole,
+    RetiredPolicyRole,
 };
 #[cfg(feature = "cli")]
 pub use refusal::{

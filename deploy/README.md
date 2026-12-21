@@ -156,7 +156,7 @@ yq -o=json "$PROJECT/tests/journeys.yaml" | jq '{
 Provision the test database, run the test, then build the package from its receipt. `bregctl package --format json` reports the digest as `packageDigest`. Save it next to the package as `package-digest`, and pin it as `package.expectedDigest` in the serving `runtime.yaml`, which the chart requires to equal `breg.package.expectedDigest`:
 
 ```bash
-bregctl provision --posture production --runtime-config "$T/runtime.yaml" --admin-url-file "$T/admin-database-url"
+bregctl provision "$PROJECT" --posture production --runtime-config "$T/runtime.yaml" --admin-url-file "$T/admin-database-url"
 bregctl test "$PROJECT" --posture production --runtime-config "$T/runtime.yaml" \
   --credentials "$T/credentials.yaml" --output "$T/receipt.json"
 bregctl package "$PROJECT" --posture production --test-receipt "$T/receipt.json" \

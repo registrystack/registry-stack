@@ -237,6 +237,7 @@ async fn pooled_backends(pool: &RuntimePool) -> BTreeSet<i32> {
 async fn fixture() -> Fixture {
     let database = TestDatabase::create(POOL_SIZE).await;
     let registry = Arc::new(compiled_registry());
+    database.provision_policy_roles(&registry).await;
     let (migration, task) = database.connect_migration().await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
