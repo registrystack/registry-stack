@@ -14672,6 +14672,31 @@ fn push_row_reach(row_reach: &Value, lines: &mut report::Lines) {
                 "membership restrictions (all)",
                 reach["membershipBoundaries"].to_string(),
             ));
+            for entry in reach["membershipBoundaries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                if let Some(hierarchy) = entry["withinHierarchy"].as_str() {
+                    let field_list = entry["fields"]
+                        .as_array()
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .unwrap_or_default();
+                    let source = entry["membershipRecordType"].as_str().unwrap_or("");
+                    fields.push((
+                        "within",
+                        format!(
+                            "within {hierarchy} through {field_list}, from the caller's current {source} rows"
+                        ),
+                    ));
+                }
+            }
         }
         let fields = fields
             .iter()
@@ -15057,6 +15082,31 @@ fn push_access_profile(
             "membership restrictions (all)",
             profile["membershipBoundaries"].to_string(),
         ));
+        for entry in profile["membershipBoundaries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            if let Some(hierarchy) = entry["withinHierarchy"].as_str() {
+                let field_list = entry["fields"]
+                    .as_array()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                let source = entry["membershipRecordType"].as_str().unwrap_or("");
+                fields.push((
+                    "within",
+                    format!(
+                        "within {hierarchy} through {field_list}, from the caller's current {source} rows"
+                    ),
+                ));
+            }
+        }
     }
     if profile["requireConsent"]
         .as_array()

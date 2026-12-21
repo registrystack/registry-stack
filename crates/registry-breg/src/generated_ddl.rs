@@ -632,13 +632,59 @@ pub(crate) fn generate_ddl_with_locks(
     for probe in &membership_probes {
         let boundary = probe.boundary;
         let name = probe.name.clone();
-        if probe.locks {
+        if boundary.is_within() && !probe.locks {
+            let closure_table = boundary
+                .closure_table
+                .as_deref()
+                .expect("compiled within boundary carries closure table");
             let query = format!(
-                "SELECT membership.record_id, membership.record_revision FROM registry_data.{} AS membership WHERE {} AND membership.{} = $1 ORDER BY membership.record_id FOR SHARE",
+                "SELECT c.descendant FROM registry_derived.{} AS c WHERE c.ancestor IN (SELECT membership.{} FROM registry_data.{} AS membership WHERE {})",
+                quote_identifier(closure_table),
+                quote_identifier(&boundary.membership_key_column),
                 quote_identifier(&boundary.membership_table),
                 crate::membership::source_predicate(probe, "membership"),
-                quote_identifier(&boundary.membership_key_column),
             );
+            let body = membership_query_body(&name, &query);
+            statements.push(DdlStatement {
+                id: format!("registry_context.{name}"),
+                kind: DdlStatementKind::Function,
+                sql: format!(
+                    "CREATE FUNCTION registry_context.{}() RETURNS SETOF uuid LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS {}",
+                    quote_identifier(&name),
+                    quote_literal(&body),
+                ),
+            });
+            functions.push(DdlFunction {
+                id: format!("registry_context.{name}"),
+                schema: "registry_context".to_owned(),
+                name,
+                arguments: String::new(),
+                runtime_execute: true,
+                spatial_bbox_execute: false,
+            });
+            continue;
+        }
+        if probe.locks {
+            let query = if boundary.is_within() {
+                let closure_table = boundary
+                    .closure_table
+                    .as_deref()
+                    .expect("compiled within boundary carries closure table");
+                format!(
+                    "SELECT membership.record_id, membership.record_revision FROM registry_data.{} AS membership WHERE {} AND membership.{} IN (SELECT c.ancestor FROM registry_derived.{} AS c WHERE c.descendant = $1) ORDER BY membership.record_id FOR SHARE",
+                    quote_identifier(&boundary.membership_table),
+                    crate::membership::source_predicate(probe, "membership"),
+                    quote_identifier(&boundary.membership_key_column),
+                    quote_identifier(closure_table),
+                )
+            } else {
+                format!(
+                    "SELECT membership.record_id, membership.record_revision FROM registry_data.{} AS membership WHERE {} AND membership.{} = $1 ORDER BY membership.record_id FOR SHARE",
+                    quote_identifier(&boundary.membership_table),
+                    crate::membership::source_predicate(probe, "membership"),
+                    quote_identifier(&boundary.membership_key_column),
+                )
+            };
             let body = membership_query_body(&name, &query);
             statements.push(DdlStatement {
                 id: format!("registry_context.{name}"),
@@ -1101,6 +1147,44 @@ pub(crate) fn generate_ddl_with_locks(
                 spatial_bbox_execute: false,
             });
         }
+    }
+
+    // Multi-field `within` write guard triggers (BEFORE UPDATE row triggers).
+    for entity in entities.values() {
+        let Some(fn_sql) = crate::membership::within_update_trigger_function_sql(entity) else {
+            continue;
+        };
+        let fn_name = crate::membership::within_update_trigger_function_name(&entity.id);
+        let trig_name = crate::membership::within_update_trigger_name(&entity.id);
+        let table_qualified = format!("registry_data.{}", entity.physical_table);
+        statements.push(DdlStatement {
+            id: format!("entity.{}.within.update-function", entity.id),
+            kind: DdlStatementKind::Function,
+            sql: fn_sql,
+        });
+        statements.push(DdlStatement {
+            id: format!("entity.{}.within.update-trigger", entity.id),
+            kind: DdlStatementKind::Trigger,
+            sql: format!(
+                "CREATE TRIGGER {} BEFORE UPDATE ON registry_data.{} FOR EACH ROW EXECUTE FUNCTION registry_internal.{}()",
+                quote_identifier(&trig_name),
+                quote_identifier(&entity.physical_table),
+                quote_identifier(&fn_name),
+            ),
+        });
+        functions.push(DdlFunction {
+            id: format!("registry_internal.{fn_name}"),
+            schema: "registry_internal".to_owned(),
+            name: fn_name.clone(),
+            arguments: String::new(),
+            runtime_execute: true,
+            spatial_bbox_execute: false,
+        });
+        triggers.push(DdlTrigger {
+            table: table_qualified,
+            name: trig_name,
+            function: format!("registry_internal.{fn_name}()"),
+        });
     }
 
     DdlInventory {
@@ -3204,6 +3288,15 @@ fn policy_authority_expression_for_alias(
     if !membership.is_empty() {
         predicates.push(membership);
     }
+    let within = crate::membership::predicate(
+        entity,
+        &profile.id,
+        crate::membership::RowProbeForm::WithinReach,
+        |field| field_name_with_alias(entity, field, alias),
+    );
+    if !within.is_empty() {
+        predicates.push(within);
+    }
     predicates.join(" AND ")
 }
 
@@ -3984,7 +4077,7 @@ mod tests {
             // Both manual-apply and automatic-apply Proposals include membership-bounded
             // Proposal writes (edit, submit, cancel, apply), each of which locks admitting
             // membership rows FOR SHARE so audit records their revisions.
-            assert!(lockable.contains_key(&("clerk", "membership")));
+            assert!(lockable.contains_key(&("clerk", "membership", false)));
             let before = super::proposal::target_policies(
                 &registry.entities()["target"],
                 registry.actions(),

@@ -6281,7 +6281,8 @@ pub struct HierarchyDeclarationSource {
     pub parent: String,
 }
 
-/// A membership check on one field of the protected Record type.
+/// A membership check on one field of the protected Record type, or a `within`
+/// hierarchy check over one or more fields anchored on a membership source.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -6292,6 +6293,17 @@ pub struct MembershipRowBoundarySource {
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub membership: String,
+    /// When set, names a hierarchy Record type for a `within` row boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<String>,
+    /// Target fields checked by a `within` boundary (any-of on reads; each
+    /// changed field in reach before and after on updates).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<String>,
+    /// Set internally when an authored `within` entry carries an invalid anchor
+    /// so compilation emits `breg.access.within-anchor-invalid`.
+    #[serde(skip)]
+    pub invalid_anchor: bool,
 }
 
 /// Membership entries in the normalized profile, before and after expansion.
@@ -6338,6 +6350,10 @@ pub struct ExpandedMembershipBoundarySource {
     pub valid_from_field: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valid_until_field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within_hierarchy: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<String>,
 }
 
 impl MembershipBoundarySource {
@@ -6355,11 +6371,27 @@ impl MembershipBoundarySource {
         }
     }
 
+    pub(crate) fn target_fields(&self) -> Vec<&str> {
+        match self {
+            Self::Expanded(boundary) if !boundary.fields.is_empty() => {
+                boundary.fields.iter().map(String::as_str).collect()
+            }
+            Self::Expanded(boundary) => vec![boundary.field.as_str()],
+            Self::Declared(boundary) if !boundary.fields.is_empty() => {
+                boundary.fields.iter().map(String::as_str).collect()
+            }
+            Self::Declared(boundary) => vec![boundary.field.as_str()],
+        }
+    }
+
     pub(crate) fn entry(&self) -> MembershipRowBoundarySource {
         match self {
             Self::Expanded(boundary) => MembershipRowBoundarySource {
                 field: boundary.field.clone(),
                 membership: boundary.membership_entity.clone(),
+                within: boundary.within_hierarchy.clone(),
+                fields: boundary.fields.clone(),
+                invalid_anchor: false,
             },
             Self::Declared(boundary) => boundary.clone(),
         }

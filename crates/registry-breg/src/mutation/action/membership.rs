@@ -2,16 +2,16 @@
 
 use super::*;
 use crate::action_outcome::{decode_slot_mutations, ProposedValue};
-use crate::membership::target_function_name;
+use crate::membership::{target_function_name, within_target_function_name};
 use crate::model::{CompiledMembershipBoundary, CompiledPlanWrite};
 use crate::mutation::membership::{
-    json_key, keys_for_row, probe, probe_action_membership, probe_action_memberships, LockKey,
-    MembershipLocks,
+    json_key, keys_for_row, probe, probe_action_membership, probe_action_memberships,
+    probe_within_keys, LockKey, MembershipLocks,
 };
 use crate::postgres::snapshot_matches_boundaries;
 
 pub(super) struct ActionMembership {
-    keys: BTreeMap<(String, Uuid), Vec<Option<Uuid>>>,
+    keys: BTreeMap<(String, Uuid), Vec<Vec<Option<Uuid>>>>,
     locks: MembershipLocks,
     used: BTreeSet<LockKey>,
     audited: BTreeSet<crate::audit::AuditedMembershipRow>,
@@ -35,16 +35,17 @@ impl ActionMembership {
                 continue;
             }
             let existing = keys_for_row(boundaries, Some(*id), &row.data);
-            for (boundary, key) in boundaries.iter().zip(&existing) {
-                MembershipLocks::collect(&mut needed, profile, boundary, *key);
+            for (boundary, field_keys) in boundaries.iter().zip(&existing) {
+                MembershipLocks::collect_many(&mut needed, profile, boundary, field_keys);
             }
             keys.insert((entity.clone(), *id), existing);
         }
         for effect in effects {
             for boundary in claims.target_membership(&effect.target.entity_id) {
+                let target_fields = boundary.target_fields();
                 for mutation in &effect.mutations {
                     if let CompiledPlanMutation::Set { field, value } = mutation {
-                        if field == &boundary.field {
+                        if target_fields.iter().any(|candidate| *candidate == field) {
                             let key = match value {
                                 CompiledPlanValue::FromInput { input } => {
                                     json_key(inputs.get(input))
@@ -70,14 +71,14 @@ impl ActionMembership {
             return Err(MutationError::PreconditionFailed);
         }
         for ((entity, _), keys) in &membership.keys {
-            for (boundary, key) in claims.target_membership(entity).iter().zip(keys) {
+            for (boundary, field_keys) in claims.target_membership(entity).iter().zip(keys) {
                 record_admission(
                     &membership.locks,
                     &mut membership.used,
                     &mut membership.audited,
                     profile,
                     boundary,
-                    *key,
+                    field_keys,
                 )?;
             }
         }
@@ -107,7 +108,7 @@ impl ActionMembership {
         boundaries: &[CompiledMembershipBoundary],
         proposed: &Map<String, Value>,
     ) -> Result<(), MutationError> {
-        for (boundary, key) in boundaries
+        for (boundary, field_keys) in boundaries
             .iter()
             .zip(keys_for_row(boundaries, None, proposed))
         {
@@ -117,7 +118,7 @@ impl ActionMembership {
                 &mut self.audited,
                 profile,
                 boundary,
-                key,
+                &field_keys,
             )?;
         }
         Ok(())
@@ -132,7 +133,12 @@ impl ActionMembership {
         transaction: &Transaction<'_>,
     ) -> Result<(), MutationError> {
         for (helper, key) in &self.used {
-            if !probe(transaction, helper, *key).await? {
+            let ok = if helper.starts_with("within_target_") {
+                probe_within_keys(transaction, helper, &[*key]).await?
+            } else {
+                probe(transaction, helper, *key).await?
+            };
+            if !ok {
                 return Err(MutationError::MembershipPreconditionFailed);
             }
         }
@@ -146,16 +152,27 @@ fn record_admission(
     audited: &mut BTreeSet<crate::audit::AuditedMembershipRow>,
     profile: &str,
     boundary: &CompiledMembershipBoundary,
-    key: Option<Uuid>,
+    field_keys: &[Option<Uuid>],
 ) -> Result<(), MutationError> {
-    let key = key.ok_or(MutationError::MembershipPreconditionFailed)?;
+    let key = field_keys
+        .iter()
+        .copied()
+        .flatten()
+        .find(|candidate| {
+            locks
+                .locked_row(profile, boundary, Some(*candidate))
+                .is_some()
+        })
+        .ok_or(MutationError::MembershipPreconditionFailed)?;
     let row = locks
         .locked_row(profile, boundary, Some(key))
         .ok_or(MutationError::MembershipPreconditionFailed)?;
-    used.insert((
-        target_function_name(profile, &boundary.membership_entity),
-        key,
-    ));
+    let helper = if boundary.is_within() {
+        within_target_function_name(profile, &boundary.membership_entity)
+    } else {
+        target_function_name(profile, &boundary.membership_entity)
+    };
+    used.insert((helper, key));
     audited.insert(row);
     Ok(())
 }
@@ -429,6 +446,9 @@ mod tests {
             active_column: String::new(),
             valid_from_column: None,
             valid_until_column: None,
+            within_hierarchy: None,
+            closure_table: None,
+            fields: Vec::new(),
         }
     }
 

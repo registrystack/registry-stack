@@ -295,7 +295,7 @@ fn validate_source_key_writes(
             let entries = grant
                 .membership_boundaries
                 .iter()
-                .map(|boundary| boundary.entry().field)
+                .flat_map(|boundary| boundary.target_fields().into_iter().map(str::to_owned))
                 .collect::<Vec<_>>();
             if !bounded_off_key(&grant.row_boundaries, &entries, declaration) {
                 continue;
@@ -325,7 +325,13 @@ fn validate_source_key_writes(
             |rows: &[RowBoundarySource], entries: &[MembershipRowBoundarySource]| {
                 let fields = entries
                     .iter()
-                    .map(|entry| entry.field.clone())
+                    .flat_map(|entry| {
+                        if !entry.fields.is_empty() {
+                            entry.fields.clone()
+                        } else {
+                            vec![entry.field.clone()]
+                        }
+                    })
                     .collect::<Vec<_>>();
                 bounded_off_key(rows, &fields, declaration)
             };
@@ -542,7 +548,10 @@ fn validate_source_writes(
                         grant
                             .membership_boundaries
                             .iter()
-                            .map(|boundary| boundary.entry().field),
+                            .filter(|boundary| boundary.record_type() != source.id)
+                            .flat_map(|boundary| {
+                                boundary.target_fields().into_iter().map(str::to_owned)
+                            }),
                         declaration,
                     )
             }) {
@@ -571,7 +580,19 @@ fn validate_source_writes(
                 continue;
             };
             let key_bounded = |entries: &[MembershipRowBoundarySource]| {
-                bounds_key(entries.iter().map(|entry| entry.field.clone()), declaration)
+                bounds_key(
+                    entries
+                        .iter()
+                        .filter(|entry| entry.membership != source.id)
+                        .flat_map(|entry| {
+                            if !entry.fields.is_empty() {
+                                entry.fields.clone()
+                            } else {
+                                vec![entry.field.clone()]
+                            }
+                        }),
+                    declaration,
+                )
             };
             let action_grants = profile.permissions.actions.iter().map(|grant| {
                 (
@@ -886,6 +907,145 @@ fn validate_entries<'a>(
     }
     let mut sources = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
+        if let Some(within_hierarchy) = &entry.within {
+            let site = format!(
+                "{location}[within={within_hierarchy}:membership={}]",
+                entry.membership
+            );
+            if entries[..index].contains(entry) {
+                errors.push(Diagnostic::error(
+                    "breg.access.membership-duplicate",
+                    &site,
+                    "each within boundary must be unique",
+                ));
+            }
+            if entry.invalid_anchor || entry.membership.is_empty() {
+                errors.push(Diagnostic::error(
+                    "breg.access.within-anchor-invalid",
+                    &site,
+                    "within must anchor on a membership source only (no claim, operator, or value)",
+                ));
+                continue;
+            }
+            let Some(hierarchy_entity) = entities.get(within_hierarchy) else {
+                errors.push(Diagnostic::error(
+                    "breg.access.within-anchor-invalid",
+                    &site,
+                    &format!(
+                        "within must name a Record type with a hierarchy declaration, found {within_hierarchy}"
+                    ),
+                ));
+                continue;
+            };
+            if hierarchy_entity.hierarchy.is_none() {
+                errors.push(Diagnostic::error(
+                    "breg.access.within-anchor-invalid",
+                    &site,
+                    &format!(
+                        "within target Record type {within_hierarchy} does not declare hierarchy"
+                    ),
+                ));
+                continue;
+            }
+            let Some((source, declaration)) = entities.get(&entry.membership).and_then(|source| {
+                source
+                    .membership
+                    .as_ref()
+                    .map(|declaration| (source, declaration))
+            }) else {
+                errors.push(Diagnostic::error(
+                    "breg.access.within-anchor-invalid",
+                    &site,
+                    &format!(
+                        "within membership must name a Record type with a membership declaration, found {}",
+                        entry.membership
+                    ),
+                ));
+                continue;
+            };
+            let key = source
+                .fields
+                .iter()
+                .find(|field| field.id == declaration.key);
+            let key_matches_hierarchy = matches!(
+                key.map(|field| &field.field_type),
+                Some(FieldTypeSource::Reference { target, .. }) if target == within_hierarchy
+            );
+            if !key_matches_hierarchy {
+                errors.push(Diagnostic::error(
+                    "breg.access.within-anchor-invalid",
+                    &site,
+                    &format!(
+                        "membership source {}.{} must reference hierarchy Record type {}",
+                        source.id, declaration.key, within_hierarchy
+                    ),
+                ));
+            }
+            if entry.fields.is_empty() {
+                errors.push(Diagnostic::error(
+                    "breg.access.within-field-invalid",
+                    &site,
+                    "within fields must list at least one field",
+                ));
+            }
+            let mut seen_fields = BTreeSet::new();
+            for field_id in &entry.fields {
+                if !seen_fields.insert(field_id.as_str()) {
+                    errors.push(Diagnostic::error(
+                        "breg.access.within-field-invalid",
+                        &site,
+                        &format!("within fields repeats field {field_id}"),
+                    ));
+                    continue;
+                }
+                if field_id == CANONICAL_ID {
+                    if entity.id != *within_hierarchy {
+                        errors.push(Diagnostic::error(
+                            "breg.access.within-field-invalid",
+                            &site,
+                            &format!(
+                                "field id may only be used with within on hierarchy Record type {within_hierarchy}"
+                            ),
+                        ));
+                    } else if writes_rows {
+                        errors.push(Diagnostic::error(
+                            "breg.access.within-field-invalid",
+                            &site,
+                            "field id can bound only reads and Action or Proposal targets the plan does not write",
+                        ));
+                    }
+                    continue;
+                }
+                let root = entity.fields.iter().find(|field| field.id == *field_id);
+                let field_matches = root.is_some_and(|root| {
+                    matches!(
+                        &root.field_type,
+                        FieldTypeSource::Reference { target, .. } if target == within_hierarchy
+                    )
+                });
+                if !field_matches {
+                    errors.push(Diagnostic::error(
+                        "breg.access.within-field-invalid",
+                        &site,
+                        &format!(
+                            "within field {field_id} must be a stored reference to hierarchy Record type {within_hierarchy}"
+                        ),
+                    ));
+                }
+            }
+            if !declaration.profiles.is_empty() && !declaration.profiles.contains(profile_id) {
+                errors.push(Diagnostic::error(
+                    "breg.access.membership-profile-not-listed",
+                    &site,
+                    &format!(
+                        "membership source {} does not list access profile {} in membership.profiles",
+                        source.id, profile_id
+                    ),
+                ));
+            }
+            sources.push(source);
+            continue;
+        }
         let site = format!(
             "{location}[membership={}:field={}]",
             entry.membership, entry.field
@@ -1277,6 +1437,31 @@ pub(crate) fn resolve_entry(
             )
         })
         .transpose()?;
+    let (within_hierarchy, closure_table, fields) = if let Some(hierarchy_id) = &entry.within {
+        let hierarchy_entity = entities.get(hierarchy_id).ok_or_else(|| {
+            Diagnostic::error(
+                "breg.access.within-anchor-invalid",
+                location,
+                &format!(
+                    "within must name a Record type with a hierarchy declaration, found {hierarchy_id}"
+                ),
+            )
+        })?;
+        if hierarchy_entity.hierarchy.is_none() {
+            return Err(Diagnostic::error(
+                "breg.access.within-anchor-invalid",
+                location,
+                &format!("within target Record type {hierarchy_id} does not declare hierarchy"),
+            ));
+        }
+        (
+            Some(hierarchy_id.clone()),
+            Some(crate::hierarchy::closure_table_name(hierarchy_id)),
+            entry.fields.clone(),
+        )
+    } else {
+        (None, None, Vec::new())
+    };
     Ok((
         CompiledMembershipBoundary {
             field: entry.field.clone(),
@@ -1299,6 +1484,9 @@ pub(crate) fn resolve_entry(
             )?,
             valid_from_column,
             valid_until_column,
+            within_hierarchy: within_hierarchy.clone(),
+            closure_table,
+            fields: fields.clone(),
         },
         ExpandedMembershipBoundarySource {
             field: entry.field.clone(),
@@ -1308,6 +1496,8 @@ pub(crate) fn resolve_entry(
             active_field: declaration.active.clone(),
             valid_from_field,
             valid_until_field,
+            within_hierarchy,
+            fields,
         },
     ))
 }
@@ -1363,17 +1553,29 @@ pub(crate) fn boundaries<'a>(
         .unwrap_or_default()
 }
 
-/// One per-row probe: a `registry_context` helper tested against the key
-/// taken from one field of the protected row. Membership and consent probes
-/// share this shape, and every read path that filters rows takes its probes
-/// from [`row_probes`] and renders them with [`RowProbe::sql`], so no path can
-/// apply one gate and forget the other.
+/// Kind of row probe returned by [`row_probes`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RowProbeKind {
+    Membership,
+    Consent,
+    Within,
+}
+
+/// One per-row probe: a `registry_context` helper tested against one or more
+/// fields taken from the protected row. Membership, `within`, and consent
+/// probes share this shape, and every read path that filters rows takes its
+/// probes from [`row_probes`] so no path can apply one gate and forget another.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct RowProbe {
+    pub(crate) kind: RowProbeKind,
     pub(crate) function: String,
-    /// The protected row's field holding the key. The canonical id field
-    /// names the row's own `record_id`.
-    pub(crate) field: String,
+    /// The protected row's fields holding keys. For `within` probes, any listed
+    /// field in reach admits the row on reads. The canonical id field names the
+    /// row's own `record_id`.
+    pub(crate) fields: Vec<String>,
+    /// The source Record type id (membership or consent source), for digests
+    /// and diagnostics. Never carries node ids.
+    pub(crate) source: Option<String>,
     pub(crate) form: RowProbeForm,
 }
 
@@ -1386,10 +1588,14 @@ pub(crate) enum RowProbeForm {
     /// uncorrelated, so PostgreSQL evaluates it once per query and tests each
     /// row against the result.
     KeySet,
+    /// `helper() RETURNS SETOF uuid`: every descendant node currently in the
+    /// caller's hierarchy reach. Matches when any listed field is in the set.
+    WithinReach,
 }
 
 impl RowProbe {
-    /// The boolean SQL expression testing `key` against this probe.
+    /// The boolean SQL expression testing `key` (single-field callers) against
+    /// this probe.
     pub(crate) fn sql(&self, key: &str) -> String {
         let function = quote_identifier(&self.function);
         match self.form {
@@ -1397,20 +1603,60 @@ impl RowProbe {
             RowProbeForm::KeySet => format!(
                 "{key} IN (SELECT consented.subject FROM registry_context.{function}() AS consented(subject))"
             ),
+            RowProbeForm::WithinReach => format!(
+                "{key} IN (SELECT r.node FROM registry_context.{function}() AS r(node))"
+            ),
         }
+    }
+
+    /// The boolean SQL expression testing every field of this probe (OR-ed for
+    /// multi-field `within` probes).
+    pub(crate) fn sql_for(&self, mut field_sql: impl FnMut(&str) -> String) -> String {
+        if self.fields.len() <= 1 {
+            let field = self
+                .fields
+                .first()
+                .map(String::as_str)
+                .unwrap_or(CANONICAL_ID);
+            return self.sql(&field_sql(field));
+        }
+        let parts = self
+            .fields
+            .iter()
+            .map(|field| self.sql(&field_sql(field)))
+            .collect::<Vec<_>>();
+        format!("({})", parts.join(" OR "))
     }
 }
 
-/// Every per-row probe of one profile: membership boundaries first, then
-/// consent requirements.
+/// Every per-row probe of one profile: membership and `within` boundaries
+/// first, then consent requirements.
 pub(crate) fn row_probes(entity: &CompiledEntity, profile: &str) -> Vec<RowProbe> {
     boundaries(entity, profile)
         .iter()
         .enumerate()
-        .map(|(index, boundary)| RowProbe {
-            function: function_name(&entity.id, profile, index),
-            field: boundary.field.clone(),
-            form: RowProbeForm::PerKey,
+        .map(|(index, boundary)| {
+            if boundary.is_within() {
+                RowProbe {
+                    kind: RowProbeKind::Within,
+                    function: within_function_name(&entity.id, profile, index),
+                    fields: boundary
+                        .target_fields()
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect(),
+                    source: Some(boundary.membership_entity.clone()),
+                    form: RowProbeForm::WithinReach,
+                }
+            } else {
+                RowProbe {
+                    kind: RowProbeKind::Membership,
+                    function: function_name(&entity.id, profile, index),
+                    fields: vec![boundary.field.clone()],
+                    source: Some(boundary.membership_entity.clone()),
+                    form: RowProbeForm::PerKey,
+                }
+            }
         })
         .chain(crate::consent::row_probes(entity, profile))
         .collect()
@@ -1420,7 +1666,7 @@ pub(crate) fn row_probes(entity: &CompiledEntity, profile: &str) -> Vec<RowProbe
 pub(crate) fn fields(entity: &CompiledEntity, profile: &str) -> BTreeSet<String> {
     row_probes(entity, profile)
         .into_iter()
-        .map(|probe| probe.field)
+        .flat_map(|probe| probe.fields)
         .collect()
 }
 
@@ -1434,6 +1680,104 @@ pub(crate) fn function_name(entity: &str, profile: &str, index: usize) -> String
     format!("membership_{}", hex_prefix(&hash.finalize(), 12))
 }
 
+pub(crate) fn within_function_name(entity: &str, profile: &str, index: usize) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"breg/current-within/v1");
+    for part in [entity, profile, &index.to_string()] {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part.as_bytes());
+    }
+    format!("within_{}", hex_prefix(&hash.finalize(), 12))
+}
+
+pub(crate) fn within_target_function_name(profile: &str, source: &str) -> String {
+    scoped_function_name("within_target", profile, source)
+}
+
+pub(crate) fn within_update_trigger_function_name(entity_id: &str) -> String {
+    format!("breg_within_upd_{}", within_hash_16(entity_id))
+}
+
+pub(crate) fn within_update_trigger_name(entity_id: &str) -> String {
+    format!("breg_within_upd_{}", within_hash_16(entity_id))
+}
+
+pub(crate) fn within_update_constraint_name(entity_id: &str) -> String {
+    format!("breg_within_write_{}", within_hash_16(entity_id))
+}
+
+fn within_hash_16(entity_id: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"breg/within-update-guard/v1");
+    hash.update((entity_id.len() as u64).to_be_bytes());
+    hash.update(entity_id.as_bytes());
+    hex_prefix(&hash.finalize(), 8)
+}
+
+#[cfg(feature = "runtime")]
+pub(crate) fn is_within_update_constraint(name: &str) -> bool {
+    name.starts_with("breg_within_write_")
+}
+
+/// Build the `BEFORE UPDATE` row trigger body enforcing that for any multi-field
+/// `within` write grant, each changed listed field is inside the caller's reach
+/// before (when non-null) and after (never cleared to null).
+pub(crate) fn within_update_trigger_function_sql(entity: &CompiledEntity) -> Option<String> {
+    let mut branches = Vec::new();
+    for (profile_id, grant) in &entity.access_profiles {
+        if !grant.operations.contains(&Operation::Patch) {
+            continue;
+        }
+        let Some(boundaries) = entity.membership_boundaries.get(profile_id) else {
+            continue;
+        };
+        let mut checks = Vec::new();
+        for (index, boundary) in boundaries.iter().enumerate() {
+            if !boundary.is_within() || boundary.target_fields().len() < 2 {
+                continue;
+            }
+            let reach_fn = quote_identifier(&within_function_name(&entity.id, profile_id, index));
+            let constraint = quote_literal(&within_update_constraint_name(&entity.id));
+            for field_id in boundary.target_fields() {
+                if field_id == CANONICAL_ID {
+                    continue;
+                }
+                let Some(field) = entity.fields.get(field_id) else {
+                    continue;
+                };
+                let col = quote_identifier(&field.physical_name);
+                checks.push(format!(
+                    "IF NEW.{col} IS DISTINCT FROM OLD.{col} THEN \
+                       IF (OLD.{col} IS NOT NULL AND NOT (OLD.{col} IN (SELECT r.node FROM registry_context.{reach_fn}() AS r(node)))) \
+                          OR NEW.{col} IS NULL \
+                          OR NOT (NEW.{col} IN (SELECT r.node FROM registry_context.{reach_fn}() AS r(node))) THEN \
+                         RAISE EXCEPTION USING ERRCODE = '42501', CONSTRAINT = {constraint}, \
+                           MESSAGE = 'changed within boundary field is outside caller reach'; \
+                       END IF; \
+                     END IF;"
+                ));
+            }
+        }
+        if !checks.is_empty() {
+            branches.push(format!(
+                "IF NULLIF(current_setting('registry.access_profile', true), '') = {} THEN {} END IF;",
+                quote_literal(profile_id),
+                checks.join(" ")
+            ));
+        }
+    }
+    if branches.is_empty() {
+        return None;
+    }
+    let fn_name = quote_identifier(&within_update_trigger_function_name(&entity.id));
+    let body = format!("BEGIN {} RETURN NEW; END", branches.join(" "));
+    Some(format!(
+        "CREATE FUNCTION registry_internal.{fn_name}() RETURNS trigger \
+         LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = pg_catalog AS {}",
+        quote_literal(&body)
+    ))
+}
+
 /// The probes of one form, rendered against the protected row and joined
 /// with `AND`; empty when the profile has none of that form.
 pub(crate) fn predicate(
@@ -1445,7 +1789,7 @@ pub(crate) fn predicate(
     row_probes(entity, profile)
         .iter()
         .filter(|probe| probe.form == form)
-        .map(|probe| probe.sql(&root_value(&probe.field)))
+        .map(|probe| probe.sql_for(&mut root_value))
         .collect::<Vec<_>>()
         .join(" AND ")
 }
@@ -1639,7 +1983,11 @@ pub(super) fn probes<'a>(
         for (profile, boundaries) in &entity.membership_boundaries {
             for (index, boundary) in boundaries.iter().enumerate() {
                 probes.push(MembershipProbe {
-                    name: function_name(&entity.id, profile, index),
+                    name: if boundary.is_within() {
+                        within_function_name(&entity.id, profile, index)
+                    } else {
+                        function_name(&entity.id, profile, index)
+                    },
                     profile,
                     principal_setting: principal_setting(profile),
                     boundary,
@@ -1651,9 +1999,14 @@ pub(super) fn probes<'a>(
 
     let mut targets = BTreeSet::new();
     for (profile, boundary, _) in target_boundaries(actions, locks) {
-        if targets.insert((profile, boundary.membership_entity.as_str())) {
+        let is_within = boundary.is_within();
+        if targets.insert((profile, boundary.membership_entity.as_str(), is_within)) {
             probes.push(MembershipProbe {
-                name: target_function_name(profile, &boundary.membership_entity),
+                name: if is_within {
+                    within_target_function_name(profile, &boundary.membership_entity)
+                } else {
+                    target_function_name(profile, &boundary.membership_entity)
+                },
                 profile,
                 principal_setting: principal_setting(profile),
                 boundary,
@@ -1664,8 +2017,12 @@ pub(super) fn probes<'a>(
     probes.extend(
         lockable_membership_tables(entities, actions, locks)
             .into_iter()
-            .map(|((profile, source), boundary)| MembershipProbe {
-                name: lock_function_name(profile, source),
+            .map(|((profile, source, is_within), boundary)| MembershipProbe {
+                name: if is_within {
+                    within_lock_function_name(profile, source)
+                } else {
+                    lock_function_name(profile, source)
+                },
                 profile,
                 principal_setting: principal_setting(profile),
                 boundary,
@@ -1726,12 +2083,17 @@ pub(crate) fn lock_function_name(profile: &str, source: &str) -> String {
     scoped_function_name("membership_lock", profile, source)
 }
 
-/// The membership sources write authority can lock, by access profile and Record type.
+pub(crate) fn within_lock_function_name(profile: &str, source: &str) -> String {
+    scoped_function_name("within_lock", profile, source)
+}
+
+/// The membership sources write authority can lock, by access profile, Record type,
+/// and whether the boundary is a `within` hierarchy boundary.
 pub(crate) fn lockable_membership_tables<'a>(
     entities: &'a BTreeMap<String, CompiledEntity>,
     actions: &'a CompiledActionInventory,
     version: MembershipLocks,
-) -> BTreeMap<(&'a str, &'a str), &'a CompiledMembershipBoundary> {
+) -> BTreeMap<(&'a str, &'a str, bool), &'a CompiledMembershipBoundary> {
     let mut tables = BTreeMap::new();
     for entity in entities.values() {
         for (profile, boundaries) in &entity.membership_boundaries {
@@ -1750,7 +2112,11 @@ pub(crate) fn lockable_membership_tables<'a>(
             {
                 for boundary in boundaries {
                     tables.insert(
-                        (profile.as_str(), boundary.membership_entity.as_str()),
+                        (
+                            profile.as_str(),
+                            boundary.membership_entity.as_str(),
+                            boundary.is_within(),
+                        ),
                         boundary,
                     );
                 }
@@ -1759,7 +2125,14 @@ pub(crate) fn lockable_membership_tables<'a>(
     }
     for (profile, boundary, locks) in target_boundaries(actions, version) {
         if locks {
-            tables.insert((profile, boundary.membership_entity.as_str()), boundary);
+            tables.insert(
+                (
+                    profile,
+                    boundary.membership_entity.as_str(),
+                    boundary.is_within(),
+                ),
+                boundary,
+            );
         }
     }
     tables

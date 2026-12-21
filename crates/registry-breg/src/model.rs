@@ -1331,7 +1331,7 @@ impl CompiledRecipients {
     }
 }
 
-/// Resolved stored-column inputs for one current membership predicate.
+/// Resolved stored-column inputs for one current membership or `within` predicate.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledMembershipBoundary {
@@ -1346,6 +1346,26 @@ pub struct CompiledMembershipBoundary {
     pub valid_from_column: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valid_until_column: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within_hierarchy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closure_table: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<String>,
+}
+
+impl CompiledMembershipBoundary {
+    pub fn is_within(&self) -> bool {
+        self.within_hierarchy.is_some()
+    }
+
+    pub fn target_fields(&self) -> Vec<&str> {
+        if !self.fields.is_empty() {
+            self.fields.iter().map(String::as_str).collect()
+        } else {
+            vec![self.field.as_str()]
+        }
+    }
 }
 
 /// Member-id prefix of the compiler-owned index on a reference column in

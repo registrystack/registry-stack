@@ -5047,6 +5047,9 @@ mod tests {
                 active_column: "active".into(),
                 valid_from_column: None,
                 valid_until_column: None,
+                within_hierarchy: None,
+                closure_table: None,
+                fields: Vec::new(),
             });
         assert!(hook_target_authority(&grant).is_none());
     }

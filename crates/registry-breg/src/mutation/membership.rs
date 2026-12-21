@@ -1,10 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use crate::membership::lock_function_name;
+use crate::membership::{lock_function_name, within_lock_function_name};
 use crate::model::CompiledMembershipBoundary;
 
 pub(super) type LockKey = (String, Uuid);
+
+fn lock_helper(profile: &str, boundary: &CompiledMembershipBoundary) -> String {
+    if boundary.is_within() {
+        within_lock_function_name(profile, &boundary.membership_entity)
+    } else {
+        lock_function_name(profile, &boundary.membership_entity)
+    }
+}
 
 #[derive(Default)]
 pub(super) struct MembershipLocks(BTreeMap<LockKey, Option<(Uuid, i64)>>);
@@ -17,10 +25,18 @@ impl MembershipLocks {
         key: Option<Uuid>,
     ) {
         if let Some(key) = key {
-            keys.insert((
-                lock_function_name(profile, &boundary.membership_entity),
-                key,
-            ));
+            keys.insert((lock_helper(profile, boundary), key));
+        }
+    }
+
+    pub(super) fn collect_many(
+        keys: &mut BTreeSet<LockKey>,
+        profile: &str,
+        boundary: &CompiledMembershipBoundary,
+        field_keys: &[Option<Uuid>],
+    ) {
+        for key in field_keys {
+            Self::collect(keys, profile, boundary, *key);
         }
     }
 
@@ -36,13 +52,13 @@ impl MembershipLocks {
         Ok(Self(answers))
     }
 
-    pub(super) fn allows(
+    pub(super) fn allows_any(
         &self,
         profile: &str,
         boundary: &CompiledMembershipBoundary,
-        key: Option<Uuid>,
+        field_keys: &[Option<Uuid>],
     ) -> bool {
-        self.locked_row(profile, boundary, key).is_some()
+        self.locked_row_any(profile, boundary, field_keys).is_some()
     }
 
     pub(super) fn locked_row(
@@ -54,10 +70,7 @@ impl MembershipLocks {
         let key = key?;
         let (record_id, record_revision) = self
             .0
-            .get(&(
-                lock_function_name(profile, &boundary.membership_entity),
-                key,
-            ))?
+            .get(&(lock_helper(profile, boundary), key))?
             .as_ref()
             .copied()?;
         Some(crate::audit::AuditedMembershipRow {
@@ -65,6 +78,17 @@ impl MembershipLocks {
             record_id,
             record_revision,
         })
+    }
+
+    pub(super) fn locked_row_any(
+        &self,
+        profile: &str,
+        boundary: &CompiledMembershipBoundary,
+        field_keys: &[Option<Uuid>],
+    ) -> Option<crate::audit::AuditedMembershipRow> {
+        field_keys
+            .iter()
+            .find_map(|key| self.locked_row(profile, boundary, *key))
     }
 }
 
@@ -145,6 +169,28 @@ pub(super) async fn probe(
         .map_err(map_database_error)
 }
 
+pub(crate) async fn probe_within_keys(
+    transaction: &Transaction<'_>,
+    helper: &str,
+    keys: &[Uuid],
+) -> Result<bool, MutationError> {
+    if keys.is_empty() {
+        return Ok(false);
+    }
+    transaction
+        .query_one(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM registry_context.{}() AS r(node) WHERE r.node = ANY($1::uuid[]))",
+                quote_identifier(helper)
+            ),
+            &[&keys],
+        )
+        .await
+        .map_err(map_database_error)?
+        .try_get(0)
+        .map_err(map_database_error)
+}
+
 pub(crate) async fn probe_action_memberships(
     transaction: &Transaction<'_>,
     profile: &str,
@@ -153,11 +199,35 @@ pub(crate) async fn probe_action_memberships(
     snapshot: &Map<String, Value>,
 ) -> Result<(), MutationError> {
     for boundary in boundaries {
+        if boundary.is_within() {
+            let keys: Vec<Uuid> = boundary
+                .target_fields()
+                .into_iter()
+                .filter_map(|field_id| {
+                    if field_id == crate::membership::CANONICAL_ID {
+                        record_id
+                    } else {
+                        json_key(snapshot.get(field_id))
+                    }
+                })
+                .collect();
+            let helper = crate::membership::within_target_function_name(
+                profile,
+                &boundary.membership_entity,
+            );
+            if !probe_within_keys(transaction, &helper, &keys).await? {
+                return Err(MutationError::MembershipPreconditionFailed);
+            }
+            continue;
+        }
         if !probe_action_membership(
             transaction,
             profile,
             boundary,
-            boundary_key(boundary, record_id, snapshot),
+            boundary_keys(boundary, record_id, snapshot)
+                .into_iter()
+                .next()
+                .flatten(),
         )
         .await?
         {
@@ -190,36 +260,40 @@ pub(super) fn json_key(value: Option<&Value>) -> Option<Uuid> {
         .and_then(|value| Uuid::parse_str(value).ok())
 }
 
-/// The membership key one boundary reads from a row. The canonical
-/// identifier names the row itself, so its key is the row's own UUID, which
-/// a proposed write that has none cannot supply.
-pub(super) fn boundary_key(
+/// The membership keys one boundary reads from a row (one entry per target field).
+pub(super) fn boundary_keys(
     boundary: &CompiledMembershipBoundary,
     record_id: Option<Uuid>,
     row: &Map<String, Value>,
-) -> Option<Uuid> {
-    if boundary.field == crate::membership::CANONICAL_ID {
-        record_id
-    } else {
-        json_key(row.get(&boundary.field))
-    }
+) -> Vec<Option<Uuid>> {
+    boundary
+        .target_fields()
+        .into_iter()
+        .map(|field_id| {
+            if field_id == crate::membership::CANONICAL_ID {
+                record_id
+            } else {
+                json_key(row.get(field_id))
+            }
+        })
+        .collect()
 }
 
 pub(super) fn keys_for_row(
     boundaries: &[CompiledMembershipBoundary],
     record_id: Option<Uuid>,
     row: &Map<String, Value>,
-) -> Vec<Option<Uuid>> {
+) -> Vec<Vec<Option<Uuid>>> {
     boundaries
         .iter()
-        .map(|boundary| boundary_key(boundary, record_id, row))
+        .map(|boundary| boundary_keys(boundary, record_id, row))
         .collect()
 }
 
 pub(super) struct RecordMembership<'a> {
     profile: &'a str,
     boundaries: &'a [CompiledMembershipBoundary],
-    observed: BTreeMap<Uuid, Vec<Option<Uuid>>>,
+    observed: BTreeMap<Uuid, Vec<Vec<Option<Uuid>>>>,
     locks: MembershipLocks,
 }
 
@@ -241,19 +315,21 @@ impl<'a> RecordMembership<'a> {
                 record_ids.insert(Uuid::parse_str(id).map_err(|_| MutationError::InvalidRequest)?);
             }
             for boundary in boundaries {
+                let target_fields = boundary.target_fields();
                 match &body {
-                    MutationBody::Create(data) => MembershipLocks::collect(
+                    MutationBody::Create(data) => MembershipLocks::collect_many(
                         &mut keys,
                         profile,
                         boundary,
-                        boundary_key(boundary, None, data),
+                        &boundary_keys(boundary, None, data),
                     ),
                     MutationBody::Patch(operations) => {
                         for operation in operations {
                             if let PatchOperation::Add { path, value }
                             | PatchOperation::Replace { path, value } = operation
                             {
-                                if patch_field(path)? == boundary.field {
+                                let field = patch_field(path)?;
+                                if target_fields.iter().any(|candidate| *candidate == field) {
                                     MembershipLocks::collect(
                                         &mut keys,
                                         profile,
@@ -270,17 +346,28 @@ impl<'a> RecordMembership<'a> {
         }
         let mut observed = BTreeMap::new();
         if !record_ids.is_empty() {
-            let columns = boundaries
-                .iter()
-                .map(|boundary| {
-                    if boundary.field == crate::membership::CANONICAL_ID {
+            let mut select_cols = Vec::new();
+            let mut boundary_col_indices = Vec::with_capacity(boundaries.len());
+            for boundary in boundaries {
+                let mut indices = Vec::new();
+                for field_id in boundary.target_fields() {
+                    let expr = if field_id == crate::membership::CANONICAL_ID {
                         "record_id".to_owned()
                     } else {
-                        quote_identifier(&entity.fields[&boundary.field].physical_name)
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
+                        quote_identifier(&entity.fields[field_id].physical_name)
+                    };
+                    let idx = match select_cols.iter().position(|existing| existing == &expr) {
+                        Some(idx) => idx,
+                        None => {
+                            select_cols.push(expr);
+                            select_cols.len() - 1
+                        }
+                    };
+                    indices.push(idx + 1);
+                }
+                boundary_col_indices.push(indices);
+            }
+            let columns = select_cols.join(", ");
             let table = quote_identifier(&entity.physical_table);
             let ids = record_ids.into_iter().collect::<Vec<_>>();
             let rows = transaction
@@ -294,15 +381,16 @@ impl<'a> RecordMembership<'a> {
                 .await
                 .map_err(map_database_error)?;
             for row in rows {
-                let current = boundaries
-                    .iter()
-                    .enumerate()
-                    .map(|(index, boundary)| {
-                        let key = row.try_get(index + 1).map_err(map_database_error)?;
+                let mut current = Vec::with_capacity(boundaries.len());
+                for (boundary, indices) in boundaries.iter().zip(&boundary_col_indices) {
+                    let mut field_keys = Vec::with_capacity(indices.len());
+                    for &col_idx in indices {
+                        let key = row.try_get(col_idx).map_err(map_database_error)?;
                         MembershipLocks::collect(&mut keys, profile, boundary, key);
-                        Ok(key)
-                    })
-                    .collect::<Result<Vec<_>, MutationError>>()?;
+                        field_keys.push(key);
+                    }
+                    current.push(field_keys);
+                }
                 observed.insert(row.try_get(0).map_err(map_database_error)?, current);
             }
         }
@@ -356,17 +444,17 @@ impl<'a> RecordMembership<'a> {
         }
     }
 
-    fn allows(&self, keys: &[Option<Uuid>]) -> bool {
+    fn allows(&self, keys: &[Vec<Option<Uuid>>]) -> bool {
         self.boundaries
             .iter()
             .zip(keys)
-            .all(|(boundary, key)| self.locks.allows(self.profile, boundary, *key))
+            .all(|(boundary, field_keys)| self.locks.allows_any(self.profile, boundary, field_keys))
     }
 
     pub(super) fn audited_memberships(&self) -> Vec<crate::audit::AuditedMembershipRow> {
         let mut rows = BTreeSet::new();
         for boundary in self.boundaries {
-            let helper = lock_function_name(self.profile, &boundary.membership_entity);
+            let helper = lock_helper(self.profile, boundary);
             for ((locked_helper, _), locked) in &self.locks.0 {
                 if locked_helper == &helper {
                     if let Some((record_id, record_revision)) = *locked {
@@ -440,11 +528,20 @@ pub(super) async fn recheck_replayed_membership(
             .as_deref()
             .and_then(|text| serde_json::from_str(text).ok())
             .ok_or(MutationError::MembershipPreconditionFailed)?;
-        for (index, key) in keys_for_row(boundaries, Some(*record_id), &snapshot)
-            .into_iter()
+        for (index, (boundary, field_keys)) in boundaries
+            .iter()
+            .zip(keys_for_row(boundaries, Some(*record_id), &snapshot))
             .enumerate()
         {
-            let Some(key) = key else {
+            if boundary.is_within() {
+                let keys: Vec<Uuid> = field_keys.into_iter().flatten().collect();
+                let helper = crate::membership::within_function_name(&entity.id, profile, index);
+                if !probe_within_keys(transaction, &helper, &keys).await? {
+                    return Err(MutationError::MembershipPreconditionFailed);
+                }
+                continue;
+            }
+            let Some(key) = field_keys.into_iter().next().flatten() else {
                 return Err(MutationError::MembershipPreconditionFailed);
             };
             let helper = crate::membership::function_name(&entity.id, profile, index);

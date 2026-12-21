@@ -838,7 +838,10 @@ async fn serve(
         .ok();
     let row_boundary_reference = service
         .cursors
-        .binding_digest(b"breg-statistical-boundary-v1", &boundary_value(&context))
+        .binding_digest(
+            b"breg-statistical-boundary-v1",
+            &boundary_value(service, &route.dataset, &context),
+        )
         .ok();
     let entry = statistics_terminal_entry(
         backend.audit().profile(),
@@ -1891,7 +1894,7 @@ fn listing_binding(
         acting_for_reference: None,
         row_boundary_reference: digest(
             b"breg-statistical-boundaries-v1",
-            &boundary_value(context),
+            &boundary_value(service, &route.dataset, context),
         )?,
         projection_reference: reference.clone(),
         query_reference: reference.clone(),
@@ -1907,11 +1910,57 @@ fn listing_binding(
     })
 }
 
-fn boundary_value(context: &AuthorizedRequestContext) -> Value {
-    json!(context.row_boundaries().iter().map(|b|json!({
-        "field":b.field(),"operator":match b.operator(){RowBoundaryOperator::Equals=>"equals",RowBoundaryOperator::In=>"in"},
-        "values":b.values(),
-    })).collect::<Vec<_>>())
+fn probe_entries(
+    entity: &crate::model::CompiledEntity,
+    profile: &str,
+) -> impl Iterator<Item = Value> {
+    crate::membership::row_probes(entity, profile)
+        .into_iter()
+        .map(|probe| {
+            let kind = match probe.kind {
+                crate::membership::RowProbeKind::Membership => "membership",
+                crate::membership::RowProbeKind::Consent => "consent",
+                crate::membership::RowProbeKind::Within => "within",
+            };
+            json!({
+                "kind": kind,
+                "fields": probe.fields,
+                "source": probe.source,
+            })
+        })
+}
+
+fn boundary_value(
+    service: &HttpService,
+    dataset_id: &str,
+    context: &AuthorizedRequestContext,
+) -> Value {
+    let mut entries = context
+        .row_boundaries()
+        .iter()
+        .map(|b| {
+            json!({
+                "field": b.field(),
+                "operator": match b.operator() {
+                    RowBoundaryOperator::Equals => "equals",
+                    RowBoundaryOperator::In => "in",
+                },
+                "values": b.values(),
+            })
+        })
+        .collect::<Vec<_>>();
+    // Include row probes (membership, `within`, consent) by kind, fields, and
+    // source only; never include resolved node IDs because reach is re-read on
+    // every page.
+    if let Some(unit_entity) = service
+        .registry
+        .statistical_datasets()
+        .get(dataset_id)
+        .and_then(|dataset| service.registry.entities().get(&dataset.unit_entity_id))
+    {
+        entries.extend(probe_entries(unit_entity, context.selected_profile()));
+    }
+    json!(entries)
 }
 
 /// Caller-filtered metadata never adds an entity grant for release readers.
@@ -2200,5 +2249,125 @@ mod tests {
         let outside = code_outside_period_list_detail(&"d".repeat(64));
         assert!(outside.contains(&"d".repeat(64)));
         assert!(outside.chars().count() <= 256);
+    }
+
+    #[test]
+    fn boundary_value_encodes_within_probe_kind_fields_and_source_without_node_ids() {
+        let project_json = json!({
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+            "kind": "BRegProject",
+            "project": {
+                "id": "stats-within-test",
+                "version": "1",
+                "defaultLanguage": "en",
+                "timezone": "UTC",
+                "canonicalBaseIri": "https://stats-within.example.test"
+            },
+            "datasets": {"d": {}},
+            "recordTypes": {
+                "org-node": {
+                    "primaryDataset": "d",
+                    "route": "org-nodes",
+                    "mutationMode": "mutable",
+                    "classification": "public",
+                    "hierarchy": {"parent": "parent-node"},
+                    "fields": [
+                        {"id": "name", "type": "string", "maximumLength": 32, "required": true, "classification": "public"},
+                        {"id": "parent-node", "type": "reference", "target": "org-node", "required": false, "classification": "public"}
+                    ]
+                },
+                "assignment": {
+                    "primaryDataset": "d",
+                    "route": "assignments",
+                    "mutationMode": "mutable",
+                    "classification": "internal",
+                    "membership": {
+                        "key": "node",
+                        "principal": "subject",
+                        "active": "active",
+                        "profiles": ["reader"]
+                    },
+                    "fields": [
+                        {"id": "node", "type": "reference", "target": "org-node", "required": true, "classification": "internal"},
+                        {"id": "subject", "type": "string", "maximumLength": 32, "required": true, "classification": "internal"},
+                        {"id": "active", "type": "boolean", "required": true, "classification": "internal"}
+                    ]
+                },
+                "item": {
+                    "primaryDataset": "d",
+                    "route": "items",
+                    "mutationMode": "mutable",
+                    "classification": "public",
+                    "fields": [
+                        {"id": "home-node", "type": "reference", "target": "org-node", "required": true, "classification": "public"},
+                        {"id": "alt-node", "type": "reference", "target": "org-node", "required": true, "classification": "public"},
+                        {"id": "recorded-on", "type": "date", "required": true, "classification": "public"},
+                        {"id": "active", "type": "boolean", "required": true, "classification": "public"}
+                    ]
+                }
+            },
+            "statisticalDatasets": {
+                "item-counts": {
+                    "recordType": "item",
+                    "population": {"field": "active", "equals": true},
+                    "period": {"type": "flow", "field": "recorded-on", "granularity": "month", "firstPeriod": "2026-01"},
+                    "measures": {"total": {"type": "count"}},
+                    "dimensions": [],
+                    "disclosure": {"type": "exact-public-values"}
+                }
+            },
+            "accessProfiles": {
+                "publisher": {
+                    "default": true,
+                    "requiredScopes": ["stats:publish"],
+                    "principalClaim": "sub",
+                    "permissions": {
+                        "records": [{
+                            "recordType": "item",
+                            "operations": ["get", "list"],
+                            "rowBoundaries": "unrestricted",
+                            "readableFields": ["home-node", "alt-node", "recorded-on", "active"],
+                            "filterableFields": ["recorded-on", "active"],
+                            "allowCount": true
+                        }],
+                        "datasets": [{"dataset": "item-counts", "operations": ["publish", "read-releases"]}]
+                    }
+                },
+                "reader": {
+                    "requiredScopes": ["stats:read"],
+                    "principalClaim": "sub",
+                    "permissions": {
+                        "records": [{
+                            "recordType": "item",
+                            "operations": ["get", "list"],
+                            "rowBoundaries": [{"within": "org-node", "fields": ["home-node", "alt-node"], "membership": "assignment"}],
+                            "readableFields": ["home-node", "alt-node", "recorded-on", "active"],
+                            "filterableFields": ["recorded-on", "active"],
+                            "allowCount": true
+                        }],
+                        "datasets": [{"dataset": "item-counts", "operations": ["read-live", "read-releases"]}]
+                    }
+                }
+            }
+        });
+        let project =
+            crate::contract::parse_project_json(&serde_json::to_vec(&project_json).unwrap())
+                .unwrap();
+        let registry = crate::compiler::compile_project(
+            &project,
+            &[],
+            crate::compiler::CompileProfile::Authoring,
+        )
+        .unwrap();
+        let unit = &registry.entities()["item"];
+        let encoded = Value::Array(probe_entries(unit, "reader").collect());
+        assert_eq!(
+            encoded,
+            json!([{
+                "kind": "within",
+                "fields": ["home-node", "alt-node"],
+                "source": "assignment"
+            }])
+        );
     }
 }

@@ -267,7 +267,7 @@ fn target_install_error(error: crate::postgres::PostgresKernelError) -> Mutation
 
 struct ProposalMembershipLocks {
     document_revision: i64,
-    observed: BTreeMap<(String, Uuid), Vec<Option<Uuid>>>,
+    observed: BTreeMap<(String, Uuid), Vec<Vec<Option<Uuid>>>>,
     candidate_refusal: Option<MutationError>,
     proofs: BTreeSet<super::membership::LockKey>,
     sources: BTreeSet<String>,
@@ -277,7 +277,12 @@ struct ProposalMembershipLocks {
 impl ProposalMembershipLocks {
     async fn recheck(&self, tx: &Transaction<'_>) -> Result<(), MutationError> {
         for (helper, key) in &self.proofs {
-            if !super::membership::probe(tx, helper, *key).await? {
+            let ok = if helper.starts_with("within_target_") {
+                super::membership::probe_within_keys(tx, helper, &[*key]).await?
+            } else {
+                super::membership::probe(tx, helper, *key).await?
+            };
+            if !ok {
                 return Err(MutationError::MembershipPreconditionFailed);
             }
         }
@@ -3580,41 +3585,52 @@ impl MutationTransaction {
                 .map_err(target_install_error)?;
             let row = load_proposal_row(tx, entity, record_id, false).await?;
             let keys = keys_for_row(boundaries, Some(record_id), &row.data);
-            for (boundary, key) in boundaries.iter().zip(&keys) {
-                MembershipLocks::collect(&mut needed, profile, boundary, *key);
+            for (boundary, field_keys) in boundaries.iter().zip(&keys) {
+                MembershipLocks::collect_many(&mut needed, profile, boundary, field_keys);
             }
             observed.insert((entity_id, record_id), keys);
         }
         for target in &targets {
             let boundaries = authority.target_membership(&target.entity_id);
-            for (boundary, key) in
+            for (boundary, field_keys) in
                 boundaries
                     .iter()
                     .zip(keys_for_row(boundaries, None, &target.after))
             {
-                MembershipLocks::collect(&mut needed, profile, boundary, key);
+                MembershipLocks::collect_many(&mut needed, profile, boundary, &field_keys);
             }
         }
         // The shared package lock is already held. Take source locks before
         // locking the Proposal state or any target row.
         let locks = MembershipLocks::acquire(tx, needed).await?;
-        let mut admit = |entity: &str, keys: &[Option<Uuid>]| {
+        let mut admit = |entity: &str, keys: &[Vec<Option<Uuid>>]| {
             let boundaries = authority.target_membership(entity);
             if !boundaries
                 .iter()
                 .zip(keys)
-                .all(|(boundary, key)| locks.allows(profile, boundary, *key))
+                .all(|(boundary, field_keys)| locks.allows_any(profile, boundary, field_keys))
             {
                 return false;
             }
-            for (boundary, key) in boundaries.iter().zip(keys.iter().flatten()) {
-                proofs.insert((
-                    crate::membership::target_function_name(profile, &boundary.membership_entity),
-                    *key,
-                ));
-                sources.insert(boundary.membership_entity.clone());
-                if let Some(row) = locks.locked_row(profile, boundary, Some(*key)) {
-                    audited.insert(row);
+            for (boundary, field_keys) in boundaries.iter().zip(keys) {
+                let helper = if boundary.is_within() {
+                    crate::membership::within_target_function_name(
+                        profile,
+                        &boundary.membership_entity,
+                    )
+                } else {
+                    crate::membership::target_function_name(profile, &boundary.membership_entity)
+                };
+                if let Some(key) = field_keys.iter().copied().flatten().find(|candidate| {
+                    locks
+                        .locked_row(profile, boundary, Some(*candidate))
+                        .is_some()
+                }) {
+                    proofs.insert((helper, key));
+                    sources.insert(boundary.membership_entity.clone());
+                    if let Some(row) = locks.locked_row(profile, boundary, Some(key)) {
+                        audited.insert(row);
+                    }
                 }
             }
             true
@@ -3719,10 +3735,15 @@ impl MutationTransaction {
                 }
                 let mut needs_row = false;
                 for boundary in boundaries {
-                    if boundary.field == crate::membership::CANONICAL_ID {
+                    let fields = boundary.target_fields();
+                    if fields.contains(&crate::membership::CANONICAL_ID) {
                         MembershipLocks::collect(&mut needed, profile, boundary, Some(*record_id));
                         collected.push((profile, boundary, *record_id));
-                    } else {
+                    }
+                    if fields
+                        .iter()
+                        .any(|field| *field != crate::membership::CANONICAL_ID)
+                    {
                         needs_row = true;
                     }
                 }
@@ -3743,8 +3764,8 @@ impl MutationTransaction {
                     .await
                     .map_err(|error| proposal_mutation_target_error(input.operation, error))?;
                     let keys = keys_for_row(boundaries, Some(*record_id), &row.data);
-                    for (boundary, key) in boundaries.iter().zip(keys) {
-                        if let Some(key) = key {
+                    for (boundary, field_keys) in boundaries.iter().zip(keys) {
+                        for key in field_keys.into_iter().flatten() {
                             MembershipLocks::collect(&mut needed, profile, boundary, Some(key));
                             collected.push((profile, boundary, key));
                         }
@@ -3771,7 +3792,10 @@ impl MutationTransaction {
                                 .and_then(Value::as_str)
                                 .and_then(|text| Uuid::parse_str(text).ok())
                             {
-                                for boundary in boundaries.iter().filter(|b| b.field == *field) {
+                                for boundary in boundaries
+                                    .iter()
+                                    .filter(|b| b.target_fields().contains(&field.as_str()))
+                                {
                                     MembershipLocks::collect(
                                         &mut needed,
                                         profile,

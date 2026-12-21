@@ -477,23 +477,33 @@ async fn require_snapshot(
     // creates have no current table row; their selected values still require
     // today's membership and consent for the snapshot's exact subjects.
     for probe in crate::membership::row_probes(entity, record.context.access_profile()) {
-        let key = if probe.field == "id" {
-            id
-        } else {
-            snapshot
-                .get(&probe.field)
-                .and_then(Value::as_str)
-                .and_then(|value| Uuid::parse_str(value).ok())
-                .ok_or(MutationError::PreconditionFailed)?
-        };
-        let sql = format!("SELECT {}", probe.sql("$1::uuid"));
-        if tx
-            .query_one(&sql, &[&key])
-            .await
-            .map_err(map_database_error)?
-            .get::<_, Option<bool>>(0)
-            != Some(true)
-        {
+        let mut matched = false;
+        for field_id in &probe.fields {
+            let key = if field_id == "id" {
+                id
+            } else {
+                let Some(value) = snapshot
+                    .get(field_id)
+                    .and_then(Value::as_str)
+                    .and_then(|value| Uuid::parse_str(value).ok())
+                else {
+                    continue;
+                };
+                value
+            };
+            let sql = format!("SELECT {}", probe.sql("$1::uuid"));
+            if tx
+                .query_one(&sql, &[&key])
+                .await
+                .map_err(map_database_error)?
+                .get::<_, Option<bool>>(0)
+                == Some(true)
+            {
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
             return Err(MutationError::PreconditionFailed);
         }
     }

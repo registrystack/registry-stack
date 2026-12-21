@@ -705,7 +705,13 @@ impl PostgresRecordReadService {
                     .query_operation
                     .as_ref()
                     .ok_or(ReadServiceError::Unavailable)?;
-                let parts = list_query_parts(&plan.entity, &relations, query)?;
+                let within_filters = load_within_reach_filters(
+                    transaction,
+                    &plan.entity,
+                    request.context.selected_profile(),
+                )
+                .await?;
+                let parts = list_query_parts(&plan.entity, &relations, query, &within_filters)?;
                 let extra_params = if let Some(action_ids) = request.include_actions.as_deref() {
                     let (columns, extra) = append_action_availability_columns(
                         &self.registry,
@@ -3326,6 +3332,36 @@ pub(crate) fn read_predicates(
     })
 }
 
+const MAX_REPEATED_WITHIN_NODES: usize = 10_000;
+
+async fn load_within_reach_filters(
+    transaction: &tokio_postgres::Transaction<'_>,
+    entity: &CompiledEntity,
+    profile: &str,
+) -> Result<Vec<(Vec<String>, Vec<Uuid>)>, ReadServiceError> {
+    let mut filters = Vec::new();
+    for probe in crate::membership::row_probes(entity, profile) {
+        if probe.kind != crate::membership::RowProbeKind::Within {
+            continue;
+        }
+        let fn_name = crate::generated_ddl::quote_identifier(&probe.function);
+        let sql = format!(
+            "SELECT r.node FROM registry_context.{fn_name}() AS r(node) LIMIT {}",
+            MAX_REPEATED_WITHIN_NODES + 1
+        );
+        let rows = transaction
+            .query(&sql, &[])
+            .await
+            .map_err(|_| ReadServiceError::Unavailable)?;
+        if rows.len() > MAX_REPEATED_WITHIN_NODES {
+            continue;
+        }
+        let nodes = rows.into_iter().map(|row| row.get::<_, Uuid>(0)).collect();
+        filters.push((probe.fields, nodes));
+    }
+    Ok(filters)
+}
+
 struct ListQueryParts {
     where_sql: String,
     order_sql: String,
@@ -3338,6 +3374,7 @@ fn list_query_parts(
     entity: &CompiledEntity,
     relations: &ReadRelations,
     query: &crate::api::CompiledReadQuery,
+    within_filters: &[(Vec<String>, Vec<Uuid>)],
 ) -> Result<ListQueryParts, ReadServiceError> {
     if query.temporal_instant.is_none()
         && matches!(
@@ -3353,8 +3390,27 @@ fn list_query_parts(
         query.filter.as_ref(),
         query.temporal_instant.as_deref(),
     )?;
-    let count_where_sql = plan.where_sql;
     let mut values = plan.values;
+    let mut base_predicates = vec![plan.where_sql];
+    for (fields, nodes) in within_filters {
+        values.push(BoundValue::UuidArray(nodes.clone()));
+        let param = values.len();
+        let mut arms = Vec::with_capacity(fields.len());
+        for field_id in fields {
+            let expr = if *field_id == entity.canonical_id.id {
+                relations.id_expression.clone()
+            } else {
+                relations.field_expression(entity, field_id)?.sql
+            };
+            arms.push(format!("{expr} = ANY(${param}::uuid[])"));
+        }
+        if arms.len() == 1 {
+            base_predicates.push(arms.pop().expect("one arm"));
+        } else {
+            base_predicates.push(format!("({})", arms.join(" OR ")));
+        }
+    }
+    let count_where_sql = where_clause(&base_predicates);
     let count_parameters = values.len();
     let mut predicates = vec![count_where_sql.clone()];
     if let Some(continuation) = &query.continuation {
@@ -3442,8 +3498,9 @@ fn list_sql(
     relations: &ReadRelations,
     query: &crate::api::CompiledReadQuery,
     projection: &str,
+    within_filters: &[(Vec<String>, Vec<Uuid>)],
 ) -> Result<ListStatements, ReadServiceError> {
-    let parts = list_query_parts(entity, relations, query)?;
+    let parts = list_query_parts(entity, relations, query, within_filters)?;
     let limit_parameter = parts.values.len() + 1;
     Ok(ListStatements {
         page_sql: format!(
@@ -5220,7 +5277,7 @@ mod tests {
             continuation: None,
         };
         let statements =
-            list_sql(entity, &relations, &query, &projection).expect("spatial SQL builds");
+            list_sql(entity, &relations, &query, &projection, &[]).expect("spatial SQL builds");
         assert!(statements.values.is_empty());
         assert!(!statements.page_sql.contains("ST_Intersects"));
         assert!(!statements.page_sql.contains("registry_spatial_ext"));

@@ -4065,6 +4065,7 @@ async fn update_current_row(
 pub(crate) enum BoundValue {
     Text(Option<String>),
     Bytea(Option<Vec<u8>>),
+    UuidArray(Vec<Uuid>),
 }
 
 impl BoundValue {
@@ -4072,6 +4073,7 @@ impl BoundValue {
         match self {
             Self::Text(value) => value,
             Self::Bytea(value) => value,
+            Self::UuidArray(value) => value,
         }
     }
 
@@ -4081,6 +4083,7 @@ impl BoundValue {
         match self {
             Self::Text(_) => Type::TEXT,
             Self::Bytea(_) => Type::BYTEA,
+            Self::UuidArray(_) => Type::UUID_ARRAY,
         }
     }
 }
@@ -5542,6 +5545,13 @@ fn map_field_database_error(
         && matches!(disclosure, Some(ConstraintDisclosure::ProposalApplication))
     {
         return MutationError::ProposalUniqueConflict;
+    }
+    if error.code() == Some(&SqlState::INSUFFICIENT_PRIVILEGE) {
+        if let Some(constraint) = error.as_db_error().and_then(|error| error.constraint()) {
+            if crate::membership::is_within_update_constraint(constraint) {
+                return MutationError::WriteOutsideBoundary;
+            }
+        }
     }
     if error.code() == Some(&SqlState::CHECK_VIOLATION) {
         if let Some(constraint) = error.as_db_error().and_then(|error| error.constraint()) {
