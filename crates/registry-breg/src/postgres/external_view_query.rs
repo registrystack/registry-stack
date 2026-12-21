@@ -488,7 +488,7 @@ fn compile(
         (false, Some(containment)) => format!(
             "JOIN registry_internal.registry_external_projection_values AS v ON v.projection_id=c.projection_id AND v.epoch=c.epoch AND v.subject_key=c.subject_key AND v.source_key=c.subject_key AND v.fields @> {containment}::jsonb WHERE c.covered"
         ),
-        (false, None) => "LEFT JOIN registry_internal.registry_external_projection_values AS v ON v.projection_id=c.projection_id AND v.epoch=c.epoch AND v.subject_key=c.subject_key AND v.source_key=c.subject_key AND c.covered".to_owned(),
+        (false, None) => "LEFT JOIN LATERAL (SELECT v.source_key,v.fields FROM registry_internal.registry_external_projection_values AS v WHERE v.projection_id=c.projection_id AND v.epoch=c.epoch AND v.subject_key=c.subject_key AND v.source_key=c.subject_key AND c.covered LIMIT 1) AS v ON true".to_owned(),
     };
     let sql = format!(
         r#"WITH projection_state AS MATERIALIZED (
@@ -498,8 +498,12 @@ fn compile(
             SELECT r.root_id,r.subject_key,s.projection_id,s.epoch,o.kind,o.expires_at,
                 (COALESCE(r.subject_key,'')='' OR COALESCE(o.expires_at>{now}::bigint AND {expected_kind},false)) AS covered
             FROM authorized_roots AS r LEFT JOIN projection_state AS s ON true
-            LEFT JOIN registry_internal.registry_external_projection_snapshots AS o
-                ON o.projection_id=s.projection_id AND o.epoch=s.epoch AND o.subject_key=r.subject_key
+            LEFT JOIN LATERAL (
+                SELECT o.kind,o.expires_at
+                FROM registry_internal.registry_external_projection_snapshots AS o
+                WHERE o.projection_id=s.projection_id AND o.epoch=s.epoch AND o.subject_key=r.subject_key
+                LIMIT 1
+            ) AS o ON true
         ), coverage AS MATERIALIZED (
             SELECT COALESCE(bool_and(covered),true) AND EXISTS (SELECT 1 FROM projection_state) AS complete,
                 count(*)>0 AS root_found,min(expires_at) FILTER (WHERE covered) AS expires_at FROM candidates
@@ -1216,6 +1220,7 @@ mod postgres_tests {
         let database = harness::TestDatabase::create(2).await;
         let (migration, migration_task) = database.connect_migration().await;
         let registry = super::tests::registry();
+        database.provision_policy_roles(&registry).await;
         super::super::install_compiled_schema(&migration, &registry, &database.runtime_role)
             .await
             .unwrap();
@@ -1255,7 +1260,12 @@ mod postgres_tests {
         let runtime_task = tokio::spawn(async move {
             connection.await.expect("query fixture connection");
         });
-        runtime.batch_execute("SET registry.access_profile='reader'; SET registry.principal='staff'; SET registry.purpose='consultation'; SET registry.row_boundaries='[{\"field\":\"tenant\",\"operator\":\"equals\",\"values\":[\"allowed\"]}]';").await.unwrap();
+        let reader_role = super::super::roles::policy_role_name(
+            &database.runtime_role,
+            crate::generated_ddl::PolicyRoleKind::Record,
+            "reader",
+        );
+        runtime.batch_execute(&format!("SET registry.access_profile='reader'; SET registry.principal='staff'; SET registry.purpose='consultation'; SET registry.row_boundaries='[{{\"field\":\"tenant\",\"operator\":\"equals\",\"values\":[\"allowed\"]}}]'; SET ROLE {};", reader_role.quoted())).await.unwrap();
         // Publication leaves the configured scope generation unchanged.
         let mut request = super::tests::request(&scope, 0);
         request.include_count = true;
@@ -1384,18 +1394,27 @@ mod postgres_tests {
         assert_eq!(after_commit.get::<_, Option<i64>>(4), None);
         assert_eq!(after_commit.get::<_, Value>(5), serde_json::json!([]));
 
-        // The eligibility read and publication share the same statement and
-        // real generated source relation, including its forced root RLS.
+        // The eligibility read uses the Record policy role, while refresh
+        // allocation and publication run under the runtime role.
         let relations = ReadRelations::statistics(entity, &["subject-key".to_owned()]).unwrap();
         let subject = relations.field_expression(entity, "subject-key").unwrap();
-        let eligibility=format!("SELECT 1 FROM {} WHERE {}=ANY($12::uuid[]) AND ({})::text=$6::text AND current_setting('registry.access_profile',true)='reader'",relations.from_sql,relations.id_expression,subject.sql);
-        let sql = super::super::external_projection::publication_statement(&eligibility);
-        let ticket:i64=runtime.query_one("SELECT registry_internal.allocate_external_projection_refresh($1,$2,$3,$4,'first',120)",&[&scope.projection_id,&scope.epoch,&scope.binding_digest,&scope.grant_digest]).await.unwrap().get(0);
+        let eligibility_sql = format!(
+            "SELECT EXISTS (SELECT 1 FROM {} WHERE {}=ANY($1::uuid[]) AND ({})::text=$2::text AND current_setting('registry.access_profile',true)='reader')",
+            relations.from_sql, relations.id_expression, subject.sql
+        );
         let fields = serde_json::json!([{"source_key":"first","fields":{"label":"retained"}}]);
         let roots = vec![Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap()];
+        let eligible: bool = runtime
+            .query_one(&eligibility_sql, &[&roots, &"first"])
+            .await
+            .unwrap()
+            .get(0);
+        assert!(eligible);
+        runtime.batch_execute("RESET ROLE;").await.unwrap();
+        let ticket:i64=runtime.query_one("SELECT registry_internal.allocate_external_projection_refresh($1,$2,$3,$4,'first',120)",&[&scope.projection_id,&scope.epoch,&scope.binding_digest,&scope.grant_digest]).await.unwrap().get(0);
         let result: String = runtime
             .query_one(
-                &sql,
+                "SELECT registry_internal.publish_external_projection($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
                 &[
                     &scope.projection_id,
                     &scope.epoch,
@@ -1408,42 +1427,28 @@ mod postgres_tests {
                     &1060_i64,
                     &"one",
                     &fields,
-                    &roots,
                 ],
             )
             .await
             .unwrap()
             .get(0);
         assert_eq!(result, "published");
-        let ticket:i64=runtime.query_one("SELECT registry_internal.allocate_external_projection_refresh($1,$2,$3,$4,'first',120)",&[&scope.projection_id,&scope.epoch,&scope.binding_digest,&scope.grant_digest]).await.unwrap().get(0);
         database.admin.batch_execute(&format!("INSERT INTO registry_data.\"{}\" (record_id,active_package_revision,\"{key}\",\"{tenant}\") VALUES ('00000000-0000-4000-8000-000000000005','fixture','first','allowed'); UPDATE registry_data.\"{}\" SET \"{key}\"='detached' WHERE record_id='00000000-0000-4000-8000-000000000001'; UPDATE registry_data.\"{}\" SET \"{key}\"='first' WHERE record_id='00000000-0000-4000-8000-000000000004';",entity.physical_table,entity.physical_table,entity.physical_table)).await.unwrap();
+        runtime
+            .batch_execute(&format!("SET ROLE {};", reader_role.quoted()))
+            .await
+            .unwrap();
         for id in [
             "00000000-0000-4000-8000-000000000001",
             "00000000-0000-4000-8000-000000000004",
         ] {
             let roots = vec![Uuid::parse_str(id).unwrap()];
-            let result: String = runtime
-                .query_one(
-                    &sql,
-                    &[
-                        &scope.projection_id,
-                        &scope.epoch,
-                        &scope.binding_digest,
-                        &scope.grant_digest,
-                        &ticket,
-                        &"first",
-                        &"rejected",
-                        &1000_i64,
-                        &1060_i64,
-                        &"one",
-                        &fields,
-                        &roots,
-                    ],
-                )
+            let eligible_after: bool = runtime
+                .query_one(&eligibility_sql, &[&roots, &"first"])
                 .await
                 .unwrap()
                 .get(0);
-            assert_eq!(result, "ineligible");
+            assert!(!eligible_after);
         }
         assert_eq!(runtime.query_one("SELECT fields->>'label' FROM registry_internal.registry_external_projection_values WHERE projection_id='projection' AND subject_key='first'",&[]).await.unwrap().get::<_,String>(0),"retained");
         runtime_task.abort();
@@ -1550,6 +1555,7 @@ mod postgres_tests {
                 .push(Value::from("issued"));
         }
         let registry = super::tests::compile_project(&project);
+        database.provision_policy_roles(&registry).await;
         super::super::install_compiled_schema(&migration, &registry, &database.runtime_role)
             .await
             .unwrap();
@@ -1588,7 +1594,12 @@ mod postgres_tests {
         let runtime_task = tokio::spawn(async move {
             connection.await.expect("query fixture connection");
         });
-        runtime.batch_execute("SET registry.access_profile='reader'; SET registry.principal='staff'; SET registry.purpose='consultation'; SET registry.row_boundaries='[{\"field\":\"tenant\",\"operator\":\"equals\",\"values\":[\"allowed\"]}]';").await.unwrap();
+        let reader_role = super::super::roles::policy_role_name(
+            &database.runtime_role,
+            crate::generated_ddl::PolicyRoleKind::Record,
+            "reader",
+        );
+        runtime.batch_execute(&format!("SET registry.access_profile='reader'; SET registry.principal='staff'; SET registry.purpose='consultation'; SET registry.row_boundaries='[{{\"field\":\"tenant\",\"operator\":\"equals\",\"values\":[\"allowed\"]}}]'; SET ROLE {};", reader_role.quoted())).await.unwrap();
         // A database default can choose any date output style.
         runtime
             .batch_execute("SET DateStyle='SQL, DMY'")
@@ -1628,6 +1639,7 @@ mod postgres_tests {
         project["externalProjections"]["projection"]["selectorScheme"] =
             Value::from("urn:test:keys");
         let registry = super::tests::compile_project(&project);
+        database.provision_policy_roles(&registry).await;
         super::super::install_compiled_schema(&migration, &registry, &database.runtime_role)
             .await
             .unwrap();
@@ -1667,7 +1679,12 @@ mod postgres_tests {
         let runtime_task = tokio::spawn(async move {
             connection.await.expect("query fixture connection");
         });
-        runtime.batch_execute("SET registry.access_profile='reader'; SET registry.principal='staff'; SET registry.purpose='consultation'; SET registry.row_boundaries='[{\"field\":\"tenant\",\"operator\":\"equals\",\"values\":[\"allowed\"]}]';").await.unwrap();
+        let reader_role = super::super::roles::policy_role_name(
+            &database.runtime_role,
+            crate::generated_ddl::PolicyRoleKind::Record,
+            "reader",
+        );
+        runtime.batch_execute(&format!("SET registry.access_profile='reader'; SET registry.principal='staff'; SET registry.purpose='consultation'; SET registry.row_boundaries='[{{\"field\":\"tenant\",\"operator\":\"equals\",\"values\":[\"allowed\"]}}]'; SET ROLE {};", reader_role.quoted())).await.unwrap();
         let mut request = super::tests::request(&scope, 0);
         // A related collection is read for one root at a time.
         assert!(matches!(
@@ -1730,6 +1747,7 @@ mod postgres_tests {
         let database = harness::TestDatabase::create(2).await;
         let (migration, migration_task) = database.connect_migration().await;
         let registry = super::tests::registry();
+        database.provision_policy_roles(&registry).await;
         super::super::install_compiled_schema(&migration, &registry, &database.runtime_role)
             .await
             .unwrap();
@@ -1790,7 +1808,18 @@ mod postgres_tests {
         let runtime_task = tokio::spawn(async move {
             connection.await.expect("query fixture connection");
         });
-        runtime.batch_execute("SET registry.access_profile='reader'; SET registry.principal='staff'; SET registry.purpose='consultation';").await.unwrap();
+        let reader_role = super::super::roles::policy_role_name(
+            &database.runtime_role,
+            crate::generated_ddl::PolicyRoleKind::Record,
+            "reader",
+        );
+        runtime
+            .batch_execute(&format!(
+                "SET registry.access_profile='reader'; SET registry.principal='staff'; SET registry.purpose='consultation'; SET ROLE {};",
+                reader_role.quoted(),
+            ))
+            .await
+            .unwrap();
 
         let mut detail = super::tests::request(&scope, 0);
         detail.root_id = Some(root(10_001));

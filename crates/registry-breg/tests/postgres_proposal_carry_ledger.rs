@@ -507,13 +507,25 @@ async fn runtime_reads(
             .unwrap();
     }
     if let Some(context) = context {
+        let role_kind = if context["actorKind"].as_str() == Some("system") {
+            registry_breg::generated_ddl::PolicyRoleKind::System
+        } else {
+            registry_breg::generated_ddl::PolicyRoleKind::Proposal
+        };
+        let profile = context["selectedAccessProfile"].as_str().unwrap_or("clerk");
+        let role = registry_breg::postgres::policy_role_name(
+            &fixture.database.runtime_role,
+            role_kind,
+            profile,
+        );
         let canonical = String::from_utf8(
             registry_platform_canonical_json::canonicalize_json(context).unwrap(),
         )
         .unwrap();
         tx.execute(
-            "SELECT set_config('registry.proposal_target_context',$1,true)",
-            &[&canonical],
+            "SELECT set_config('registry.proposal_target_context',$1,true),
+                    pg_catalog.set_config('role',$2,true)",
+            &[&canonical, &role.as_str()],
         )
         .await
         .unwrap();
@@ -1279,6 +1291,11 @@ async fn applied_outcomes() -> Outcomes {
         &scenario.candidate,
     )
     .await;
+    scenario
+        .fixture
+        .database
+        .provision_policy_roles(package.registry())
+        .await;
     let active = registry_breg::migration::apply_verified_package(
         apply_request(&scenario.fixture, &package, &archive).with_accepted_blocks(1),
     )
@@ -1329,6 +1346,10 @@ async fn reconcile_completes_an_activation_with_the_carry_rows_and_blocks_of_an_
     // fails the activation transaction after the package DDL committed, as a
     // lost activation commit leaves it: the target is pinned and its catalog
     // is in place.
+    fixture
+        .database
+        .provision_policy_roles(package.registry())
+        .await;
     let (mut holder, holder_task) = fixture.database.connect_migration().await;
     let held = holder.transaction().await.unwrap();
     held.batch_execute(&format!("LOCK TABLE {LEDGER} IN SHARE MODE"))
@@ -2682,6 +2703,10 @@ async fn apply_refuses_before_maintenance_to_block_a_submission_whose_target_was
         )
         .await;
         let before = activation_footprint(&fixture).await;
+        fixture
+            .database
+            .provision_policy_roles(package.registry())
+            .await;
         assert_eq!(
             registry_breg::migration::apply_verified_package(apply_request(
                 &fixture, &package, &archive
@@ -3057,6 +3082,10 @@ async fn the_apply_report_counts_a_submission_whose_target_was_edited_as_blocked
         &changed_action(&source, "correct-name"),
     )
     .await;
+    fixture
+        .database
+        .provision_policy_roles(package.registry())
+        .await;
     let applied = registry_breg::migration::apply_verified_package_with_report(apply_request(
         &fixture, &package, &archive,
     ))
@@ -3188,6 +3217,10 @@ async fn plan_and_apply_refuse_a_reviewed_rewrite_of_a_carried_target_without_re
             gap: ProposalRecoveryGap::NoRecoveryGrant,
         }]);
     let before = activation_footprint(&fixture).await;
+    fixture
+        .database
+        .provision_policy_roles(package.registry())
+        .await;
     let revision = record_revision(&fixture, &record).await;
     assert_eq!(
         registry_breg::migration::plan_verified_package(apply_request(
@@ -3368,6 +3401,10 @@ async fn a_reviewed_rewrite_of_another_record_type_carries_the_submission() {
     )
     .await;
     let revision = record_revision(&fixture, &record).await;
+    fixture
+        .database
+        .provision_policy_roles(package.registry())
+        .await;
     let plan = registry_breg::migration::plan_verified_package(apply_request(
         &fixture, &package, &archive,
     ))

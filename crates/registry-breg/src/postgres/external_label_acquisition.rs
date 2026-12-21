@@ -593,7 +593,7 @@ mod tests {
 #[cfg(test)]
 #[cfg(feature = "postgres-test")]
 mod postgres_tests {
-    use super::super::external_projection::{configure_scope, publication_statement, INSTALL_SQL};
+    use super::super::external_projection::{configure_scope, INSTALL_SQL};
     use super::*;
     use serde_json::{json, Value};
     use tokio_postgres::NoTls;
@@ -612,6 +612,7 @@ mod postgres_tests {
         let database = harness::TestDatabase::create(2).await;
         let (migration, migration_task) = database.connect_migration().await;
         let registry = super::tests::registry(&["parent", "label"]);
+        database.provision_policy_roles(&registry).await;
         super::super::install_compiled_schema(&migration, &registry, &database.runtime_role)
             .await
             .unwrap();
@@ -672,7 +673,12 @@ mod postgres_tests {
         let runtime_task = tokio::spawn(async move {
             connection.await.unwrap();
         });
-        runtime.batch_execute("SET registry.access_profile='refresh'; SET registry.principal='worker'; SET registry.purpose='consultation'; SET registry.row_boundaries='[{\"field\":\"tenant\",\"operator\":\"equals\",\"values\":[\"allowed\"]}]';").await.unwrap();
+        let refresh_role = super::super::roles::policy_role_name(
+            &database.runtime_role,
+            crate::generated_ddl::PolicyRoleKind::Record,
+            "refresh",
+        );
+        runtime.batch_execute(&format!("SET registry.access_profile='refresh'; SET registry.principal='worker'; SET registry.purpose='consultation'; SET registry.row_boundaries='[{{\"field\":\"tenant\",\"operator\":\"equals\",\"values\":[\"allowed\"]}}]'; SET ROLE {};", refresh_role.quoted())).await.unwrap();
         let plan = LabelAcquisition::new(
             &registry,
             "refresh",
@@ -729,16 +735,29 @@ mod postgres_tests {
             .await
             .unwrap();
         assert_eq!(next.get::<_, Value>(1).as_array().unwrap().len(), 1);
-        let sql = publication_statement(plan.publication_eligibility()).replace(
-            "floor(extract(epoch FROM clock_timestamp()))::bigint",
-            "1000",
+        let eligibility_sql = format!(
+            "SELECT EXISTS ({})",
+            plan.publication_eligibility()
+                .replace(
+                    "floor(extract(epoch FROM clock_timestamp()))::bigint",
+                    "1000",
+                )
+                .replace("$12::uuid[]", "$1::uuid[]")
+                .replace("$6::text", "$2::text")
         );
-        let ticket:i64=runtime.query_one("SELECT registry_internal.allocate_external_projection_refresh($1,$2,$3,$4,'indirect-person',120)",&[&label.projection_id,&label.epoch,&label.binding_digest,&label.grant_digest]).await.unwrap().get(0);
         let rows = json!([{"source_key":"indirect-person","fields":{"name":"retained"}}]);
         let roots = vec![allowed];
+        let eligible: bool = runtime
+            .query_one(&eligibility_sql, &[&roots, &"indirect-person"])
+            .await
+            .unwrap()
+            .get(0);
+        assert!(eligible);
+        runtime.batch_execute("RESET ROLE;").await.unwrap();
+        let ticket:i64=runtime.query_one("SELECT registry_internal.allocate_external_projection_refresh($1,$2,$3,$4,'indirect-person',120)",&[&label.projection_id,&label.epoch,&label.binding_digest,&label.grant_digest]).await.unwrap().get(0);
         let outcome: String = runtime
             .query_one(
-                &sql,
+                "SELECT registry_internal.publish_external_projection($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
                 &[
                     &label.projection_id,
                     &label.epoch,
@@ -751,36 +770,23 @@ mod postgres_tests {
                     &1059_i64,
                     &"one",
                     &rows,
-                    &roots,
                 ],
             )
             .await
             .unwrap()
             .get(0);
         assert_eq!(outcome, "published");
+        runtime
+            .batch_execute(&format!("SET ROLE {};", refresh_role.quoted()))
+            .await
+            .unwrap();
         migration.execute("UPDATE registry_internal.registry_external_projection_values SET fields='{}' WHERE projection_id='parent' AND subject_key='allowed-parent' AND source_key='a'",&[]).await.unwrap();
-        let outcome: String = runtime
-            .query_one(
-                &sql,
-                &[
-                    &label.projection_id,
-                    &label.epoch,
-                    &label.binding_digest,
-                    &label.grant_digest,
-                    &ticket,
-                    &"indirect-person",
-                    &"label",
-                    &999_i64,
-                    &1059_i64,
-                    &"one",
-                    &rows,
-                    &roots,
-                ],
-            )
+        let eligible_after: bool = runtime
+            .query_one(&eligibility_sql, &[&roots, &"indirect-person"])
             .await
             .unwrap()
             .get(0);
-        assert_eq!(outcome, "ineligible");
+        assert!(!eligible_after);
         assert_eq!(runtime.query_one("SELECT fields->>'name' FROM registry_internal.registry_external_projection_values WHERE projection_id='label'",&[]).await.unwrap().get::<_,String>(0),"retained");
         migration.execute("UPDATE registry_internal.registry_external_projection_scopes SET generation=generation+1 WHERE projection_id='parent'",&[]).await.unwrap();
         let page = runtime
@@ -817,6 +823,7 @@ mod postgres_tests {
             let database = harness::TestDatabase::create(2).await;
             let (migration, migration_task) = database.connect_migration().await;
             let registry = super::tests::registry(&["parent", "label"]);
+            database.provision_policy_roles(&registry).await;
             super::super::install_compiled_schema(&migration, &registry, &database.runtime_role)
                 .await
                 .unwrap();
@@ -846,7 +853,12 @@ mod postgres_tests {
             let runtime_task = tokio::spawn(async move {
                 connection.await.unwrap();
             });
-            runtime.batch_execute("SET registry.access_profile='refresh'; SET registry.principal='worker'; SET registry.purpose='consultation'; SET registry.row_boundaries='[{\"field\":\"tenant\",\"operator\":\"equals\",\"values\":[\"allowed\"]}]';").await.unwrap();
+            let refresh_role = super::super::roles::policy_role_name(
+                &database.runtime_role,
+                crate::generated_ddl::PolicyRoleKind::Record,
+                "refresh",
+            );
+            runtime.batch_execute(&format!("SET registry.access_profile='refresh'; SET registry.principal='worker'; SET registry.purpose='consultation'; SET registry.row_boundaries='[{{\"field\":\"tenant\",\"operator\":\"equals\",\"values\":[\"allowed\"]}}]'; SET ROLE {};", refresh_role.quoted())).await.unwrap();
             let plan = LabelAcquisition::new(
                 &registry,
                 "refresh",

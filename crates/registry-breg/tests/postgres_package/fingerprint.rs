@@ -7,6 +7,7 @@ async fn package_fingerprint_starts_refuses_drift_and_upgrades_without_rewriting
     let database = TestDatabase::create(1).await;
     let (mut migration, task) = database.connect_migration().await;
     let registry = compile_fixture_registry(PlanChoice::Schema);
+    database.provision_policy_roles(&registry).await;
     let transaction = migration.transaction().await.unwrap();
     install_compiled_schema(&transaction, &registry, &database.runtime_role)
         .await
@@ -40,6 +41,7 @@ async fn package_fingerprint_starts_refuses_drift_and_upgrades_without_rewriting
     let rehearsal = TestDatabase::create(1).await;
     let (target_connection, target_task) = rehearsal.connect_migration().await;
     let target = compile_fixture_registry(PlanChoice::SecondTable);
+    rehearsal.provision_policy_roles(&target).await;
     install_compiled_schema(&target_connection, &target, &rehearsal.runtime_role)
         .await
         .unwrap();

@@ -66,6 +66,7 @@ async fn package_and_archive(
     )
     .expect("activation fixture compiles for production");
     let database = TestDatabase::create(2).await;
+    database.provision_policy_roles(&compiled).await;
     let (mut migration, task) = database.connect_migration().await;
     let transaction = migration.transaction().await.unwrap();
     install_compiled_schema(&transaction, &compiled, &database.runtime_role)
@@ -241,6 +242,7 @@ async fn activated_setup(
     local: bool,
 ) -> Setup {
     let database = TestDatabase::create(8).await;
+    database.provision_policy_roles(package.registry()).await;
     let identity = apply_verified_package(request(
         &database,
         package,
@@ -342,6 +344,10 @@ async fn retained_local_hooks_refuse_plan_and_apply_before_maintenance() {
         .activate_without_destinations(target.registry())
         .compatibility_inventory();
     let before = setup.database.activation_audit_entries().len();
+    setup
+        .database
+        .provision_policy_roles(target.registry())
+        .await;
     let planned = plan_verified_package(
         request(
             &setup.database,
@@ -647,6 +653,10 @@ async fn a_replayable_retired_local_delivery_blocks_activation_before_maintenanc
         .fixture
         .activate_without_destinations(target.registry())
         .compatibility_inventory();
+    setup
+        .database
+        .provision_policy_roles(target.registry())
+        .await;
     let refusal = apply_verified_package(
         request(
             &setup.database,
@@ -688,6 +698,10 @@ async fn old_activation_hook_answer_is_terminal_and_names_both_activations() {
         .fixture
         .activate(target.registry())
         .compatibility_inventory();
+    setup
+        .database
+        .provision_policy_roles(target.registry())
+        .await;
     plan_verified_package(
         request(
             &setup.database,
@@ -866,6 +880,10 @@ async fn predecessor_answer_across_activation(committed: bool, unreadable_state:
         .fixture
         .activate(target.registry())
         .compatibility_inventory();
+    setup
+        .database
+        .provision_policy_roles(target.registry())
+        .await;
     plan_verified_package(
         request(
             &setup.database,
@@ -1154,6 +1172,10 @@ async fn classified_proposal_across_activation(
         .await
         .expect("classification completes before activation")
         .expect("the test barrier observes a settled proposal");
+    setup
+        .database
+        .provision_policy_roles(target.registry())
+        .await;
     let active = apply_verified_package(
         request(
             &setup.database,
@@ -1420,6 +1442,10 @@ async fn failing_local_hooks_stay_retained_until_explicit_discard() {
         .fixture
         .activate_without_destinations(target.registry())
         .compatibility_inventory();
+    setup
+        .database
+        .provision_policy_roles(target.registry())
+        .await;
     let planned = plan_verified_package(
         request(
             &setup.database,
@@ -1593,6 +1619,10 @@ async fn retained_hook_refusal_audit_failures_preserve_ready_state() {
         .with_event_destination_compatibility_inventory(&inventory)
     };
 
+    setup
+        .database
+        .provision_policy_roles(target.registry())
+        .await;
     setup.database.activation_audit_capture().fail_after(0);
     let refused = apply_verified_package(apply()).await.unwrap_err();
     assert_eq!(

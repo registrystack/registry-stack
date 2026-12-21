@@ -70,6 +70,7 @@ impl Fixture {
         let database = TestDatabase::create(8).await;
         let (migration, migration_task) = database.connect_migration().await;
         let compiled = compiled_registry();
+        database.provision_policy_roles(&compiled).await;
         install_compiled_schema(&migration, &compiled, &database.runtime_role)
             .await
             .unwrap();

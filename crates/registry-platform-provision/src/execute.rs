@@ -7,6 +7,7 @@
 
 mod functions;
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use tokio_postgres::Client;
@@ -212,7 +213,8 @@ impl ProvisionError {
 
 fn statement_kind(step: &str) -> &str {
     match step {
-        "role.migration" | "role.runtime" | "role.spatial-bbox" | "role.function" => "CREATE ROLE",
+        "role.migration" | "role.runtime" | "role.spatial-bbox" | "role.policy"
+        | "role.function" => "CREATE ROLE",
         "role.password" => "ALTER ROLE",
         "database.mark" => "COMMENT ON DATABASE",
         "database.create" => "CREATE DATABASE",
@@ -564,6 +566,7 @@ struct RoleInspection {
     inherits: bool,
     redirected: bool,
     other_membership: bool,
+    #[allow(dead_code)]
     marked: bool,
 }
 
@@ -601,14 +604,18 @@ async fn inspect_role(
     session: &Client,
     step: &'static str,
     name: &str,
-    member_of: Option<&str>,
+    member_of: &BTreeSet<String>,
+    derived_policy_role_prefixes: Option<&[String]>,
     database: &str,
     marker: Option<&str>,
 ) -> Result<Option<RoleInspection>, ProvisionError> {
+    let members: Vec<String> = member_of.iter().cloned().collect();
+    let prefixes: Option<Vec<String>> = derived_policy_role_prefixes.map(|p| p.to_vec());
     // The first EXISTS finds defaults for `role`, `search_path` or
     // `session_authorization` in every database or in the provisioned one.
-    // The second finds any membership other than `member_of` granted as
-    // the plan grants it. Only a function role may keep INHERIT.
+    // The second finds any membership other than `member_of` (or an allowed
+    // derived policy-role prefix) granted with exact `INHERIT FALSE, SET TRUE,
+    // ADMIN FALSE`. Only a function role may keep INHERIT.
     let row = bounded_call(session.query_opt(
         "SELECT r.rolcanlogin, r.rolsuper OR r.rolcreatedb OR r.rolcreaterole \
                 OR r.rolbypassrls OR r.rolreplication, r.rolinherit, \
@@ -624,13 +631,19 @@ async fn inspect_role(
                 EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m \
                           JOIN pg_catalog.pg_roles g ON g.oid = m.roleid \
                          WHERE m.member = r.oid \
-                           AND NOT (coalesce(g.rolname = $2::text, false) \
-                                    AND NOT m.inherit_option \
+                           AND NOT (NOT m.inherit_option \
                                     AND m.set_option \
-                                    AND NOT m.admin_option)), \
+                                    AND NOT m.admin_option \
+                                    AND (g.rolname = ANY($2::text[]) \
+                                         OR ($5::text[] IS NOT NULL \
+                                             AND EXISTS ( \
+                                                 SELECT 1 FROM unnest($5::text[]) AS pfx \
+                                                  WHERE pg_catalog.starts_with(g.rolname, pfx) \
+                                                    AND pg_catalog.substr(g.rolname, pg_catalog.length(pfx) + 1) ~ '^[0-9a-f]{16}$' \
+                                             ))))), \
                 pg_catalog.shobj_description(r.oid, 'pg_authid') IS NOT DISTINCT FROM $4::text \
            FROM pg_catalog.pg_roles r WHERE r.rolname = $1",
-        &[&name, &member_of, &database, &marker],
+        &[&name, &members, &database, &marker, &prefixes],
     ))
     .await
     .map_err(|failure| call_error(step, failure))?;
@@ -646,6 +659,115 @@ async fn inspect_role(
         })
     })
     .transpose()
+}
+
+async fn inspect_policy_role(
+    session: &Client,
+    step: &'static str,
+    name: &str,
+    set_grantee: &str,
+    database: &str,
+) -> Result<Option<RoleInspection>, ProvisionError> {
+    // A derived policy role must hold no privilege bits, no session redirect,
+    // no outgoing memberships, exact `(inherit=false, set=true, admin=false)`
+    // membership for `set_grantee`, only creator ADMIN-only entries for any
+    // other grantee, and no INHERIT path from `set_grantee`.
+    let row = bounded_call(session.query_opt(
+        "SELECT r.rolcanlogin, \
+                r.rolsuper OR r.rolcreatedb OR r.rolcreaterole \
+                    OR r.rolbypassrls OR r.rolreplication, \
+                r.rolinherit, \
+                EXISTS (SELECT 1 FROM pg_catalog.pg_db_role_setting s, \
+                               unnest(s.setconfig) AS c \
+                         WHERE s.setrole = r.oid \
+                           AND (s.setdatabase = 0 \
+                                OR s.setdatabase = (SELECT d.oid \
+                                                      FROM pg_catalog.pg_database d \
+                                                     WHERE d.datname = $3)) \
+                           AND lower(split_part(c, '=', 1)) \
+                               IN ('role', 'search_path', 'session_authorization')), \
+                EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m \
+                         WHERE m.member = r.oid) \
+                OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m \
+                                 JOIN pg_catalog.pg_roles grantee ON grantee.oid = m.member \
+                                WHERE m.roleid = r.oid \
+                                  AND grantee.rolname = $2::text \
+                                  AND NOT m.inherit_option \
+                                  AND m.set_option \
+                                  AND NOT m.admin_option) \
+                OR EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m \
+                             JOIN pg_catalog.pg_roles grantee ON grantee.oid = m.member \
+                            WHERE m.roleid = r.oid \
+                              AND NOT ((grantee.rolname = $2::text \
+                                        AND NOT m.inherit_option \
+                                        AND m.set_option \
+                                        AND NOT m.admin_option) \
+                                       OR (grantee.rolname <> $2::text \
+                                           AND NOT m.inherit_option \
+                                           AND NOT m.set_option \
+                                           AND m.admin_option))) \
+                OR (EXISTS (SELECT 1 FROM pg_catalog.pg_roles grantee \
+                             WHERE grantee.rolname = $2::text) \
+                    AND pg_catalog.pg_has_role($2::text, r.oid, 'USAGE')), \
+                false \
+           FROM pg_catalog.pg_roles r WHERE r.rolname = $1",
+        &[&name, &set_grantee, &database],
+    ))
+    .await
+    .map_err(|failure| call_error(step, failure))?;
+    row.map(|row| {
+        let flag = |index: usize| row.try_get(index).map_err(|_| unreadable(step));
+        Ok(RoleInspection {
+            login: flag(0)?,
+            privileged: flag(1)?,
+            inherits: flag(2)?,
+            redirected: flag(3)?,
+            other_membership: flag(4)?,
+            marked: flag(5)?,
+        })
+    })
+    .transpose()
+}
+
+/// Lists derived policy roles granted to `runtime_role` matching any prefix in
+/// `derived_prefixes` (followed by 16 lowercase hex digits) that are not in
+/// `keep`. Never drops any role.
+pub async fn list_retired_policy_roles(
+    admin: &AdminConfig,
+    runtime_role: &str,
+    derived_prefixes: &[String],
+    keep: &BTreeSet<String>,
+) -> Result<Vec<String>, ProvisionError> {
+    if derived_prefixes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let session = admin.connect(None).await.map_err(connect_failed)?;
+    let rows = bounded_call(session.client.query(
+        "SELECT DISTINCT g.rolname::text \
+           FROM pg_catalog.pg_auth_members m \
+           JOIN pg_catalog.pg_roles member ON member.oid = m.member \
+           JOIN pg_catalog.pg_roles g ON g.oid = m.roleid \
+          WHERE member.rolname = $1 \
+            AND EXISTS ( \
+                SELECT 1 FROM unnest($2::text[]) AS pfx \
+                 WHERE pg_catalog.starts_with(g.rolname, pfx) \
+                   AND pg_catalog.substr(g.rolname, pg_catalog.length(pfx) + 1) ~ '^[0-9a-f]{16}$' \
+            ) \
+          ORDER BY g.rolname::text",
+        &[&runtime_role, &derived_prefixes],
+    ))
+    .await
+    .map_err(|failure| call_error("role.policy.retired", failure))?;
+    let mut retired = Vec::new();
+    for row in rows {
+        let name: String = row
+            .try_get(0)
+            .map_err(|_| unreadable("role.policy.retired"))?;
+        if !keep.contains(&name) {
+            retired.push(name);
+        }
+    }
+    Ok(retired)
 }
 
 struct DatabaseInspection {
@@ -719,17 +841,34 @@ async fn probe_is_satisfied(
             name,
             login,
             member_of,
+            derived_policy_role_prefixes,
+            policy_role,
         } => {
-            let Some(role) = inspect_role(
-                session,
-                step,
-                name,
-                member_of.as_deref(),
-                plan.database(),
-                None,
-            )
-            .await?
-            else {
+            let inspected = match policy_role {
+                Some(constraint) => {
+                    inspect_policy_role(
+                        session,
+                        step,
+                        name,
+                        &constraint.set_grantee,
+                        plan.database(),
+                    )
+                    .await?
+                }
+                None => {
+                    inspect_role(
+                        session,
+                        step,
+                        name,
+                        member_of,
+                        derived_policy_role_prefixes.as_deref(),
+                        plan.database(),
+                        None,
+                    )
+                    .await?
+                }
+            };
+            let Some(role) = inspected else {
                 return Ok(false);
             };
             role.check(step, name, *login, false)?;
@@ -784,6 +923,19 @@ async fn probe_is_satisfied(
                         step,
                         extension: name.clone(),
                     });
+                }
+                if !setup.policy_roles.is_empty() && mode != Mode::ReconcileAccess {
+                    let row = bounded_call(session.query_one(
+                        "SELECT COALESCE(bool_and(pg_catalog.has_schema_privilege(r, $1::text, 'USAGE')), true) \
+                           FROM unnest($2::text[]) AS r",
+                        &[&setup.schema, &setup.policy_roles],
+                    ))
+                    .await
+                    .map_err(|failure| call_error(step, failure))?;
+                    let all_have_usage: bool = row.try_get(0).map_err(|_| unreadable(step))?;
+                    if !all_have_usage {
+                        return Ok(false);
+                    }
                 }
             }
             Ok(true)

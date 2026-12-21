@@ -85,6 +85,7 @@ fn public_bregctl_test_fingerprint_only_measures_the_schema_the_full_run_binds()
     let mut database = runtime.block_on(TestDatabase::create());
     let idp = runtime.block_on(MockIdp::start());
     let project = ProjectFixture::write(&database, &idp, FixtureAudit::File);
+    runtime.block_on(database.provision_policy_roles_for_project(&project.project_root));
 
     let measured = Command::new(env!("CARGO_BIN_EXE_bregctl"))
         .env_remove("REGISTRY_STACK_POSTURE")
@@ -130,6 +131,7 @@ fn public_bregctl_rehearses_and_packages_a_successor_over_historical_action_plan
     let idp = runtime.block_on(MockIdp::start());
     let mut initial_db = runtime.block_on(TestDatabase::create());
     let initial = ProjectFixture::write(&initial_db, &idp, FixtureAudit::File);
+    runtime.block_on(initial_db.provision_policy_roles_for_project(&initial.project_root));
     let initial_test = initial.schema_test(None);
     runtime.block_on(initial_db.cleanup());
     assert_command_succeeded(&initial_test);
@@ -164,6 +166,7 @@ fn public_bregctl_rehearses_and_packages_a_successor_over_historical_action_plan
 
     let mut successor_db = runtime.block_on(TestDatabase::create());
     let successor = ProjectFixture::write(&successor_db, &idp, FixtureAudit::File);
+    runtime.block_on(successor_db.provision_policy_roles_for_project(&successor.project_root));
     let rehearsal = successor.schema_test(Some(&predecessor));
     runtime.block_on(idp.stop());
     runtime.block_on(successor_db.cleanup());
@@ -231,6 +234,9 @@ async fn run_blocked_automatic_application(release_during_grace: bool) {
     let mut database = TestDatabase::create().await;
     let idp = MockIdp::start().await;
     let project = ProjectFixture::write(&database, &idp, FixtureAudit::File);
+    database
+        .provision_policy_roles_for_project(&project.project_root)
+        .await;
     fs::write(
         project.project_root.join("tests/journeys.yaml"),
         WAIT_JOURNEY,
@@ -520,6 +526,7 @@ fn run_schema_test(audit: FixtureAudit) -> (Output, Option<Value>) {
     let mut database = runtime.block_on(TestDatabase::create());
     let idp = runtime.block_on(MockIdp::start());
     let project = ProjectFixture::write(&database, &idp, audit);
+    runtime.block_on(database.provision_policy_roles_for_project(&project.project_root));
 
     let output = project.schema_test(None);
 
@@ -967,6 +974,36 @@ impl TestDatabase {
         }
     }
 
+    async fn provision_policy_roles_for_project(&self, project_root: &Path) {
+        let yaml = fs::read(project_root.join("registry.yaml"))
+            .expect("fixture registry.yaml reads for policy-role provisioning");
+        let parsed = registry_breg::contract::parse_project_yaml(&yaml)
+            .expect("fixture registry.yaml parses");
+        let handler_path = project_root.join("handlers/fixed-output.rhai");
+        let assets = if handler_path.is_file() {
+            vec![registry_breg::contract::ModuleAssetSource {
+                module: None,
+                path: "handlers/fixed-output.rhai".to_owned(),
+                bytes: fs::read(&handler_path).expect("fixture handler reads"),
+            }]
+        } else {
+            Vec::new()
+        };
+        let compiled = registry_breg::compiler::compile_project_with_assets(
+            &parsed,
+            &[],
+            &assets,
+            registry_breg::compiler::CompileProfile::Authoring,
+        )
+        .expect("fixture project compiles");
+        let required =
+            registry_breg::postgres::required_policy_roles(&compiled, &self.runtime_role);
+        let (root, _root_connection) = connect(&self.admin_url).await;
+        registry_breg::postgres::provision_policy_roles(&root, &self.runtime_role, &required)
+            .await
+            .expect("test administrator provisions derived policy roles");
+    }
+
     async fn cleanup(&mut self) {
         if self.cleaned {
             return;
@@ -978,6 +1015,14 @@ impl TestDatabase {
         ))
         .await
         .expect("isolated schema-test database drops");
+        let derived = registry_breg::postgres::list_derived_policy_roles(&root, &self.runtime_role)
+            .await
+            .expect("derived policy roles list for cleanup");
+        for role in derived {
+            root.batch_execute(&format!("DROP ROLE IF EXISTS \"{role}\";"))
+                .await
+                .expect("derived policy role drops");
+        }
         root.batch_execute(&format!(
             "DROP ROLE \"{}\"; DROP ROLE \"{}\";",
             self.runtime_role.as_str(),

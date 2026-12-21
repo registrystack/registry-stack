@@ -327,7 +327,29 @@ impl TestDatabase {
         .unwrap()
     }
 
+    #[allow(dead_code)] // Only role-scoped integration tests call this directly.
+    pub async fn provision_policy_roles(&self, registry: &registry_breg::model::CompiledRegistry) {
+        let required = registry_breg::postgres::required_policy_roles(registry, &self.runtime_role);
+        registry_breg::postgres::provision_policy_roles(&self.admin, &self.runtime_role, &required)
+            .await
+            .expect("test administrator can provision derived policy roles");
+    }
+
     pub async fn cleanup(self) {
+        let mut derived =
+            registry_breg::postgres::list_derived_policy_roles(&self.admin, &self.runtime_role)
+                .await
+                .unwrap_or_default();
+        let migration_derived =
+            registry_breg::postgres::list_derived_policy_roles(&self.admin, &self.migration_role)
+                .await
+                .unwrap_or_default();
+        for role in migration_derived {
+            if !derived.contains(&role) {
+                derived.push(role);
+            }
+        }
+        let bbox = registry_breg::postgres::spatial_bbox_role(&self.runtime_role);
         self.admin_task.abort();
         let (root, root_task) = connect(self.admin_root).await;
         root.batch_execute(&format!(
@@ -336,8 +358,14 @@ impl TestDatabase {
         ))
         .await
         .expect("isolated PostgreSQL test database can be removed");
+        for role in derived {
+            root.batch_execute(&format!("DROP ROLE IF EXISTS \"{role}\";"))
+                .await
+                .expect("derived policy test role can be removed");
+        }
         root.batch_execute(&format!(
-            "DROP ROLE \"{}\"; DROP ROLE \"{}\"; DROP ROLE \"{}\";",
+            "DROP ROLE IF EXISTS \"{}\"; DROP ROLE \"{}\"; DROP ROLE \"{}\"; DROP ROLE \"{}\";",
+            bbox.as_str(),
             self.intruder_role.as_str(),
             self.runtime_role.as_str(),
             self.migration_role.as_str(),

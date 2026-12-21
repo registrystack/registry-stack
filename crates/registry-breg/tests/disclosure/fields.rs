@@ -101,6 +101,7 @@ async fn serve() -> (Fixture, axum::Router) {
 
 async fn serve_project(registry: registry_breg::CompiledRegistry) -> (Fixture, axum::Router) {
     let database = TestDatabase::create(4).await;
+    database.provision_policy_roles(&registry).await;
     let (migration, task) = database.connect_migration().await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await

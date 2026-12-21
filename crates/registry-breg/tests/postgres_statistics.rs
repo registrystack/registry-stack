@@ -20,6 +20,7 @@ async fn statistics_catalog_refuses_extra_grants_and_withdrawal_function_tamperi
     let database = TestDatabase::create(2).await;
     let (migration, migration_task) = database.connect_migration().await;
     let registry = compiled_registry();
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("compiled schema installs with statistical release storage");

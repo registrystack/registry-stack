@@ -180,7 +180,7 @@ impl MutationTransaction {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn append_public_asks(
         &self,
-        tx: &Transaction<'_>,
+        guarded: &mut crate::postgres::GuardedTransaction<'_>,
         registry: &CompiledRegistry,
         document: &ProposalDocument,
         current: &ProposalAuthority,
@@ -189,7 +189,7 @@ impl MutationTransaction {
         status: ProposalStatus,
         value: &mut Value,
     ) -> Result<(), MutationError> {
-        let rows = ask_rows(tx, document, None).await?;
+        let rows = ask_rows(guarded.transaction(), document, None).await?;
         if rows.is_empty() {
             return Ok(());
         }
@@ -211,11 +211,12 @@ impl MutationTransaction {
             return Ok(());
         };
         if !link_readable(
-            self.check_proposal_document(tx, registry, document, &write, false)
+            self.check_proposal_document_guarded(guarded, registry, document, &write, false)
                 .await,
         )? {
             return Ok(());
         }
+        let tx = guarded.transaction();
         let progress = match frozen {
             Some(frozen) => review_progress(tx, document, frozen).await?,
             None => ProposalReviewProgress::NotRequired,

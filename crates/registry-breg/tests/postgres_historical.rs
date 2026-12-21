@@ -1020,6 +1020,7 @@ async fn prepared_database_for(
     let database = TestDatabase::create(8).await;
     let (mut migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled);
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs compiled schema and internal history tables");
@@ -1062,6 +1063,7 @@ async fn prepared_timestamp_database() -> PreparedHistoryDatabase {
     let database = TestDatabase::create(8).await;
     let (mut migration, migration_task) = database.connect_migration().await;
     let compiled = Arc::new(compiled_timestamp_registry());
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .expect("migration installs compiled timestamp schema and internal history tables");

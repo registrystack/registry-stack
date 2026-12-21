@@ -585,7 +585,7 @@ if "$claim"; then
   rehearse check /run/project --posture production --runtime-config /run/breg/runtime.yaml
 fi
 if "$provided"; then phase 'provision and test the BReg rehearsal database'; fi
-setup_job rehearse provision --posture production --runtime-config /run/breg/runtime.yaml --admin-url-file /run/breg/secrets/admin-database-url ||
+setup_job rehearse provision /run/project --posture production --runtime-config /run/breg/runtime.yaml --admin-url-file /run/breg/secrets/admin-database-url ||
   setup_failed 'rehearsal provision'
 setup_job rehearse test /run/project --posture production --runtime-config /run/breg/runtime.yaml --credentials /run/breg/credentials.yaml --output /run/rehearsal/receipt.json ||
   setup_failed 'rehearsal test'
@@ -741,7 +741,7 @@ if [[ "$profile" == casework ]]; then
   "${run[@]}" casework-admin apply --posture production --runtime-config /run/casework/runtime.yaml
 fi
 if "$provided"; then phase 'provision and apply the serving BReg package'; fi
-setup_job "${run[@]}" breg-admin provision --posture production --runtime-config /run/breg/runtime.yaml --admin-url-file /run/breg/secrets/admin-database-url ||
+setup_job "${run[@]}" breg-admin provision --posture production --runtime-config /run/breg/runtime.yaml --admin-url-file /run/breg/secrets/admin-database-url --package /run/breg/package ||
   setup_failed 'serving provision'
 setup_job "${run[@]}" breg-admin apply --posture production --initial --runtime-config /run/breg/runtime.yaml --package /run/breg/package --expected-digest "$digest" ||
   setup_failed 'serving apply'

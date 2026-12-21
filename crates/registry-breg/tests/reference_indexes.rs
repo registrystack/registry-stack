@@ -531,24 +531,26 @@ mod migration {
         // The baseline still states the script generated with the reference
         // indexes, which is not the script this compiler generates for the
         // model without them. That is the mark of a predecessor another
-        // compiler built, so the plan also replaces the retained source views.
+        // compiler built, so the plan drops and recreates the managed read
+        // views alongside the new reference indexes.
         assert_eq!(
             ids,
             vec![
+                "registry.read-views.drop",
                 "entity.asset.index.reference:owner",
                 "entity.asset.index.reference:site",
                 "entity.asset.source-view",
                 "entity.site.source-view",
             ]
         );
-        assert!(plan.statements[..2]
+        assert!(plan.statements[0].sql.starts_with("DROP VIEW IF EXISTS "));
+        assert!(plan.statements[0].sql.ends_with(" RESTRICT"));
+        assert!(plan.statements[1..3]
             .iter()
             .all(|statement| statement.sql.starts_with("CREATE INDEX \"breg_ri_asset_")));
-        assert!(plan.statements[2..].iter().all(|statement| {
-            statement
-                .sql
-                .starts_with("CREATE OR REPLACE VIEW registry_source.")
-        }));
+        assert!(plan.statements[3..]
+            .iter()
+            .all(|statement| { statement.sql.starts_with("CREATE VIEW registry_source.") }));
     }
 
     #[test]

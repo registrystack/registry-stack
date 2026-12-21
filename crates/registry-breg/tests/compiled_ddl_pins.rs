@@ -206,6 +206,13 @@
 //! The `hierarchy.cycle`, `hierarchy.move-too-large`, and `hierarchy.too-deep`
 //! codes in the same schema likewise move all four compiled artifact revisions
 //! only.
+//! Role-scoped PostgreSQL row policies remove role-dependent `CREATE POLICY`
+//! statements from the role-independent `statements` list, record
+//! `appliesTo.policy_roles` in `tables[].policies[]`, and wrap row-boundary
+//! context checks in InitPlan subqueries. Those changes move every fixture's
+//! DDL digest, artifact revision, and the membership pre-index script digest
+//! while preserving every Action definition fingerprint and membership access
+//! inventory byte.
 
 use registry_breg::compiler::{compile_project, compile_project_with_assets, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
@@ -496,7 +503,7 @@ fn an_unchanged_membership_declaration_acquires_its_index_over_a_pre_index_basel
     let old_digest = format!("sha256:{}", sha256(old_ddl.script().as_bytes()));
     assert_eq!(
         old_digest,
-        "sha256:7f1187b42fd40a2ca7227ccda168c2e63c470f5a613127baca56f2e35ad14220"
+        "sha256:5837d14fa5045f740d58adb8945d6b084857b85cdd8349398941fe09f9be7cdc"
     );
     baseline.generated_ddl_sha256 = Some(old_digest);
     let changes = compiled_registry_change_set_from_baseline(&baseline, &registry, "prior");

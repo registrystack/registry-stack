@@ -29,6 +29,7 @@ const DATABASE_ID: &str = "catalog-proof-database";
 async fn field_encryption_catalog_enforces_key_state_and_runtime_authority() {
     let registry = compiled_registry();
     let database = TestDatabase::create(1).await;
+    database.provision_policy_roles(&registry).await;
     database
         .admin
         .execute("CREATE EXTENSION btree_gist", &[])
@@ -144,6 +145,7 @@ async fn field_encryption_catalog_enforces_key_state_and_runtime_authority() {
 async fn benchmark_record_transaction() {
     let registry = compiled_registry();
     let database = TestDatabase::create(1).await;
+    database.provision_policy_roles(&registry).await;
     database
         .admin
         .execute("CREATE EXTENSION btree_gist", &[])
@@ -212,6 +214,7 @@ async fn real_postgres_kernel_proves_roles_rls_interlock_and_pool_isolation() {
     let payload = quote(&entity.fields["payload"].physical_name);
     let valid_from = quote(&entity.fields["valid-from"].physical_name);
     let database = TestDatabase::create(1).await;
+    database.provision_policy_roles(&registry).await;
     let (migration, migration_task) = database.connect_migration().await;
 
     let missing_extension =
@@ -454,6 +457,16 @@ async fn real_postgres_kernel_proves_roles_rls_interlock_and_pool_isolation() {
     )
     .await
     .expect("matching package and complete claims pass the record gate");
+    let alpha_role = registry_breg::postgres::policy_role_name(
+        &database.runtime_role,
+        registry_breg::postgres::PolicyRoleKind::Record,
+        alpha.access_profile(),
+    );
+    transaction
+        .transaction_for_test()
+        .batch_execute(&format!("SET LOCAL ROLE \"{}\"", alpha_role.as_str()))
+        .await
+        .expect("kernel test switches to record policy role");
     transaction
         .transaction_for_test()
         .execute(
@@ -1137,6 +1150,7 @@ async fn idle_in_transaction_bound_rolls_back_and_the_pool_recovers() {
 async fn activation_fence_pins_read_committed_despite_role_default_isolation() {
     let registry = compiled_registry();
     let database = TestDatabase::create(2).await;
+    database.provision_policy_roles(&registry).await;
     database
         .admin
         .batch_execute(&format!(
@@ -1302,6 +1316,7 @@ async fn activation_fence_pins_read_committed_despite_role_default_isolation() {
 async fn activation_fence_pins_utc_timezone_transaction_locally_without_startup_option() {
     let registry = compiled_registry();
     let database = TestDatabase::create(1).await;
+    database.provision_policy_roles(&registry).await;
     database
         .admin
         .batch_execute(&format!(

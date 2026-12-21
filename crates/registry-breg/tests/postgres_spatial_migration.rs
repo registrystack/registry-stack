@@ -664,6 +664,16 @@ async fn a_role_change_moves_spatial_candidate_views_to_the_serving_bbox_role() 
     )
     .await
     .expect("administrator provisions PostGIS for the single-role runtime");
+    registry_breg::postgres::provision_policy_roles(
+        &database.admin,
+        &database.migration_role,
+        &registry_breg::postgres::required_policy_roles(
+            package.verified.registry(),
+            &database.migration_role,
+        ),
+    )
+    .await
+    .expect("administrator provisions derived policy roles for the single-role runtime");
     let single = apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
         &package.verified,
@@ -969,6 +979,7 @@ fn local_context() -> PackageLoadContext {
 }
 
 async fn initial_fingerprint(database: &TestDatabase, registry: &CompiledRegistry) -> String {
+    database.provision_policy_roles(registry).await;
     let (mut migration, task) = database.connect_migration().await;
     let transaction = migration
         .transaction()
@@ -2241,6 +2252,7 @@ async fn destructive_target_fingerprint(
     let entity = &prior.entities()["site"];
     let table = quote(&entity.physical_table);
     let legacy = quote(&entity.fields["legacy"].physical_name);
+    database.provision_policy_roles(candidate).await;
     let (mut migration, task) = database.connect_migration().await;
     let transaction = migration
         .transaction()
@@ -2370,6 +2382,13 @@ async fn create_candidate_views_for_fingerprint(
                 .expect("fingerprint rehearsal grants candidate view privileges");
         }
     }
+    registry_breg::postgres::reconcile_compiled_runtime_acl_for_test(
+        transaction,
+        candidate,
+        runtime_role,
+    )
+    .await
+    .expect("fingerprint rehearsal reconciles candidate runtime ACL");
 }
 
 fn synthetic_backup_sql(
@@ -2495,6 +2514,7 @@ async fn apply(
     package: &VerifiedPackage,
     precondition: ApplyPrecondition<'_>,
 ) -> registry_breg::migration::Result<ExpectedRegistryIdentity> {
+    database.provision_policy_roles(package.registry()).await;
     apply_verified_package(request(database, package, precondition)).await
 }
 
@@ -2504,6 +2524,7 @@ async fn apply_with_evidence(
     current: &ExpectedRegistryIdentity,
     evidence: &[DestructiveBackupEvidence<'_>],
 ) -> registry_breg::migration::Result<ExpectedRegistryIdentity> {
+    database.provision_policy_roles(package.registry()).await;
     apply_verified_package(
         request(database, package, ApplyPrecondition::Successor { current })
             .with_destructive_backup_evidence(evidence),

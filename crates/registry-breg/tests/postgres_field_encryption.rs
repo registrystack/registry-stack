@@ -269,6 +269,7 @@ async fn boot_encrypted_database_with_template(
         compile_project(&project, &[module], CompileProfile::Production)
             .expect("encrypted fixture project compiles in Production"),
     );
+    database.provision_policy_roles(&registry).await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
         .await
         .expect("administrator installs the compiler-owned schema");

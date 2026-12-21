@@ -72,7 +72,7 @@ impl PostgresRecordReadService {
         // the session rather than leaving the backend running.
         let mut session = QueryCancellationGuard::new(self.pool.clone(), client);
         let read = async {
-            let transaction = begin_record_transaction(
+            let mut transaction = begin_record_transaction(
                 session.client(),
                 self.lock_key,
                 self.lock_timeout,
@@ -84,6 +84,13 @@ impl PostgresRecordReadService {
             #[cfg(feature = "postgres-test")]
             self.outrun_request_deadline_for_test(transaction.transaction())
                 .await?;
+            transaction
+                .switch_policy_role(
+                    crate::generated_ddl::PolicyRoleKind::Record,
+                    claims.access_profile(),
+                )
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?;
             if let Some(party) = claims.acting_for() {
                 let held = super::super::verify_record_acting_for_held(
                     transaction.transaction(),
@@ -102,16 +109,33 @@ impl PostgresRecordReadService {
                 .fields
                 .get(&policy.subject_field)
                 .ok_or(ReadServiceError::Unavailable)?;
-            // GET RLS and the stored subject binding are checked in the same SQL
-            // snapshot as the log page. An officer with registry-wide GET cannot
-            // read somebody else's history, even during a change of record owner.
-            // The outer join distinguishes an owned empty log from an unseen row.
             let subject_column = quote_identifier(&subject_field.physical_name);
-            let sql = access_log_query_sql(
-                &plan.entity.physical_table,
-                &subject_column,
-                cursor_uuid.is_some(),
-            );
+            let owner_sql = access_log_owner_check_sql(&plan.entity.physical_table, &subject_column);
+            // Under READ COMMITTED, ownership and access-log reads cannot share
+            // one SQL statement because the derived Record role holds no access
+            // to registry_internal. Capture the monotonic record_revision before
+            // reading the log, then re-check the same Record under the policy
+            // role afterwards so concurrent ownership transfers, boundary edits,
+            // or tombstones (including A -> B -> A flips) withhold the entries.
+            let initial_revision: Option<i64> = transaction
+                .transaction()
+                .query_opt(&owner_sql, &[&record_uuid, &principal])
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?
+                .map(|row| row.get(0));
+            // Reset to the runtime login role before reading registry_internal.
+            transaction
+                .reset_policy_role()
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?;
+            let Some(initial_revision) = initial_revision else {
+                transaction
+                    .commit()
+                    .await
+                    .map_err(|_| ReadServiceError::Unavailable)?;
+                return Ok(None);
+            };
+            let sql = access_log_entries_sql(cursor_uuid.is_some());
             let maximum = i64::from(limit) + 1;
             let rows = match cursor_uuid {
                 None => transaction
@@ -122,7 +146,6 @@ impl PostgresRecordReadService {
                             (&plan.entity.id, Type::TEXT),
                             (&record_uuid, Type::UUID),
                             (&maximum, Type::INT8),
-                            (&principal, Type::TEXT),
                         ],
                     )
                     .await
@@ -136,23 +159,35 @@ impl PostgresRecordReadService {
                             (&record_uuid, Type::UUID),
                             (&cursor_uuid, Type::UUID),
                             (&maximum, Type::INT8),
-                            (&principal, Type::TEXT),
                         ],
                     )
                     .await
                     .map_err(|_| ReadServiceError::Unavailable)?,
             };
-            if rows.is_empty() {
+            transaction
+                .switch_policy_role(
+                    crate::generated_ddl::PolicyRoleKind::Record,
+                    claims.access_profile(),
+                )
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?;
+            let verified_revision: Option<i64> = transaction
+                .transaction()
+                .query_opt(&owner_sql, &[&record_uuid, &principal])
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?
+                .map(|row| row.get(0));
+            transaction
+                .reset_policy_role()
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?;
+            if verified_revision != Some(initial_revision) {
                 transaction
                     .commit()
                     .await
                     .map_err(|_| ReadServiceError::Unavailable)?;
                 return Ok(None);
             }
-            let rows = rows
-                .iter()
-                .filter(|row| row.get::<_, Option<String>>(0).is_some())
-                .collect::<Vec<_>>();
             let has_more = rows.len() > usize::from(limit);
             let events = rows.iter().take(usize::from(limit)).map(|row| {
                 json!({"id":row.get::<_,String>(0), "accessedAt":row.get::<_,String>(1),
@@ -202,24 +237,38 @@ impl PostgresRecordReadService {
     }
 }
 
+/// Build the subject access-log ownership check executed under the Record
+/// policy role before resetting to the login role to read `registry_internal`.
+fn access_log_owner_check_sql(physical_table: &str, subject_column: &str) -> String {
+    let table = quote_identifier(physical_table);
+    format!(
+        "SELECT record_revision FROM registry_data.{table}
+          WHERE record_id = $1::uuid
+            AND {subject_column} IS NOT NULL
+            AND {subject_column} !~ '^[[:space:]]*$'
+            AND {subject_column} = $2::text
+            AND record_lifecycle = 'active'
+          LIMIT 1"
+    )
+}
+
 /// Build the subject access-log page query for either the cursor-less first
-/// page or a cursor continuation page.
+/// page or a cursor continuation page, executed after resetting to the runtime
+/// login role.
 ///
 /// Splitting the two forms avoids an `($3 IS NULL OR ...)` predicate that
 /// prevents PostgreSQL from seeking directly on `(entity_id, record_id,
 /// accessed_at DESC, event_id DESC)`. The continuation form keeps the
 /// canonical UUID `event_id` wire cursor and lets PostgreSQL plan a 1-row
 /// primary-key `InitPlan` on `event_id = $3::uuid`.
-fn access_log_query_sql(physical_table: &str, subject_column: &str, has_cursor: bool) -> String {
-    let table = quote_identifier(physical_table);
-    let (principal_param, limit_param, cursor_predicate) = if has_cursor {
+fn access_log_entries_sql(has_cursor: bool) -> String {
+    let (limit_param, cursor_predicate) = if has_cursor {
         (
-            "$5",
             "$4",
             "\n                  AND (accessed_at, event_id) < (\n                    SELECT accessed_at, event_id FROM registry_internal.registry_subject_access_log\n                    WHERE event_id = $3::uuid AND entity_id = $1 AND record_id = $2::uuid\n                      AND visible_after <= transaction_timestamp() AND expires_at > transaction_timestamp())",
         )
     } else {
-        ("$4", "$3", "")
+        ("$3", "")
     };
     format!(
         "SELECT entry.event_id::text,
@@ -227,19 +276,10 @@ fn access_log_query_sql(physical_table: &str, subject_column: &str, has_cursor: 
                     requester, service_client, purpose, operation_id,
                     to_char(visible_after AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
                     exemption_reason, access_reason, access_kind
-                FROM (SELECT record_id FROM registry_data.{table}
-                      WHERE record_id = $2::uuid
-                        AND {subject_column} IS NOT NULL
-                        AND {subject_column} !~ '^[[:space:]]*$'
-                        AND {subject_column} = {principal_param}
-                        AND record_lifecycle = 'active' LIMIT 1) AS owned
-                LEFT JOIN LATERAL (
-                SELECT * FROM registry_internal.registry_subject_access_log AS entry
-                WHERE entity_id = $1 AND record_id = owned.record_id
+                FROM registry_internal.registry_subject_access_log AS entry
+                WHERE entity_id = $1 AND record_id = $2::uuid
                   AND visible_after <= transaction_timestamp() AND expires_at > transaction_timestamp(){cursor_predicate}
-                ORDER BY accessed_at DESC, event_id DESC LIMIT {limit_param}
-                ) AS entry ON TRUE
-                ORDER BY accessed_at DESC, entry.event_id DESC"
+                ORDER BY accessed_at DESC, event_id DESC LIMIT {limit_param}"
     )
 }
 
@@ -336,18 +376,22 @@ mod tests {
     #[test]
     fn access_log_query_splits_first_page_and_uuid_cursor_initplan() {
         let subject_column = quote_identifier("breg_f_subject");
-        let first_page = access_log_query_sql("breg_e_person", &subject_column, false);
-        assert!(first_page.contains("WHERE record_id = $2::uuid"));
-        assert!(first_page.contains("AND \"breg_f_subject\" = $4"));
+        let owner_check = access_log_owner_check_sql("breg_e_person", &subject_column);
+        assert!(owner_check.contains("SELECT record_revision FROM registry_data.\"breg_e_person\""));
+        assert!(owner_check.contains("WHERE record_id = $1::uuid"));
+        assert!(owner_check.contains("AND \"breg_f_subject\" = $2::text"));
+        assert!(owner_check.contains("AND record_lifecycle = 'active'"));
+
+        let first_page = access_log_entries_sql(false);
+        assert!(first_page.contains("WHERE entity_id = $1 AND record_id = $2::uuid"));
         assert!(first_page.contains("ORDER BY accessed_at DESC, event_id DESC LIMIT $3"));
         assert!(!first_page.contains("IS NULL OR"));
         assert!(!first_page.contains("(accessed_at, event_id) <"));
         assert!(!first_page.contains("event_id = $3::uuid"));
-        assert!(!first_page.contains("$5"));
+        assert!(!first_page.contains("$4"));
 
-        let next_page = access_log_query_sql("breg_e_person", &subject_column, true);
-        assert!(next_page.contains("WHERE record_id = $2::uuid"));
-        assert!(next_page.contains("AND \"breg_f_subject\" = $5"));
+        let next_page = access_log_entries_sql(true);
+        assert!(next_page.contains("WHERE entity_id = $1 AND record_id = $2::uuid"));
         assert!(next_page.contains("ORDER BY accessed_at DESC, event_id DESC LIMIT $4"));
         assert!(!next_page.contains("IS NULL OR"));
         assert!(next_page.contains("AND (accessed_at, event_id) < ("));

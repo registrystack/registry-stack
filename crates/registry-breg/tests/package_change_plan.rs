@@ -436,23 +436,21 @@ fn reviewed_bbox_enablement_compiles_storage_without_author_written_sql() {
     let candidate = compile_source(&source);
     let package = prepare_spatial_successor(previous, source, &candidate);
     let statements = &package.manifest().migration_plan.statements;
-    assert_eq!(statements.len(), 5);
-    assert!(statements[0].sql.starts_with("DROP POLICY "));
-    assert!(statements[0].sql.contains("registry_rls_select_"));
-    assert!(statements[1]
+    assert_eq!(statements.len(), 4);
+    assert!(statements[0]
         .sql
         .contains("CREATE OR REPLACE FUNCTION registry_context.spatial_bbox_geometry"));
-    assert!(statements[2].sql.contains("ADD COLUMN"));
-    assert!(statements[2].sql.contains("GENERATED ALWAYS AS"));
-    assert!(statements[2]
+    assert!(statements[1].sql.contains("ADD COLUMN"));
+    assert!(statements[1].sql.contains("GENERATED ALWAYS AS"));
+    assert!(statements[1]
         .sql
         .contains("registry_spatial_ext.geometry(Point,4326)"));
-    assert!(statements[3].sql.contains("USING gist"));
-    assert_eq!(statements[4].id, "entity.asset.spatial-candidates-view");
-    assert!(statements[4]
+    assert!(statements[2].sql.contains("USING gist"));
+    assert_eq!(statements[3].id, "entity.asset.spatial-candidates-view");
+    assert!(statements[3]
         .sql
         .starts_with("CREATE VIEW registry_context."));
-    assert!(statements[4]
+    assert!(statements[3]
         .sql
         .contains("security_invoker=false, security_barrier=true"));
     assert!(!statements
@@ -471,21 +469,19 @@ fn reviewed_bbox_removal_drops_candidates_and_policy_before_internal_projection(
     let candidate = compile_source(&source);
     let package = prepare_spatial_successor(previous, source, &candidate);
     let statements = &package.manifest().migration_plan.statements;
-    assert_eq!(statements.len(), 6);
+    assert_eq!(statements.len(), 5);
     assert!(statements[0].sql.starts_with("DROP POLICY"));
-    assert!(statements[0].sql.contains("registry_rls_select_"));
-    assert!(statements[1].sql.starts_with("DROP POLICY"));
-    assert!(statements[1].sql.contains("registry_spatial_bbox_rls_"));
+    assert!(statements[0].sql.contains("registry_spatial_bbox_rls_"));
     assert_eq!(
-        statements[2].id,
+        statements[1].id,
         "entity.asset.spatial-candidates-view.drop"
     );
-    assert!(statements[2]
+    assert!(statements[1]
         .sql
         .starts_with("DROP VIEW IF EXISTS registry_context."));
-    assert!(statements[3].sql.starts_with("DROP INDEX"));
-    assert!(statements[4].sql.contains("DROP COLUMN"));
-    assert!(statements[5].sql.starts_with("DROP FUNCTION"));
+    assert!(statements[2].sql.starts_with("DROP INDEX"));
+    assert!(statements[3].sql.contains("DROP COLUMN"));
+    assert!(statements[4].sql.starts_with("DROP FUNCTION"));
     assert!(!statements
         .iter()
         .any(|statement| statement.sql.contains(&logical_point_column)));
@@ -1389,6 +1385,7 @@ fn unchanged_rebuild_over_a_baseline_without_the_generated_ddl_digest_refreshes_
             .collect::<Vec<_>>(),
         vec![
             "entity.asset.index.code-idx.drop",
+            "registry.read-views.drop",
             "entity.asset.index.code-idx",
             "entity.asset.source-view",
             "entity.site.source-view",
@@ -1400,6 +1397,8 @@ fn unchanged_rebuild_over_a_baseline_without_the_generated_ddl_digest_refreshes_
         plan.statements[0].sql,
         format!("DROP INDEX IF EXISTS registry_data.\"{index_name}\"")
     );
+    assert!(plan.statements[1].sql.starts_with("DROP VIEW IF EXISTS "));
+    assert!(plan.statements[1].sql.ends_with(" RESTRICT"));
     let candidate_statement = |id: &str| {
         previous
             .ddl()
@@ -1409,19 +1408,14 @@ fn unchanged_rebuild_over_a_baseline_without_the_generated_ddl_digest_refreshes_
             .expect("candidate carries the statement")
     };
     assert_eq!(
-        &plan.statements[1],
+        &plan.statements[2],
         candidate_statement("entity.asset.index.code-idx")
     );
-    for replacement in &plan.statements[2..] {
+    for recreated in &plan.statements[3..] {
         assert_eq!(
-            replacement
-                .sql
-                .strip_prefix("CREATE OR REPLACE VIEW ")
-                .expect("a retained source view is replaced in place"),
-            candidate_statement(&replacement.id)
-                .sql
-                .strip_prefix("CREATE VIEW ")
-                .expect("candidate carries the generated source view")
+            recreated,
+            candidate_statement(&recreated.id),
+            "a source view refreshed after dropping managed read views uses the candidate definition"
         );
     }
 }
@@ -1441,7 +1435,7 @@ fn unchanged_rebuild_over_a_baseline_with_another_generated_ddl_digest_refreshes
     different.generated_ddl_sha256 = Some(PRIOR_REVISION.to_owned());
 
     let plan = unchanged_rebuild_plan(&different);
-    assert_eq!(plan.statements.len(), 4);
+    assert_eq!(plan.statements.len(), 5);
     assert_eq!(plan.statements, unchanged_rebuild_plan(&absent).statements);
 }
 
@@ -1561,6 +1555,7 @@ fn model_change_over_a_baseline_without_the_generated_ddl_digest_carries_the_ref
     assert!(same.iter().any(|id| id == "entity.site.source-view"));
     let owed_to_an_earlier_compiler = [
         "entity.asset.index.code-idx.drop",
+        "registry.read-views.drop",
         "entity.asset.index.code-idx",
         "entity.asset.source-view",
     ];
@@ -1834,6 +1829,7 @@ fn unchanged_rebuild_is_empty_over_a_same_compiler_predecessor_and_not_over_an_e
             .collect::<Vec<_>>(),
         vec![
             "entity.asset.index.code-idx.drop",
+            "registry.read-views.drop",
             "entity.asset.index.code-idx",
             "entity.asset.source-view",
             "entity.site.source-view",
