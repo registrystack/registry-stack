@@ -2126,8 +2126,6 @@ mod tests {
         generate_ok: bool,
         package: Option<(&str, &str)>,
     ) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-
         for (name, explanation) in [
             ("proposals", proposals),
             ("actions", actions),
@@ -2182,9 +2180,9 @@ mod tests {
                 registry_revision = registry_revision,
             )
         });
-        fs::write(
+        crate::write_executable_stub(
             &executable,
-            format!(
+            &format!(
                 r#"#!/bin/sh
 if [ "$1" = "--version" ]; then
   printf '%s\n' 'bregctl {}'
@@ -2212,9 +2210,7 @@ exit 1
                 root.display(),
                 root.display(),
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         executable
     }
 
@@ -3558,6 +3554,23 @@ exit 1
         ));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fake_bregctl_waits_for_an_open_writer_before_returning() {
+        let temporary = crate::canonical_tempdir();
+        let (proposals, actions, access) = facility_explanations();
+        // Model a sibling process holding the writer across fork until exec.
+        let held = fs::File::create(temporary.path().join("bregctl")).unwrap();
+        let sibling = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(held);
+        });
+        let bregctl = fake_bregctl(temporary.path(), &proposals, &actions, &access, true, None);
+        let version = bregctl_version(&bregctl);
+        sibling.join().unwrap();
+        version.unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn fake_bregctl_creates_atomically_and_rerun_is_read_only() {
@@ -4434,8 +4447,6 @@ exit 1
     #[cfg(unix)]
     #[test]
     fn breg_explain_and_diff_preserve_peer_exit_classes() {
-        use std::os::unix::fs::PermissionsExt;
-
         let temporary = crate::canonical_tempdir();
         let bregctl = temporary.path().join("bregctl");
         for (child_exit, expected_exit) in [
@@ -4447,8 +4458,7 @@ exit 1
             (crate::report::USAGE_EXIT, crate::OPERATIONAL_FAILURE_EXIT),
             (64, crate::OPERATIONAL_FAILURE_EXIT),
         ] {
-            fs::write(&bregctl, format!("#!/bin/sh\nexit {child_exit}\n")).unwrap();
-            fs::set_permissions(&bregctl, fs::Permissions::from_mode(0o700)).unwrap();
+            crate::write_executable_stub(&bregctl, &format!("#!/bin/sh\nexit {child_exit}\n"));
             for error in [
                 explain(&bregctl, temporary.path(), "actions")
                     .expect_err("the child explanation was refused"),
