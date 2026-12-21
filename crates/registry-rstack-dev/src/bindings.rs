@@ -1244,10 +1244,12 @@ const EVENT_TRIGGER_PATH: &str = "/v1/events";
 /// destination whose ID equals the trigger's ID is bound, and with none the
 /// start is refused. A destination that matches two triggers is refused too,
 /// since one destination signs with one trigger's key. Both refusals happen
-/// before any product starts. A destination that matches no trigger keeps the
-/// capture sink, and a trigger no destination matches is reported unbound,
-/// since another producer may feed it. A destination the plan's external
-/// hooks name keeps that receiver.
+/// before any product runtime starts. A destination that matches no trigger
+/// keeps the capture sink. A trigger no destination matches is reported
+/// unbound: Coordinator needs a key for every trigger, so it gets a fresh key
+/// no sender holds, under a source no producer stamps when no bound trigger
+/// shares its alias. A destination the plan's external hooks name keeps that
+/// receiver.
 ///
 /// Each bound destination keeps the key file the run writes for it, and the
 /// trigger's `eventSources` entry names the same file, so every binding has
@@ -1265,8 +1267,19 @@ pub(super) struct BregEventTriggers {
     bound: BTreeMap<String, String>,
     /// Destinations that keep the capture sink.
     captured: BTreeSet<String>,
-    /// Triggers no destination feeds.
-    unbound: BTreeSet<String>,
+    /// Triggers no destination feeds, with the `source` alias each names.
+    unbound: BTreeMap<String, Option<String>>,
+}
+
+/// The run file of a BReg hook destination's delivery key, which the bound
+/// Coordinator trigger verifies with.
+pub(super) fn hook_key_file(breg_name: &str, destination: &str) -> String {
+    format!("{breg_name}-hook-{destination}")
+}
+
+/// The run file of the key for a Coordinator trigger nothing in the run feeds.
+fn unbound_key_file(trigger: &str) -> String {
+    format!("coordinator-trigger-{trigger}")
 }
 
 impl BregEventTriggers {
@@ -1321,7 +1334,7 @@ impl BregEventTriggers {
         }
         let mut claims = BTreeMap::<&str, Vec<&str>>::new();
         let mut sources = BTreeMap::<&str, &str>::new();
-        let mut unbound = BTreeSet::new();
+        let mut unbound = BTreeMap::new();
         let triggers = workflow
             .pointer("/workflow/eventTriggers")
             .and_then(Value::as_object);
@@ -1331,7 +1344,7 @@ impl BregEventTriggers {
                 trigger["eventType"].as_str(),
                 trigger["dataSchema"].as_str(),
             ) else {
-                unbound.insert(name.clone());
+                unbound.insert(name.clone(), trigger["source"].as_str().map(str::to_owned));
                 continue;
             };
             let wanted = (event.to_owned(), schema);
@@ -1346,7 +1359,7 @@ impl BregEventTriggers {
                 .collect();
             let destination = match matches.as_slice() {
                 [] => {
-                    unbound.insert(name.clone());
+                    unbound.insert(name.clone(), trigger["source"].as_str().map(str::to_owned));
                     continue;
                 }
                 [only] => *only,
@@ -1419,29 +1432,60 @@ impl BregEventTriggers {
     }
 
     fn key_ref(&self, destination: &str) -> String {
-        format!("secret:file/{}-hook-{destination}", self.breg_name)
+        format!(
+            "secret:file/{}",
+            hook_key_file(&self.breg_name, destination)
+        )
     }
 
-    /// Writes the `eventSources` entry that admits the bound destinations'
-    /// events, each trigger verifying with its destination's key.
-    pub(super) fn configure_coordinator(&self, config: &mut Value) {
-        let Some(source) = &self.source else {
-            return;
-        };
-        let triggers: serde_json::Map<String, Value> = self
-            .bound
+    /// The key files the run writes, each with fresh bytes, for the triggers
+    /// nothing feeds.
+    pub(super) fn unbound_key_files(&self) -> impl Iterator<Item = String> + '_ {
+        self.unbound
             .iter()
-            .map(|(destination, trigger)| {
-                (
-                    trigger.clone(),
-                    json!({"hmacSha256KeyRef": self.key_ref(destination)}),
-                )
-            })
-            .collect();
-        config["eventSources"][source.as_str()] = json!({
-            "source": self.breg_source,
-            "triggers": {self.workflow.as_str(): triggers},
-        });
+            .filter(|(_, source)| source.is_some())
+            .map(|(trigger, _)| unbound_key_file(trigger))
+    }
+
+    /// Writes the `eventSources` entries: the bound destinations' events
+    /// under the run's BReg source, each trigger verifying with its
+    /// destination's key, and every unbound trigger with its own key.
+    pub(super) fn configure_coordinator(&self, config: &mut Value) {
+        let mut sources = serde_json::Map::new();
+        if let Some(source) = &self.source {
+            let triggers: serde_json::Map<String, Value> = self
+                .bound
+                .iter()
+                .map(|(destination, trigger)| {
+                    (
+                        trigger.clone(),
+                        json!({"hmacSha256KeyRef": self.key_ref(destination)}),
+                    )
+                })
+                .collect();
+            sources.insert(
+                source.clone(),
+                json!({"source": self.breg_source, "triggers": {self.workflow.as_str(): triggers}}),
+            );
+        }
+        for (trigger, source) in &self.unbound {
+            // Coordinator refuses a trigger without a source on its own.
+            let Some(source) = source else {
+                continue;
+            };
+            let entry = sources.entry(source.clone()).or_insert_with(|| {
+                json!({
+                    "source": format!("urn:registrystack:rstack-dev:unbound:{source}"),
+                    "triggers": {self.workflow.as_str(): {}},
+                })
+            });
+            entry["triggers"][self.workflow.as_str()][trigger.as_str()] = json!({
+                "hmacSha256KeyRef": format!("secret:file/{}", unbound_key_file(trigger)),
+            });
+        }
+        for (source, entry) in sources {
+            config["eventSources"][source] = entry;
+        }
     }
 
     /// Where each destination's events go, and the triggers nothing feeds.
@@ -1464,7 +1508,7 @@ impl BregEventTriggers {
             "destinations": destinations,
             "unboundTriggers": self
                 .unbound
-                .iter()
+                .keys()
                 .map(|trigger| format!("{}/{trigger}", self.workflow))
                 .collect::<Vec<_>>(),
         })
@@ -5763,9 +5807,27 @@ mod tests {
         for destination in ["licence-events", "audit", "releases"] {
             assert_eq!(triggers.receiver(destination), None, "{destination}");
         }
+        // Coordinator needs a key for every trigger: each unbound trigger gets
+        // its own, which no sender holds, under a source no producer stamps.
         let mut config = json!({});
         triggers.configure_coordinator(&mut config);
-        assert_eq!(config, json!({}));
+        assert_eq!(
+            config,
+            json!({"eventSources": {"registry": {
+                "source": "urn:registrystack:rstack-dev:unbound:registry",
+                "triggers": {"notices": {
+                    "application-submitted": {"hmacSha256KeyRef": "secret:file/coordinator-trigger-application-submitted"},
+                    "release": {"hmacSha256KeyRef": "secret:file/coordinator-trigger-release"},
+                }},
+            }}})
+        );
+        assert_eq!(
+            triggers.unbound_key_files().collect::<Vec<_>>(),
+            [
+                "coordinator-trigger-application-submitted",
+                "coordinator-trigger-release"
+            ]
+        );
         assert_eq!(
             triggers.report(Some("http://127.0.0.1:40000")),
             json!({

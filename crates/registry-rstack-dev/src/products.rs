@@ -1261,15 +1261,7 @@ impl<'a> ProductRunner<'a> {
         self.reserve_function_host()?;
         self.review_door = PreviewReviewDoor::reserve(&self.input)?;
         // Keep the reservations for later products until each is ready to bind.
-        let ports: Vec<_> = self
-            .input
-            .plan
-            .products
-            .iter()
-            .map(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))
-            .collect::<std::io::Result<_>>()
-            .context("reserve loopback listeners")
-            .map_err(operational)?;
+        let ports = self.reserve_product_listeners()?;
         let urls = self
             .input
             .plan
@@ -3282,7 +3274,7 @@ impl<'a> ProductRunner<'a> {
         };
         let mut hooks = serde_json::Map::new();
         for (id, (classification, timeout, maximum_attempts)) in destinations {
-            let file = format!("{name}-hook-{id}");
+            let file = super::bindings::hook_key_file(&name, &id);
             let (origin, path, key) = if let Some(hooks) = external_hooks {
                 let hook = &hooks[&id];
                 let key = crate::external_breg::ExternalBreg::hook_key(&self.input.project, hook)?;
@@ -3371,12 +3363,43 @@ impl<'a> ProductRunner<'a> {
         (!self.breg_client_declarations.is_empty()).then(|| json!(self.breg_client_declarations))
     }
 
-    /// Matches the hooks of the run's BReg to the event triggers of its
-    /// Coordinator, so an ambiguous match is refused before any product
-    /// starts. Only the unnamed BReg and Coordinator projects take part.
-    fn plan_breg_event_triggers(&mut self, origins: &BTreeMap<String, String>) -> Result<()> {
-        self.breg_event_triggers = None;
+    /// A loopback listener for each product in the plan, in plan order. A
+    /// kept project keeps its Coordinator's port when the run's BReg hooks
+    /// feed its event triggers: BReg binds each retained delivery to its
+    /// receiver's address and refuses to start while one waits on an address
+    /// the run no longer serves.
+    fn reserve_product_listeners(&self) -> Result<Vec<TcpListener>> {
         let input = self.input.clone();
+        let fed = self
+            .breg_fed_coordinator(&input)?
+            .map(|(_, coordinator, _)| coordinator);
+        self.input
+            .plan
+            .products
+            .iter()
+            .map(|entry| match &fed {
+                Some(coordinator) if coordinator.key() == entry.key() => {
+                    retained_loopback_listener(
+                        self.product_state(&entry.resource_name()).as_deref(),
+                        "coordinator-event-port",
+                        "the Coordinator event route",
+                        "for the BReg hook deliveries this project keeps",
+                    )
+                }
+                _ => Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?),
+            })
+            .collect::<Result<_>>()
+            .context("reserve loopback listeners")
+            .map_err(operational)
+    }
+
+    /// The unnamed BReg and Coordinator of the plan, with the Coordinator's
+    /// workflow, when that workflow declares event triggers. Only these
+    /// projects take part in hook matching.
+    fn breg_fed_coordinator<'i>(
+        &self,
+        input: &'i RunInput,
+    ) -> Result<Option<(&'i plan::ProductPlan, &'i plan::ProductPlan, Value)>> {
         let unnamed = |product| {
             input
                 .plan
@@ -3387,16 +3410,25 @@ impl<'a> ProductRunner<'a> {
         let (Some(breg), Some(coordinator)) =
             (unnamed(Product::Breg), unnamed(Product::Coordinator))
         else {
-            return Ok(());
+            return Ok(None);
         };
         let workflow = authored_document(&self.product_project(coordinator).join("workflow.yaml"))?;
-        if workflow
+        let triggers = workflow
             .pointer("/workflow/eventTriggers")
             .and_then(Value::as_object)
-            .is_none_or(serde_json::Map::is_empty)
-        {
+            .is_some_and(|triggers| !triggers.is_empty());
+        Ok(triggers.then_some((breg, coordinator, workflow)))
+    }
+
+    /// Matches the hooks of the run's BReg to the event triggers of its
+    /// Coordinator, so an ambiguous match is refused before any product
+    /// runtime starts.
+    fn plan_breg_event_triggers(&mut self, origins: &BTreeMap<String, String>) -> Result<()> {
+        self.breg_event_triggers = None;
+        let input = self.input.clone();
+        let Some((breg, coordinator, workflow)) = self.breg_fed_coordinator(&input)? else {
             return Ok(());
-        }
+        };
         let project = self.product_project(breg);
         let deliveries = self.breg_event_inventory(&project)?;
         let registry = authored_document(&project.join("registry.yaml"))?;
@@ -3930,6 +3962,9 @@ impl<'a> ProductRunner<'a> {
                     .as_ref()
                     .filter(|_| entry.id.is_none())
                 {
+                    for file in triggers.unbound_key_files() {
+                        self.secret(&file, random_secret()?.as_bytes())?;
+                    }
                     triggers.configure_coordinator(&mut coordinator);
                 }
                 return Ok(coordinator);
@@ -4229,6 +4264,7 @@ impl<'a> ProductRunner<'a> {
             state.as_deref(),
             "preview-function-host-port",
             "the preview function host",
+            "for resumable workflow connections",
         )?;
         let port = listener.local_addr()?.port();
         let key_ref = self.secret(FUNCTION_HOST_KEY, random_secret()?.as_bytes())?;
@@ -4303,6 +4339,7 @@ impl<'a> ProductRunner<'a> {
             state.as_deref(),
             "preview-function-gateway-port",
             "the preview's public function gateway",
+            "for resumable workflow connections",
         )?;
         let origin = format!("http://{}", gateway.local_addr()?);
         let issuer = super::bindings::start_preview_coordinator_issuer(
@@ -4763,6 +4800,7 @@ fn coordinator_issuer_listener(state: Option<&Path>) -> Result<TcpListener> {
         state,
         "coordinator-issuer-port",
         "the Coordinator development issuer",
+        "for resumable workflow connections",
     )
 }
 
@@ -4770,15 +4808,20 @@ fn coordinator_issuer_listener(state: Option<&Path>) -> Result<TcpListener> {
 pub(super) const FUNCTION_HOST_KEY: &str = "preview-function-host-key";
 
 /// A loopback listener whose port is kept in the project state, so a resumed
-/// run binds the same address its live workflows name.
-fn retained_loopback_listener(state: Option<&Path>, name: &str, what: &str) -> Result<TcpListener> {
+/// run binds the same address its retained state names.
+fn retained_loopback_listener(
+    state: Option<&Path>,
+    name: &str,
+    what: &str,
+    kept_for: &str,
+) -> Result<TcpListener> {
     let Some(state) = state else {
         return Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?);
     };
     let file = state.join(name);
     let port = super::retained_loopback_port(&file, what)?.unwrap_or_default();
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).with_context(|| {
-        format!("cannot bind {what} on loopback port {port}, which is kept for resumable workflow connections. Free the port and start again. {CLEAN_START_HINT}")
+        format!("cannot bind {what} on loopback port {port}, which is kept {kept_for}. Free the port and start again. {CLEAN_START_HINT}")
     })?;
     if port == 0 {
         write_private(&file, listener.local_addr()?.port().to_string().as_bytes())?;
@@ -12943,6 +12986,7 @@ INVENTORY
                 "licence-created": {"source": "registry", "eventType": "licence-created-v1", "dataSchema": "urn:breg:event-schema:licence-created-v1"},
                 "applications": {"source": "registry", "eventType": "proposal.submitted", "dataSchema": PROPOSAL_EVENT},
                 "renewed": {"source": "registry", "eventType": "licence-renewed-v1", "dataSchema": "urn:breg:event-schema:licence-renewed-v1"},
+                "partner-notice": {"source": "partner", "eventType": "notice-v1", "dataSchema": "urn:example:notice-v1"},
             }),
         );
         let terminate = AtomicBool::new(false);
@@ -12967,7 +13011,79 @@ INVENTORY
             report["destinations"]["audit"],
             json!({"captured": sink["receivedUrl"]})
         );
-        assert_eq!(report["unboundTriggers"], json!(["notices/renewed"]));
+        assert_eq!(
+            report["unboundTriggers"],
+            json!(["notices/partner-notice", "notices/renewed"])
+        );
+        // Coordinator refuses to start without a key for every trigger, so an
+        // unbound trigger gets its own fresh key that no sender holds, under
+        // a source no producer stamps when no BReg trigger shares its alias.
+        let coordinator =
+            coordinator_config(&runner, root.path(), &root.path().join("package")).unwrap();
+        let sources = &coordinator["eventSources"];
+        let mut keys = BTreeSet::new();
+        for (alias, trigger) in [
+            ("registry", "licence-created"),
+            ("registry", "applications"),
+            ("registry", "renewed"),
+            ("partner", "partner-notice"),
+        ] {
+            let key = sources[alias]["triggers"]["notices"][trigger]["hmacSha256KeyRef"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{trigger} has a key: {sources}"));
+            let file = root.path().join(key.strip_prefix("secret:file/").unwrap());
+            let bytes = fs::read(&file).unwrap_or_else(|_| panic!("{key} is written"));
+            assert!(bytes.len() >= 32, "{key}");
+            assert!(keys.insert(bytes), "{trigger} has its own key");
+        }
+        assert_eq!(
+            sources["registry"]["source"],
+            "urn:registrystack:registry:licences:instance:dev-0123456789abcdef0123456789abcdef-breg"
+        );
+        assert_eq!(
+            sources["partner"]["source"],
+            "urn:registrystack:rstack-dev:unbound:partner"
+        );
+    }
+
+    /// BReg binds each retained delivery to its receiver's address and
+    /// refuses to start while one waits on an address the run no longer
+    /// serves, so a kept project keeps the Coordinator port its hooks reach.
+    #[test]
+    fn a_kept_project_keeps_the_coordinator_port_its_breg_hooks_deliver_to() {
+        let scratch = tempfile::tempdir().unwrap();
+        let project_key = crate::project_key(scratch.path(), scratch.path());
+        let mut ports = Vec::new();
+        let mut state = None;
+        for run in ["first", "second"] {
+            let root = scratch.path().join(run);
+            private_directory(&root).unwrap();
+            let mut input = event_trigger_input(
+                &root,
+                &json!([{"destinationId": "licence-events", "owner": {"type": "record-type"},
+                    "eventId": "licence-created-v1", "dataSchema": "urn:breg:event-schema:licence-created-v1"}]),
+                &json!({"licence-created": {"source": "registry", "eventType": "licence-created-v1",
+                    "dataSchema": "urn:breg:event-schema:licence-created-v1"}}),
+            );
+            input.project_key = Some(project_key.clone());
+            state = input.project_state(&root);
+            crate::ensure_private(state.as_ref().unwrap(), true).unwrap();
+            let coordinator = input
+                .plan
+                .products
+                .iter()
+                .position(|entry| entry.product == Product::Coordinator)
+                .unwrap();
+            let terminate = AtomicBool::new(false);
+            let runner = runner_with_context(Arc::new(input), &root, &terminate);
+            let listeners = runner.reserve_product_listeners().unwrap();
+            ports.push(listeners[coordinator].local_addr().unwrap().port());
+        }
+        assert_eq!(ports[0], ports[1], "the kept project's Coordinator port");
+        assert_eq!(
+            fs::read_to_string(state.unwrap().join("coordinator-event-port")).unwrap(),
+            ports[0].to_string()
+        );
     }
 
     #[test]
