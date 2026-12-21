@@ -20,6 +20,42 @@ SETUP_GO_ACTION = "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
 
 
 class ReleaseRehearsalTest(unittest.TestCase):
+    def test_signed_evidence_fixture_accepts_only_the_pinned_postgres_digest(self) -> None:
+        document = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+        fixture = next(
+            step for step in document["jobs"]["canonical-linux"]["steps"]
+            if step.get("name") == "Stage signed Evidence fixture"
+        )
+        script = fixture["run"]
+        begin = script.index('fixture_digest=')
+        end = script.index('docker run --rm', begin)
+        check = script[begin:end].replace(
+            "docker image inspect --format '{{json .RepoDigests}}' \"${fixture_id}\" |",
+            'printf "%s\\n" "${REPO_DIGESTS}" |',
+        )
+        self.assertNotIn("docker image inspect", check)
+        digest = "sha256:" + "a" * 64
+        fixture_ref = f"docker.io/library/postgres:17.11@{digest}"
+        cases = (
+            ([f"postgres@{digest}"], True),
+            ([f"docker.io/library/postgres@{digest}"], True),
+            ([f"other/postgres@{digest}"], False),
+            (["postgres@sha256:" + "b" * 64], False),
+        )
+        for repo_digests, accepted in cases:
+            with self.subTest(repo_digests=repo_digests):
+                result = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", check],
+                    env={
+                        **os.environ,
+                        "POSTGRES_FIXTURE": fixture_ref,
+                        "REPO_DIGESTS": json.dumps(repo_digests),
+                    },
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode == 0, accepted, result.stderr)
+
     def test_discovery_unit_reuses_only_the_canonical_discovery_path(self) -> None:
         text = WORKFLOW.read_text(encoding="utf-8")
         document = yaml.safe_load(text)
